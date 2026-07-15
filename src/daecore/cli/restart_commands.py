@@ -87,7 +87,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     t_start = time.monotonic()
 
     if _tcp_alive(host, port):
-        # Termination needs PROOF the port is ours: either the health
+        # Termination needs PROOF the port belongs to this process: either the health
         # endpoint answers as Daecore, or the pidfile passes the launcher's
         # full identity check (interpreter, config, runtime fingerprint).
         # A bare host/port pidfile match is not proof — a stale file plus a

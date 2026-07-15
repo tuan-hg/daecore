@@ -1398,6 +1398,76 @@ def _start_reconciler_loop(
 
         subscribe_reconciler_audit(bus, _feed_peer_state)
 
+    # Wire the two wrapper reconcilers to their live evidence sources so they
+    # observe for real instead of self-reporting NOT_OBSERVING forever:
+    #   * EncryptionReconciler — the encrypted-store doctor battery (the
+    #     F-encstore failure modes; breach/external/drift classification).
+    #   * EventSchemaReconciler — the SemConv event-log verifier report.
+    # Both suppliers are TTL-cached: the loop evaluates every cadence tick
+    # (~60s), but the underlying probes — an encrypted-DB page read and a
+    # full event-log lint — are too heavy to rerun each tick. Five minutes
+    # bounds the worst-case detection lag while keeping an idle daemon cheap.
+    _SUPPLIER_TTL_SEC = 300.0
+
+    def _ttl_cached(fn):
+        state: dict = {'at': None, 'value': None}
+
+        def wrapped():
+            now = _time.monotonic()
+            if state['at'] is None or (now - state['at']) > _SUPPLIER_TTL_SEC:
+                state['value'] = fn()
+                state['at'] = now
+            return state['value']
+
+        return wrapped
+
+    def _ecs_findings():
+        # Late import: the battery pulls security/keystore modules, which
+        # must not load unless the loop actually evaluates. Each check
+        # resolves the effective home itself (config=None), never mints key
+        # material, and skips cleanly on a plaintext home — so on an
+        # unencrypted install the battery returns no failures and the
+        # reconciler reads IN_SYNC.
+        from daecore.doctor.checks.encryption import (
+            _check_keychain_unreachable_at_startup,
+            _check_machine_derived_tier_refused,
+            _check_migration_verify_fail,
+            _check_page_checksum_mismatch,
+            _check_project_key_decrypt_fail,
+            _check_tpm_unavailable_after_opt_in,
+        )
+        battery = (
+            lambda: _check_keychain_unreachable_at_startup(None),
+            lambda: _check_project_key_decrypt_fail(None),
+            _check_page_checksum_mismatch,
+            _check_tpm_unavailable_after_opt_in,
+            lambda: _check_machine_derived_tier_refused(None),
+            _check_migration_verify_fail,
+        )
+        findings = []
+        for probe in battery:
+            try:
+                finding = probe()
+            except Exception:  # noqa: BLE001 — one broken probe must not blind the rest
+                continue
+            if getattr(finding, 'status', None) in ('ACTIVATION', 'WARN'):
+                findings.append(finding)
+        return findings
+
+    def _event_schema_report():
+        from daecore.observability.semconv import verify_event_logs
+        return verify_event_logs(home)
+
+    from daecore.archon.reconcilers import (
+        EncryptionReconciler,
+        EventSchemaReconciler,
+    )
+    for _wrapper in registry.all():
+        if isinstance(_wrapper, EncryptionReconciler):
+            _wrapper.set_supplier(_ttl_cached(_ecs_findings))
+        elif isinstance(_wrapper, EventSchemaReconciler):
+            _wrapper.set_supplier(_ttl_cached(_event_schema_report))
+
     # Stash the registry + bus + recent-evaluations buffer where the
     # in-process inspect helpers can read them. Cross-process operators
     # get the snapshot file written by the loop.
@@ -1973,5 +2043,5 @@ def _doctor_tally_text(passed: int, total: int, warns: int, problems: int) -> st
     if warns:
         parts.append(f'{warns} warning' if warns == 1 else f'{warns} warnings')
     if problems:
-        parts.append(f'{problems} problem' if problems == 1 else f'{problems} problems')
+        parts.append(f'{problems} issue' if problems == 1 else f'{problems} issues')
     return sep.join(parts)

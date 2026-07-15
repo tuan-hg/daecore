@@ -262,6 +262,19 @@ def test_debug_flag_is_consumed_before_parsing(crash_home, monkeypatch, capsys):
     assert 'unrecognized arguments' not in err  # ...and never reaches argparse
 
 
+def test_traceback_flag_alias_is_consumed_before_parsing(crash_home, monkeypatch, capsys):
+    # `--traceback` is the self-documenting primary name for the crash-diagnostics
+    # flag; `--debug` stays an alias. Both are consumed pre-parse, so either works
+    # in any position (here postfix) without reaching argparse.
+    def _boom(args):
+        raise ValueError('flagged')
+    code = _run_main_with(_boom, ['daecore', 'version', '--traceback'], monkeypatch)
+    err = capsys.readouterr().err
+    assert code == 1
+    assert 'Traceback' in err
+    assert 'unrecognized arguments' not in err
+
+
 def test_keyboard_interrupt_exits_130_with_aborted_line(
         crash_home, monkeypatch, capsys):
     def _interrupt(args):

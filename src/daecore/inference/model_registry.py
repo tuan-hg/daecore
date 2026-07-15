@@ -130,7 +130,7 @@ def _staged_ok(dest: Path, spec: EmbedModelSpec) -> bool:
     is not enough: a partial/interrupted ``snapshot_download`` that wrote the
     ONNX + sentinel but dropped a tokenizer/config file would otherwise be
     trusted forever, failing every warm/refresh/search until the cache is
-    hand-deleted. The sentinel proves "we finished"; the file set proves "the
+    hand-deleted. The sentinel proves "staging is complete"; the file set proves "the
     bundle is whole"."""
     sentinel = dest / _STAGE_SENTINEL
     if not (
@@ -154,7 +154,7 @@ def _stage_model(spec: EmbedModelSpec) -> Path:
         return dest
 
     with _STAGE_LOCK:
-        # Double-checked: a sibling thread may have staged while we waited.
+        # Double-checked: a sibling thread may have staged while this thread waited.
         if _staged_ok(dest, spec):
             return dest
         try:

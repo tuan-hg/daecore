@@ -660,8 +660,10 @@ def _check_content_rekey_pending(config) -> DoctorFinding:
     is an exact content-only-id lookup with NO legacy/dual-read fallback (the
     operator deliberately removed the write-path probe), so a later exact-repeat
     ``remember`` of the same content MISSES the stranded legacy record and
-    INSERTS a second one instead of reinforcing. Nothing auto-heals this: the
-    only fix is the manual ``daecore store rekey --apply``.
+    INSERTS a second one instead of reinforcing. An operator ``daecore refresh``
+    now drains this automatically as its pre-reproject step (debt-gated), so a
+    normal refresh cadence self-heals it; ``daecore store rekey --apply`` remains
+    the explicit manual path.
 
     This is a read-only diagnostic -- it never mutates the store. It REUSES the
     migration's own dry-run census (``content_rekey(apply=False)``) so the
@@ -725,7 +727,8 @@ def _check_content_rekey_pending(config) -> DoctorFinding:
             f"memory store not content-rekeyed: {result['records_rekeyed']} record(s) "
             f"on a stale legacy id, {result['merge_groups']} content-collision group(s) "
             "-- exact repeats will DUPLICATE instead of reinforce. Run "
-            "`daecore store rekey --apply` (back up first).",
+            "`daecore refresh --all` (drains it before the global reproject) or "
+            "`daecore store rekey --apply`.",
         )
     return DoctorFinding(
         'content-rekey-pending', 'OK',
@@ -815,4 +818,171 @@ def _check_content_rekey_integrity(config) -> DoctorFinding:
     return DoctorFinding(
         'content-rekey-integrity', 'OK',
         'no interrupted content-rekey (no recovery journal present)',
+    )
+
+
+def _content_bearing_state(path: Path) -> str:
+    """``'yes'`` when ``path`` exists and is non-empty, ``'no'`` when absent or
+    empty, ``'unknown'`` when the filesystem refused the probe (a stat failure
+    is not evidence of absence)."""
+    try:
+        if not path.exists():
+            return 'no'
+        return 'yes' if path.stat().st_size > 0 else 'no'
+    except OSError:
+        return 'unknown'
+
+
+def _serving_index_memory_probe(config) -> tuple[str, str | None]:
+    """Tri-state probe: does the serving index carry projected memory bodies?
+
+    Returns ``('exposed', path)`` when the plaintext SQLite index holds
+    projected generated-memory chunks, ``('clean', None)`` when it verifiably
+    does not (absent, empty, or corpus-only), and ``('unknown', reason)`` when
+    the index could not be inspected. The distinction matters: an unreadable
+    index is NOT evidence of no exposure, and collapsing it to "clean" lets an
+    encrypted installation with plaintext memory bodies read back OK.
+
+    Opens read-only via :func:`daecore.storage.open_db_readonly`, which adds
+    ``immutable=1`` and refuses an index with uncheckpointed WAL data on top of
+    plain ``mode=ro``. A bare ``mode=ro`` connection is not enough: on a
+    WAL-mode database it can still create ``-wal``/``-shm`` sidecars beside the
+    atomically-published, supposedly-immutable serving-index generation.
+    ``open_db_readonly`` closes that gap, so this probe never mutates the
+    index; its deliberate uncheckpointed-WAL refusal surfaces as ``'unknown'``
+    (the caller warns) rather than a doctor crash or a silent pass. A
+    corpus-only index is not flagged: corpus content already exists in the
+    operator's plaintext source files, so only projected MEMORY bodies are a
+    new at-rest exposure.
+    """
+    index_path = getattr(config, 'index_path', None)
+    if index_path is None:
+        return 'clean', None
+    try:
+        from daecore.storage.index_generations import resolve_index_path
+        resolved = resolve_index_path(Path(index_path))
+    except Exception:  # noqa: BLE001 -- generation resolution is best-effort
+        resolved = Path(index_path)
+    bearing = _content_bearing_state(resolved)
+    if bearing == 'no':
+        return 'clean', None
+    if bearing == 'unknown':
+        return 'unknown', f'serving index unreadable: {resolved}'
+    import sqlite3
+    try:
+        from daecore.storage import open_db_readonly
+        conn = open_db_readonly(resolved)
+    except Exception as exc:  # noqa: BLE001 -- includes the deliberate
+        # uncheckpointed-WAL refusal; an unreadable/unsafe-to-open index is
+        # "cannot verify", never a doctor crash and never a silent pass.
+        return 'unknown', f'serving index could not be opened: {resolved} ({type(exc).__name__})'
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM chunks WHERE source = 'memory' LIMIT 1"
+        ).fetchone()
+    except sqlite3.Error as exc:
+        return 'unknown', f'serving index could not be queried: {resolved} ({type(exc).__name__})'
+    finally:
+        conn.close()
+    return ('exposed', str(resolved)) if row is not None else ('clean', None)
+
+
+def _plaintext_wal_residues(config) -> list[Path]:
+    """The plaintext application-WAL artifacts that can carry record bodies.
+
+    The append-only WAL (``.jsonl``) and the dead-letter queue hold full record
+    payloads in plaintext; the tombstone holds only record IDs and is excluded
+    from the body-exposure set.
+
+    The daemon derives its queue path from the ACTIVE store's ``memory_dir``
+    parent (server/lifecycle.py): ``<home>`` for a plaintext store
+    (``<home>/memory``), but ``<home>/projects`` for an encrypted one
+    (``<home>/projects/<id>``). BOTH candidates are probed — this check only
+    runs when an encrypted store is present, which is exactly when the live
+    queue sits under ``projects/``, while a pre-migration plaintext-era WAL can
+    still hold bodies at the home level.
+
+    Mirror WriteQueue's own dead-letter derivation (store/write_queue.py:
+    ``self._dlq_path = self._wal_path.with_suffix('.wal.deadletter')``) instead
+    of hardcoding the filename. ``with_suffix()`` replaces only the trailing
+    suffix, so for the production wal name (``write_queue.wal.jsonl``) this
+    resolves to ``write_queue.wal.wal.deadletter`` -- a hardcoded guess would
+    probe a path WriteQueue never writes to.
+    """
+    from daecore.memory.portable import APP_WAL_NAME, _daecore_home
+    root = _daecore_home(config)
+    residues: list[Path] = []
+    for wal_path in (root / APP_WAL_NAME, root / 'projects' / APP_WAL_NAME):
+        residues.append(wal_path)
+        residues.append(wal_path.with_suffix('.wal.deadletter'))
+    return residues
+
+
+def _check_plaintext_at_rest(config=None) -> DoctorFinding:
+    """ACTIVATION when the canonical store is encrypted but generated-memory
+    bodies still sit in plaintext in the serving index or application WAL.
+
+    SQLCipher encrypts ``store.enc``, but the serving index (plain SQLite whose
+    ``chunks.content`` carries projected memory bodies) and the application WAL
+    / dead-letter (plaintext NDJSON record payloads) are not yet encrypted — a
+    follow-up migration is required to bring the serving index and application
+    WAL under encryption. Until that migration lands, a build with an encrypted
+    store must not be described as fully encrypted at rest, and this finding
+    names the exact residual artifacts (paths only — it never reads their
+    content) so the gap is loud rather than silent. SKIP when no encrypted
+    store exists: with at-rest encryption off, a plaintext index/WAL is not an
+    encryption-consistency gap.
+
+    OK requires POSITIVE verification: every probe must affirmatively report
+    no exposure. A probe that could not run (unreadable index, refused stat,
+    failed WAL-path resolution) downgrades to WARN naming what could not be
+    verified — an unverifiable artifact is never counted as clean.
+    """
+    presence, _detail = _encrypted_store_presence(config)
+    if presence != 'present':
+        return DoctorFinding(
+            'plaintext-at-rest', 'SKIP',
+            'no encrypted store on disk; at-rest encryption is not enabled, so a '
+            'plaintext index or WAL is not an encryption-consistency gap',
+        )
+    exposed: list[str] = []
+    unverified: list[str] = []
+    index_state, index_detail = _serving_index_memory_probe(config)
+    if index_state == 'exposed':
+        exposed.append(str(index_detail))
+    elif index_state == 'unknown':
+        unverified.append(str(index_detail))
+    try:
+        wal_candidates = _plaintext_wal_residues(config)
+    except Exception as exc:  # noqa: BLE001 -- failed path resolution is
+        # "cannot verify the WAL locations", never a silent pass.
+        wal_candidates = []
+        unverified.append(f'application-WAL paths unresolved ({type(exc).__name__})')
+    for p in wal_candidates:
+        bearing = _content_bearing_state(p)
+        if bearing == 'yes':
+            exposed.append(str(p))
+        elif bearing == 'unknown':
+            unverified.append(f'unreadable: {p}')
+    if exposed:
+        return DoctorFinding(
+            'plaintext-at-rest', 'ACTIVATION',
+            'the canonical store is encrypted but generated-memory bodies remain in '
+            'plaintext at rest: ' + ', '.join(exposed) + '. A follow-up migration is '
+            'required to bring the serving index and application WAL under '
+            'encryption; until it lands, this build must not be described as fully '
+            'encrypted at rest. Preserve these files for the migration. (Paths only '
+            '— record content is never read.)',
+        )
+    if unverified:
+        return DoctorFinding(
+            'plaintext-at-rest', 'WARN',
+            'at-rest exposure could not be verified: ' + '; '.join(unverified) +
+            '. An unverifiable artifact is not counted as clean — repair '
+            'read access (or checkpoint the index) and re-run doctor.',
+        )
+    return DoctorFinding(
+        'plaintext-at-rest', 'OK',
+        'the encrypted store has no plaintext content-bearing index or '
+        'application WAL beside it',
     )

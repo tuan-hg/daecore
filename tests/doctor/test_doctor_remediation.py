@@ -103,6 +103,13 @@ class RegistryShapeTests:
         assert classify('daemon-pidfile').tier == SafetyTier.AUTO
         assert classify('mcp-json-paths').tier == SafetyTier.PROMPT
         assert classify('mcp-json-template-hash').tier == SafetyTier.PROMPT
+        # Mechanical owned-render fixes — PROMPT so `--fix --yes` re-renders the
+        # owned host setup (wiring the salience relay, refreshing owned template
+        # drift) while leaving CUSTOMIZED files for the operator.
+        assert classify('salience-relay').tier == SafetyTier.PROMPT
+        assert classify('salience-relay').fn is _remediate_setup_drift
+        assert classify('setup-template-drift').tier == SafetyTier.PROMPT
+        assert classify('setup-template-drift').fn is _remediate_setup_drift
 
     def test_fixable_setup_remediations_route_through_sentinel_scoped_engines(self):
         setup_auto = {

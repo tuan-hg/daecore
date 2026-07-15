@@ -57,6 +57,10 @@ class ReconcilerStateContractTests(unittest.TestCase):
             ReconcilerState.DRIFT_DETECTED,
             ReconcilerState.REPAIR_STARTED,
             ReconcilerState.REPAIR_SUCCEEDED,
+            # NOT_OBSERVING is not a loud doctor-visible state; the readback
+            # routes it via an applicability predicate (applicable → ACTIVATION,
+            # inapplicable → SKIP), so it lives in this non-visible partition.
+            ReconcilerState.NOT_OBSERVING,
         })
 
     def test_every_state_has_severity_mapping(self) -> None:

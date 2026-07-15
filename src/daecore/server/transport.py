@@ -455,7 +455,7 @@ def _accelerator_info_cached() -> dict | None:
     if _ACCEL_INFO_DONE:  # fast path: settled state needs no lock
         return _ACCEL_INFO_CACHE
     with _ACCEL_INFO_LOCK:
-        if _ACCEL_INFO_DONE:  # re-check: another thread detected while we waited
+        if _ACCEL_INFO_DONE:  # re-check: another thread may have detected it while this thread waited
             return _ACCEL_INFO_CACHE
         try:
             from daecore.inference.accelerator import (

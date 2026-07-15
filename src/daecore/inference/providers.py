@@ -136,7 +136,7 @@ def resident_session_options(*, log_severity_level: int | None = None):
     ``1``); on a long-lived daemon that native pool can keep burning CPU while
     the process is idle — observed as an idle `daecore serve` holding ~12 of
     20 logical cores until killed. Spin-waiting buys microseconds of dispatch
-    latency, irrelevant at our batch sizes; politeness wins for every session
+    latency, irrelevant at these batch sizes; politeness wins for every session
     this process keeps resident. Applies to GPU sessions too (their CPU pool
     serves fallback nodes).
     """

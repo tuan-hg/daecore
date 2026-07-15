@@ -1709,6 +1709,106 @@
         }
       }
     },
+    "memory clear-flag": {
+      "handler": "daecore.cli.memory_commands.cmd_memory_clear_flag",
+      "output_variants": {
+        "default": {
+          "mode": "human_chrome",
+          "grammar": "flat",
+          "predicate": {
+            "argv": [
+              "memory",
+              "clear-flag",
+              "<memory_id>"
+            ],
+            "required_state": "memory clear-flag: successful human confirmation branch selected",
+            "assertion": "clear confirmation and refresh hint with no lifecycle rail"
+          },
+          "handler_tests": [
+            "tests/cli/test_cli_memory.py::test_cmd_memory_clear_flag_clears_flag_and_appends_restamped_event"
+          ],
+          "tty_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_flat_real_handler_tty"
+          ],
+          "captured_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_flat_real_handler_captured"
+          ]
+        },
+        "json": {
+          "mode": "machine_data",
+          "grammar": "machine",
+          "predicate": {
+            "argv": [
+              "memory",
+              "clear-flag",
+              "<memory_id>",
+              "--json"
+            ],
+            "required_state": "memory clear-flag: successful machine-report branch selected",
+            "assertion": "one parseable JSON value with no ANSI or command chrome"
+          },
+          "handler_tests": [
+            "tests/cli/test_cli_memory.py::test_cmd_memory_clear_flag_json_success_envelope"
+          ],
+          "tty_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_machine_real_handler_tty"
+          ],
+          "captured_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_machine_real_handler_captured"
+          ]
+        }
+      },
+      "dimensions": {
+        "zero_state": {
+          "expectation": "A nonexistent id fails cleanly without mutating the store and names memory map --flagged as the discovery command.",
+          "tests": [
+            "tests/cli/test_cli_memory.py::test_cmd_memory_clear_flag_missing_or_unflagged_id_fails_cleanly"
+          ]
+        },
+        "partial_state": {
+          "expectation": "A populated store containing one scanner-flagged record clears the flag and appends one RESTAMPED audit event.",
+          "tests": [
+            "tests/cli/test_cli_memory.py::test_cmd_memory_clear_flag_clears_flag_and_appends_restamped_event"
+          ]
+        },
+        "drift": {
+          "expectation": "Corpus index drift does not gate a generated-memory scanner-flag clear.",
+          "not_applicable": "No corpus index or drift fingerprint is read."
+        },
+        "locked_busy": {
+          "expectation": "A held write lock and an encrypted-store keystore locked or absent are both designed failures.",
+          "tests": [
+            "tests/cli/test_cli_memory_output.py::test_mutating_memory_handler_lock_contention_is_designed_failure",
+            "tests/cli/test_dispatch_boundary.py::test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failure"
+          ]
+        },
+        "concurrency": {
+          "expectation": "Two overlapping handlers targeting the same flagged record clear it exactly once; the second call re-reads the already-cleared record under lock and reports the same designed not-flagged failure.",
+          "tests": [
+            "tests/cli/test_cli_memory_output.py::test_clear_flag_command_concurrent_calls_clear_the_flag_once"
+          ]
+        },
+        "dependency_chain": {
+          "expectation": "The target record must already exist and carry a scanner flag; a missing or already-clean id names memory map --flagged as the discovery prerequisite.",
+          "tests": [
+            "tests/cli/test_cli_memory.py::test_cmd_memory_clear_flag_missing_or_unflagged_id_fails_cleanly"
+          ]
+        },
+        "external_failure": {
+          "expectation": "Disk-full during the patch reports that the write outcome may be partial.",
+          "tests": [
+            "tests/cli/test_cli_memory_output.py::test_mutating_memory_handler_disk_full_reports_partial_write_semantics"
+          ]
+        },
+        "interrupt": {
+          "expectation": "Ctrl-C exits 130 and honestly states a completed flag-clear may remain.",
+          "tests": [
+            "tests/cli/test_cli_memory_output.py::test_mutating_memory_handler_interrupt_reports_honest_state",
+            "tests/cli/test_dispatch_boundary.py::test_each_parser_leaf_keyboard_interrupt_exits_130[memory__clear-flag]"
+          ]
+        }
+      }
+    },
     "memory compact": {
       "handler": "daecore.cli.memory_commands.cmd_memory_compact",
       "output_variants": {
@@ -2407,6 +2507,98 @@
           "tests": [
             "tests/cli/test_cli_memory_output.py::test_maintain_apply_safe_interrupt_reports_uncertain_artifact_state",
             "tests/cli/test_dispatch_boundary.py::test_each_parser_leaf_keyboard_interrupt_exits_130[memory__maintain]"
+          ]
+        }
+      }
+    },
+    "memory map": {
+      "handler": "daecore.cli.memory_commands.cmd_memory_map",
+      "output_variants": {
+        "default": {
+          "mode": "human_chrome",
+          "grammar": "flat",
+          "predicate": {
+            "argv": [
+              "memory",
+              "map"
+            ],
+            "required_state": "memory map: dashboard or filtered-listing branch selected",
+            "assertion": "complete dashboard body with no lifecycle rail"
+          },
+          "handler_tests": [
+            "tests/cli/test_cli_output_branch_contract.py::test_formatted_memory_leaf_zero_state_uses_exact_data_channel[map-markdown-\\nMemory inventory]"
+          ],
+          "tty_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_flat_real_handler_tty"
+          ],
+          "captured_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_flat_real_handler_captured"
+          ]
+        },
+        "json": {
+          "mode": "machine_data",
+          "grammar": "machine",
+          "predicate": {
+            "argv": [
+              "memory",
+              "map",
+              "--json"
+            ],
+            "required_state": "memory map: successful machine-report branch selected",
+            "assertion": "one parseable JSON value with no ANSI or command chrome"
+          },
+          "handler_tests": [
+            "tests/cli/test_cli_output_branch_contract.py::test_formatted_memory_leaf_zero_state_uses_exact_data_channel[map-json-None]"
+          ],
+          "tty_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_machine_real_handler_tty"
+          ],
+          "captured_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_machine_real_handler_captured"
+          ]
+        }
+      },
+      "dimensions": {
+        "zero_state": {
+          "expectation": "An empty store emits a complete zero-count inventory in the versioned JSON envelope and exits 0.",
+          "tests": [
+            "tests/cli/test_cli_memory_output.py::test_memory_leaf_real_zero_state_is_designed"
+          ]
+        },
+        "partial_state": {
+          "expectation": "A populated generated-memory store emits a complete inventory body without requiring a corpus index.",
+          "tests": [
+            "tests/cli/test_cli_memory_output.py::test_memory_leaf_real_populated_store_state_is_designed"
+          ]
+        },
+        "drift": {
+          "expectation": "Index fingerprint drift is irrelevant to the generated-memory inventory snapshot.",
+          "not_applicable": "No corpus index or drift fingerprint is read."
+        },
+        "locked_busy": {
+          "expectation": "Map takes no writer lock, but opening an encrypted store with a locked or absent keystore exits through the designed keystore boundary.",
+          "tests": [
+            "tests/cli/test_dispatch_boundary.py::test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failure"
+          ]
+        },
+        "concurrency": {
+          "expectation": "Concurrent map reads may observe different completed snapshots but cannot mutate or corrupt the store.",
+          "not_applicable": "Each invocation is read-only and has no partial write state."
+        },
+        "dependency_chain": {
+          "expectation": "No prerequisite verb is required; an empty MemoryStore is a designed zero-state.",
+          "tests": [
+            "tests/cli/test_cli_memory_output.py::test_memory_leaf_real_zero_state_is_designed"
+          ]
+        },
+        "external_failure": {
+          "expectation": "Map has no network or subprocess dependency.",
+          "not_applicable": "The command reads local generated-memory files only."
+        },
+        "interrupt": {
+          "expectation": "Ctrl-C leaves the store unchanged because map performs no mutation.",
+          "tests": [
+            "tests/cli/test_dispatch_boundary.py::test_each_parser_leaf_keyboard_interrupt_exits_130[memory__map]"
           ]
         }
       }

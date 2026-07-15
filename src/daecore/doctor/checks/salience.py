@@ -27,17 +27,21 @@ def _check_salience_fire_unverified(config) -> DoctorFinding:
     return DoctorFinding('salience-fire-unverified', 'OK', 'pedigree floor fail-closed')
 
 
-def _configured_claude_hosts() -> list[Path]:
+def _configured_claude_hosts(project_root: Path) -> list[Path]:
     """Return the Claude-Code host roots that have a ``.claude`` dir present.
 
     The salience relay (``prompt-salience-relay.js``) installs under both
     the user-scope host (``~/.claude``) and the project-scope host
-    (``<cwd>/.claude``). A host is "configured" when its ``.claude`` directory
-    exists; an absent ``.claude`` means there is no host to wire the relay
-    into, so the relay's absence there is not an inactive-applicable feature.
+    (``<project_root>/.claude``). A host is "configured" when its ``.claude``
+    directory exists; an absent ``.claude`` means there is no host to wire the
+    relay into, so the relay's absence there is not an inactive-applicable
+    feature. The project root is the doctor-resolved workspace root (the same
+    ``project_root`` every workspace-scoped check receives), not the live
+    process working directory — so the verdict does not flip with the operator's
+    cwd between runs.
     """
     out: list[Path] = []
-    for root in (Path.home(), Path.cwd()):
+    for root in (Path.home(), project_root):
         claude_dir = root / '.claude'
         if claude_dir.is_dir():
             out.append(claude_dir)
@@ -70,7 +74,7 @@ def _salience_relay_installed(claude_dir: Path) -> bool:
     return 'user-prompt-salience' in text and 'UserPromptSubmit' in text
 
 
-def _check_salience_relay(config) -> DoctorFinding:
+def _check_salience_relay(config, project_root: Path) -> DoctorFinding:
     """Surface a configured-but-unwired UserPromptSubmit salience relay.
 
     The salience firing engine reaches an AI host only through the
@@ -82,7 +86,7 @@ def _check_salience_relay(config) -> DoctorFinding:
 
     ``install`` wires the relay into exactly one host scope (project XOR user),
     never both, so on a typical machine where both ``~/.claude`` and
-    ``<cwd>/.claude`` exist, a correct single-scope install leaves the other host
+    ``<project_root>/.claude`` exist, a correct single-scope install leaves the other host
     present-but-unwired. ACTIVATION therefore fires only when EVERY configured
     host is unwired — firing is dead only if no host carries the relay. A relay
     wired into at least one host reaches this session (OK); disabled salience or
@@ -94,7 +98,7 @@ def _check_salience_relay(config) -> DoctorFinding:
             'salience-relay', 'SKIP',
             'salience.enabled=false — firing disabled by operator; relay n/a',
         )
-    hosts = _configured_claude_hosts()
+    hosts = _configured_claude_hosts(project_root)
     if not hosts:
         return DoctorFinding(
             'salience-relay', 'SKIP',
@@ -118,6 +122,32 @@ def _check_salience_relay(config) -> DoctorFinding:
     )
 
 
+# Reconcilers whose native observation capability has not shipped yet: their
+# NOT_OBSERVING is expected (positive typed inapplicability), so doctor renders
+# SKIP rather than a loud activation. Every other expected reconciler is
+# applicable-or-unknown, where a missing observation is loud. Encryption and
+# EventSchema are NOT in this set: the daemon wires their live evidence
+# suppliers at reconciler-loop startup, so a NOT_OBSERVING from either means
+# the wiring regressed — exactly the blindness that must surface loud.
+_NOT_YET_APPLICABLE_RECONCILERS: frozenset[str] = frozenset({
+    'AnchorFreshnessReconciler',
+    'FeedbackConsumptionReconciler',
+})
+
+
+def _reconciler_applicable(reconciler_id: str, config) -> bool:
+    """Whether a reconciler's monitored capability is applicable on this install.
+
+    Deliberately minimal — a fuller activation-manifest / monitoring-mode split
+    is intentionally deferred. Two stub reconcilers await their native
+    capability and are not-yet-applicable, so their expected NOT_OBSERVING
+    renders SKIP. Every other expected reconciler is applicable, and an UNKNOWN
+    reconciler defaults to applicable so a missing observation stays loud
+    rather than silently skipped.
+    """
+    return reconciler_id not in _NOT_YET_APPLICABLE_RECONCILERS
+
+
 def _check_reconciler_readback(config) -> DoctorFinding:
     """Read reconciler output and surface loud/drift states back through doctor.
 
@@ -132,8 +162,12 @@ def _check_reconciler_readback(config) -> DoctorFinding:
     (rather than a hardcoded BREACH-only branch) means a future doctor-visible
     state cannot silently regress to OK. ``DRIFT_DETECTED`` maps to WARN
     (advisory, not exit-1, so transient drift never fails install or a standalone
-    doctor run). All-IN_SYNC is OK. A missing snapshot is SKIP (the daemon never
-    ran a reconciler iteration here); an unreadable snapshot is WARN, never a crash.
+    doctor run). ``NOT_OBSERVING`` is evaluated through a separate applicability
+    predicate: an applicable-or-unknown monitor with no observation maps to
+    ACTIVATION (an expected monitor is silently blind — never IN_SYNC), while
+    positive typed inapplicability (a native phase not yet shipped) maps to SKIP.
+    All-IN_SYNC is OK. A missing snapshot is SKIP (the daemon never ran a
+    reconciler iteration here); an unreadable snapshot is WARN, never a crash.
     """
     from daecore.archon.reconcilers._base import _DOCTOR_VISIBLE_STATES
     from daecore.cli.inspect_commands import RECONCILER_SNAPSHOT_RELATIVE
@@ -174,22 +208,42 @@ def _check_reconciler_readback(config) -> DoctorFinding:
     # automatically rather than silently falling through to the OK return.
     loud: list[str] = []
     drifted: list[str] = []
+    not_observing: list[str] = []
     for rid, entry in reconcilers.items():
         state = entry.get('state') if isinstance(entry, dict) else None
         if state in doctor_visible_values:
             loud.append(str(rid))
         elif state == 'DRIFT_DETECTED':
             drifted.append(str(rid))
-    if loud:
+        elif state == 'NOT_OBSERVING':
+            not_observing.append(str(rid))
+    # Split NOT_OBSERVING by applicability, evaluated SEPARATELY from state: an
+    # expected monitor with no observation is loud, but positive typed evidence
+    # that the capability is not applicable renders it SKIP instead.
+    applicable_no_obs = sorted(r for r in not_observing if _reconciler_applicable(r, config))
+    inapplicable_no_obs = sorted(r for r in not_observing if r not in applicable_no_obs)
+    if loud or applicable_no_obs:
         # Loud: a reconciler detected a tamper-evidence / integrity break
-        # (BREACH_SIGNAL) or is blocked awaiting operator action on an external
-        # dependency (REPAIR_BLOCKED_EXTERNAL). Surface at the top of the worklist.
+        # (BREACH_SIGNAL), is blocked awaiting operator action on an external
+        # dependency (REPAIR_BLOCKED_EXTERNAL), or is an applicable expected
+        # monitor with no trustworthy observation (NOT_OBSERVING).
+        parts: list[str] = []
+        if loud:
+            parts.append(
+                f'needs operator action: {", ".join(sorted(loud))} '
+                '(BREACH_SIGNAL / REPAIR_BLOCKED_EXTERNAL)'
+            )
+        if applicable_no_obs:
+            parts.append(
+                f'not observing: {", ".join(applicable_no_obs)} '
+                '(an expected monitor has no trustworthy observation — never IN_SYNC)'
+            )
+        hint = 'run `daecore report inspect reconcilers` for evidence'
+        if loud:
+            hint += ' (and `daecore archon acknowledge` on a confirmed breach)'
         return DoctorFinding(
             'reconciler-readback', 'ACTIVATION',
-            f'reconciler needs operator action: {", ".join(sorted(loud))} — '
-            'BREACH_SIGNAL or REPAIR_BLOCKED_EXTERNAL detected; investigate, then '
-            'run `daecore report inspect reconcilers` for evidence (and `daecore archon '
-            'acknowledge` on a confirmed breach).',
+            'reconciler ' + '; '.join(parts) + f'. {hint}.',
         )
     if drifted:
         # DRIFT is advisory (WARN, not exit-1): often transient, and failing
@@ -199,7 +253,19 @@ def _check_reconciler_readback(config) -> DoctorFinding:
             f'reconciler DRIFT_DETECTED: {", ".join(sorted(drifted))} — '
             'a reconciler reports drift; run `daecore report inspect reconcilers` to review.',
         )
-    return DoctorFinding(
-        'reconciler-readback', 'OK',
-        f'{len(reconcilers)} reconciler(s) IN_SYNC',
-    )
+    if inapplicable_no_obs and len(inapplicable_no_obs) == len(reconcilers):
+        # Every registered reconciler is a not-yet-applicable capability: the
+        # whole reconciler surface does not apply on this install.
+        return DoctorFinding(
+            'reconciler-readback', 'SKIP',
+            f'{", ".join(inapplicable_no_obs)} not observing — the monitored '
+            'capability is not applicable on this install yet',
+        )
+    healthy = len(reconcilers) - len(inapplicable_no_obs)
+    ok_msg = f'{len(reconcilers)} reconciler(s) IN_SYNC'
+    if inapplicable_no_obs:
+        ok_msg = (
+            f'{healthy} reconciler(s) IN_SYNC; {len(inapplicable_no_obs)} not '
+            'observing (capability not applicable yet)'
+        )
+    return DoctorFinding('reconciler-readback', 'OK', ok_msg)

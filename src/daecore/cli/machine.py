@@ -113,6 +113,7 @@ UNSTABLE: frozenset[str] = frozenset({
     'archon feedback submit', 'archon feedback list',
     'remember', 'brief',
     'memory search', 'memory conflicts', 'memory budget', 'memory graph',
+    'memory map', 'memory clear-flag',
     'memory compact', 'memory sync-native', 'memory bootstrap-golden',
     'memory maintain',
 })

@@ -22,10 +22,11 @@ if str(SRC) not in sys.path:
 
 
 class ReconcilerStateContractTests(unittest.TestCase):
-    def test_state_enum_has_six_terminal_states(self) -> None:
+    def test_state_enum_has_seven_states(self) -> None:
         from daecore.archon.reconcilers import ReconcilerState
         expected = {'IN_SYNC', 'DRIFT_DETECTED', 'REPAIR_STARTED',
-                    'REPAIR_SUCCEEDED', 'REPAIR_BLOCKED_EXTERNAL', 'BREACH_SIGNAL'}
+                    'REPAIR_SUCCEEDED', 'REPAIR_BLOCKED_EXTERNAL', 'BREACH_SIGNAL',
+                    'NOT_OBSERVING'}
         actual = {s.value for s in ReconcilerState}
         self.assertEqual(actual, expected)
 
@@ -48,10 +49,11 @@ class ReconcilerStateContractTests(unittest.TestCase):
 
 
 class StubReconcilerTests(unittest.TestCase):
-    def test_stubs_register_and_emit_in_sync(self) -> None:
+    def test_stubs_register_and_emit_not_observing(self) -> None:
         # The salience firing engine no longer has a reconciler (explicit-rule
         # machinery was removed). The two below remain stubs awaiting native
-        # implementations.
+        # implementations; they emit NOT_OBSERVING (no observation supplier)
+        # rather than a dishonest IN_SYNC.
         from daecore.archon.reconcilers import (
             AnchorFreshnessReconciler,
             FeedbackConsumptionReconciler,
@@ -61,17 +63,17 @@ class StubReconcilerTests(unittest.TestCase):
                     FeedbackConsumptionReconciler):
             r = cls()
             ev = r.evaluate()
-            self.assertEqual(ev.state, ReconcilerState.IN_SYNC)
+            self.assertEqual(ev.state, ReconcilerState.NOT_OBSERVING)
             self.assertEqual(ev.reconciler_id, cls.__name__)
             self.assertIn('stub', (ev.detail or '').lower())
 
 
 class EncryptionReconcilerRetrofitTests(unittest.TestCase):
-    def test_no_supplier_returns_in_sync(self) -> None:
+    def test_no_supplier_returns_not_observing(self) -> None:
         from daecore.archon.reconcilers import EncryptionReconciler, ReconcilerState
         r = EncryptionReconciler()
         ev = r.evaluate()
-        self.assertEqual(ev.state, ReconcilerState.IN_SYNC)
+        self.assertEqual(ev.state, ReconcilerState.NOT_OBSERVING)
 
     def test_page_checksum_mismatch_routes_to_breach(self) -> None:
         from daecore.archon.reconcilers import EncryptionReconciler, ReconcilerState
@@ -111,6 +113,28 @@ class EncryptionReconcilerRetrofitTests(unittest.TestCase):
         r = EncryptionReconciler(ecs_findings_supplier=lambda: findings)
         ev = r.evaluate()
         self.assertEqual(ev.state, ReconcilerState.DRIFT_DETECTED)
+
+    def test_doctor_vocabulary_failures_emit_drift(self) -> None:
+        # The production supplier feeds real DoctorFinding objects, whose
+        # failure statuses are ACTIVATION/WARN (three-state vocabulary) —
+        # never the bare 'FAIL' the raw-supplier stubs use. A non-breach,
+        # non-external failure in that vocabulary must still classify as
+        # drift, not silently read as healthy.
+        from daecore.archon.reconcilers import EncryptionReconciler, ReconcilerState
+        for status in ('ACTIVATION', 'WARN'):
+            findings = [
+                {
+                    'name': 'project-key-decrypt-fail',
+                    'status': status,
+                    'payload': {'failure_mode': 'project_key_decrypt_fail'},
+                },
+            ]
+            r = EncryptionReconciler(ecs_findings_supplier=lambda f=findings: f)
+            ev = r.evaluate()
+            self.assertEqual(
+                ev.state, ReconcilerState.DRIFT_DETECTED,
+                f'{status} finding must classify as drift',
+            )
 
 
 class EventSchemaReconcilerRetrofitTests(unittest.TestCase):

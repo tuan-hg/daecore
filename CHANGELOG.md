@@ -6,6 +6,152 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: content-scanner-flagged memories are withheld from all recall (2026-07-14).**
+  A generated memory whose body the content-safety scanner matched (`metadata.scanner_flagged`)
+  is now excluded from every agent-facing recall surface — the memory context composer that backs
+  recall_memory / brief / facet recalls, the pending-write overlay, the timeline and history
+  browses, historical (as-of) reads, and coactivation spreading — and is skipped during index
+  projection so it never enters the served index. Flagged content previously flowed back into
+  agent context. Operators see flagged counts via `daecore doctor`, list the records with
+  `daecore memory map --flagged`, and clear a false-positive flag with
+  `daecore memory clear-flag <id>` (the record returns to direct-read recall immediately and to
+  index-backed recall after the next `daecore refresh --all`).
+
+- **Fixed: portable-archive imports are scanned for unsafe content and fail closed (2026-07-14).**
+  Both the plaintext and encrypted portable-import paths now run the content-safety scanner over
+  every imported record and stamp `scanner_flagged` (preserving any existing flag) before the
+  store write, so archived content cannot bypass the recall exclusion above. When the scanner
+  itself is unavailable the import refuses outright — cross-machine content is never admitted
+  unscanned by default; the explicit `--allow-unscanned` override admits it stamped
+  `scanner_unavailable` (doctor-visible). Every project in an encrypted archive is scanned before
+  any is written. Flagged and unscanned counts are reported; record bodies are never echoed.
+
+- **Fixed: portable-archive import replaces the store as one crash-safe unit (2026-07-14).**
+  The plaintext import now commits records, events, and edges through the backend's journaled
+  multi-table replacement (one transaction on an encrypted store) instead of three independent
+  writes, so a crash mid-import can no longer leave new records beside stale events and edges —
+  a leftover journal is surfaced by `daecore doctor` and replayed by the next import or rekey.
+  The import also refuses to run while a live daemon holds the lifecycle lock (a concurrent
+  write queue cannot be coordinated with a store replacement), and the pending-write-queue guard
+  and `--force` clear now target the queue path the daemon actually writes.
+
+- **Fixed: same-host backup covers the encrypted installation's write queue (2026-07-14).**
+  `daecore store backup` / `store restore` previously snapshotted the application WAL and
+  tombstone only at the home level; an encrypted installation's daemon derives its queue from the
+  active store's directory (`projects/`), so acknowledged pending writes were silently dropped
+  from backups on exactly those installations. Both queue locations now round-trip, and the
+  backup manifest lists the WAL files actually included.
+
+- **Fixed: refresh no longer auto-merges colliding memory records (2026-07-14).**
+  The content-id reconciliation that runs inside `daecore refresh` re-keys stranded singleton
+  records only. Multi-record content collisions — where a merge can bury a live record under a
+  dead sibling's state or fold one scope's metadata into another's view — are reported and
+  deferred to the explicit `daecore store rekey` preview and `--apply`, so the judgment happens
+  before mutation instead of as a post-facto warning.
+
+- **Fixed: the plaintext-at-rest doctor check verifies before reporting OK (2026-07-14).**
+  An unreadable serving index or a failed probe previously counted as "no exposure" and could
+  yield a clean OK on an encrypted installation; the check now reports WARN naming exactly what
+  it could not verify, and OK requires every probe to affirmatively pass. The application-WAL
+  probe additionally covers the queue location an encrypted installation's daemon actually
+  writes, not just the legacy home-level path.
+
+- **Fixed: import re-sync keeps annotations bound to the text they judged (2026-07-14).**
+  When a source edit rebuilds an imported memory with new content, operator annotations
+  (`confirmed`, `rejected`, ...) no longer re-attach live to the rewritten body; they move to a
+  stale archive on the record (auditable, excluded from recall surfaces) while the authorship
+  chain — bound to the record, not the body — still carries forward. A rebuild that keeps the
+  body unchanged preserves annotations live, as before.
+
+- **Fixed: the encryption and event-schema reconcilers observe live evidence (2026-07-14).**
+  The daemon now wires the encrypted-store check battery into the encryption reconciler and the
+  event-log verifier into the event-schema reconciler at startup (probes are rate-limited), so
+  both report real states instead of permanently self-reporting as not observing. Doctor treats
+  a not-observing report from either as a loud finding again — with the wiring in place it can
+  only mean the evidence feed regressed.
+
+- **Changed: `runtime hosts` renames its host-config flag to `--host-config` (2026-07-14).**
+  The leaf flag previously owned the `--config` spelling, which shadowed the global `--config`
+  (daecore.toml path) in the postfix position — `daecore runtime hosts --config <path> --apply`
+  could rewrite host files while loading the default configuration. The global `--config` now
+  works in any position on `runtime hosts`, and host-config targets are passed with
+  `--host-config <path>` (repeatable).
+
+- **Added: `daecore memory map` reports generated-memory inventory (2026-07-14).**
+  A new read-only verb summarizes the memory store — counts by type, tier, lifecycle, class, and
+  scope, plus flagged/unscanned counts, temporal span, and store size — with
+  `--type/--tier/--lifecycle/--scope/--flagged/--limit/--all` drill-downs and `--json`. It
+  complements `memory budget` (size/cap) and `memory graph` (coactivation) rather than duplicating
+  them.
+
+- **Changed: automatic updates treat a 0.x minor bump as breaking (2026-07-14).**
+  The version-compatibility pin now compares both major and minor while either
+  version is on the 0.x line, so an automatic 0.1 → 0.2 update is refused the
+  same way a cross-major update is; the explicit
+  `daecore update --source daecore==X` lane stays open for a reviewed override.
+  Update and doctor messages now describe the refusal as crossing a
+  breaking-version boundary rather than a major one.
+
+- **Changed: imported memories can now be annotated (2026-07-14).**
+  `annotate_memory` previously refused every source-anchored record; it now refuses
+  only the corpus-anchored classes (`canonical` / `expertise_canonical`), whose
+  bodies re-sync from a source document. Imported memories are annotatable, and an
+  operator annotation is preserved across a native re-sync of the record.
+
+- **Removed: the `forget --by` date-field selector (2026-07-14).**
+  `daecore store forget --before` now always compares a record's creation time;
+  the `valid_at` / `observed_at` selectors are gone. Supersession and adaptive
+  decay already retire expired knowledge, and comparing a validity-start time
+  could bulk-delete still-true facts in a destructive operation.
+
+- **Fixed: global `--config` and `--traceback` flags work in any position (2026-07-14).**
+  `--config <daecore.toml>` is now accepted after the subcommand
+  (`daecore doctor --config X`), not only before it. The crash-diagnostics flag
+  gains the self-documenting name `--traceback` (with `--debug` kept as an
+  alias) and clearer help: it prints the full traceback on an unexpected error
+  and does not enable verbose logging.
+
+- **Fixed: doctor's salience-relay check is stable and `--fix` can wire it (2026-07-14).**
+  The `salience-relay` check now reads the doctor-resolved project root instead
+  of the process working directory, so its verdict no longer flips between runs
+  from different directories. `daecore doctor --fix --yes` now re-renders the
+  owned host setup to wire the UserPromptSubmit relay and to clear stale owned
+  template drift (`salience-relay` and `setup-template-drift` moved from
+  advisory-only to a prompted, applicable remediation); CUSTOMIZED host files
+  stay operator-owned and are left untouched.
+
+- **Changed: doctor's update-available finding explains the version-vs-code axis (2026-07-14).**
+  The `update-available` message now states that it compares published version
+  numbers only and that `daecore update` may report you are already current when
+  your installed code already matches the release — so the two surfaces no
+  longer read as contradictory on a source-promoted runtime.
+
+- **Added: doctor flags plaintext generated-memory bodies at rest (2026-07-14).**
+  When the canonical store is encrypted but the serving index or application
+  WAL/dead-letter still hold generated-memory bodies in plaintext, `daecore
+  doctor` now raises a loud release-blocking finding that names the exact
+  residual artifacts (paths only — record content is never read). The
+  encrypted-index migration remains pending; until it lands the build must not
+  be described as fully encrypted at rest.
+
+- **Changed: reconcilers report NOT_OBSERVING instead of a dishonest IN_SYNC (2026-07-14).**
+  A registered reconciler with no observation supplier or current evidence — the
+  encryption and event-schema reconcilers without a wired supplier, and the two
+  not-yet-implemented stubs — now reports a new `NOT_OBSERVING` state rather than
+  `IN_SYNC`. `daecore doctor` no longer reads such a reconciler as green: an
+  applicable monitor that is not observing surfaces as a loud release-blocking
+  finding, while a capability whose native phase has not shipped is skipped.
+
+- **Fixed: `daecore refresh` heals stranded memory ids so repeats reinforce (2026-07-14).**
+  A memory written before identity became content-only kept a legacy
+  scope-qualified id, so re-remembering the same content inserted a duplicate
+  instead of reinforcing the original. An operator `daecore refresh` now folds
+  any such records onto their content-only id as a debt-gated step before it
+  rebuilds the index (a clean store is untouched; a recovery backup is taken
+  first), so the normal refresh cadence self-heals the store. `daecore store
+  rekey --apply` remains the explicit manual path, and `daecore doctor` still
+  flags a store that has not been reconciled.
+
 - **Changed: the recommended pipx bootstrap is repeatable and update-aware
   (2026-07-13).** Public install examples now use
   `pipx upgrade --install daecore`, followed by `daecore update` and

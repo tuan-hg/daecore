@@ -168,8 +168,8 @@ def run_convergence_pass(
     _drain_ok = drain_active or _default_drain_active
     _now = now_iso or _utcnow_iso
 
-    # Cheap gate: the boot pass detected nothing ⇒ nothing to converge, and we
-    # avoid the store unseal a live re-plan costs. But an index-only snapshot
+    # Cheap gate: the boot pass detected nothing ⇒ nothing to converge, avoiding
+    # the store unseal a live re-plan costs. But an index-only snapshot
     # (every CLI dispatch preamble writes one) never probes the classifier axis,
     # so an empty drift list from one cannot vouch that the classifier is
     # current — only that the index axes are. Trust an empty list as "clean"
@@ -269,7 +269,7 @@ def run_convergence_pass(
             for _stale in [n for n in _unpersisted_failures if n not in _planned_names]:
                 _unpersisted_failures.pop(_stale, None)
         for idx, rule in enumerate(planned):
-            # Drain guard: a drain that began while a prior rule ran stops us
+            # Drain guard: a drain that began while a prior rule ran stops
             # here — the current rule already finished; the rest are abandoned
             # (they re-fire next pass; rules are idempotent).
             if not _drain_ok():

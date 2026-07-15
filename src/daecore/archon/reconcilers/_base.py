@@ -9,12 +9,18 @@ hybrid) and forwards every emission as a Bus event.
 State enum + emission discipline:
   - Every evaluate() MUST return a state (silence violates the
     promotion-gate completeness invariant).
-  - Six terminal states: ``IN_SYNC`` / ``DRIFT_DETECTED`` /
-    ``REPAIR_STARTED`` / ``REPAIR_SUCCEEDED`` /
-    ``REPAIR_BLOCKED_EXTERNAL`` / ``BREACH_SIGNAL``.
-  - Only ``BREACH_SIGNAL`` and ``REPAIR_BLOCKED_EXTERNAL`` surface in
-    doctor by default; operational states route to ``daecore report inspect
-    reconcilers``.
+  - Seven states: ``IN_SYNC`` / ``DRIFT_DETECTED`` / ``REPAIR_STARTED`` /
+    ``REPAIR_SUCCEEDED`` / ``REPAIR_BLOCKED_EXTERNAL`` / ``BREACH_SIGNAL`` /
+    ``NOT_OBSERVING``.
+  - ``NOT_OBSERVING`` means a registered/expected reconciler has no
+    trustworthy observation supplier or current evidence. It never means drift
+    was observed or repair was attempted, and it must never be reported as
+    ``IN_SYNC``.
+  - Only ``BREACH_SIGNAL`` and ``REPAIR_BLOCKED_EXTERNAL`` surface in doctor by
+    default; operational states route to ``daecore report inspect
+    reconcilers``. ``NOT_OBSERVING`` surfaces in doctor through a separate
+    applicability predicate (applicable or unknown → loud; positive typed
+    inapplicability → skipped), not through the doctor-visible-state set.
 """
 from __future__ import annotations
 
@@ -47,6 +53,7 @@ class ReconcilerState(str, Enum):
     REPAIR_SUCCEEDED = 'REPAIR_SUCCEEDED'
     REPAIR_BLOCKED_EXTERNAL = 'REPAIR_BLOCKED_EXTERNAL'
     BREACH_SIGNAL = 'BREACH_SIGNAL'
+    NOT_OBSERVING = 'NOT_OBSERVING'
 
 
 class ReconcilerCadence(str, Enum):
@@ -247,6 +254,8 @@ class ReconcilerRegistry:
         severity = (
             Severity.CRITICAL if evaluation.state is ReconcilerState.BREACH_SIGNAL
             else Severity.WARN if evaluation.state is ReconcilerState.DRIFT_DETECTED
+            # NOT_OBSERVING is an advisory absence-of-observation, never a drift:
+            # it rides INFO on the Bus; doctor applies the loud/skip mapping.
             else Severity.INFO
         )
         evt = LayerEvent(

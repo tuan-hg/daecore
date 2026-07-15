@@ -131,7 +131,7 @@ class PyPIPollerTests:
     def test_run_auto_update_check_installs_newer_allowed_release(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         cfg = SimpleNamespace(update=SimpleNamespace(auto=True))
-        body = _fake_pypi_response('0.2.0', '2026-05-01T00:00:00.000000Z')
+        body = _fake_pypi_response('1.5.0', '2026-05-01T00:00:00.000000Z')
 
         def fake_urlopen(req, timeout=None):
             return _FakeResp(body)
@@ -148,15 +148,15 @@ class PyPIPollerTests:
 
         result = run_auto_update_check(
             config=cfg,
-            current_version='0.1.0',
+            current_version='1.0.0',
             urlopen=fake_urlopen,
             install=fake_install,
             now=1800000000.0,
         )
 
         assert result.status == 'installed'
-        assert result.latest_version == '0.2.0'
-        assert installs == ['0.2.0']
+        assert result.latest_version == '1.5.0'
+        assert installs == ['1.5.0']
 
     def test_run_auto_update_check_poll_failure_logs_and_skips(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -291,9 +291,9 @@ class RaceGuardTests:
         try:
             result = run_auto_update_check(
                 config=SimpleNamespace(update=SimpleNamespace(auto=True)),
-                current_version='0.1.0',
+                current_version='1.0.0',
                 urlopen=lambda *_args, **_kwargs: _FakeResp(
-                    _fake_pypi_response('0.2.0')
+                    _fake_pypi_response('1.5.0')
                 ),
                 install=lambda **kwargs: installs.append(kwargs),
                 now=1800000000.0,
@@ -451,25 +451,36 @@ class PolicyGateTests:
     def test_major_version_pin_blocks_cross_major(self):
         r = evaluate_install_policy(current_version='1.5.0', target_version='2.0.0', release_age_sec=72*3600)
         assert r.allowed is False
-        assert 'major-version-pin' in (r.reason or '')
+        assert 'compat-pin' in (r.reason or '')
+
+    def test_zerox_minor_bump_blocked(self):
+        # Under 0.x a minor bump is breaking, so the pin refuses it before any
+        # downstream gate — same treatment as a cross-major jump.
+        r = evaluate_install_policy(current_version='0.1.0', target_version='0.2.0', release_age_sec=72*3600)
+        assert r.allowed is False
+        assert 'compat-pin' in (r.reason or '')
+
+    def test_zerox_patch_allowed(self):
+        r = evaluate_install_policy(current_version='0.2.0', target_version='0.2.5', release_age_sec=72*3600)
+        assert r.allowed is True
 
     def test_same_major_allowed(self):
-        r = evaluate_install_policy(current_version='0.1.0', target_version='0.2.0', release_age_sec=72*3600)
+        r = evaluate_install_policy(current_version='1.0.0', target_version='1.5.0', release_age_sec=72*3600)
         assert r.allowed is True
 
     def test_release_age_blocks_too_young(self):
-        r = evaluate_install_policy(current_version='0.1.0', target_version='0.2.0', release_age_sec=3600.0)
+        r = evaluate_install_policy(current_version='1.0.0', target_version='1.5.0', release_age_sec=3600.0)
         assert r.allowed is False
         assert 'release-age' in (r.reason or '')
 
     def test_release_age_unknown_blocks(self):
-        r = evaluate_install_policy(current_version='0.1.0', target_version='0.2.0', release_age_sec=None)
+        r = evaluate_install_policy(current_version='1.0.0', target_version='1.5.0', release_age_sec=None)
         assert r.allowed is False
         assert 'release-age-unknown' in (r.reason or '')
 
     def test_schema_incompat_aborts(self):
         r = evaluate_install_policy(
-            current_version='0.1.0', target_version='0.2.0', release_age_sec=72*3600,
+            current_version='1.0.0', target_version='1.5.0', release_age_sec=72*3600,
             current_schema_version=1, target_schema_version=2,
         )
         assert r.allowed is False
@@ -786,9 +797,13 @@ class VersionParsingTests:
         assert parse_version_tuple('10.0.0-rc1') == (10, 0, 0)
 
     def test_is_same_major(self):
-        assert is_same_major('0.1.0', '0.2.0') is True
+        # >=1.x pins the major only; 0.x pins major AND minor (a 0.x minor
+        # bump is breaking under semver).
         assert is_same_major('1.0.0', '1.99.99') is True
         assert is_same_major('1.0.0', '2.0.0') is False
+        assert is_same_major('0.1.0', '0.2.0') is False
+        assert is_same_major('0.2.0', '0.2.5') is True
+        assert is_same_major('0.9.0', '1.0.0') is False
 
 
 class UpdateHistoryTests:

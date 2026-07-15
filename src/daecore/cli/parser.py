@@ -14,6 +14,8 @@ _UNSTABLE_JSON_NOTICE = (
     '(shape may change).'
 )
 
+_CONFIG_HELP = 'Path to daecore.toml (default: ./daecore.toml)'
+
 
 def _unstable_json_help(default: str | None = None) -> str:
     lead = f'Output format (default: {default}).' if default else 'Output format.'
@@ -242,6 +244,35 @@ def _render_unknown_choice(prog: str, bad: str, choices: list[str]) -> None:
     s.flush()
 
 
+def _accept_config_after_subcommand(parser: argparse.ArgumentParser) -> None:
+    """Accept the global ``--config`` (daecore.toml path) after the subcommand.
+
+    argparse does not inherit a top-level optional into its subparsers, so
+    ``daecore <cmd> --config X`` is otherwise rejected while the prefix form
+    ``daecore --config X <cmd>`` works. Recursively add ``--config`` to every
+    subparser that does not already define it, with a ``SUPPRESS`` default so a
+    value parsed from the prefix position is never clobbered — a non-SUPPRESS
+    default would resurface as a value when nested subparser namespaces merge
+    back up the chain and overwrite one set at a shallower level. The help
+    text is real (not suppressed), so the now-position-independent flag stays
+    documented on every subcommand it lands on. No subcommand may define its
+    own ``--config``: a leaf owning the spelling would shadow this global flag
+    in the postfix position, silently routing an intended daecore.toml path
+    onto the leaf's dest (``runtime hosts`` did exactly that before its flag
+    was renamed to ``--host-config``). The already-defined guard below stays
+    as crash-safety, and the no-owner invariant is pinned by
+    ``test_runtime_hosts_config_scoping.py``.
+    """
+    for action in parser._actions:  # noqa: SLF001 — walk the argparse subparser tree
+        if isinstance(action, argparse._SubParsersAction):  # noqa: SLF001
+            for sub_parser in action.choices.values():
+                if '--config' not in sub_parser._option_string_actions:  # noqa: SLF001
+                    sub_parser.add_argument(
+                        '--config', default=argparse.SUPPRESS, help=_CONFIG_HELP,
+                    )
+                _accept_config_after_subcommand(sub_parser)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the top-level CLI parser with every subcommand wired.
 
@@ -252,6 +283,14 @@ def build_parser() -> argparse.ArgumentParser:
     because build_parser() runs at call time, never at import time.
     """
     from daecore import cli as _cli
+    # `cmd_memory_map` and `cmd_memory_clear_flag` are imported directly from
+    # their owning module rather than via `_cli.cmd_memory_map` (the pattern
+    # every sibling memory verb uses): daecore/cli/__init__.py re-exports
+    # each `cmd_memory_*` name through an explicit, hand-maintained import
+    # list, and adding a new name there is out of scope for this change.
+    # Deferred to call time for the same reason as the `_cli` import above
+    # (see the docstring).
+    from daecore.cli.memory_commands import cmd_memory_clear_flag, cmd_memory_map
     parser = _SuggestiveParser(prog='daecore')
     # `--version` reads through the same path as `daecore.__version__`
     # (importlib.metadata when installed, _version.py fallback otherwise),
@@ -261,13 +300,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         '--version', action='version', version=f'daecore {_pkg_version}',
     )
-    parser.add_argument('--config', help='Path to daecore.toml (default: ./daecore.toml)')
-    # `--debug` is consumed by main() BEFORE parsing (it must also reach the
-    # delegated setup/install path, which never touches this parser); it is
-    # registered here so `--help` documents it.
+    parser.add_argument('--config', help=_CONFIG_HELP)
+    # `--traceback` (alias `--debug`) is consumed by main() BEFORE parsing (it
+    # must also reach the delegated setup/install path, which never touches this
+    # parser); it is registered here so `--help` documents it. It controls crash
+    # diagnostics only — the full traceback on an unexpected error — not verbose
+    # logging.
     parser.add_argument(
-        '--debug', action='store_true',
-        help='Print full tracebacks on unexpected errors (or set DAECORE_DEBUG=1).',
+        '--traceback', '--debug', dest='traceback', action='store_true',
+        help='Print the full traceback on an unexpected error (crash '
+             'diagnostics only, not verbose logging; or set DAECORE_DEBUG=1).',
     )
     show_dev = _show_dev_commands()
     # parser_class propagates the suggestion-aware error() to first-level
@@ -394,10 +436,6 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         help='Emit a machine-readable admission report',
     )
-    discover_p.add_argument(
-        '--config',
-        help='Path to daecore.toml (defaults to ./daecore.toml).',
-    )
     use_p = sub.add_parser(
         'use',
         help='Set or show the active workspace for scoped recall',
@@ -492,6 +530,13 @@ def build_parser() -> argparse.ArgumentParser:
         '--force',
         action='store_true',
         help='Replace existing generated-memory records',
+    )
+    import_p.add_argument(
+        '--allow-unscanned',
+        action='store_true',
+        help='Admit archive records the content scanner cannot inspect '
+             '(stamped scanner_unavailable). Default: refuse the import '
+             'when the scanner is unavailable.',
     )
     import_p.add_argument(
         '--non-interactive',
@@ -603,12 +648,6 @@ def build_parser() -> argparse.ArgumentParser:
         '--execute-due',
         action='store_true',
         help=argparse.SUPPRESS,
-    )
-    forget_p.add_argument(
-        '--by',
-        choices=['created_at', 'valid_at', 'observed_at'],
-        default='created_at',
-        help='Date field for --before (default: created_at)',
     )
     forget_p.set_defaults(store_func=_cli.cmd_forget)
     recover_p = store_sub.add_parser(
@@ -913,10 +952,6 @@ def build_parser() -> argparse.ArgumentParser:
         '--json',
         action='store_true',
         help='Emit a machine-readable inventory',
-    )
-    info_p.add_argument(
-        '--config',
-        help='Path to daecore.toml (defaults to ./daecore.toml).',
     )
     info_p.set_defaults(report_func=_cli.cmd_info)
     doctor_p.add_argument(
@@ -1230,7 +1265,15 @@ def build_parser() -> argparse.ArgumentParser:
     search_p.add_argument('--threshold', type=float, default=0.30)
 
     hosts_p = runtime_sub.add_parser('hosts', help='Detect or repair Daecore MCP host config drift')
-    hosts_p.add_argument('--config', action='append', default=[], help='Host config path to inspect')
+    hosts_p.add_argument(
+        '--host-config', action='append', default=[], dest='host_configs',
+        help=(
+            'MCP host config file to check or align (.mcp.json, Codex '
+            'config.toml, ...); repeatable. The global --config '
+            '(daecore.toml) is a separate flag and keeps its usual meaning '
+            'here.'
+        ),
+    )
     hosts_p.add_argument('--apply', action='store_true', help='Rewrite supported drifted host configs')
     hosts_p.add_argument(
         '--format', choices=['text', 'json'], default='text',
@@ -1371,6 +1414,57 @@ def build_parser() -> argparse.ArgumentParser:
         help=_unstable_json_help(),
     )
     memory_graph_p.set_defaults(memory_func=_cli.cmd_memory_graph)
+
+    memory_map_p = memory_sub.add_parser(
+        'map',
+        help=(
+            'Inventory of the generated-memory store (counts by type/tier/'
+            'lifecycle/scope, or a filtered record listing)'
+        ),
+    )
+    memory_map_p.add_argument('--type', help='Filter by content_type (routing facet)')
+    memory_map_p.add_argument(
+        '--tier', choices=['short', 'long'], help='Filter by tier',
+    )
+    memory_map_p.add_argument(
+        '--lifecycle',
+        choices=[
+            'active', 'candidate', 'decayed', 'expired',
+            'archived', 'superseded', 'quarantined',
+        ],
+        help='Filter by runtime lifecycle state',
+    )
+    memory_map_p.add_argument(
+        '--scope', help="Filter by scope ('(global)' selects unscoped records)",
+    )
+    memory_map_p.add_argument(
+        '--flagged', action='store_true',
+        help='List only records flagged by the content-safety scanner',
+    )
+    memory_map_p.add_argument(
+        '--limit', type=int, default=50,
+        help='Max records in a filtered listing, newest first (default: 50)',
+    )
+    memory_map_p.add_argument(
+        '--all', action='store_true',
+        help='List every matching record, ignoring --limit',
+    )
+    memory_map_p.add_argument(
+        '--json', action='store_true',
+        help=_unstable_json_help(),
+    )
+    memory_map_p.set_defaults(memory_func=cmd_memory_map)
+
+    memory_clear_flag_p = memory_sub.add_parser(
+        'clear-flag',
+        help='Clear a false-positive content-safety scanner flag on one record',
+    )
+    memory_clear_flag_p.add_argument('memory_id', help='Record id to un-flag')
+    memory_clear_flag_p.add_argument(
+        '--json', action='store_true',
+        help=_unstable_json_help(),
+    )
+    memory_clear_flag_p.set_defaults(memory_func=cmd_memory_clear_flag)
 
     memory_compact_p = memory_sub.add_parser('compact', help='Dry-run or apply generated-memory compaction')
     memory_compact_p.add_argument('--apply', action='store_true')
@@ -1575,6 +1669,7 @@ def build_parser() -> argparse.ArgumentParser:
         group_parser = sub.choices.get(group_name)
         if group_parser is not None:
             group_parser._dc_role = ('group', group_name)  # noqa: SLF001
+    _accept_config_after_subcommand(parser)
     return parser
 
 
@@ -1662,7 +1757,8 @@ def main():
 
     A raw traceback reaching an operator is a defect: unexpected exceptions
     render one crash frame (type + message + log pointer) with the full
-    traceback available under ``--debug`` / ``DAECORE_DEBUG=1``; Ctrl-C
+    traceback available under ``--traceback`` (alias ``--debug``) /
+    ``DAECORE_DEBUG=1``; Ctrl-C
     renders ``‒ aborted`` and exits 130. ``SystemExit`` passes through —
     argparse usage errors (2) and verb return codes own their meaning.
     """
@@ -1670,10 +1766,11 @@ def main():
     from daecore.memory.store import EcsRequiredButUnavailableError
     from daecore.storage.fs_safety import StoreFsUnsafeError
     debug = _debug_enabled()
-    if '--debug' in sys.argv[1:]:
+    _traceback_flags = ('--traceback', '--debug')
+    if any(flag in sys.argv[1:] for flag in _traceback_flags):
         # Consumed here, pre-parse, so the flag also works on the delegated
         # setup/install path whose own parsers do not know it.
-        sys.argv = [sys.argv[0]] + [a for a in sys.argv[1:] if a != '--debug']
+        sys.argv = [sys.argv[0]] + [a for a in sys.argv[1:] if a not in _traceback_flags]
     try:
         from daecore import term
         with term.command_timing():
@@ -1716,7 +1813,7 @@ def main():
 def _debug_enabled() -> bool:
     if os.environ.get('DAECORE_DEBUG', '').strip().lower() in _TRUTHY_ENV:
         return True
-    return '--debug' in sys.argv[1:]
+    return any(flag in sys.argv[1:] for flag in ('--debug', '--traceback'))
 
 
 def _write_crash_log(exc: BaseException) -> str | None:

@@ -188,6 +188,12 @@ def _configure_mutation_leaf_failure(monkeypatch, tmp_path, leaf, failure):
         return memory.cmd_memory_activate, SimpleNamespace(
             id="mem_1", event="used", reason=None, coactivate=[],
         )
+    if leaf == "clear-flag":
+        monkeypatch.setattr(
+            memory, "_memory_store",
+            lambda _args: SimpleNamespace(patch_matching_under_lock=_raise_failure),
+        )
+        return memory.cmd_memory_clear_flag, SimpleNamespace(memory_id="mem_1", json=False)
     if leaf == "apply-resolution":
         decision = tmp_path / "decision.json"
         decision.write_text("{}", encoding="utf-8")
@@ -269,6 +275,38 @@ def test_brief_memory_only_workspace_activates_hit_without_index(
     assert json.loads(captured.out)[0]["id"] == record.id
     assert store.get(record.id).activation_count == 1
     assert not (tmp_path / "index.db").exists()
+
+
+def test_brief_withholds_and_does_not_reinforce_scanner_flagged(
+    monkeypatch, tmp_path, capsys,
+):
+    # cmd_brief renders AND reinforces every hit. A scanner-flagged record must be
+    # neither rendered nor activated. Both records are ACTIVE and match the query,
+    # so only the scanner flag can explain the flagged record's absence.
+    from daecore.memory import MemoryState, MemoryTier
+
+    store = _real_memory_store(tmp_path)
+    clean = store.remember(
+        "injection marker gamma companion", tier=MemoryTier.LONG,
+        state=MemoryState.ACTIVE,
+    )
+    flagged = store.remember(
+        "injection marker gamma payload", tier=MemoryTier.LONG,
+        state=MemoryState.ACTIVE, scanner_flagged=True,
+    )
+    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
+
+    code = memory.cmd_brief(
+        SimpleNamespace(query="injection marker gamma", limit=5, format="json")
+    )
+
+    captured = capsys.readouterr()
+    assert code == exit_codes.OK
+    ids = {d["id"] for d in json.loads(captured.out)}
+    assert flagged.id not in ids  # not rendered
+    assert clean.id in ids  # positive control: matches the query, only the flag hides it
+    assert store.get(flagged.id).activation_count == 0  # never reinforced
+    assert store.get(clean.id).activation_count == 1  # the clean hit was reinforced
 
 
 def test_brief_activation_lock_contention_is_designed_failure(
@@ -366,6 +404,46 @@ def test_activate_command_concurrent_updates_are_serialized(
         event.record_id == record.id and event.event_type == MemoryEventType.USED
         for event in store.list_events()
     ) == 2
+
+
+def test_clear_flag_command_concurrent_calls_clear_the_flag_once(
+    monkeypatch, tmp_path,
+):
+    """Unlike the other concurrent-apply mutations above, a second overlapping
+    clear-flag call is NOT a lost-update risk to guard against -- it is a
+    designed outcome: patch_matching_under_lock re-reads under the lock, so
+    the loser sees the flag already cleared and reports the same not-flagged
+    failure a fresh CLI invocation would."""
+    from daecore.memory import MemoryEventType, MemoryState, MemoryTier
+    from daecore.memory.schema import MemoryRecord
+
+    store = _real_memory_store(tmp_path)
+    record = MemoryRecord(
+        id="mem_concurrent_flag",
+        content="Concurrent flagged record.",
+        tier=MemoryTier.SHORT,
+        state=MemoryState.ACTIVE,
+        metadata={"scanner_flagged": True},
+    )
+    with store._locked():
+        existing = store._backend._read_records()
+        existing[record.id] = record
+        store._backend._write_records(existing)
+
+    monkeypatch.setattr(memory, "_memory_store", _overlapping_store_provider(store))
+    monkeypatch.setattr(memory.machine, "emit_success", lambda *_a, **_kw: None)
+    monkeypatch.setattr(memory.machine, "emit_error", lambda *_a, **_kw: None)
+    args = SimpleNamespace(memory_id=record.id, json=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        codes = list(pool.map(lambda _index: memory.cmd_memory_clear_flag(args), range(2)))
+
+    assert sorted(codes) == [exit_codes.OK, exit_codes.FAILED]
+    assert "scanner_flagged" not in store.get(record.id).metadata
+    assert sum(
+        event.record_id == record.id and event.event_type == MemoryEventType.RESTAMPED
+        for event in store.list_events()
+    ) == 1
 
 
 @pytest.mark.parametrize("candidate_state", ["decayed", "expired"])
@@ -1161,7 +1239,7 @@ def test_memory_synthesize_empty_graph_emits_empty_data(monkeypatch, tmp_path, c
 @pytest.mark.parametrize(
     "leaf",
     [
-        "remember", "search", "conflicts", "budget", "graph", "compact",
+        "remember", "search", "conflicts", "budget", "graph", "map", "compact",
         "decay", "resolve-conflicts", "synthesize",
     ],
 )
@@ -1183,6 +1261,13 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
         "conflicts": (memory.cmd_memory_conflicts, SimpleNamespace(format="json")),
         "budget": (memory.cmd_memory_budget, SimpleNamespace(format="json")),
         "graph": (memory.cmd_memory_graph, SimpleNamespace(format="json")),
+        "map": (
+            memory.cmd_memory_map,
+            SimpleNamespace(
+                json=True, type=None, tier=None, lifecycle=None, scope=None,
+                flagged=False, all=False, limit=50,
+            ),
+        ),
         "compact": (
             memory.cmd_memory_compact, SimpleNamespace(apply=False, format="json"),
         ),
@@ -1217,6 +1302,12 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
         assert all(tier["total_count"] == 0 for tier in payload["tiers"].values())
     elif leaf == "graph":
         assert payload == {"edge_count": 0, "edges": [], "clusters": []}
+    elif leaf == "map":
+        assert payload["ok"] is True
+        assert payload["schema_version"] == 1
+        assert payload["totals"] == {"active_records": 0, "total_records": 0}
+        assert payload["by_type"] == {}
+        assert payload["safety"] == {"flagged": 0, "unavailable": 0}
     elif leaf == "compact":
         assert payload["applied"] is False
         assert payload["budget"]["total_records"] == 0
@@ -1232,7 +1323,7 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
 @pytest.mark.parametrize(
     "leaf",
     [
-        "remember", "search", "conflicts", "budget", "graph", "compact",
+        "remember", "search", "conflicts", "budget", "graph", "map", "compact",
         "decay", "resolve-conflicts", "synthesize",
     ],
 )
@@ -1259,6 +1350,13 @@ def test_memory_leaf_real_populated_store_state_is_designed(
         "conflicts": (memory.cmd_memory_conflicts, SimpleNamespace(format="json")),
         "budget": (memory.cmd_memory_budget, SimpleNamespace(format="json")),
         "graph": (memory.cmd_memory_graph, SimpleNamespace(format="json")),
+        "map": (
+            memory.cmd_memory_map,
+            SimpleNamespace(
+                json=True, type=None, tier=None, lifecycle=None, scope=None,
+                flagged=False, all=False, limit=50,
+            ),
+        ),
         "compact": (
             memory.cmd_memory_compact, SimpleNamespace(apply=False, format="json"),
         ),
@@ -1297,6 +1395,13 @@ def test_memory_leaf_real_populated_store_state_is_designed(
         assert payload["archive_candidates"] == []
     elif leaf == "graph":
         assert payload == {"edge_count": 0, "edges": [], "clusters": []}
+    elif leaf == "map":
+        assert payload["ok"] is True
+        assert payload["totals"] == {"active_records": 1, "total_records": 1}
+        assert sum(payload["by_type"].values()) == 1
+        assert payload["by_tier"] == {"short": 1}
+        assert payload["by_lifecycle"] == {"active": 1}
+        assert payload["safety"] == {"flagged": 0, "unavailable": 0}
     elif leaf == "compact":
         assert payload["applied"] is False
         assert payload["budget"]["total_records"] == 1
@@ -1518,6 +1623,7 @@ def test_sync_native_interrupt_states_safe_rerun(monkeypatch, capsys):
         ("brief", "completed activations may remain"),
         ("remember", "write outcome is unknown"),
         ("activate", "completed activation may remain"),
+        ("clear-flag", "completed flag-clear may remain"),
         ("apply-resolution", "completed audited correction may remain"),
         ("compact", "completed archive changes may remain"),
         ("decay", "completed lifecycle changes may remain"),
@@ -1548,8 +1654,8 @@ def test_mutating_memory_handler_interrupt_reports_honest_state(
 @pytest.mark.parametrize(
     "leaf",
     [
-        "brief", "remember", "activate", "apply-resolution", "compact",
-        "decay", "resolve-conflicts", "revert-correction", "synthesize",
+        "brief", "remember", "activate", "clear-flag", "apply-resolution",
+        "compact", "decay", "resolve-conflicts", "revert-correction", "synthesize",
     ],
 )
 def test_mutating_memory_handler_lock_contention_is_designed_failure(
@@ -1574,8 +1680,8 @@ def test_mutating_memory_handler_lock_contention_is_designed_failure(
 @pytest.mark.parametrize(
     "leaf",
     [
-        "brief", "remember", "activate", "apply-resolution", "compact",
-        "decay", "resolve-conflicts", "revert-correction", "synthesize",
+        "brief", "remember", "activate", "clear-flag", "apply-resolution",
+        "compact", "decay", "resolve-conflicts", "revert-correction", "synthesize",
     ],
 )
 def test_mutating_memory_handler_disk_full_reports_partial_write_semantics(

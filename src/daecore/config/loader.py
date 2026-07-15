@@ -1,6 +1,6 @@
 """daecore.toml loader.
 
-The single source of truth for "what does my corpus look like and how
+The single source of truth for "what does the corpus look like and how
 should it be indexed". Reads `daecore.toml` from the current repo root (or
 a path supplied via CLI / env), falls back to the package-data default
 when no user config exists.
@@ -626,7 +626,7 @@ def _default_config_dict(companion_paths: dict | None = None) -> dict:
     """Built-in fallback when no daecore.toml exists in the repo.
 
     Targets a generic `docs/` markdown corpus with the universal parser.
-    Zero-config experience for "I just have a docs folder" adopters.
+    Zero-config experience for "just a docs folder" adopters.
     """
     if companion_paths:
         return _default_config_from_companion_paths(companion_paths)

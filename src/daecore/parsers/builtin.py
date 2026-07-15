@@ -238,7 +238,7 @@ def _split_long_body(body: str) -> list[str]:
         parts.append(body[pos:end].strip())
         if end >= n:
             break
-        # Advance. If we cut exactly at an atomic's start, begin the next chunk
+        # Advance. If the cut lands exactly at an atomic's start, begin the next chunk
         # there with no overlap — overlapping back would re-cut before the block
         # on every iteration. Otherwise apply the normal overlap, clearing it
         # out of any atomic it lands in.

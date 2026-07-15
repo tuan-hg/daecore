@@ -223,13 +223,19 @@ def _release_age_from_response(
 
 
 def is_same_major(target: str, current: str) -> bool:
-    """Major-version pin: refuse 1.x → 2.x auto-updates.
+    """Compatibility pin: refuse auto-updates across a breaking boundary.
 
-    Mismatched major versions imply breaking changes the operator
-    should review before installing; auto-update never crosses the
-    boundary on its own.
+    Mismatched major versions imply breaking changes the operator should
+    review before installing; auto-update never crosses the boundary on
+    its own. Under 0.x, semver treats a minor bump as breaking too, so
+    while either version is on the 0.x line the pin compares major AND
+    minor — 0.1 → 0.2 is refused just like 1.x → 2.x.
     """
-    return parse_version_tuple(target)[:1] == parse_version_tuple(current)[:1]
+    target_tuple = parse_version_tuple(target)
+    current_tuple = parse_version_tuple(current)
+    zero_series = target_tuple[0] == 0 or current_tuple[0] == 0
+    depth = 2 if zero_series else 1
+    return target_tuple[:depth] == current_tuple[:depth]
 
 
 @dataclass
@@ -252,7 +258,8 @@ def evaluate_install_policy(
     """Run the three policy gates over a candidate install.
 
     Evaluation order:
-      1. Major-version pin — refuse cross-major updates.
+      1. Compatibility pin — refuse updates across a breaking boundary
+         (cross-major, or cross-minor under 0.x).
       2. Release-age — refuse releases younger than the minimum.
       3. Schema-incompat — refuse when the new version's storage
          schema differs from the current's (the daemon's schema
@@ -263,8 +270,9 @@ def evaluate_install_policy(
         return InstallPolicyResult(
             allowed=False,
             reason=(
-                f'major-version-pin: target {target_version} crosses major '
-                f'from current {current_version}; auto-update refuses'
+                f'compat-pin: target {target_version} crosses a breaking '
+                f'boundary from current {current_version} '
+                '(under 0.x a minor bump is breaking); auto-update refuses'
             ),
         )
     if release_age_sec is None:

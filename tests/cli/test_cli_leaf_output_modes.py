@@ -127,7 +127,7 @@ def _render_machine(stream: io.StringIO) -> str:
         mock.patch.object(align_commands, "align_hosts", return_value=report),
     ):
         assert align_commands.cmd_hosts(
-            SimpleNamespace(config=[], apply=False, format="json")
+            SimpleNamespace(host_configs=[], apply=False, format="json")
         ) == 0
     return stream.getvalue()
 

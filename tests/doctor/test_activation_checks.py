@@ -44,16 +44,17 @@ def _salience_cfg(enabled: bool = True) -> SimpleNamespace:
 
 
 class TestSalienceRelay:
-    def test_skip_when_salience_disabled(self):
-        finding = _check_salience_relay(_salience_cfg(enabled=False))
+    # The project host is the doctor-resolved project_root passed to the check,
+    # not the process cwd — so these pass it explicitly rather than chdir'ing.
+    def test_skip_when_salience_disabled(self, tmp_path):
+        finding = _check_salience_relay(_salience_cfg(enabled=False), tmp_path)
         assert finding.name == 'salience-relay'
         assert finding.status == 'SKIP'
 
     def test_skip_when_no_host_configured(self, monkeypatch, tmp_path):
-        # Point both host roots at empty dirs -> no .claude -> no relay target.
+        # Both host roots point at dirs with no .claude -> no relay target.
         monkeypatch.setattr(Path, 'home', classmethod(lambda cls: tmp_path / 'home'))
-        monkeypatch.chdir(tmp_path)
-        finding = _check_salience_relay(_salience_cfg())
+        finding = _check_salience_relay(_salience_cfg(), tmp_path)
         assert finding.status == 'SKIP'
         assert 'no Claude-Code host' in finding.message
 
@@ -61,26 +62,17 @@ class TestSalienceRelay:
         host = tmp_path / 'home'
         (host / '.claude').mkdir(parents=True)
         monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
-        monkeypatch.chdir(tmp_path)  # cwd has no .claude
-        finding = _check_salience_relay(_salience_cfg())
+        # project root has no .claude
+        finding = _check_salience_relay(_salience_cfg(), tmp_path)
         assert finding.status == 'ACTIVATION'
         assert 'relay' in finding.message.lower()
         assert 'daecore install' in finding.message
 
     def test_ok_when_relay_wired(self, monkeypatch, tmp_path):
         host = tmp_path / 'home'
-        claude = host / '.claude'
-        (claude / 'hooks' / 'prompt').mkdir(parents=True)
-        (claude / 'hooks' / 'prompt' / 'prompt-salience-relay.js').write_text('x', encoding='utf-8')
-        (claude / 'settings.json').write_text(
-            json.dumps({'hooks': {'UserPromptSubmit': [
-                {'_sentinel': 'claude.hooks.user-prompt-salience@1'},
-            ]}}),
-            encoding='utf-8',
-        )
+        self._wire_relay(host / '.claude')
         monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
-        monkeypatch.chdir(tmp_path)
-        finding = _check_salience_relay(_salience_cfg())
+        finding = _check_salience_relay(_salience_cfg(), tmp_path)
         assert finding.status == 'OK'
 
     def _wire_relay(self, claude: Path) -> None:
@@ -94,20 +86,16 @@ class TestSalienceRelay:
         )
 
     def test_ok_when_both_hosts_present_but_only_user_wired(self, monkeypatch, tmp_path):
-        # Realistic single-scope install: ~/.claude AND cwd/.claude both exist
-        # (the common developer-machine layout), but install wires exactly one
-        # host scope. A relay wired into at least one host reaches this session,
-        # so the check must read OK (NOT ACTIVATION) -- this is the multi-host
-        # one-wired case the original 'any host unwired' predicate over-fired on.
+        # Realistic single-scope install: ~/.claude AND <project>/.claude both
+        # exist (the common developer-machine layout), but install wires exactly
+        # one host scope. A relay wired into at least one host reaches this
+        # session, so the check must read OK (NOT ACTIVATION).
         host = tmp_path / 'home'
-        user_claude = host / '.claude'
-        self._wire_relay(user_claude)
-        # cwd/.claude present but UNWIRED.
+        self._wire_relay(host / '.claude')
         project = tmp_path / 'proj'
-        (project / '.claude').mkdir(parents=True)
+        (project / '.claude').mkdir(parents=True)  # project host present, unwired
         monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
-        monkeypatch.chdir(project)
-        finding = _check_salience_relay(_salience_cfg())
+        finding = _check_salience_relay(_salience_cfg(), project)
         assert finding.status == 'OK', finding.message
 
     def test_ok_when_both_hosts_present_but_only_project_wired(self, monkeypatch, tmp_path):
@@ -117,8 +105,7 @@ class TestSalienceRelay:
         project = tmp_path / 'proj'
         self._wire_relay(project / '.claude')
         monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
-        monkeypatch.chdir(project)
-        finding = _check_salience_relay(_salience_cfg())
+        finding = _check_salience_relay(_salience_cfg(), project)
         assert finding.status == 'OK', finding.message
 
     def test_activation_when_both_hosts_present_and_neither_wired(self, monkeypatch, tmp_path):
@@ -128,8 +115,7 @@ class TestSalienceRelay:
         project = tmp_path / 'proj'
         (project / '.claude').mkdir(parents=True)
         monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
-        monkeypatch.chdir(project)
-        finding = _check_salience_relay(_salience_cfg())
+        finding = _check_salience_relay(_salience_cfg(), project)
         assert finding.status == 'ACTIVATION'
 
     def test_activation_when_script_present_but_unregistered(self, monkeypatch, tmp_path):
@@ -139,9 +125,22 @@ class TestSalienceRelay:
         (claude / 'hooks' / 'prompt').mkdir(parents=True)
         (claude / 'hooks' / 'prompt' / 'prompt-salience-relay.js').write_text('x', encoding='utf-8')
         monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
-        monkeypatch.chdir(tmp_path)
-        finding = _check_salience_relay(_salience_cfg())
+        finding = _check_salience_relay(_salience_cfg(), tmp_path)
         assert finding.status == 'ACTIVATION'
+
+    def test_verdict_follows_project_root_not_cwd(self, monkeypatch, tmp_path):
+        # Regression: the check reads the doctor-resolved project_root, not the
+        # process cwd, so the verdict is stable across runs from different
+        # directories. Here cwd carries a wired relay but the resolved
+        # project_root (and ~/.claude) do not -> SKIP must win regardless of cwd.
+        host = tmp_path / 'home'  # user host absent
+        cwd_with_relay = tmp_path / 'cwd'
+        self._wire_relay(cwd_with_relay / '.claude')
+        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
+        monkeypatch.chdir(cwd_with_relay)  # cwd HAS a wired .claude...
+        project_root = tmp_path / 'elsewhere'  # ...but the resolved root does not
+        finding = _check_salience_relay(_salience_cfg(), project_root)
+        assert finding.status == 'SKIP'
 
 
 class TestReconcilerReadback:
@@ -211,6 +210,45 @@ class TestReconcilerReadback:
         (archon / 'reconciler_state.json').write_text('{not json', encoding='utf-8')
         finding = _check_reconciler_readback(self._cfg(tmp_path))
         assert finding.status == 'WARN'
+
+    def test_activation_when_applicable_reconciler_not_observing(self, tmp_path):
+        # An applicable-or-unknown expected monitor with no observation is a loud
+        # ACTIVATION — it must NEVER read as a green IN_SYNC. This is the
+        # green-without-observation regression NOT_OBSERVING exists to kill.
+        # ChainIntegrityReconciler is applicable (not a stub, and wired in the
+        # daemon), so its NOT_OBSERVING stays loud — unlike the unwired
+        # Encryption / EventSchema monitors, whose NOT_OBSERVING routes to SKIP.
+        self._write_snapshot(tmp_path, {
+            'ChainIntegrityReconciler': {'state': 'NOT_OBSERVING'},
+            'DoctorSignalReconciler': {'state': 'IN_SYNC'},
+        })
+        finding = _check_reconciler_readback(self._cfg(tmp_path))
+        assert finding.status == 'ACTIVATION'
+        assert 'not observing' in finding.message.lower()
+        assert 'ChainIntegrityReconciler' in finding.message
+
+    def test_skip_when_all_reconcilers_not_observing_and_inapplicable(self, tmp_path):
+        # The two stub reconcilers await their native phases: their NOT_OBSERVING
+        # is positive typed inapplicability, so with nothing else registered the
+        # whole reconciler surface is SKIP (not applicable), never a loud gate.
+        self._write_snapshot(tmp_path, {
+            'AnchorFreshnessReconciler': {'state': 'NOT_OBSERVING'},
+            'FeedbackConsumptionReconciler': {'state': 'NOT_OBSERVING'},
+        })
+        finding = _check_reconciler_readback(self._cfg(tmp_path))
+        assert finding.status == 'SKIP'
+
+    def test_ok_when_inapplicable_not_observing_alongside_in_sync(self, tmp_path):
+        # A not-yet-applicable stub NOT_OBSERVING alongside a healthy applicable
+        # reconciler reads OK (the applicable one is IN_SYNC); the message notes
+        # the inapplicable one rather than hiding it.
+        self._write_snapshot(tmp_path, {
+            'AnchorFreshnessReconciler': {'state': 'NOT_OBSERVING'},
+            'ChainIntegrityReconciler': {'state': 'IN_SYNC'},
+        })
+        finding = _check_reconciler_readback(self._cfg(tmp_path))
+        assert finding.status == 'OK'
+        assert 'not observing' in finding.message.lower()
 
 
 class TestMcpWiringActivation:

@@ -7,7 +7,7 @@ from datetime import UTC
 from pathlib import Path
 
 from daecore import envconf, term
-from daecore.cli import data, exit_codes
+from daecore.cli import data, exit_codes, machine
 from daecore.cli.common import _load_config
 from daecore.cli.retrieval_commands import _query_variant_pairs
 
@@ -1172,6 +1172,321 @@ def cmd_memory_graph(args):
             f"- cluster size={cluster['size']} records={', '.join(cluster['record_ids'])}"
         )
     data.emit('\n'.join(lines))
+    return exit_codes.OK
+
+
+def cmd_memory_map(args):
+    """Report a generated-memory inventory, or list records matching filters.
+
+    No filters/flags renders the type/tier/lifecycle/scope/class dashboard;
+    any of --type/--tier/--lifecycle/--scope/--flagged/--all switches to a
+    filtered record listing. Does not duplicate `memory budget` (size/cap),
+    `memory graph` (coactivation), or `report stats` (index health) — see
+    daecore.memory.inventory's module docstring.
+    """
+    from daecore.memory.inventory import filter_memory_records, memory_inventory_report
+
+    store = _memory_store(args)
+    filters_requested = bool(
+        args.type or args.tier or args.lifecycle or args.scope
+        or args.flagged or args.all
+    )
+
+    if not filters_requested:
+        ok, report = machine.guard_json_call(
+            lambda: memory_inventory_report(store),
+            enabled=args.json,
+            schema_version=1,
+        )
+        if not ok:
+            return exit_codes.FAILED
+        if args.json:
+            machine.emit_success(report, schema_version=1)
+        else:
+            _render_memory_inventory(report, stream=sys.stdout)
+        return exit_codes.OK
+
+    def _build_listing():
+        records = store.list_records(include_inactive=True)
+        limit = None if args.all else args.limit
+        rows = filter_memory_records(
+            records,
+            content_type=args.type,
+            tier=args.tier,
+            lifecycle=args.lifecycle,
+            scope=args.scope,
+            flagged=args.flagged,
+            limit=limit,
+        )
+        return {
+            'filters': {
+                'type': args.type,
+                'tier': args.tier,
+                'lifecycle': args.lifecycle,
+                'scope': args.scope,
+                'flagged': args.flagged,
+                'limit': limit,
+            },
+            'count': len(rows),
+            'records': rows,
+        }
+
+    ok, listing = machine.guard_json_call(_build_listing, enabled=args.json, schema_version=1)
+    if not ok:
+        return exit_codes.FAILED
+    if args.json:
+        machine.emit_success(listing, schema_version=1)
+    else:
+        _render_memory_listing(listing, stream=sys.stdout)
+    return exit_codes.OK
+
+
+def _join_counts(counts: dict, *, residual: str | None = None) -> str:
+    """Render a bucket Counter as ``key N · key N``, busiest bucket first.
+
+    ``residual`` (e.g. 'other', '(global)') is pinned last regardless of its
+    count — it is a catch-all, not a taxonomy member, and reads better as
+    the trailing case.
+    """
+    if not counts:
+        return '(none)'
+    items = [(k, v) for k, v in counts.items() if k != residual]
+    items.sort(key=lambda kv: kv[1], reverse=True)
+    if residual is not None and residual in counts:
+        items.append((residual, counts[residual]))
+    return ' · '.join(f'{k} {v:,}' for k, v in items)
+
+
+def _human_bytes(size) -> str:
+    if size is None:
+        return '(unavailable)'
+    value = float(size)
+    for unit in ('B', 'KB', 'MB'):
+        if value < 1024:
+            return f'{int(value)} {unit}' if unit == 'B' else f'{value:.1f} {unit}'
+        value /= 1024
+    return f'{value:.1f} GB'
+
+
+def _short_scope(scope: str) -> str:
+    """A short, readable label for a workspace scope: the ``owner/repo`` slug of a
+    remote URL or the last component of a filesystem path. Residual and global
+    markers pass through unchanged; the full scope is available via ``--json``."""
+    if not scope or scope in ('(global)', 'other'):
+        return scope or '(global)'
+    s = scope.rstrip('/')
+    if '://' in s:
+        s = s.split('://', 1)[1].removesuffix('.git')
+        parts = [p for p in s.split('/') if p]
+        if len(parts) >= 2:
+            return '/'.join(parts[-2:])
+        return parts[-1] if parts else scope
+    return s.replace('\\', '/').rstrip('/').rsplit('/', 1)[-1] or scope
+
+
+def _shorten_scope_counts(by_scope: dict) -> dict:
+    """Collapse scope keys to short labels, summing any that collide."""
+    out: dict[str, int] = {}
+    for scope, count in (by_scope or {}).items():
+        key = _short_scope(scope)
+        out[key] = out.get(key, 0) + count
+    return out
+
+
+def _inventory_bar(count: int, top: int, width: int, *, fill: str, thin: str) -> str:
+    """A proportional bar of ``count/top`` of ``width`` cells. A nonzero bucket
+    that rounds below one cell renders a single thin mark so it stays visible."""
+    if top <= 0 or width <= 0:
+        return ''
+    cells = int(round(count / top * width))
+    if cells <= 0:
+        return thin if count > 0 else ''
+    return fill * min(cells, width)
+
+
+def _wrap_join(value: str, sep: str, width: int) -> list[str]:
+    """Wrap a ``sep``-joined value to ``width`` columns, keeping each item whole."""
+    lines: list[str] = []
+    cur = ''
+    for item in value.split(sep):
+        candidate = item if not cur else cur + sep + item
+        if len(candidate) <= width or not cur:
+            cur = candidate
+        else:
+            lines.append(cur)
+            cur = item
+    if cur:
+        lines.append(cur)
+    return lines or ['']
+
+
+def _render_memory_inventory(report, *, stream) -> None:
+    totals = report['totals']
+    safety = report['safety']
+    temporal = report['temporal']
+    storage = report['storage']
+    uni = term.use_unicode(stream)
+    fill = '▮' if uni else '#'
+    thin = '▏' if uni else ':'
+    diamond = term.glyph('◆', stream)
+    arrow = term.arrow(stream)
+    barw = 14
+
+    title = (
+        f"Memory inventory   {totals['active_records']:,} active · "
+        f"{totals['total_records']:,} total"
+    )
+    out = ['', term.style(title, 'bold', stream=stream), '']
+
+    def _ranked(counts, residual):
+        items = [(k, v) for k, v in (counts or {}).items() if k != residual]
+        items.sort(key=lambda kv: kv[1], reverse=True)
+        if residual is not None and counts and residual in counts:
+            items.append((residual, counts[residual]))
+        return items
+
+    # High-cardinality dimensions render as small horizontal bar charts.
+    for label, counts, residual in (
+        ('By type', report['by_type'], 'other'),
+        ('Lifecycle', report['by_lifecycle'], None),
+    ):
+        out.append('  ' + term.style(f'{diamond} {label}', 'dim', stream=stream))
+        items = _ranked(counts, residual)
+        if not items:
+            out.append('      ' + term.style('(none)', 'dim', stream=stream))
+            continue
+        namew = max(len(k) for k, _ in items)
+        countw = max(len(f'{v:,}') for _, v in items)
+        top = max(v for _, v in items)
+        for k, v in items:
+            bar = _inventory_bar(v, top, barw, fill=fill, thin=thin).ljust(barw)
+            out.append(
+                '      ' + k.ljust(namew) + '  '
+                + term.style(bar, 'cyan', stream=stream)
+                + '  ' + f'{v:,}'.rjust(countw)
+            )
+
+    # Low-cardinality dimensions and the store facts render as compact rows: the
+    # dimensions carry the same diamond bullet, the facts are unbulleted so the
+    # distribution and the facts read as two groups.
+    oldest = (temporal['oldest_created_at'] or '')[:10] or '(none)'
+    newest = (temporal['newest_created_at'] or '')[:10] or '(none)'
+    store_name = storage.get('name') or 'store'
+    compact = [
+        (diamond, 'By tier', _join_counts(report['by_tier'])),
+        (diamond, 'Class', _join_counts(report['by_class'])),
+        (diamond, 'Scope',
+         _join_counts(_shorten_scope_counts(report['by_scope']), residual='(global)')),
+        (' ', 'Flagged',
+         f"{safety['flagged']} flagged · {safety['unavailable']} unavailable"
+         f"   {arrow} memory map --flagged"),
+        (' ', 'Span',
+         f"oldest {oldest} · newest {newest} · +{temporal['created_last_7d']} in 7d"),
+        (' ', 'Store', f"{store_name} {_human_bytes(storage['bytes'])}"),
+    ]
+    labelw = max(len(label) for _, label, _ in compact)
+    value_col = 4 + labelw + 2
+    avail = max(24, min(term.term_width(stream), 80) - value_col)
+    prev_bulleted = True
+    for mark, label, value in compact:
+        if prev_bulleted and mark == ' ':
+            out.append('')  # set the store facts apart from the distribution
+        prev_bulleted = mark != ' '
+        head = f'  {mark} ' + term.style(label.ljust(labelw), 'dim', stream=stream) + '  '
+        chunks = _wrap_join(value, ' · ', avail)
+        out.append(head + chunks[0])
+        out.extend(' ' * value_col + chunk for chunk in chunks[1:])
+
+    term.block('\n'.join(out), stream=stream)
+    term.block('\n  List records:  memory map --type trap --limit 20', stream=stream)
+
+
+def _render_memory_listing(listing, *, stream) -> None:
+    records = listing['records']
+    if not records:
+        term.step('info', 'no memory records match the given filters', stream=stream)
+        return
+    rows = []
+    for row in records:
+        flag_note = '  [flagged]' if row['flagged'] else ''
+        detail = (
+            f"{row['content_type']} · {row['tier']} · {row['lifecycle']} · "
+            f"{row['scope']} · {row['created_at']}{flag_note} "
+            f"{term.arrow(stream)} {row['summary']}"
+        )
+        rows.append(('warn' if row['flagged'] else 'info', row['id'], detail))
+    term.report(rows, stream=stream)
+    term.block(f"\n  {listing['count']} record(s)", stream=stream)
+
+
+def cmd_memory_clear_flag(args):
+    """Clear a false-positive content-safety scanner flag on one record.
+
+    Operator-only, one record at a time -- no bulk ``--all``: an override of
+    a safety gate should never be a blanket sweep. The store's atomic
+    predicate-patch performs the mutation and appends the RESTAMPED audit
+    event in one locked call. A record that does not exist and a record that
+    exists but was never flagged are indistinguishable from the match
+    predicate's zero-match result, so both report the same designed failure.
+    """
+    from daecore.memory import MemoryStoreLockTimeout
+    from daecore.memory.schema import MemoryEventType, utc_now
+
+    try:
+        store = _memory_store(args)
+        result = store.patch_matching_under_lock(
+            match=lambda r: r.id == args.memory_id and (
+                getattr(r, 'metadata', None) or {}
+            ).get('scanner_flagged') is True,
+            patch=lambda r: (
+                r.metadata.pop('scanner_flagged', None),
+                r.metadata.pop('scanner_matched_patterns', None),
+            ),
+            apply=True,
+            event_type=MemoryEventType.RESTAMPED,
+            reason='operator cleared scanner flag',
+            now=utc_now(),
+        )
+    except KeyboardInterrupt:
+        term.aborted(
+            'completed flag-clear may remain; inspect the record before retry',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    except MemoryStoreLockTimeout as exc:
+        return _render_store_busy(exc, f'daecore memory clear-flag {args.memory_id}')
+    except OSError as exc:
+        return _render_store_io_failure(
+            exc, f'daecore memory clear-flag {args.memory_id}',
+        )
+
+    if result['matched'] == 0:
+        if args.json:
+            machine.emit_error(
+                'memory record not found or not flagged',
+                schema_version=1,
+                memory_id=args.memory_id,
+            )
+        else:
+            term.step(
+                'fail', 'memory record not found or not flagged',
+                detail=args.memory_id, stream=sys.stderr,
+            )
+            term.fix_hint('daecore memory map --flagged', stream=sys.stderr)
+        return exit_codes.FAILED
+
+    if args.json:
+        machine.emit_success(
+            {'memory_id': args.memory_id, 'cleared': True}, schema_version=1,
+        )
+    else:
+        term.header('daecore memory clear-flag', stream=sys.stdout)
+        term.step(
+            'info', 'record already visible to direct-read surfaces',
+            detail='daecore refresh --all also restores index-backed recall',
+            stream=sys.stdout,
+        )
+        term.summary(f'cleared scanner flag on {args.memory_id}', stream=sys.stdout)
     return exit_codes.OK
 
 

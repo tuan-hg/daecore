@@ -42,6 +42,7 @@ from daecore.doctor.checks._common import (  # noqa: F401
     _EVENT_HISTORY_ACTIONABLE_WINDOW,
     _VALID_ARG_KINDS,
     ARG_CONFIG,
+    ARG_CONFIG_PROJECT_ROOT,
     ARG_MEMORY_STATS,
     ARG_NONE,
     ARG_PROJECT_ROOT,
@@ -52,6 +53,7 @@ from daecore.doctor.checks._common import (  # noqa: F401
 from daecore.doctor.checks.encryption import (  # noqa: F401
     _check_content_rekey_integrity,
     _check_content_rekey_pending,
+    _check_plaintext_at_rest,
     _check_keychain_unreachable_at_startup,
     _check_machine_derived_tier_refused,
     _check_migration_verify_fail,
@@ -156,6 +158,7 @@ for _n in (
     '_check_config',
     '_check_content_rekey_integrity',
     '_check_content_rekey_pending',
+    '_check_plaintext_at_rest',
     '_check_cwd_workspace_absorbed',
     '_check_discovery_cascade_notice',
     '_check_embed_geometry',
@@ -1225,12 +1228,13 @@ def _check_update_available(config) -> DoctorFinding:
     published version. This check compares only the installed version against
     the PyPI latest, so it is quiet unless a genuinely newer package exists.
 
-    One major policy, shared with the updater: a newer SAME-MAJOR release is
-    "available" with the plain ``daecore update`` next-action (which installs
-    it); a newer MAJOR is reported as a new major release with the explicit
-    ``--source daecore==X`` next-action, because the bare verb refuses to
-    cross majors on its own — never silently claimed "current", never a
-    next-action that would not work. The network poll is fail-soft with a
+    One compatibility policy, shared with the updater: a newer COMPATIBLE
+    release (same major, and same minor under 0.x) is "available" with the
+    plain ``daecore update`` next-action (which installs it); a newer release
+    that crosses a breaking boundary (cross-major, or cross-minor under 0.x) is
+    reported with the explicit ``--source daecore==X`` next-action, because the
+    bare verb refuses to cross that boundary on its own — never silently claimed
+    "current", never a next-action that would not work. The network poll is fail-soft with a
     short timeout: offline, an unreachable index, or an unparseable version
     all resolve to SKIP. The status is only ever INFO / SKIP / OK, so this
     check can never move the doctor exit code either way.
@@ -1271,12 +1275,17 @@ def _check_update_available(config) -> DoctorFinding:
     if newer and same_major:
         return DoctorFinding(
             'update-available', 'INFO',
-            f'daecore {latest} is available (installed {installed}); run `daecore update`',
+            f'a newer daecore {latest} is published on PyPI (installed {installed}); '
+            'run `daecore update`. This compares version numbers only — `daecore '
+            'update` may report you are already current if your installed code '
+            'already matches this release (a source-promoted runtime can leave '
+            'the version string behind).',
         )
     if newer:
         return DoctorFinding(
             'update-available', 'INFO',
-            f'daecore {latest} is a new major release (installed {installed}); '
+            f'daecore {latest} crosses a breaking version boundary '
+            f'(installed {installed}; under 0.x a minor bump is breaking); '
             'review the changelog, then update explicitly with '
             f'`daecore update --source daecore=={latest}`',
         )
@@ -1598,10 +1607,11 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     # ACTIVATION-tier checks: surface applicable-but-inactive features loud.
     # Slotted before read-audit-rate so the registry order pin (read-audit-rate
     # stays last) keeps holding.
-    ('salience-relay', _check_salience_relay, ARG_CONFIG),
+    ('salience-relay', _check_salience_relay, ARG_CONFIG_PROJECT_ROOT),
     ('reconciler-readback', _check_reconciler_readback, ARG_CONFIG),
     ('content-rekey-pending', _check_content_rekey_pending, ARG_CONFIG),
     ('content-rekey-integrity', _check_content_rekey_integrity, ARG_CONFIG),
+    ('plaintext-at-rest', _check_plaintext_at_rest, ARG_CONFIG),
     # Slotted before read-audit-rate so the registry order pin keeps holding.
     ('setup-template-drift', _check_setup_template_drift, ARG_PROJECT_ROOT),
     ('update-available', _check_update_available, ARG_CONFIG),
@@ -1685,6 +1695,8 @@ def run_all_checks(
                     checks.append(safe_run_check(fn, config))
                 elif arg_kind == ARG_PROJECT_ROOT:
                     checks.append(safe_run_check(fn, project_root))
+                elif arg_kind == ARG_CONFIG_PROJECT_ROOT:
+                    checks.append(safe_run_check(fn, config, project_root))
                 elif arg_kind == ARG_MEMORY_STATS:
                     # Reuse the precomputed snapshot rather than re-reading the store.
                     checks.append(fn(memory_stats))

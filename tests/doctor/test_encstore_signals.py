@@ -1046,5 +1046,274 @@ class ContentRekeyChecksGetOnlyTests(_EncstoreSignalsBase):
             self.assertEqual(finding.status, 'SKIP')
 
 
+class PlaintextWalResiduesDeadletterPathTests(unittest.TestCase):
+    """``_plaintext_wal_residues`` must target the SAME dead-letter path
+    WriteQueue actually writes to.
+
+    Regression for a hardcoded ``'write_queue.wal.deadletter'`` filename:
+    ``WriteQueue.__init__`` derives its dead-letter path as
+    ``self._wal_path.with_suffix('.wal.deadletter')``, and ``with_suffix``
+    replaces only the trailing suffix -- for the production wal filename
+    (``write_queue.wal.jsonl``) that yields ``write_queue.wal.wal.deadletter``,
+    not the hardcoded guess. A mismatched path means a real plaintext
+    dead-letter file is silently never probed.
+    """
+
+    def test_residue_check_targets_the_real_write_queue_dlq_path(self) -> None:
+        home = Path(tempfile.mkdtemp(prefix='daecore-dlq-test-'))
+        self.addCleanup(shutil.rmtree, home, True)
+
+        # Build a real WriteQueue against the exact wal_path the doctor check
+        # will independently resolve via _app_wal_paths(config) below, and read
+        # ITS OWN dead-letter derivation as the ground truth.
+        from daecore.store.write_queue import WriteQueue
+        wal_path = home / 'write_queue.wal.jsonl'
+        queue = WriteQueue(wal_path, _start_drainer=False)
+        real_dlq_path = queue._dlq_path
+        self.assertEqual(
+            real_dlq_path.name, 'write_queue.wal.wal.deadletter',
+            'fixture sanity check: pin the known with_suffix() behavior',
+        )
+
+        config = types.SimpleNamespace(memory_root=home / 'memory')
+        from daecore.doctor.checks.encryption import _plaintext_wal_residues
+        residues = _plaintext_wal_residues(config)
+
+        self.assertIn(
+            real_dlq_path, residues,
+            '_plaintext_wal_residues must target the exact dead-letter path '
+            'WriteQueue writes to, not a hardcoded guess',
+        )
+
+    def test_check_plaintext_at_rest_catches_a_real_deadletter_file(self) -> None:
+        """End-to-end: a dead-letter file at WriteQueue's real path must
+        surface as ACTIVATION -- the exact case the mismatched hardcoded
+        filename used to miss silently."""
+        home = Path(tempfile.mkdtemp(prefix='daecore-dlq-test2-'))
+        self.addCleanup(shutil.rmtree, home, True)
+
+        from daecore.store.write_queue import WriteQueue
+        wal_path = home / 'write_queue.wal.jsonl'
+        queue = WriteQueue(wal_path, _start_drainer=False)
+        real_dlq_path = queue._dlq_path
+        real_dlq_path.write_text(
+            json.dumps({'record_id': 'r1', 'record': {'content': 'secret body'}}) + '\n',
+            encoding='utf-8',
+        )
+
+        from unittest.mock import patch
+
+        from daecore.doctor.checks import encryption as enc
+        config = types.SimpleNamespace(memory_root=home / 'memory')
+        with patch.object(enc, '_encrypted_store_presence', return_value=('present', None)), \
+             patch.object(enc, '_serving_index_memory_probe', return_value=('clean', None)):
+            finding = enc._check_plaintext_at_rest(config)
+
+        self.assertEqual(finding.status, 'ACTIVATION')
+        self.assertIn(str(real_dlq_path), finding.message)
+
+
+class PlaintextAtRestTests(unittest.TestCase):
+    """`_check_plaintext_at_rest`: ACTIVATION when an encrypted store still has
+    plaintext index/WAL residue; WARN when a probe could not verify; SKIP with
+    no encrypted store; never echoes record content."""
+
+    def _check(self, *, present, index=None, index_probe=None, wal_residue=()):
+        from unittest.mock import patch
+
+        from daecore.doctor.checks import encryption as enc
+        presence = ('present', None) if present else ('absent', None)
+        if index_probe is None:
+            index_probe = (
+                ('exposed', str(index)) if index is not None else ('clean', None)
+            )
+        with patch.object(enc, '_encrypted_store_presence', return_value=presence), \
+             patch.object(enc, '_serving_index_memory_probe', return_value=index_probe), \
+             patch.object(enc, '_plaintext_wal_residues', return_value=list(wal_residue)):
+            return enc._check_plaintext_at_rest(None)
+
+    def test_skip_when_no_encrypted_store(self):
+        finding = self._check(present=False, wal_residue=[Path('h/write_queue.wal.jsonl')])
+        self.assertEqual(finding.name, 'plaintext-at-rest')
+        self.assertEqual(finding.status, 'SKIP')
+
+    def test_ok_when_encrypted_store_has_no_plaintext_residue(self):
+        finding = self._check(present=True, index=None, wal_residue=[])
+        self.assertEqual(finding.status, 'OK')
+
+    def test_ok_when_wal_present_but_empty(self):
+        home = Path(tempfile.mkdtemp(prefix='daecore-plaintext-test-'))
+        self.addCleanup(shutil.rmtree, home, True)
+        wal = home / 'write_queue.wal.jsonl'
+        wal.write_text('', encoding='utf-8')  # exists but zero-length
+        finding = self._check(present=True, wal_residue=[wal])
+        self.assertEqual(finding.status, 'OK')
+
+    def test_activation_names_wal_path_but_never_record_body(self):
+        home = Path(tempfile.mkdtemp(prefix='daecore-plaintext-test-'))
+        self.addCleanup(shutil.rmtree, home, True)
+        wal = home / 'write_queue.wal.jsonl'
+        secret = 'TOP-SECRET-MEMORY-BODY-must-not-leak'
+        wal.write_text(json.dumps({'content': secret}) + '\n', encoding='utf-8')
+        finding = self._check(present=True, wal_residue=[wal])
+        self.assertEqual(finding.status, 'ACTIVATION')
+        self.assertIn(str(wal), finding.message)          # names the path
+        self.assertNotIn(secret, finding.message)         # never the body
+        self.assertIn('follow-up migration', finding.message)
+        # Regression guard: the message describes the remediation action in
+        # neutral terms and never cites a private planning document.
+        self.assertNotIn('master-design', finding.message)
+
+    def test_activation_when_index_holds_projected_memory(self):
+        finding = self._check(present=True, index=Path('h/index.db'), wal_residue=[])
+        self.assertEqual(finding.status, 'ACTIVATION')
+        self.assertIn('index.db', finding.message)
+
+    def test_warn_when_index_probe_cannot_verify(self):
+        """An unreadable index is NOT evidence of no exposure: the check must
+        say 'cannot verify' (WARN) rather than report a clean OK."""
+        finding = self._check(
+            present=True,
+            index_probe=('unknown', 'serving index could not be opened: h/index.db'),
+            wal_residue=[],
+        )
+        self.assertEqual(finding.status, 'WARN')
+        self.assertIn('could not be verified', finding.message)
+        self.assertIn('index.db', finding.message)
+
+    def test_exposure_outranks_an_unverifiable_probe(self):
+        """A confirmed plaintext WAL body stays ACTIVATION even when the index
+        probe could not run — the loud verdict is never softened to WARN."""
+        home = Path(tempfile.mkdtemp(prefix='daecore-plaintext-mixed-'))
+        self.addCleanup(shutil.rmtree, home, True)
+        wal = home / 'write_queue.wal.jsonl'
+        wal.write_text(json.dumps({'content': 'body'}) + '\n', encoding='utf-8')
+        finding = self._check(
+            present=True,
+            index_probe=('unknown', 'serving index unreadable: h/index.db'),
+            wal_residue=[wal],
+        )
+        self.assertEqual(finding.status, 'ACTIVATION')
+
+    def test_ecs_projects_level_wal_location_is_probed(self):
+        """The encrypted daemon derives its queue from the ACTIVE store's
+        memory_dir parent — `<home>/projects/` under ECS routing — so a
+        content-bearing WAL there must surface, not just the legacy
+        home-level location."""
+        import types as _types
+        from unittest.mock import patch
+
+        from daecore.doctor.checks import encryption as enc
+        home = Path(tempfile.mkdtemp(prefix='daecore-plaintext-ecs-'))
+        self.addCleanup(shutil.rmtree, home, True)
+        projects = home / 'projects'
+        projects.mkdir()
+        live_wal = projects / 'write_queue.wal.jsonl'
+        live_wal.write_text(json.dumps({'content': 'body'}) + '\n', encoding='utf-8')
+
+        config = _types.SimpleNamespace(memory_root=home / 'memory')
+        with patch.object(enc, '_encrypted_store_presence', return_value=('present', None)), \
+             patch.object(enc, '_serving_index_memory_probe', return_value=('clean', None)):
+            finding = enc._check_plaintext_at_rest(config)
+
+        self.assertEqual(finding.status, 'ACTIVATION')
+        self.assertIn(str(live_wal), finding.message)
+
+    def test_serving_index_flags_only_when_memory_chunks_present(self):
+        import sqlite3
+        import types as _types
+
+        home = Path(tempfile.mkdtemp(prefix='daecore-plaintext-idx-'))
+        self.addCleanup(shutil.rmtree, home, True)
+        idx = home / 'index.db'
+        conn = sqlite3.connect(str(idx))
+        conn.execute('CREATE TABLE chunks (source TEXT, content TEXT)')
+        conn.execute("INSERT INTO chunks (source, content) VALUES ('corpus', 'x')")
+        conn.commit()
+        conn.close()
+
+        from daecore.doctor.checks.encryption import _serving_index_memory_probe
+        config = _types.SimpleNamespace(index_path=idx)
+        # corpus-only index -> corpus already exists in plaintext source files,
+        # so no new at-rest exposure -> not flagged.
+        self.assertEqual(_serving_index_memory_probe(config), ('clean', None))
+        # a projected memory chunk IS a new plaintext exposure -> flagged.
+        conn = sqlite3.connect(str(idx))
+        conn.execute("INSERT INTO chunks (source, content) VALUES ('memory', 'body')")
+        conn.commit()
+        conn.close()
+        self.assertEqual(
+            _serving_index_memory_probe(config), ('exposed', str(idx)),
+        )
+
+    def test_serving_index_probe_leaves_no_wal_shm_sidecars(self):
+        """Finding-2 regression: a checkpointed WAL-mode serving index must
+        gain no ``-wal``/``-shm`` sidecars from the read-only probe.
+
+        A bare ``sqlite3.connect(...mode=ro...)`` can still create these
+        sidecars on a WAL-mode database even though the DB is opened
+        read-only; only ``immutable=1`` (via ``open_db_readonly``) prevents
+        it. This directly contradicts the function's own "never mutates the
+        index" contract when the hand-rolled connect is used.
+        """
+        import sqlite3
+        import types as _types
+
+        home = Path(tempfile.mkdtemp(prefix='daecore-plaintext-wal-'))
+        self.addCleanup(shutil.rmtree, home, True)
+        idx = home / 'index.db'
+        conn = sqlite3.connect(str(idx))
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('CREATE TABLE chunks (source TEXT, content TEXT)')
+        conn.execute("INSERT INTO chunks (source, content) VALUES ('memory', 'body')")
+        conn.commit()
+        conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        conn.close()
+
+        wal_sidecar = Path(f'{idx}-wal')
+        shm_sidecar = Path(f'{idx}-shm')
+        self.assertFalse(wal_sidecar.exists())
+        self.assertFalse(shm_sidecar.exists())
+
+        from daecore.doctor.checks.encryption import _serving_index_memory_probe
+        config = _types.SimpleNamespace(index_path=idx)
+        result = _serving_index_memory_probe(config)
+
+        self.assertEqual(result, ('exposed', str(idx)))
+        self.assertFalse(
+            wal_sidecar.exists(),
+            'a read-only diagnostic probe must never create a -wal sidecar '
+            'beside the serving index',
+        )
+        self.assertFalse(
+            shm_sidecar.exists(),
+            'a read-only diagnostic probe must never create a -shm sidecar '
+            'beside the serving index',
+        )
+
+    def test_serving_index_probe_reports_unknown_on_uncheckpointed_wal(self):
+        """``open_db_readonly`` refuses an index with a non-empty ``-wal``
+        sidecar (uncheckpointed WAL data). The probe must swallow that
+        refusal as ``('unknown', reason)`` — never crash ``daecore doctor``,
+        and never report the index verifiably clean (the old ``None`` collapse
+        let an unreadable index read back as OK)."""
+        import types as _types
+
+        home = Path(tempfile.mkdtemp(prefix='daecore-plaintext-unckpt-'))
+        self.addCleanup(shutil.rmtree, home, True)
+        idx = home / 'index.db'
+        idx.write_bytes(b'placeholder-content')
+        resolved = idx.resolve(strict=False)
+        # A non-empty -wal sidecar is all open_db_readonly checks for before
+        # it refuses to open -- the target need not be a valid sqlite file.
+        Path(f'{resolved}-wal').write_bytes(b'\x00' * 32)
+
+        from daecore.doctor.checks.encryption import _serving_index_memory_probe
+        config = _types.SimpleNamespace(index_path=idx)
+        state, detail = _serving_index_memory_probe(config)  # must not raise
+        self.assertEqual(state, 'unknown')
+        self.assertIn('index.db', str(detail))
+
+
 if __name__ == '__main__':  # pragma: no cover — direct-run convenience
     unittest.main()

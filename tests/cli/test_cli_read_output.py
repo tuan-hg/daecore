@@ -569,7 +569,7 @@ def test_runtime_hosts_json_remains_plain_pipe_safe_data(monkeypatch, capsys):
     )
 
     code = align_commands.cmd_hosts(
-        argparse.Namespace(config=[], apply=False, format="json")
+        argparse.Namespace(host_configs=[], apply=False, format="json")
     )
 
     captured = capsys.readouterr()

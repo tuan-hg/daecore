@@ -47,8 +47,8 @@ class EventSchemaReconciler(ReconcilerBase):
     def evaluate(self) -> ReconcilerEvaluation:
         if self._supplier is None:
             return self._evaluation(
-                ReconcilerState.IN_SYNC,
-                detail='no verify-events report supplier wired',
+                ReconcilerState.NOT_OBSERVING,
+                detail='no verify-events report supplier wired; not observing',
             )
         report = self._supplier()
         issues = getattr(report, 'issues', None)

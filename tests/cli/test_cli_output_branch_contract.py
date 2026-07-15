@@ -444,6 +444,8 @@ def test_memory_sync_native_success_uses_exact_requested_channel(
         ("budget", "json", None),
         ("graph", "markdown", "# Memory graph"),
         ("graph", "json", None),
+        ("map", "markdown", "\nMemory inventory"),
+        ("map", "json", None),
         ("compact", "markdown", "# Memory compaction"),
         ("compact", "json", None),
     ],
@@ -465,6 +467,13 @@ def test_formatted_memory_leaf_zero_state_uses_exact_data_channel(
         "graph": (
             memory_commands.cmd_memory_graph,
             SimpleNamespace(format=fmt),
+        ),
+        "map": (
+            memory_commands.cmd_memory_map,
+            SimpleNamespace(
+                json=(fmt == "json"), type=None, tier=None, lifecycle=None,
+                scope=None, flagged=False, all=False, limit=50,
+            ),
         ),
         "compact": (
             memory_commands.cmd_memory_compact,

@@ -180,7 +180,7 @@ def _restore_populated_backup_if_active_empty(config: Config) -> bool:
     rebuild: the active database can be left as a valid 0-chunk file while the
     previous populated snapshot remains in ``index.db.bak``. Restoring the
     backup is safe because a 0-chunk active DB cannot serve useful recall, and
-    the backup must prove it has rows before we copy it back.
+    the backup must prove it has rows before it is copied back.
     """
     from daecore.storage import index_generations as gens
 
@@ -343,6 +343,11 @@ def _project_record_into_index(record) -> None:
     # bare index.db, so a raw Path(db_path).exists() gate would always be False
     # once a build has gone generational, and every live remember would be
     # dropped from the serving generation until the next full rebuild.
+    # A scanner-flagged record is withheld from the index entirely (project_record
+    # enforces the same gate); skip before embedding so flagged content is neither
+    # embedded nor projected on the incremental write path.
+    if (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True:
+        return
     # parallel=None → embed in-process on the drainer thread, reusing the
     # daemon's already-loaded model. parallel=1 spawned a fastembed worker
     # PER record (subprocess + ONNX reload each time) and — fatally for custom
@@ -361,7 +366,7 @@ def _project_record_into_index(record) -> None:
         except Exception:
             pass
     # Snapshot under the singleton lock so a concurrent background swap can't
-    # hand us a half-replaced reference; invalidate outside the lock.
+    # hand over a half-replaced reference; invalidate outside the lock.
     with _state._singleton_lock:
         searcher = _state._searcher
     if searcher is not None:
@@ -995,7 +1000,7 @@ def _background_first_build() -> None:
 
     Reuses ``_background_rebuild_and_swap`` (build into temp, swap into place);
     its empty-swap guard refuses 0-over-populated only, so swapping a populated
-    index over our empty placeholder is allowed. Always clears the in-progress
+    index over the empty placeholder is allowed. Always clears the in-progress
     flag (even on failure); on a failed/aborted swap it also reopens the lazy
     stale-check so the next query retries instead of serving the empty
     placeholder forever (indistinguishable from a genuinely empty corpus).

@@ -45,8 +45,8 @@ class EncryptionReconciler(ReconcilerBase):
     def evaluate(self) -> ReconcilerEvaluation:
         if self._supplier is None:
             return self._evaluation(
-                ReconcilerState.IN_SYNC,
-                detail='no encrypted-store findings supplier wired; treating as healthy',
+                ReconcilerState.NOT_OBSERVING,
+                detail='no encrypted-store findings supplier wired; not observing',
             )
         findings = self._supplier() or []
         # Classify findings by their status / payload.failure_mode shape.
@@ -71,8 +71,10 @@ class EncryptionReconciler(ReconcilerBase):
             if failure_mode in {'keychain_unreachable', 'tpm_unavailable_after_opt_in', 'machine_derived_tier_refused'}:
                 external.append(entry)
                 continue
-            # Generic FAIL status → drift candidate.
-            if status and str(status).upper() == 'FAIL':
+            # Non-breach, non-external failure → drift candidate. Doctor
+            # findings carry the three-state vocabulary (ACTIVATION loud,
+            # WARN advisory); bare 'FAIL' stays accepted for raw suppliers.
+            if status and str(status).upper() in {'FAIL', 'ACTIVATION', 'WARN'}:
                 drift.append(entry)
         if breach:
             return self._evaluation(

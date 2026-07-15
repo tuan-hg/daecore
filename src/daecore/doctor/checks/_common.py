@@ -87,7 +87,8 @@ ARG_NONE: str = 'none'              # check takes no args
 ARG_CONFIG: str = 'config'          # check takes (config,)
 ARG_PROJECT_ROOT: str = 'project_root'  # check takes (project_root,)
 ARG_MEMORY_STATS: str = 'memory_stats'  # check takes (memory_stats,) — precomputed by orchestrator
+ARG_CONFIG_PROJECT_ROOT: str = 'config_project_root'  # check takes (config, project_root)
 
 _VALID_ARG_KINDS: frozenset[str] = frozenset({
-    ARG_NONE, ARG_CONFIG, ARG_PROJECT_ROOT, ARG_MEMORY_STATS,
+    ARG_NONE, ARG_CONFIG, ARG_PROJECT_ROOT, ARG_MEMORY_STATS, ARG_CONFIG_PROJECT_ROOT,
 })

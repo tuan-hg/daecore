@@ -34,14 +34,28 @@ if str(SRC) not in sys.path:
 
 class StartReconcilerLoopTests(unittest.TestCase):
     def setUp(self) -> None:
+        import os
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-reconciler-loop-test-'))
         # Track the loop thread for a clean tearDown stop.
         self._stop_event = threading.Event()
+        # Isolate the home: the loop now wires LIVE evidence suppliers into
+        # the wrapper reconcilers (encrypted-store battery, event-log lint),
+        # and those probes resolve the env home — a background evaluation
+        # thread must never touch the operator's real ~/.daecore from a test.
+        self._env_home = os.environ.get('DAECORE_HOME')
+        os.environ['DAECORE_HOME'] = str(self._tmp)
 
     def tearDown(self) -> None:
+        import os
         self._stop_event.set()
-        # Give the loop thread a beat to exit before cleanup.
+        # Give the loop thread a beat to exit BEFORE the env home is
+        # restored — a final background tick must probe the tmp home, not
+        # the operator's real one.
         time.sleep(0.1)
+        if self._env_home is None:
+            os.environ.pop('DAECORE_HOME', None)
+        else:
+            os.environ['DAECORE_HOME'] = self._env_home
         # Best-effort temp cleanup; Windows occasionally holds locks.
         try:
             import shutil
@@ -87,6 +101,69 @@ class StartReconcilerLoopTests(unittest.TestCase):
         result = doctor_signal.evaluate()
         self.assertEqual(result.state, ReconcilerState.IN_SYNC)
         self.assertNotIn('no doctor-findings supplier', result.detail or '')
+
+    def test_loop_wires_wrapper_reconciler_suppliers(self) -> None:
+        # Encryption + EventSchema must leave the NOT_OBSERVING dead path:
+        # the loop wires their live evidence suppliers (TTL-cached) at start.
+        from daecore.archon.reconcilers import (
+            EncryptionReconciler,
+            EventSchemaReconciler,
+        )
+        from daecore.archon.reconcilers._base import ReconcilerState
+        from daecore.cli.daemon_commands import _start_reconciler_loop
+        registry = _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.05,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=False,
+        )
+        encryption = next(
+            r for r in registry.all() if isinstance(r, EncryptionReconciler)
+        )
+        event_schema = next(
+            r for r in registry.all() if isinstance(r, EventSchemaReconciler)
+        )
+        self.assertIsNotNone(encryption._supplier)
+        self.assertIsNotNone(event_schema._supplier)
+        # A fresh (plaintext, log-less) home observes cleanly: neither
+        # wrapper reports the unwired NOT_OBSERVING state any more.
+        self.assertEqual(encryption.evaluate().state, ReconcilerState.IN_SYNC)
+        self.assertEqual(event_schema.evaluate().state, ReconcilerState.IN_SYNC)
+
+    def test_loop_wired_ecs_supplier_feeds_battery_failures_through(self) -> None:
+        # A failing encrypted-store probe must flow through the wired
+        # supplier into the reconciler's classification (breach here).
+        from daecore.archon.reconcilers import EncryptionReconciler
+        from daecore.archon.reconcilers._base import ReconcilerState
+        from daecore.cli.daemon_commands import _start_reconciler_loop
+        from daecore.doctor.signals import DoctorFinding, EncStoreFailure
+        registry = _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.05,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=False,
+        )
+        encryption = next(
+            r for r in registry.all() if isinstance(r, EncryptionReconciler)
+        )
+        ok = DoctorFinding('page-checksum-mismatch', 'OK', 'clean')
+        breach = DoctorFinding(
+            'page-checksum-mismatch', 'ACTIVATION', 'page checksum mismatch',
+            payload=EncStoreFailure(failure_mode='page_checksum_mismatch'),
+        )
+        with patch.multiple(
+            'daecore.doctor.checks.encryption',
+            _check_keychain_unreachable_at_startup=lambda config=None: ok,
+            _check_project_key_decrypt_fail=lambda config=None: ok,
+            _check_page_checksum_mismatch=lambda: breach,
+            _check_tpm_unavailable_after_opt_in=lambda: ok,
+            _check_machine_derived_tier_refused=lambda config=None: ok,
+            _check_migration_verify_fail=lambda: ok,
+        ):
+            ev = encryption.evaluate()
+        self.assertEqual(ev.state, ReconcilerState.BREACH_SIGNAL)
 
     def test_loop_feeds_peer_state_skipping_self(self) -> None:
         # The peer-state feed records other reconcilers' states but must skip

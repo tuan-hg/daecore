@@ -944,9 +944,11 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         description='Inspect mcp_events.jsonl, stop runaway retry loops, or tune DAECORE_MCP_RATE_LIMIT_PER_MIN.',
     ),
     'setup-template-drift': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Run `daecore setup --refresh-templates` to update stale host files.',
+        tier=SafetyTier.PROMPT,
+        fn=_remediate_setup_drift,
+        description='Re-render the owned host templates to clear stale setup files. '
+                    'CUSTOMIZED files stay operator-owned and are left untouched — if '
+                    'drift persists there, run `daecore setup --refresh-templates`.',
     ),
     'read-audit-rate': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -960,11 +962,19 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     'the fail-closed pedigree floor.',
     ),
     'salience-relay': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Run `daecore install` to wire the UserPromptSubmit salience relay '
+        tier=SafetyTier.PROMPT,
+        fn=_remediate_setup_drift,
+        description='Re-render the host setup to wire the UserPromptSubmit salience relay '
                     '(prompt-salience-relay.js) into the configured Claude-Code host so '
                     'fired memories reach the agent at prompt time.',
+    ),
+    'plaintext-at-rest': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Preserve the named plaintext index/WAL files and wait for the '
+                    'generation-safe encrypted-index migration; --fix has no safe '
+                    'automated path. Review the artifacts only through an '
+                    'encrypted channel.',
     ),
     'reconciler-readback': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,

@@ -820,7 +820,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     flow.stage('preflight', 'Filesystem safety', detail='passed')
     # Adopt an orphaned memory bundle (from a prior `daecore uninstall`) BEFORE
     # provisioning. The legacy plaintext detector below is blind to the
-    # encrypted store, so suppress its "no store" banner once we've adopted —
+    # encrypted store, so suppress its "no store" banner once adopted —
     # the two lines would otherwise contradict each other.
     orphan_manifest = _adopt_orphaned_bundle()
     try:
@@ -2691,8 +2691,8 @@ def _build_host_activation_receipts(
 ) -> tuple[HostActivationReceipt, ...]:
     """Build one truthful activation facet per selected setup host.
 
-    The setup plan tells us whether startup-loaded configuration changed; it
-    does not tell us whether an external IDE or agent session reloaded it.
+    The setup plan indicates whether startup-loaded configuration changed; it
+    does not indicate whether an external IDE or agent session reloaded it.
     Only an explicit host-owned evidence class can establish ``active``.
     """
     if setup_plan is None:
@@ -3481,7 +3481,7 @@ def _run_absorb(opts: InstallOptions) -> int:
     Registers the project root in the global registry so the subsequent refresh
     step rebuilds its index. Registration alone is performed here (the
     lightweight, idempotent registry write) — the actual index build is the
-    refresh step's job, so we never build twice. A declined or skipped confirm
+    refresh step's job, avoiding a double build. A declined or skipped confirm
     leaves the registry untouched; `_run_refresh` then skips gracefully.
 
     When no daecore.toml is present the same autodetect path that `cmd_absorb`

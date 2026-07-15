@@ -1502,12 +1502,12 @@ def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
 
 def test_reduce_preserves_multiple_project_stores(tmp_path):
     home = _make_home(tmp_path)
-    other = home / 'projects' / 'sample'
+    other = home / 'projects' / 'other'
     other.mkdir()
     (other / 'store.enc').write_bytes(b'ENC2')
     uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
     assert (home / 'projects' / 'default' / 'store.enc').exists()
-    assert (home / 'projects' / 'sample' / 'store.enc').exists()
+    assert (home / 'projects' / 'other' / 'store.enc').exists()
 
 
 @pytest.mark.skipif(

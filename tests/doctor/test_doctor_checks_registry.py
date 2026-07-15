@@ -106,7 +106,10 @@ def test_every_arg_kind_is_recognised():
     A typo in the third slot would otherwise raise at runtime inside
     ``run_all_checks`` — this pin surfaces the mistake at test time.
     """
-    valid = {checks.ARG_NONE, checks.ARG_CONFIG, checks.ARG_PROJECT_ROOT, checks.ARG_MEMORY_STATS}
+    valid = {
+        checks.ARG_NONE, checks.ARG_CONFIG, checks.ARG_PROJECT_ROOT,
+        checks.ARG_MEMORY_STATS, checks.ARG_CONFIG_PROJECT_ROOT,
+    }
     for name, _fn, arg_kind in checks.CHECK_REGISTRY:
         assert arg_kind in valid, (
             f'check {name!r} has unknown arg_kind {arg_kind!r}; expected one of {sorted(valid)}'

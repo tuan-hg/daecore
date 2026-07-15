@@ -1,7 +1,8 @@
 """AnchorFreshnessReconciler stub for memory-anchor freshness.
 
-Memory Anchors provide the binding lifecycle and refactor classifier;
-until then this stub emits ``IN_SYNC`` every cycle to keep the framework
+Memory Anchors provide the binding lifecycle and refactor classifier; until
+then this stub emits ``NOT_OBSERVING`` every cycle (it has no observation
+supplier) rather than a dishonest ``IN_SYNC``, while keeping the framework
 completeness invariant.
 """
 from __future__ import annotations
@@ -21,8 +22,8 @@ class AnchorFreshnessReconciler(ReconcilerBase):
 
     def evaluate(self) -> ReconcilerEvaluation:
         return self._evaluation(
-            ReconcilerState.IN_SYNC,
-            detail='stub — populated when Memory Anchors Core ships',
+            ReconcilerState.NOT_OBSERVING,
+            detail='stub — no observation supplier until Memory Anchors Core ships',
         )
 
 

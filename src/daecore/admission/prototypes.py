@@ -32,7 +32,7 @@ similarities, all keying the three-band decision off the same MARGIN
                       (knowledge_max vs junk_max). DEFAULT. Adopted after the
                       first validation run: a daecore-only knowledge centroid is
                       prose+Python-dominated, so a heterogeneous out-of-sample
-                      knowledge file (a sample-project README, a TypeScript
+                      knowledge file (another repository's README, a TypeScript
                       source) sits far from the *blend* but near a *specific*
                       exemplar (the README exemplar, a code-doc exemplar).
                       Nearest-exemplar lets that specific match count without
@@ -366,8 +366,8 @@ def _mean_top_k(sims: np.ndarray, k: int) -> np.ndarray:
     """Row-wise mean of the k largest values (k capped at the row width).
 
     `sims` is (n_samples, n_class_exemplars). `np.partition` puts the k largest
-    in the last k columns (unordered among themselves -- fine, we only average
-    them), which is cheaper than a full sort.
+    in the last k columns (unordered among themselves -- fine, since only their
+    average is taken), which is cheaper than a full sort.
     """
     width = sims.shape[1]
     k = min(k, width)

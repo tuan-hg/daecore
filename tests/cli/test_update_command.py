@@ -957,7 +957,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         stop.assert_not_called()   # refused before any mutation
         run.assert_not_called()
         out = buf.getvalue()
-        self.assertIn('cross-major release', out)
+        self.assertIn('breaking-version release', out)
         self.assertIn('--source daecore==2.0.0', out)
 
     def test_newer_cross_major_pipx_seed_does_not_bypass_runtime_policy(self):
@@ -1004,7 +1004,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         install.assert_not_called()
         stop.assert_not_called()
         out = buf.getvalue()
-        self.assertIn('cross-major release', out)
+        self.assertIn('breaking-version release', out)
         self.assertIn('installed 1.9.0', out)
         self.assertIn('--source daecore==2.0.0', out)
 

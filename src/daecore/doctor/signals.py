@@ -94,6 +94,7 @@ SignalName = Literal[
     'reconciler-readback',
     'content-rekey-pending',
     'content-rekey-integrity',
+    'plaintext-at-rest',
 ]
 
 

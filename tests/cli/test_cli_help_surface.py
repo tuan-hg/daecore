@@ -135,3 +135,16 @@ def test_hidden_memory_subcommands_still_work_by_name() -> None:
 
     assert result.returncode == 0
     assert '--golden' in result.stdout
+
+
+def test_discover_and_report_info_help_document_the_config_flag() -> None:
+    # `discover` and `report info` accept `--config` (it reaches the global,
+    # position-independent flag injected by `_accept_config_after_subcommand`)
+    # but declare no `--config` of their own, so their --help must not go
+    # silent on it -- a suppressed injected flag would leave a working option
+    # completely undocumented.
+    for argv in (('discover', '--help'), ('report', 'info', '--help')):
+        result = _run_cli(*argv)
+        assert result.returncode == 0
+        assert '--config' in result.stdout
+        assert 'daecore.toml' in result.stdout

@@ -151,6 +151,11 @@ EXPECTED_BUCKET: dict[str, str] = {
     # consistent) declared destination for the FAIL render path.
     'content-rekey-pending': 'upstream_patch_required',
     'content-rekey-integrity': 'upstream_patch_required',
+    # plaintext-at-rest emits ACTIVATION (loud, status-routed to the activation
+    # band) when the encrypted store has plaintext index/WAL residue, else OK /
+    # SKIP; the synthetic FAIL below exercises only the name route and falls to
+    # the upstream catch-all, exactly like the content-rekey checks above.
+    'plaintext-at-rest':    'upstream_patch_required',
     'setup-template-drift': 'upstream_patch_required',
     # update-available emits INFO / OK / SKIP in production (never FAIL) — the
     # synthetic FAIL this contract constructs exercises only the NAME route,

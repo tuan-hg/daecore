@@ -1101,7 +1101,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         if pinned is not None:
             # Explicit `daecore==X`: the operator named the exact version, so
             # no policy gate applies — this is the override lane for a
-            # cross-major update after reviewing the changelog.
+            # breaking-version update after reviewing the changelog.
             target_version = pinned
         else:
             poll = published_poll or auto_update.poll_pypi_latest()
@@ -1116,20 +1116,22 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                 )
                 return exit_codes.FAILED
             target_version = poll.latest_version
-            # Same-major policy on the bare published run — the same rule the
+            # Compatibility policy on the bare published run — the same rule the
             # auto-updater enforces (`evaluate_install_policy`) and the doctor
-            # `update-available` check advertises. A major release can carry
-            # breaking changes; crossing it must be an informed, explicit act.
+            # `update-available` check advertises. A breaking-version bump
+            # (cross-major, or cross-minor under 0.x) can carry breaking changes;
+            # crossing it must be an informed, explicit act.
             # FAIL CLOSED: if the installed version cannot be read (corrupted
-            # dist-info on an already-degraded install), the major relationship
-            # is UNKNOWN, so the bare path is refused rather than risking a
-            # silent cross-major jump. The pinned `--source daecore==X` lane
-            # stays open for an informed override in both cases.
+            # dist-info on an already-degraded install), the compatibility
+            # relationship is UNKNOWN, so the bare path is refused rather than
+            # risking a silent breaking-version jump. The pinned
+            # `--source daecore==X` lane stays open for an informed override in
+            # both cases.
             if plan.current_version is None:
                 term.step(
                     'fail', 'update policy',
                     detail=(
-                        'cannot read the installed version, so a same-major '
+                        'cannot read the installed version, so a compatibility '
                         f'guarantee for {target_version} is not possible — '
                         'refusing the automatic update'
                     ),
@@ -1142,14 +1144,15 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                 return exit_codes.FAILED
             if not auto_update.is_same_major(target_version, plan.current_version):
                 term.step(
-                    'fail', 'cross-major release',
-                    detail=(f'{target_version} is a new major release '
-                            f'(installed {plan.current_version}) — not '
-                            'installed automatically'),
+                    'fail', 'breaking-version release',
+                    detail=(f'{target_version} crosses a breaking version '
+                            f'boundary (installed {plan.current_version}; under '
+                            '0.x a minor bump is breaking) — not installed '
+                            'automatically'),
                     stream=sys.stdout,
                 )
                 term.step(
-                    'info', 'review the changelog before crossing the major version',
+                    'info', 'review the changelog before crossing a breaking version boundary',
                     stream=sys.stdout,
                 )
                 term.fix_hint(

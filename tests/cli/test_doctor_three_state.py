@@ -585,7 +585,7 @@ class DoctorProblemsFirstTests(unittest.TestCase):
         _rc, out = self._run(self._mixed_checks())
         self.assertIn('2 of 4 checks passed', out)
         self.assertIn('1 warning', out)
-        self.assertIn('1 problem', out)
+        self.assertIn('1 issue', out)
         self.assertIn('doctor --fix', out)
         self.assertIn('doctor --all', out)
 
@@ -644,7 +644,7 @@ class DoctorProblemsFirstTests(unittest.TestCase):
         ])
         self.assertEqual(rc, 1)
         self.assertIn('classifier', out)
-        self.assertIn('1 problem', out)
+        self.assertIn('1 issue', out)
         self.assertIn('doctor --fix', out)
 
     def test_skip_stays_out_of_the_tally_denominator(self) -> None:

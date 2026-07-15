@@ -786,7 +786,7 @@ def _protocol_version_matches(value) -> bool:
 
 def _health_claims_compatible_runtime(payload: dict | None) -> bool:
     """True when a daemon is safe to ADOPT on reconnect: a Daecore daemon whose
-    relay ``protocol_version`` matches ours.
+    relay ``protocol_version`` matches the current one.
 
     Unlike ``_health_claims_current_runtime`` (exact install fingerprint, used
     for the initial route + the replacement decision), this accepts a DIFFERENT
@@ -1571,7 +1571,7 @@ async def _run_proxy_session(url: str, down_read, down_write, state) -> str:
                     )
     except BaseException as exc:
         # ExceptionGroup from streamablehttp_client's internal task group
-        # surfaces HERE (entry or exit), not inside our task group — this is
+        # surfaces HERE (entry or exit), not inside this task group — this is
         # the immediate-RST-at-SSE-open path that used to kill the relay.
         close_reason = "proxy_failed"
         close_level = "error"

@@ -1,10 +1,12 @@
-"""`update-available` doctor check: pure same-major version compare, fail-soft.
+"""`update-available` doctor check: compatibility-aware version compare, fail-soft.
 
-INFO only when a newer same-major release exists on PyPI; OK for same-or-older
-and for a newer MAJOR (the updater refuses cross-major on its own, so it is not
-"available" via `daecore update`); SKIP on any poll / parse failure. The status
-is never FAIL or WARN, so this check can never move the doctor exit code — it is
-purely a nudge, and the network poll must never fail a health run.
+INFO when a newer compatible release exists on PyPI (same major, and same minor
+under 0.x) with the plain `daecore update` next-action; INFO with an explicit
+`--source` next-action for a newer release that crosses a breaking boundary
+(cross-major, or cross-minor under 0.x — the updater refuses those on its own);
+OK for same-or-older; SKIP on any poll / parse failure. The status is never FAIL
+or WARN, so this check can never move the doctor exit code — it is purely a
+nudge, and the network poll must never fail a health run.
 
 The check is also gated behind the same update-polling opt-in the daemon's
 background updater uses (`auto_update.auto_update_enabled`): with polling
@@ -63,6 +65,9 @@ def test_newer_same_major_is_info():
     assert finding.status == 'INFO'
     assert '1.3.0' in finding.message
     assert 'daecore update' in finding.message
+    # Clarifies the version-number vs code-identity axis so the finding does not
+    # read as contradictory with `daecore update` reporting "already current".
+    assert 'already current' in finding.message
 
 
 def test_same_version_is_ok():
@@ -77,14 +82,23 @@ def test_local_build_ahead_of_pypi_is_ok():
 
 
 def test_newer_major_is_info_with_explicit_next_action():
-    # The bare updater refuses cross-major on its own, so a newer major is
-    # surfaced with the EXPLICIT next-action rather than the plain
+    # The bare updater refuses a breaking-version bump on its own, so a newer
+    # major is surfaced with the EXPLICIT next-action rather than the plain
     # `daecore update` hint (which would refuse) — and never silently
     # claimed "current".
     finding = _run(installed='1.2.0', poll=VersionPollResult(latest_version='2.0.0'))
     assert finding.status == 'INFO'
-    assert 'new major release' in finding.message
+    assert 'breaking version boundary' in finding.message
     assert '--source daecore==2.0.0' in finding.message
+
+
+def test_newer_zerox_minor_is_breaking_with_explicit_next_action():
+    # Under 0.x a minor bump is breaking, so the check surfaces it the same way
+    # as a cross-major bump: INFO with the explicit `--source` next-action.
+    finding = _run(installed='0.1.0', poll=VersionPollResult(latest_version='0.2.0'))
+    assert finding.status == 'INFO'
+    assert 'breaking version boundary' in finding.message
+    assert '--source daecore==0.2.0' in finding.message
 
 
 def test_poll_error_is_skip():

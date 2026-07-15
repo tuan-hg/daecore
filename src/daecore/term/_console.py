@@ -16,7 +16,7 @@ from . import term_width, use_color, use_unicode
 
 
 def console_for(stream):
-    """A Rich Console bound to ``stream``, obeying our capability verdicts."""
+    """A Rich Console bound to ``stream``, obeying the detected capability verdicts."""
     from rich.console import Console
 
     color = use_color(stream)
