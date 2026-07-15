@@ -258,15 +258,34 @@ def _complete_line_bytes(path: Path) -> bytes:
     return data[:last_newline + 1]
 
 
-def _snapshot_app_wal(config, target: Path) -> bool:
+def _app_wal_relative_paths() -> tuple[str, ...]:
+    """Relative (to home) paths of every application-WAL artifact a backup
+    covers. The daemon derives its queue root from the ACTIVE store's
+    memory_dir parent: ``<home>`` for a plaintext store (``<home>/memory``),
+    ``<home>/projects`` for an encrypted one (``<home>/projects/<id>``) —
+    both roots are covered so acknowledged pending writes survive restore on
+    either backend."""
+    return (
+        APP_WAL_NAME,
+        APP_WAL_TOMBSTONE_NAME,
+        f'projects/{APP_WAL_NAME}',
+        f'projects/{APP_WAL_TOMBSTONE_NAME}',
+    )
+
+
+def _snapshot_app_wal(config, target: Path) -> list[str]:
+    """Snapshot the app-WAL artifacts from both queue roots; returns the
+    relative paths actually included (empty when none exist)."""
     source_home = _daecore_home(config)
-    included = False
-    for name in (APP_WAL_NAME, APP_WAL_TOMBSTONE_NAME):
-        source = source_home / name
+    included: list[str] = []
+    for rel in _app_wal_relative_paths():
+        source = source_home / rel
         if not source.exists():
             continue
-        (target / name).write_bytes(_complete_line_bytes(source))
-        included = True
+        dest = target / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(_complete_line_bytes(source))
+        included.append(rel)
     return included
 
 
@@ -276,7 +295,7 @@ def _write_manifest(
     *,
     index_included: bool,
     memory_included: bool,
-    app_wal_included: bool,
+    app_wal_files: list[str],
 ) -> Path:
     memory_store = _memory_store_manifest(
         target / MEMORY_BACKUP_DIR,
@@ -293,8 +312,11 @@ def _write_manifest(
         },
         'memory_store': memory_store,
         'app_wal': {
-            'included': app_wal_included,
-            'files': [APP_WAL_NAME, APP_WAL_TOMBSTONE_NAME],
+            'included': bool(app_wal_files),
+            # The relative paths actually snapshotted — both queue roots are
+            # covered (home-level for a plaintext store, projects-level for
+            # an encrypted one).
+            'files': list(app_wal_files),
         },
     }
     manifest_path = target / 'manifest.json'
@@ -347,13 +369,14 @@ def create_full_backup(
     try:
         index_included = _backup_sqlite_index(config, stage / INDEX_BACKUP_NAME)
         memory_included = _snapshot_memory_store(config, stage / MEMORY_BACKUP_DIR)
-        app_wal_included = _snapshot_app_wal(config, stage)
+        app_wal_files = _snapshot_app_wal(config, stage)
+        app_wal_included = bool(app_wal_files)
         _write_manifest(
             config,
             stage,
             index_included=index_included,
             memory_included=memory_included,
-            app_wal_included=app_wal_included,
+            app_wal_files=app_wal_files,
         )
         _commit_staged_backup(stage, target)
         committed = True
@@ -717,10 +740,11 @@ def _restore_app_wal(config, backup_dir: Path) -> bool:
     dest_home = _daecore_home(config)
     dest_home.mkdir(parents=True, exist_ok=True)
     restored = False
-    for name in (APP_WAL_NAME, APP_WAL_TOMBSTONE_NAME):
-        source = backup_dir / name
-        dest = dest_home / name
+    for rel in _app_wal_relative_paths():
+        source = backup_dir / rel
+        dest = dest_home / rel
         if source.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, dest)
             restored = True
         else:

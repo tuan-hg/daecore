@@ -219,6 +219,14 @@ def apply_as_of(
             continue
         seen_heads.add(head.id)
         versions = versions_at(walk_chain(store, head), at)
+        # Content-safety: a scanner-flagged version must never surface, not even as
+        # a historical (as_of) substitution — filter it from the co-valid set so a
+        # flagged predecessor (or head) is dropped rather than resurrected into the
+        # slot (see memory.policy.is_scanner_flagged).
+        versions = [
+            v for v in versions
+            if (getattr(v, 'metadata', None) or {}).get('scanner_flagged') is not True
+        ]
         if not versions:
             dropped += 1
             continue
@@ -262,8 +270,8 @@ def resolve_history(
     The candidate scan is UNBOUNDED (``search_memory(limit=None)``): the
     SUPERSEDED-state filter runs AFTER scoring, so a fetch pre-capped by ``limit``
     would let higher-ranked active records crowd out a weakly-matching superseded
-    predecessor before it is ever filtered. We bound the *admitted* predecessor
-    count by ``limit`` instead — the cap that actually matters — so a deep field
+    predecessor before it is ever filtered. The *admitted* predecessor count is
+    bounded by ``limit`` instead — the cap that actually matters — so a deep field
     of active noise can never starve a relevant superseded predecessor.
     """
     from daecore.memory.index_projection import index_content_types
@@ -278,6 +286,10 @@ def resolve_history(
     ):
         rec = h.record
         if rec.state != MemoryState.SUPERSEDED or rec.id in seen:
+            continue
+        if (getattr(rec, 'metadata', None) or {}).get('scanner_flagged') is True:
+            # Content-safety: a scanner-flagged predecessor stays withheld even in
+            # a historical (as_of) read (see memory.policy.is_scanner_flagged).
             continue
         kinds = index_content_types(rec)
         seen.add(rec.id)

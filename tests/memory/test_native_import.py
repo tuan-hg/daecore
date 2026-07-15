@@ -283,6 +283,98 @@ def test_import_idempotency_updates_changed_content(tmp_path, monkeypatch):
     assert records[0].content == 'Updated raw memory.'
 
 
+def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch):
+    """An annotation is a judgment about a specific body: a content-changing
+    re-sync must NOT re-attach it live to text the operator never judged.
+
+    A carried 'confirmed' on new content would misstate its trust. The
+    annotation moves to the stale-archive key (auditable, no live reader)
+    while the authorship chain — bound to record identity, not body —
+    carries forward."""
+    from daecore.memory.correction import (
+        ANNOTATIONS_STALE_KEY,
+        AUTHORS_KEY,
+        annotate_record,
+        annotations_for,
+    )
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    source_file = codex_memory / 'raw_memories.md'
+    source_file.write_text('First raw memory.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    cfg = _config(tmp_path)
+
+    import_native_memory_sources(cfg, [source])
+    store = MemoryStore(cfg)
+    record = store.list_records(include_inactive=True)[0]
+    annotate_record(
+        store, record.id,
+        annotation_class='confirmed',
+        content='operator verified this note',
+    )
+    annotated = store.get(record.id)
+    assert len(annotations_for(annotated)) == 1
+    had_authors = bool((annotated.metadata or {}).get(AUTHORS_KEY))
+
+    # Edit the source and re-sync — the record is rebuilt with NEW content.
+    source_file.write_text('Updated raw memory.', encoding='utf-8')
+    refreshed = discover_native_memory_sources(fake_home)[0]
+    import_native_memory_sources(cfg, [refreshed])
+
+    rebuilt = MemoryStore(cfg).get(record.id)
+    assert rebuilt.content == 'Updated raw memory.'  # the rebuild happened
+    assert annotations_for(rebuilt) == []  # never live on unjudged text
+    stale = (rebuilt.metadata or {}).get(ANNOTATIONS_STALE_KEY) or []
+    assert len(stale) == 1  # archived, not dropped
+    assert stale[0]['content'] == 'operator verified this note'
+    if had_authors:
+        assert (rebuilt.metadata or {}).get(AUTHORS_KEY)  # lineage carried
+
+
+def test_resync_preserves_annotations_when_the_body_is_unchanged(
+    tmp_path, monkeypatch,
+):
+    """A rebuild that does NOT change the body (here: reactivation of an
+    archived record) keeps operator annotations live — the judgment still
+    describes exactly the text it was attached to."""
+    from daecore.memory.correction import annotate_record, annotations_for
+    from daecore.memory.schema import MemoryState
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    source_file = codex_memory / 'raw_memories.md'
+    source_file.write_text('First raw memory.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    cfg = _config(tmp_path)
+
+    import_native_memory_sources(cfg, [source])
+    store = MemoryStore(cfg)
+    record = store.list_records(include_inactive=True)[0]
+    annotate_record(
+        store, record.id,
+        annotation_class='confirmed',
+        content='operator verified this note',
+    )
+
+    # Force a same-body rebuild: archive the record so the skip-unchanged
+    # early return does not fire, then re-sync the identical source.
+    archived = store.get(record.id)
+    archived.state = MemoryState.ARCHIVED
+    store.update_many([archived])
+    refreshed = discover_native_memory_sources(fake_home)[0]
+    import_native_memory_sources(cfg, [refreshed])
+
+    rebuilt = MemoryStore(cfg).get(record.id)
+    assert rebuilt.content == 'First raw memory.'  # body unchanged
+    assert rebuilt.state == MemoryState.ACTIVE  # the rebuild happened
+    annotations = annotations_for(rebuilt)
+    assert len(annotations) == 1  # judgment still live on the judged text
+    assert annotations[0]['content'] == 'operator verified this note'
+
+
 def test_install_style_import_does_not_rewrite_unchanged_scan_receipt(
     tmp_path, monkeypatch,
 ):

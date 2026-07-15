@@ -310,6 +310,20 @@ class AnnotateTests(unittest.TestCase):
             with self.assertRaises(CorrectionError):
                 annotate_record(store, rec.id, annotation_class='stale', content='x', now=NOW)
 
+    def test_annotate_allows_imported(self):
+        # Correction-asymmetry ruling: imported is annotatable despite being
+        # refused for supersede/merge (test_refuses_source_anchored_classes above
+        # covers imported's supersede refusal; that stays unchanged).
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            rec = _remember(store, 'Imported fact.', epistemic_class='imported')
+            result = annotate_record(
+                store, rec.id, annotation_class='stale', content='x', now=NOW,
+            )
+            anns = annotations_for(store.get(rec.id))
+        self.assertEqual(result['annotation_count'], 1)
+        self.assertEqual(anns[0]['class'], 'stale')
+
     def test_annotate_fifo_caps_at_16(self):
         with tempfile.TemporaryDirectory() as td:
             store = _store(td)

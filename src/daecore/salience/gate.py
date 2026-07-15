@@ -49,7 +49,7 @@ from daecore.time_utils import utc_now
 # drafts (in-progress RFCs / design-canon) onto `imported`. They are separated by
 # the candidate's surface tag — a memory record carries source='generated_memory',
 # a corpus chunk 'canonical_corpus' — so `_passes_floor` admits the imported
-# MEMORY and keeps the local-root corpus draft pull-only (H1: local drafts never
+# MEMORY and keeps the local-root corpus draft pull-only (local drafts never
 # push pre-attentively; test_local_corpus_hit_is_outside_salience_floor).
 #
 # Still EXCLUDED: the synthetic classes (generated_synth / advisory_synth /

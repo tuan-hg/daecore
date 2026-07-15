@@ -206,7 +206,7 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
         self.assertIs(out[1], null_sep)
 
     # ------------------------------------------------------------------
-    # Test 7: facet carry-through (H1 regression — fail-open closed)
+    # Test 7: facet carry-through (pedigree-floor regression — fail-open closed)
     # ------------------------------------------------------------------
     def test_merged_entry_carries_facets_and_stays_out_of_floor(self):
         """A merged entry must keep the stored authority (+ facets) from its

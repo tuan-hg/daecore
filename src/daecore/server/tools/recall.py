@@ -81,7 +81,7 @@ def empty_result_metadata(
 
 # One intent sentence per facet, prepended to each tool's description so an
 # agent picks by question shape: mechanism answers "how does this system
-# work?", procedure answers "what steps do I run?", and they are not
+# work?", procedure answers "what steps to run?", and they are not
 # interchangeable.
 _FACET_TOOL_INTENT: dict[str, str] = {
     'decision': (
@@ -700,7 +700,7 @@ def _make_history_recall_tool():
 
     _tool.__name__ = tool_name
     _tool.__doc__ = (
-        "Parameter-less recency browse: 'what was I just working on?'\n\n"
+        "Parameter-less recency browse: 'what was just worked on?'\n\n"
         "Returns the most-recently-MODIFIED items across corpus + written + "
         "imported memory, newest first (up to 25 items). No query, no knobs.\n\n"
         "Ordering signal:\n"

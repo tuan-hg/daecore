@@ -32,7 +32,6 @@ FORGET_DELAY_MIN_HOURS = 1.0
 FORGET_DELAY_DEFAULT_HOURS = 24.0
 FORGET_RECOVERY_MIN_DAYS = 7
 FORGET_RECOVERY_DEFAULT_DAYS = 30
-FORGET_BY_FIELDS = {'created_at', 'valid_at', 'observed_at'}
 
 
 class ForgetError(RuntimeError):
@@ -43,7 +42,6 @@ class ForgetError(RuntimeError):
 class ForgetSelector:
     scope: str | None = None
     before: str | datetime | None = None
-    by: str = 'created_at'
     all_records: bool = False
 
 
@@ -169,18 +167,12 @@ def _selector_to_dict(selector: ForgetSelector) -> dict[str, Any]:
     ]
     if sum(active) != 1:
         raise ForgetError('choose exactly one forget selector: --scope, --before, or --all')
-    if selector.by not in FORGET_BY_FIELDS:
-        raise ForgetError(
-            f"unsupported forget date field {selector.by!r}; "
-            f"expected one of {sorted(FORGET_BY_FIELDS)}"
-        )
     if selector.scope is not None:
         return {'type': 'scope', 'scope': selector.scope}
     if selector.before is not None:
         return {
             'type': 'before',
             'before': format_time(parse_time(selector.before)),
-            'by': selector.by,
         }
     return {'type': 'all'}
 
@@ -192,25 +184,6 @@ def _scope_matches(record: MemoryRecord, scope: str) -> bool:
     return scope in alternates
 
 
-def _record_time(record: MemoryRecord, field: str) -> datetime | None:
-    if field == 'created_at':
-        return record.created_at
-    # valid_at / observed_at are first-class record fields; prefer them over
-    # metadata, which never carries these keys. Metadata stays a fallback for
-    # any other custom field name.
-    value = getattr(record, field, None)
-    if value is None:
-        value = (record.metadata or {}).get(field)
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value
-    try:
-        return parse_time(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def _matches_selector(record: MemoryRecord, selector: dict[str, Any]) -> bool:
     selector_type = selector['type']
     if selector_type == 'all':
@@ -218,10 +191,12 @@ def _matches_selector(record: MemoryRecord, selector: dict[str, Any]) -> bool:
     if selector_type == 'scope':
         return _scope_matches(record, selector['scope'])
     if selector_type == 'before':
-        record_time = _record_time(record, selector.get('by', 'created_at'))
-        if record_time is None:
+        # --before compares created_at only. A legacy persisted operation may
+        # still carry a 'by' key; it is ignored so the comparison never widens
+        # to a validity field.
+        if record.created_at is None:
             return False
-        return record_time < parse_time(selector['before'])
+        return record.created_at < parse_time(selector['before'])
     raise ForgetError(f'unsupported forget selector type: {selector_type!r}')
 
 

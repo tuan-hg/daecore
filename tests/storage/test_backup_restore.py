@@ -183,6 +183,48 @@ def test_restore_round_trips_index_memory_and_app_wal(tmp_path):
     ) == 'flushed-2\n'
 
 
+def test_backup_and_restore_cover_the_projects_level_app_wal(tmp_path):
+    """An encrypted installation's daemon derives its write queue from the
+    active store's memory_dir parent — `<home>/projects/` — so a backup that
+    only snapshots the home-level WAL silently drops acknowledged pending
+    writes on exactly the installations that route through `projects/`.
+    Both queue roots must round-trip."""
+    source = _config(tmp_path / 'source')
+    dest = _config(tmp_path / 'dest')
+    MemoryStore(source).remember('source memory')
+    source_home = source.memory_root.parent
+    projects = source_home / 'projects'
+    projects.mkdir(parents=True, exist_ok=True)
+    (projects / 'write_queue.wal.jsonl').write_text(
+        json.dumps({
+            'id': 'pending-ecs-1',
+            'content': 'pending encrypted-route memory',
+            'types': ['observation'],
+        }) + '\n',
+        encoding='utf-8',
+    )
+    (projects / 'write_queue.wal.tombstone').write_text(
+        'flushed-ecs-1\n', encoding='utf-8',
+    )
+
+    backup = create_full_backup(source, tmp_path / 'backup').path
+
+    manifest = json.loads((backup / 'manifest.json').read_text(encoding='utf-8'))
+    assert manifest['app_wal']['included'] is True
+    assert 'projects/write_queue.wal.jsonl' in manifest['app_wal']['files']
+    assert (backup / 'projects' / 'write_queue.wal.jsonl').exists()
+
+    restore_full_backup(dest, backup)
+
+    dest_projects = dest.memory_root.parent / 'projects'
+    assert 'pending encrypted-route memory' in (
+        dest_projects / 'write_queue.wal.jsonl'
+    ).read_text(encoding='utf-8')
+    assert (dest_projects / 'write_queue.wal.tombstone').read_text(
+        encoding='utf-8',
+    ) == 'flushed-ecs-1\n'
+
+
 def test_restore_refuses_unsafe_destination_before_creating_rollback(
     monkeypatch,
     tmp_path,

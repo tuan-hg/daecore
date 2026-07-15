@@ -32,7 +32,8 @@ def _plan_memory_embed(
 
     Lets the global core fold the memory-embed misses into the unified
     `ingesting` bar by sizing the segment up front. Mirrors
-    `project_all_records`' gates exactly (TERMINAL_STATES skip + raw-content
+    `project_all_records`' gates exactly (TERMINAL_STATES skip + scanner-flagged
+    skip + raw-content
     cache key) so the count never drifts from the work later done. Fail-soft: a
     store-open failure returns ([], 0) and the projection itself also degrades
     soft — the bar simply carries no memory segment.
@@ -44,7 +45,9 @@ def _plan_memory_embed(
         cache = embedding_cache or {}
         n = sum(
             1 for r in records
-            if r.state not in TERMINAL_STATES and r.content not in cache
+            if r.state not in TERMINAL_STATES
+            and (getattr(r, 'metadata', None) or {}).get('scanner_flagged') is not True
+            and r.content not in cache
         )
         return records, n
     except Exception as e:  # noqa: BLE001 — fail-soft, mirrors _project_memory_records

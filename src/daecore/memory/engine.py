@@ -728,7 +728,7 @@ class Engine:
             # a genuinely-new write). The probe consults a SEPARATE read index
             # (never the store lock held here) and is warmth-gated daemon-side so
             # it can't block on a cold model load; it returns the nearest match's
-            # id which we re-fetch from THIS in-lock snapshot, so a record that
+            # id which is re-fetched from THIS in-lock snapshot, so a record that
             # vanished or went terminal between projection and now is never
             # reinforced against a tombstone.
             if self._near_dup_enabled and self._near_dup_probe is not None:

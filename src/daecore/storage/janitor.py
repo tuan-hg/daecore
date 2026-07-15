@@ -243,7 +243,7 @@ def _pid_alive(pid: int) -> bool:
         handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
         if not handle:
             err = ctypes.get_last_error()
-            return err == 5  # ERROR_ACCESS_DENIED -> process exists, just not ours
+            return err == 5  # ERROR_ACCESS_DENIED -> process exists, just not this one
         kernel32.CloseHandle(handle)
         return True
     try:

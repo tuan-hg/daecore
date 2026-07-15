@@ -185,6 +185,7 @@ def content_rekey(
     store: MemoryStore,
     *,
     apply: bool = False,
+    merge_collisions: bool = True,
     now=None,
 ) -> dict[str, Any]:
     """Census (default) or apply the content-rekey.
@@ -199,13 +200,26 @@ def content_rekey(
     whole store is uniform afterward -- otherwise a later ``remember`` of the
     same content cannot find the stranded record and creates a duplicate.
 
+    ``merge_collisions=False`` restricts an apply to the SAFE subset: stranded
+    singletons are re-keyed, but every multi-record collision group is left
+    untouched (old ids, states, counters all preserved) and reported as
+    deferred. This is the automated-drain mode (``daecore refresh``): a merge
+    can bury a live record under a dead sibling's state or expose one scope's
+    metadata through another, so the automated path never merges — collisions
+    wait for the operator's explicit preview + ``daecore store rekey --apply``.
+
     Idempotent: a second ``apply`` run finds 0 merge groups AND 0 records needing
     re-key (every record is already at its content-only id) and returns cleanly.
+    (With ``merge_collisions=False`` the deferred groups keep reappearing in the
+    census until the operator merges them — visible debt, never silent.)
 
-    Returns ``{merge_groups, records_removed, records_rekeyed, manual_review,
-    applied}``. ``records_rekeyed`` counts every record whose on-disk id differed
-    from its content-only id (so a pure-rekey store does not read as a no-op).
-    ``manual_review`` lists merge groups that mixed live and dead members.
+    Returns ``{merge_groups, records_removed, records_rekeyed, singleton_rekeys,
+    manual_review, merge_groups_deferred, applied}``. ``records_rekeyed`` counts
+    every record whose on-disk id differed from its content-only id (in a
+    deferred-mode apply it counts only the singleton re-keys actually performed).
+    ``singleton_rekeys`` counts stranded records with no content-colliding
+    sibling — the subset a deferred-mode apply will touch. ``manual_review``
+    lists merge groups that mixed live and dead members.
     """
     at = now or utc_now()
     b = store._backend
@@ -236,6 +250,12 @@ def content_rekey(
         records_rekeyed = sum(
             1 for rid, rec in records.items() if rid != memory_id(rec.content)
         )
+        # The safe subset a merge-deferring apply may touch: stranded records
+        # with no content-colliding sibling. Reported on every census so the
+        # refresh drain can decide whether an apply has any safe work at all.
+        singleton_rekeys = sum(
+            1 for cid, ids in groups.items() if len(ids) == 1 and ids[0] != cid
+        )
 
         if not apply:
             # Preflight the mixed-liveness merges so a clean dry-run cannot hide
@@ -262,7 +282,9 @@ def content_rekey(
                 'merge_groups': len(merge_groups),
                 'records_removed': records_removed,
                 'records_rekeyed': records_rekeyed,
+                'singleton_rekeys': singleton_rekeys,
                 'manual_review': preflight_review,
+                'merge_groups_deferred': 0,
                 'applied': False,
             }
 
@@ -275,11 +297,14 @@ def content_rekey(
                 'merge_groups': 0,
                 'records_removed': 0,
                 'records_rekeyed': 0,
+                'singleton_rekeys': 0,
                 'manual_review': [],
+                'merge_groups_deferred': 0,
                 'applied': True,
             }
 
         manual_review: list[dict[str, Any]] = []
+        merge_groups_deferred = 0
         id_map: dict[str, str] = {rid: rid for rid in records}
         new_records: dict[str, MemoryRecord] = {}
         merge_events: list[MemoryEvent] = []
@@ -294,6 +319,30 @@ def content_rekey(
                 rec.id = cid
                 new_records[cid] = rec
                 id_map[old_id] = cid
+                continue
+
+            if not merge_collisions:
+                # Deferred collision: every member passes through UNCHANGED
+                # (old id, state, counters, metadata) — the automated drain
+                # must never bury a live record or fold cross-scope metadata
+                # without an operator's explicit apply. The group's mixed-
+                # liveness preview is still computed (pure, no mutation) so
+                # the caller can message exactly what the operator will face.
+                for rid in ids:
+                    new_records[rid] = records[rid]
+                merge_groups_deferred += 1
+                group = sorted(
+                    (records[i] for i in ids),
+                    key=lambda r: (_is_dead(r), r.created_at, r.id),
+                )
+                liveness = _resolve_liveness(group, group[0])
+                if liveness['mixed']:
+                    manual_review.append({
+                        'survivor_id': cid,
+                        'final_state': liveness['final_state'].value,
+                        'final_lifecycle_state': liveness['final_lifecycle_state'],
+                        'members': liveness['members'],
+                    })
                 continue
 
             # Multi-record content collision: fold onto a deterministic survivor.
@@ -464,6 +513,22 @@ def content_rekey(
                 },
             ))
 
+        # Merge-deferring apply with zero singleton work: every stranded record
+        # is a member of a deferred collision group, so there is nothing safe
+        # to change. Return the deferral report WITHOUT rewriting the store —
+        # a byte-identical commit_rekey on every refresh would be a pointless
+        # full-store rewrite while the collision debt awaits the operator.
+        if not merge_collisions and singleton_rekeys == 0:
+            return {
+                'merge_groups': len(merge_groups),
+                'records_removed': 0,
+                'records_rekeyed': 0,
+                'singleton_rekeys': 0,
+                'manual_review': manual_review,
+                'merge_groups_deferred': merge_groups_deferred,
+                'applied': True,
+            }
+
         # Remap survivor link ids onto the surviving id space (drop danglers).
         for rec in new_records.values():
             remapped: list[str] = []
@@ -544,9 +609,16 @@ def content_rekey(
 
         return {
             'merge_groups': len(merge_groups),
-            'records_removed': records_removed,
-            'records_rekeyed': records_rekeyed,
+            # A deferred-mode apply merged nothing and re-keyed only the
+            # stranded singletons; the census-wide numbers would overstate
+            # what this run actually changed.
+            'records_removed': records_removed if merge_collisions else 0,
+            'records_rekeyed': (
+                records_rekeyed if merge_collisions else singleton_rekeys
+            ),
+            'singleton_rekeys': singleton_rekeys,
             'manual_review': manual_review,
+            'merge_groups_deferred': merge_groups_deferred,
             'applied': True,
         }
 

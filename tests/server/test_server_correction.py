@@ -241,13 +241,30 @@ class AnnotateToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             rec = _fresh_store(server).remember(
-                'Canonical fact.', scope='daecore', epistemic_class='imported',
+                'Canonical fact.', scope='daecore', epistemic_class='canonical',
             )
             result = server.annotate_memory(
                 target_memory_id=rec.id, annotation_class='stale', content='x',
             )
         self.assertIn('REFUSED', result)
-        self.assertIn('source-anchored', result)
+        self.assertIn('corpus-anchored', result)
+
+    def test_imported_record_is_annotatable(self):
+        # Correction-asymmetry ruling: imported is annotatable even though it
+        # remains refused for supersede/merge (unlike canonical/expertise_canonical,
+        # which refuse annotate too — see test_source_anchored_refused above).
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember(
+                'Imported fact.', scope='daecore', epistemic_class='imported',
+            )
+            result = server.annotate_memory(
+                target_memory_id=rec.id, annotation_class='stale', content='x',
+            )
+            after = _fresh_store(server).get(rec.id)
+        self.assertIn('Annotated', result)
+        self.assertEqual(after.metadata['annotations'][0]['class'], 'stale')
 
     def test_membrane_unavailable_verdict_is_threaded(self):
         # The tool must thread the membrane's scanner-unavailable verdict into

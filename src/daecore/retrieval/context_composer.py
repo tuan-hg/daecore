@@ -8,7 +8,7 @@ from typing import Any
 
 from daecore.memory import MemoryEventType, MemoryState, MemoryStore
 from daecore.memory.correction import annotation_summary, correction_summary
-from daecore.memory.policy import TERMINAL_STATES
+from daecore.memory.policy import TERMINAL_STATES, is_scanner_flagged
 from daecore.memory.search import MemorySearchHit, search_memory
 
 CONTEXT_SCHEMA_VERSION = 1
@@ -47,6 +47,12 @@ def _memory_filter_reason(hit: MemorySearchHit, *, include_candidates: bool) -> 
         # (and keeps a SAC-superseded loser out of recall — it surfaces only as the
         # winner's `correction.original` under include_superseded).
         return 'inactive_state'
+    if record.metadata.get('scanner_flagged') is True:
+        # Content-safety: a scanner-flagged body is withheld from agent context at
+        # every recall surface (canonical predicate: memory.policy.is_scanner_flagged).
+        # It surfaces only through the operator review path; clearing the flag and
+        # reprojecting restores it.
+        return 'scanner_flagged'
     if record.metadata.get('overload') and not (record.validated_use_count or record.successful_use_count):
         return 'overload'
     if (
@@ -199,11 +205,23 @@ def retrieve_memory_context(
             # the PK get regardless of tombstone count — never via retrieval.
             original = store.get(item['correction']['corrected_memory_id'])
             if original is not None:
-                item['correction']['original'] = {
-                    'memory_id': original.id,
-                    'content': original.content,
-                    'state': original.state.value,
-                }
+                if is_scanner_flagged(original):
+                    # Content-safety: the retired predecessor's body is
+                    # scanner-flagged. The winner passed the recall gate, but its
+                    # predecessor did not — attach a redaction marker so the
+                    # provenance link survives while the flagged body never does.
+                    item['correction']['original'] = {
+                        'memory_id': original.id,
+                        'content': None,
+                        'redacted': 'scanner_flagged',
+                        'state': original.state.value,
+                    }
+                else:
+                    item['correction']['original'] = {
+                        'memory_id': original.id,
+                        'content': original.content,
+                        'state': original.state.value,
+                    }
         items.append(item)
         activated_ids.append(hit.record.id)
         if len(items) >= limit:

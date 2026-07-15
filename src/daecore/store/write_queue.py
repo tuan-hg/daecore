@@ -464,7 +464,7 @@ class WriteQueue:
         # locked" / a Windows file-lock) — NOT a poison record. Evicting then
         # would convert a recoverable outage into permanent loss of ack'd
         # writes, violating the WAL's ack-after-fsync contract. So on an all-fail
-        # cycle we increment nothing and retry next cycle (the original safe
+        # cycle, nothing increments and the next cycle retries (the original safe
         # behavior). A record that keeps failing WHILE OTHERS SUCCEED is
         # genuinely record-specific poison and is evicted after
         # _MAX_FLUSH_ATTEMPTS such cycles. A lone always-failing record (every
@@ -484,7 +484,7 @@ class WriteQueue:
 
         if flushed:
             # Remove from MemTable and write tombstones — but ONLY for records
-            # whose table entry is still the exact object we flushed. A same-id
+            # whose table entry is still the exact object just flushed. A same-id
             # dedup write landing during the flush I/O window (outside the
             # lock) replaces the dict value; popping/tombstoning by id alone
             # would evict the NEWER ack'd content and mask its WAL line on
@@ -523,7 +523,7 @@ class WriteQueue:
 
         Durability ordering is load-bearing: the record is persisted to the
         durable dead-letter file FIRST (fsync'd), and ONLY after that is
-        confirmed do we pop it from the MemTable + tombstone it (which makes it
+        confirmed is it popped from the MemTable + tombstoned (which makes it
         unrecoverable from the WAL). If the dead-letter persist fails, the
         eviction is ABORTED — the record is left in the MemTable + WAL and
         retried on the next healthy cycle (eviction re-attempted), so an ack'd
@@ -759,6 +759,10 @@ def _to_searcher_row(record: dict) -> dict:
         # Carry scope so `_scope_filter_memtable_entries` can apply
         # strict/relaxed/all gating against pending writes.
         'scope': record.get('scope'),
+        # Carry the scanner verdict so the recall WAL-overlay can withhold a
+        # flagged pending write (the overlay appends directly to results,
+        # bypassing the durable-hit content filter).
+        'scanner_flagged': bool(record.get('_daecore_scanner_flagged')),
     }
 
 

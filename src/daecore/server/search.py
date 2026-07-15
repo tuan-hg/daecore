@@ -531,6 +531,11 @@ def _memory_timeline_items(
     q_terms = _tokens(query_text)
     items: list[dict] = []
     for record in store.list_records(include_inactive=True):
+        if (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True:
+            # Content-safety: a scanner-flagged body is withheld from the timeline
+            # like every other recall surface (see memory.policy.is_scanner_flagged);
+            # it surfaces only through the operator review path.
+            continue
         if not span_all:
             record_unscoped = not record.scope
             scoped_match = filter_scope is not None and _scope_matches(record, filter_scope)
@@ -683,6 +688,10 @@ def _recent_memory_items(max_results: int) -> list[dict]:
 
     rows = []
     for rec in records:
+        if (getattr(rec, 'metadata', None) or {}).get('scanner_flagged') is True:
+            # Content-safety: withhold a scanner-flagged body from the recency
+            # browse (see memory.policy.is_scanner_flagged).
+            continue
         if not span_all:
             record_unscoped = not rec.scope
             scoped_match = filter_scope is not None and _scope_matches(rec, filter_scope)

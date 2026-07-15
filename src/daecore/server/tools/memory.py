@@ -211,6 +211,11 @@ def recall_memory(
                 rid = row.get('chunk_id')
                 if not rid or rid in seen_ids:
                     continue
+                if row.get('scanner_flagged'):
+                    # A scanner-flagged pending write is withheld from recall like
+                    # its durable counterpart; it surfaces only via the operator
+                    # review path.
+                    continue
                 seen_ids.add(rid)
                 items.append({
                     'authority': 'generated_memory',

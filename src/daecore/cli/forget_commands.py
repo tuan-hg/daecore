@@ -24,7 +24,6 @@ def _selector_from_args(args) -> ForgetSelector:
     return ForgetSelector(
         scope=args.scope,
         before=args.before,
-        by=args.by,
         all_records=bool(args.all),
     )
 
@@ -66,7 +65,7 @@ def _print_plan_warning(plan, *, connected: bool = False) -> None:
             'Time-bounded generated-memory reset',
             detail=(
                 f'will erase {plan.record_count} generated-memory record(s) '
-                f'with {plan.selector["by"]} before {plan.selector["before"]}'
+                f'created before {plan.selector["before"]}'
             ),
             stream=sys.stdout,
         )

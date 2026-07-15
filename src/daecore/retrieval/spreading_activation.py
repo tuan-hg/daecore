@@ -86,6 +86,11 @@ def spread_memory_results(
             zone = _record_zone(store, target_id)
             if source_zones.get(source_id) and zone and zone != source_zones[source_id]:
                 continue
+            target_record = store.get(target_id)
+            if target_record is not None and (getattr(target_record, 'metadata', None) or {}).get('scanner_flagged') is True:
+                # Content-safety: never surface a scanner-flagged coactivation
+                # neighbor (see memory.policy.is_scanner_flagged).
+                continue
             base = by_id[source_id]
             score = float(base.get("score") or 0.0) * float(edge.weight) * 0.75
             item: dict[str, Any] = {

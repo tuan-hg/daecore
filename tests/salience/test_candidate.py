@@ -80,7 +80,7 @@ def test_from_corpus_hit_local_authority_bridges_to_imported():
 
 
 def test_local_corpus_hit_is_outside_salience_floor():
-    # H1 regression: a local-root CORPUS chunk must NOT fire pre-attentively (it is
+    # Pedigree-floor regression: a local-root CORPUS chunk must NOT fire pre-attentively (it is
     # imported-class but corpus-sourced), while a canonical one still does. A native
     # imported MEMORY (imported-class, memory-record source) DOES clear the floor:
     # both are epistemic_class='imported', and the source tag is what separates them.

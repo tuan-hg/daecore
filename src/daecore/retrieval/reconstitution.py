@@ -43,7 +43,7 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
                 # so the first sibling's stamp applies to the merged entry.
                 # Dropping them here would fail-open: a reconstituted hit under
                 # a local/imported root would reach from_corpus_hit with no
-                # authority and fire as canonical (H1 bypass).
+                # authority and fire as canonical (pedigree-floor bypass).
                 'content_type': result.get('content_type'),
                 'lifecycle_state': result.get('lifecycle_state'),
                 'authority': result.get('authority'),

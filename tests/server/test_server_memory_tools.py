@@ -215,6 +215,44 @@ class RecallMemoryTests(unittest.TestCase):
         self.assertNotIn('mem-pending', body)
         self.assertNotIn('pending memtable content about topic10', body)
 
+    def test_recall_memory_withholds_scanner_flagged_pending_write(self):
+        # A scanner-flagged pending write must be withheld from recall exactly like
+        # its durable counterpart; the WAL overlay skips any row carrying
+        # `scanner_flagged` (server/tools/memory.py). A clean pending row still renders.
+        from unittest.mock import patch
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        empty_context = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
+
+        class FakeWriteQueue:
+            def scan(self, query, limit=20):
+                return [
+                    {
+                        'chunk_id': 'mem-flagged',
+                        'content': 'flagged pending injection body about topic11',
+                        'scope': 'scope-a',
+                        'score': 0.9,
+                        'scanner_flagged': True,
+                    },
+                    {
+                        'chunk_id': 'mem-clean',
+                        'content': 'clean pending content about topic11',
+                        'scope': 'scope-a',
+                        'score': 0.5,
+                        'scanner_flagged': False,
+                    },
+                ]
+
+        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=empty_context), \
+             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch.object(server, '_get_write_queue', return_value=FakeWriteQueue()):
+            body = server.recall_memory('topic11', scope='scope-a')
+
+        self.assertNotIn('mem-flagged', body)  # flagged pending write withheld
+        self.assertNotIn('flagged pending injection body about topic11', body)
+        self.assertIn('memory:mem-clean', body)  # clean pending write still surfaces
+        self.assertIn('clean pending content about topic11', body)
+
     def test_recall_memory_applies_strict_scope_by_default(self):
         from unittest.mock import patch
 

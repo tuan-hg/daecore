@@ -115,7 +115,7 @@ class _IngestRamGovernor:
                 if shrank:
                     self.batch_size = max(self.floor_batch, self.batch_size // 2)
                 self._emit_note(f'throttling · RAM {pct:.0f}% · batch {self.batch_size}')
-                # gc only when we just shed batch headroom — at the floor the
+                # gc only just after batch headroom is shed — at the floor the
                 # remaining pressure is live data gc can't reclaim, so a full-heap
                 # collection every batch is pure tax (the resident-bound crawl).
                 if shrank:

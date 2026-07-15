@@ -43,7 +43,7 @@ def supersede_memory(
 ) -> str:
     """Correct a wrong, stale, or refuted memory by retiring or replacing it.
 
-    **Intent it answers:** "I recalled a memory, checked it against current
+    **Intent it answers:** "a recalled memory was checked against current
     reality, and it is wrong — fix it." This is the hard-correction primitive;
     it is the successor to the soft `resolve_conflict` nudge. The target is
     retired from recall and preserved on disk (lossless, reversible at any time
@@ -599,8 +599,8 @@ def annotate_memory(
 ) -> str:
     """Attach a non-mutating signal to a generated memory.
 
-    **Intent it answers:** "I recalled a memory and want to record a signal about
-    it WITHOUT changing it" — it's stale, I confirmed it, it conflicts with a
+    **Intent it answers:** "a recalled memory needs a signal recorded about
+    it WITHOUT changing it" — it's stale, it was confirmed, it conflicts with a
     canonical chunk, an agent grounded an action on it, etc. This is the successor
     to ``flag_conflict``: to flag a memory↔canonical disagreement, annotate the
     *memory* with class ``conflicts_with`` and reference the canonical chunk in
@@ -611,10 +611,12 @@ def annotate_memory(
     a memory is actually *wrong*, use ``supersede_memory`` (hard correction), not
     annotate.
 
-    **Generated-only.** Source-anchored memory (canonical / imported /
-    expertise_canonical) is refused — its content re-syncs from a source document,
-    so the annotation would be lost on reindex. Annotate the generated memory and
-    reference the source via ``evidence_refs``.
+    **Refused for corpus-anchored memory.** ``canonical`` and
+    ``expertise_canonical`` records are refused — their content re-syncs from a
+    source document, so the annotation would be lost on reindex. ``imported``
+    records ARE annotatable, though ``supersede_memory`` / ``merge_memories``
+    still refuse them. Reference the source via ``evidence_refs`` instead of
+    annotating a refused record.
 
     Args:
         target_memory_id: id of the memory to annotate (e.g. `mem_abc123…`).
@@ -632,7 +634,7 @@ def annotate_memory(
         ANNOTATION_CLASSES,
         CorrectionError,
         annotate_record,
-        is_source_anchored,
+        is_annotate_denied,
     )
 
     _s._check_mcp_rate_limit('annotate_memory', ctx)
@@ -653,11 +655,12 @@ def annotate_memory(
     target = store.get(target_memory_id)
     if target is None:
         return f"ERROR: memory record {target_memory_id!r} not found."
-    if is_source_anchored(target):
+    if is_annotate_denied(target):
         return (
-            f"REFUSED: `{target_memory_id}` is source-anchored "
-            f"({target.epistemic_class}). Annotate generated memory, not "
-            "source-anchored records — reference the source via evidence_refs instead."
+            f"REFUSED: `{target_memory_id}` is corpus-anchored "
+            f"({target.epistemic_class}) — its content re-syncs from a source "
+            "document, so an annotation would be lost on reindex. Reference the "
+            "source via evidence_refs instead."
         )
 
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)

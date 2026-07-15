@@ -566,6 +566,8 @@ def _memory_embed_progress_units(
             continue
         if getattr(record, 'state', None) in TERMINAL_STATES:
             continue
+        if (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True:
+            continue
         out[content] = _estimate_embed_progress_units(content, model_id)
     return out
 
@@ -688,7 +690,7 @@ def make_embedder(providers=None, model_id: str | None = None):
     kwargs = {'specific_model_path': specific_path} if specific_path else {}
     # threads caps fastembed's ORT intra-op pool. fastembed exposes no
     # sess_options seam, so its sessions cannot get the allow_spinning=0
-    # treatment resident_session_options gives our own sessions — the cap
+    # treatment resident_session_options gives its own sessions — the cap
     # bounds the worst-case spin burn instead (see providers module).
     from daecore.inference.providers import resident_intra_op_threads
     result = TextEmbedding(
@@ -3528,7 +3530,7 @@ def _build_workspace_rows_into(
                     'WHERE workspace_id = ? AND memory_id IS NULL',
                     (workspace_id,),
                 ).fetchall()
-                # Per-source prior counts (corpus rows we are about to replace),
+                # Per-source prior counts (corpus rows about to be replaced),
                 # keyed by the stored source NAME — the granularity the
                 # data-loss guard below compares against current file matches.
                 prev_counts: dict[str, int] = {}

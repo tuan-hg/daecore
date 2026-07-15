@@ -51,6 +51,16 @@ from daecore.memory.schema import (
 # the generated-only guard lives in `is_source_anchored` returning False here.
 SOURCE_ANCHORED_CLASSES = frozenset({'canonical', 'imported', 'expertise_canonical'})
 
+# Narrower deny-set for annotate: unlike supersede/merge, annotate is
+# non-mutating (a side-signal denormalised onto the record; content, state, and
+# lifecycle stay untouched), so it gets its own deny-set rather than reusing
+# SOURCE_ANCHORED_CLASSES. Correction-asymmetry ruling: imported records are
+# annotatable despite being refused for supersede/merge; only the
+# corpus-anchored classes (canonical, expertise_canonical) refuse annotate too.
+# Deny-set, not allow-set — an unrecognised/future class is never denied by
+# default.
+ANNOTATE_DENY_CLASSES = frozenset({'canonical', 'expertise_canonical'})
+
 # Authorship chain lives in metadata (no schema bump): no v1 reader filters on it
 # — revert keys off `correction_id`, authority is trivial — so a first-class
 # column would be blast-radius with no consumer. Promote to a column if a future
@@ -92,6 +102,16 @@ SAC_MERGE_MARKER = '_sac_merges'
 # structural rate-cap: a record cannot accumulate unbounded annotations.
 ANNOTATIONS_KEY = 'annotations'
 _ANNOTATIONS_CAP = 16
+
+# Stale-archive sibling of ANNOTATIONS_KEY. An annotation is a judgment about a
+# specific body (confirmed/rejected/corrected describe the text it was attached
+# to), so when an import re-sync rebuilds a record with NEW content the live
+# annotations move here instead of silently re-attaching to text the operator
+# never judged. No live reader consults this key — annotations_for /
+# annotation_summary read ANNOTATIONS_KEY only — it exists so the operator
+# signal stays auditable after a content-changing re-sync. Bounded by the same
+# FIFO cap as the live list.
+ANNOTATIONS_STALE_KEY = 'annotations_stale'
 _ANNOTATION_CONTENT_MAX = 512
 ANNOTATION_CLASSES = frozenset({
     'stale', 'confirmed', 'rejected', 'corrected',
@@ -111,6 +131,13 @@ def is_source_anchored(record: MemoryRecord) -> bool:
     supersede would be undone by reindex. Deny-set check: only the
     three source-anchored classes match; every generated class is supersedable."""
     return (record.epistemic_class or '') in SOURCE_ANCHORED_CLASSES
+
+
+def is_annotate_denied(record: MemoryRecord) -> bool:
+    """True when the record refuses annotate too — the corpus-anchored classes
+    only (canonical / expertise_canonical). Narrower than `is_source_anchored`:
+    imported records are source-anchored for supersede/merge but ARE annotatable."""
+    return (record.epistemic_class or '') in ANNOTATE_DENY_CLASSES
 
 
 def new_correction_id(target_id: str, now: datetime, reason: str) -> str:
@@ -686,7 +713,7 @@ def revert_correction(
             # replacement was ITSELF later superseded by a FURTHER correction,
             # restoring the target now would leave it active alongside that live
             # successor. Refuse — revert the newer correction first (LIFO). A winner
-            # superseded back onto our own target (a crashed prior revert's cycle-back,
+            # superseded back onto the same target (a crashed prior revert's cycle-back,
             # superseded_by == target_id) or pure-retired (None) is not a live fork.
             w = records.get(winner_id)
             if (
@@ -906,11 +933,22 @@ def _append_annotation(record: MemoryRecord, entry: dict[str, Any]) -> None:
 
 def annotation_summary(record: MemoryRecord) -> list[dict[str, Any]]:
     """Compact per-record annotation signals for recall surfacing — class +
-    content (already capped) + when, oldest→newest. Empty list when none."""
-    return [
-        {'class': a.get('class'), 'content': a.get('content'), 'at': a.get('at')}
-        for a in annotations_for(record)
-    ]
+    content (already capped) + when, oldest→newest. Empty list when none.
+
+    A scanner-flagged annotation is redacted here — content dropped, class and
+    timestamp kept. Its body matched the content-safety scanner, so it must be
+    withheld from recall even when the parent record is clean: the parent-level
+    recall gate only inspects the parent's own scanner verdict, so a flagged
+    annotation riding a clean record would otherwise leak through this summary.
+    """
+    out: list[dict[str, Any]] = []
+    for a in annotations_for(record):
+        entry = {'class': a.get('class'), 'content': a.get('content'), 'at': a.get('at')}
+        if a.get('scanner_flagged') is True:
+            entry['content'] = None
+            entry['redacted'] = 'scanner_flagged'
+        out.append(entry)
+    return out
 
 
 def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
@@ -952,15 +990,18 @@ def annotate_record(
     scanner_unavailable: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Record a non-mutating signal against a generated memory.
+    """Record a non-mutating signal against a memory record.
 
     Denormalises a capped entry onto the record (so recall surfaces it O(1)) and
     appends an ``ANNOTATED`` audit event. Lifecycle, state, confidence, and
     ``conflict_count`` are deliberately untouched — a memory that is *wrong* is
-    fixed with supersede, not nudged. Generated-only: source-anchored records
-    re-sync from their source, so the signal would be lost; reference the source
-    via ``evidence_refs`` (e.g. a canonical chunk id) instead. This is the
-    replacement for ``flag_conflict``'s ``conflicts_with`` use.
+    fixed with supersede, not nudged. Refused only for the corpus-anchored
+    classes (``canonical`` / ``expertise_canonical``): their content re-syncs
+    from the source, so the signal would be lost; reference the source via
+    ``evidence_refs`` (e.g. a canonical chunk id) instead. ``imported`` records
+    ARE annotatable, though ``supersede_record`` / ``merge_records`` still
+    refuse them. This is the replacement for ``flag_conflict``'s
+    ``conflicts_with`` use.
     """
     now = now or utc_now()
     if annotation_class not in ANNOTATION_CLASSES:
@@ -980,11 +1021,11 @@ def annotate_record(
         target = records.get(target_id)
         if target is None:
             raise CorrectionError(f'annotate target {target_id!r} not found')
-        if is_source_anchored(target):
+        if is_annotate_denied(target):
             raise CorrectionError(
-                f'{target_id!r} is source-anchored ({target.epistemic_class}); annotate '
-                'generated memory, not source-anchored records — reference the source '
-                'via evidence_refs instead'
+                f'{target_id!r} is corpus-anchored ({target.epistemic_class}); its '
+                'content re-syncs from a source document, so an annotation would be '
+                'lost on reindex — reference the source via evidence_refs instead'
             )
         entry: dict[str, Any] = {
             'class': annotation_class,
@@ -1031,6 +1072,7 @@ def annotate_record(
 
 
 __all__ = [
+    'ANNOTATE_DENY_CLASSES',
     'ANNOTATION_CLASSES',
     'ANNOTATIONS_KEY',
     'AUTHORS_KEY',
@@ -1049,6 +1091,7 @@ __all__ = [
     'build_author_entry',
     'capture_snapshot',
     'correction_summary',
+    'is_annotate_denied',
     'is_source_anchored',
     'merge_records',
     'new_correction_id',

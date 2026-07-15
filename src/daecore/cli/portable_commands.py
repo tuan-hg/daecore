@@ -42,6 +42,7 @@ from daecore.cli.common import _load_config
 from daecore.cli.retrieval_commands import cmd_refresh
 from daecore.memory.portable import (
     PortableImportError,
+    _scan_and_stamp_records,
     export_portable_archive,
     import_portable_archive,
 )
@@ -206,6 +207,7 @@ def cmd_import(args) -> int:
                     config,
                     Path(args.archive),
                     force=bool(args.force),
+                    allow_unscanned=bool(getattr(args, 'allow_unscanned', False)),
                 )
             except PortableImportError as exc:
                 _render_failure(
@@ -220,6 +222,15 @@ def cmd_import(args) -> int:
                 'Project imported memory',
                 detail=f'{result.records_imported} record(s)',
             )
+            if result.scanner_flagged or result.scanner_unavailable:
+                term.step(
+                    'warn', 'scanner',
+                    detail=(
+                        f'{result.scanner_flagged} flagged, '
+                        f'{result.scanner_unavailable} admitted unscanned'
+                    ),
+                    stream=sys.stdout,
+                )
             refresh_rc = _post_import_refresh(args)
             if refresh_rc != exit_codes.OK:
                 flow.finish(
@@ -952,12 +963,13 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
                 _safe_extract(tar, staging)
             manifest = _read_archive_manifest(staging)
             _verify_checksums(staging)
-            record_count = _restore_projects(
+            record_count, scanner_flagged, scanner_unavailable = _restore_projects(
                 staging=staging,
                 daecore_home=daecore_home,
                 dest_master=dest_master,
                 manifest=manifest,
                 force=force,
+                allow_unscanned=bool(getattr(args, 'allow_unscanned', False)),
             )
             # Commit the ECS marker so subsequent bare MemoryStore(config) calls
             # auto-route to the SQLCipher backend just populated. Without this
@@ -999,6 +1011,12 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
         'Project imported memory',
         detail=f'{record_count} record(s)',
     )
+    if scanner_flagged or scanner_unavailable:
+        term.step(
+            'warn', 'scanner',
+            detail=f'{scanner_flagged} flagged, {scanner_unavailable} admitted unscanned',
+            stream=sys.stdout,
+        )
     # Post-import projection of the global index, not an intake of cwd.
     refresh_rc = _post_import_refresh(args)
     if refresh_rc != exit_codes.OK:
@@ -1191,24 +1209,44 @@ def _restore_projects(
     dest_master: bytes,
     manifest: dict[str, Any],
     force: bool,
-) -> int:
+    allow_unscanned: bool = False,
+) -> tuple[int, int, int]:
     """Re-encrypt every project's JSONL stream into a destination store.enc.
 
     The destination's project keys are derived from the destination
     master via the same HKDF the daemon uses at runtime; the source master is
     never reused.
+
+    Two phases, deliberately: EVERY project is read and content-scanned
+    before ANY project is written. An archive can carry records authored on
+    another machine, so nothing from it reaches an encrypted store unscanned
+    — and the fail-closed refusal on an unavailable scanner (see
+    :func:`daecore.memory.portable._scan_and_stamp_records`) must fire while
+    the destination is still untouched, not after earlier projects were
+    already replaced. ``allow_unscanned`` is the explicit operator override:
+    records are admitted stamped ``scanner_unavailable`` (doctor-visible).
+    The scan mutates the in-memory record objects only, so the caller's
+    snapshot/rollback wrapper around the whole import stays intact.
+
+    Returns ``(records, scanner_flagged, scanner_unavailable)``.
     """
+    from daecore.memory.portable import _refuse_unscanned
     from daecore.memory.schema import MemoryEdge, MemoryEvent, MemoryRecord
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.security.keys import derive_project_key
 
     total_records = 0
+    total_scanner_flagged = 0
+    total_scanner_unavailable = 0
     projects_src = staging / 'projects'
     if not projects_src.is_dir():
-        return 0
+        return 0, 0, 0
     declared_projects = set(manifest.get('projects') or [])
-    if force:
-        _clear_existing_project_stores(daecore_home)
+
+    # Phase 1 — read + scan every project into memory. No destination byte
+    # is touched in this phase, so a manifest mismatch, parse failure, or
+    # the fail-closed unscanned refusal all abort with the store pristine.
+    bundles: list[tuple[str, dict, list, dict, list, list]] = []
     for project_dir in sorted(projects_src.iterdir()):
         if not project_dir.is_dir():
             continue
@@ -1218,24 +1256,41 @@ def _restore_projects(
                 f'project {project_id!r} present on disk but missing '
                 f'from manifest.json projects list'
             )
-        records_path = project_dir / 'records.jsonl'
-        events_path = project_dir / 'events.jsonl'
-        edges_path = project_dir / 'edges.jsonl'
-        bindings_path = project_dir / 'bindings.jsonl'
-        conversations_path = project_dir / 'conversations.jsonl'
-
         records_map = {
             r.id: r for r in _iter_jsonl(
-                records_path, MemoryRecord.from_dict,
+                project_dir / 'records.jsonl', MemoryRecord.from_dict,
             )
         }
-        events = list(_iter_jsonl(events_path, MemoryEvent.from_dict))
+        events = list(_iter_jsonl(project_dir / 'events.jsonl', MemoryEvent.from_dict))
         edges_map = {
-            e.id: e for e in _iter_jsonl(edges_path, MemoryEdge.from_dict)
+            e.id: e for e in _iter_jsonl(
+                project_dir / 'edges.jsonl', MemoryEdge.from_dict,
+            )
         }
-        bindings = list(_iter_jsonl(bindings_path, _identity))
-        conversations = list(_iter_jsonl(conversations_path, _identity))
+        bindings = list(_iter_jsonl(project_dir / 'bindings.jsonl', _identity))
+        conversations = list(
+            _iter_jsonl(project_dir / 'conversations.jsonl', _identity)
+        )
+        # Stamp with allow_unscanned=True here so the per-call refusal never
+        # fires mid-sweep; the aggregate fail-closed verdict for the WHOLE
+        # archive is applied once after every project has been scanned.
+        project_flagged, project_unavailable = _scan_and_stamp_records(
+            list(records_map.values()), allow_unscanned=True,
+        )
+        total_scanner_flagged += project_flagged
+        total_scanner_unavailable += project_unavailable
+        bundles.append(
+            (project_id, records_map, events, edges_map, bindings, conversations)
+        )
+    if total_scanner_unavailable and not allow_unscanned:
+        _refuse_unscanned(total_scanner_unavailable)
 
+    # Phase 2 — write. Only reached with every project scanned (or the
+    # override recorded); the caller's snapshot/rollback wrapper covers
+    # failures from here on.
+    if force:
+        _clear_existing_project_stores(daecore_home)
+    for project_id, records_map, events, edges_map, bindings, conversations in bundles:
         dest_dir = daecore_home / 'projects' / project_id
         project_key = derive_project_key(dest_master, project_id)
         backend = SqlcipherBackend(dest_dir, project_key)
@@ -1248,7 +1303,7 @@ def _restore_projects(
         finally:
             backend.close()
         total_records += len(records_map)
-    return total_records
+    return total_records, total_scanner_flagged, total_scanner_unavailable
 
 
 def _clear_existing_project_stores(daecore_home: Path) -> None:

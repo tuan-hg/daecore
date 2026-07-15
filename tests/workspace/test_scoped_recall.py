@@ -935,6 +935,82 @@ class TestMemoryAxisScoping:
         assert seen.get("local_workspace_ids") is None
         assert seen.get("foreign_floor") is None
 
+    def test_hybrid_memory_hits_recovers_stranded_records_on_stale_index(self):
+        # A served generation can lag the store (e.g. a content-rekey landed but
+        # this generation predates it): some index rows then reference ids absent
+        # from the store. A PARTIAL miss — the clean rows still hydrate — must not
+        # let the stranded subset vanish. hybrid_memory_hits unions a lexical scan
+        # over the live store, keyed on the shared content id, so every live record
+        # still recalls. Full-miss-only recovery would drop `stranded` here.
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from daecore.memory import MemoryState, MemoryStore, MemoryTier
+        from daecore.memory.index_projection import hybrid_memory_hits
+
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(
+                SimpleNamespace(repo_root=Path(td), memory_root=Path(td) / "m")
+            )
+            kw = {"tier": MemoryTier.LONG, "state": MemoryState.ACTIVE}
+            clean_a = store.remember("stale marker record alpha", **kw)
+            clean_b = store.remember("stale marker record beta", **kw)
+            stranded = store.remember("stale marker record stranded", **kw)
+
+            class _StaleSearcher:
+                def _rowids_for_facets(self, *a, **k):
+                    return {1, 2, 3}
+
+                def hybrid_search(self, *a, **k):
+                    # The stranded record's row carries its pre-rekey id, which
+                    # misses; the two clean rows hydrate.
+                    return [
+                        {"memory_id": clean_a.id, "score": 0.9},
+                        {"memory_id": clean_b.id, "score": 0.8},
+                        {"memory_id": "mem_pre_rekey_legacy_id", "score": 0.7},
+                    ]
+
+            hits = hybrid_memory_hits(
+                _StaleSearcher(), store, "stale marker record", [0.1], limit=5,
+            )
+            ids = {h.record.id for h in hits}
+            assert stranded.id in ids  # recovered via the lexical union
+            assert clean_a.id in ids and clean_b.id in ids
+
+    def test_hybrid_memory_hits_no_union_when_all_rows_hydrate(self):
+        # The lexical union is miss-gated: when every served row hydrates, a store
+        # record the index did NOT return must not appear — no spurious fallback on
+        # a genuinely narrow (but current) index result.
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from daecore.memory import MemoryState, MemoryStore, MemoryTier
+        from daecore.memory.index_projection import hybrid_memory_hits
+
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(
+                SimpleNamespace(repo_root=Path(td), memory_root=Path(td) / "m")
+            )
+            kw = {"tier": MemoryTier.LONG, "state": MemoryState.ACTIVE}
+            indexed = store.remember("union guard record alpha", **kw)
+            not_returned = store.remember("union guard record beta", **kw)
+
+            class _CleanSearcher:
+                def _rowids_for_facets(self, *a, **k):
+                    return {1}
+
+                def hybrid_search(self, *a, **k):
+                    return [{"memory_id": indexed.id, "score": 0.9}]
+
+            hits = hybrid_memory_hits(
+                _CleanSearcher(), store, "union guard record", [0.1], limit=5,
+            )
+            ids = {h.record.id for h in hits}
+            assert indexed.id in ids
+            assert not_returned.id not in ids  # no miss -> no lexical union
+
 
 # ---------------------------------------------------------------------------
 # C7a — memory span-all coherence in global mode

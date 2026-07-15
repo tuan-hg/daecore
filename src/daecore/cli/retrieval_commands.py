@@ -165,6 +165,89 @@ def _require_registered_workspace(args) -> bool:
     return False
 
 
+def _drain_content_rekey_debt(config) -> None:
+    """Debt-gated, fail-open content-rekey drain, run before an operator reproject.
+
+    A record written under the legacy scope-keyed id is stranded off its
+    content-only id; a later exact-repeat ``remember`` misses it and INSERTS a
+    duplicate instead of reinforcing. This census-probes the memory store and,
+    when stranded SINGLETONS exist, backs the store up and re-keys them onto
+    the content-only id under the store lock. Multi-record content collisions
+    are NEVER merged here: a merge resolves mixed live/dead groups to the
+    most-restrictive state (burying live memory) and can fold one scope's
+    metadata into another's view — judgments that belong to the operator, made
+    BEFORE mutation, not after. Collision groups are reported and deferred to
+    the explicit ``daecore store rekey`` preview + ``--apply``. The memory
+    reproject that follows is the mandatory second half of a rekey (record ids
+    feed the served chunk ids), and it runs ONLY in the global build -- which is
+    why the drain is gated to the global refresh (``--all``): store and index
+    come out uniform together. A scoped refresh leaves the memory store
+    untouched, so it must not drain (that would strand the served index on the
+    pre-rekey ids).
+
+    Gated: a clean store is a no-op (no backup, no mutation), and a store whose
+    only debt is deferred collisions is warn-only (no backup, no mutation).
+    Fail-open: an absent/unresolved store is a silent skip, and a
+    detected-but-undrainable debt downgrades to a warning -- the index rebuild
+    must proceed on the un-rekeyed store exactly as it did before this drain
+    existed. Never runs for a scoped refresh or reembed-only (neither reprojects
+    the memory store) or the daemon convergence pass (a background store mutation
+    must not race the daemon's live writes); ``_cmd_refresh`` gates all three.
+    """
+    from daecore.memory.migrations.content_rekey import content_rekey
+
+    try:
+        from daecore.memory import MemoryStore
+        # create=False mirrors the doctor content-rekey probe: a census must never
+        # provision a store the operator does not already have.
+        store = MemoryStore(config, create=False)
+        if not getattr(store, 'memory_dir', None) or not store.memory_dir.exists():
+            return
+        census = content_rekey(store, apply=False)
+    except Exception:  # noqa: BLE001 -- absent/unresolved store: refresh proceeds silently.
+        return
+    if not (census['records_rekeyed'] or census['merge_groups']):
+        return
+    deferred_groups = int(census.get('merge_groups') or 0)
+    reviews = census.get('manual_review') or []
+    if census.get('singleton_rekeys'):
+        try:
+            from daecore.memory.migrations.content_migration import backup_store
+            backup_store(store, store.memory_dir / 'backups' / 'content-rekey')
+            result = content_rekey(store, apply=True, merge_collisions=False)
+        except Exception as exc:  # noqa: BLE001 -- detected debt that could not be drained: warn, never wedge.
+            term.step(
+                'warn', 'content-rekey drain deferred',
+                detail=(f'{type(exc).__name__}: {exc}; run '
+                        '`daecore store rekey --apply` before the next remember'),
+                stream=sys.stdout,
+            )
+            return
+        term.step(
+            'ok', 'content ids reconciled',
+            detail=f"{result['records_rekeyed']} stranded record(s) re-keyed",
+            stream=sys.stdout,
+        )
+        deferred_groups = int(result.get('merge_groups_deferred') or 0)
+        reviews = result.get('manual_review') or []
+    if deferred_groups:
+        term.step(
+            'warn', f'{deferred_groups} content-collision group(s) need review',
+            detail=('same-content records collided across ids; auto-merge is '
+                    'unsafe (it can bury live memory or fold cross-scope '
+                    'metadata) — preview with `daecore store rekey`, merge '
+                    'with `daecore store rekey --apply`'),
+            stream=sys.stdout,
+        )
+        for review in reviews:
+            term.step(
+                'warn', f"merge group {review['survivor_id']} mixes live and dead members",
+                detail=('a merge would resolve to the most-restrictive state; '
+                        'inspect via `daecore store rekey`'),
+                stream=sys.stdout,
+            )
+
+
 def cmd_refresh(
     args,
     *,
@@ -307,6 +390,16 @@ def _cmd_refresh(
     notice = accelerator_notice()
     if notice:
         term.step('info', 'accelerator', detail=notice, stream=sys.stdout)
+    # Opportunistic, debt-gated content-rekey drain BEFORE the reproject. Only on
+    # an operator-initiated GLOBAL refresh (`--all`): the rekey rewrites record ids
+    # and its mandatory second half is the memory reproject, which runs ONLY in the
+    # global build. A scoped refresh leaves the memory store untouched, so draining
+    # there would strand the served index on the pre-rekey ids until the next global
+    # rebuild. config_override (the daemon convergence pass) is excluded so a
+    # background store mutation cannot race the daemon's live writes. The drain is
+    # fail-open -- a fault leaves the store un-rekeyed and the rebuild proceeds.
+    if config_override is None and refresh_all:
+        _drain_content_rekey_debt(config)
     t0 = time.perf_counter()
     if flow is not None:
         flow.stage(

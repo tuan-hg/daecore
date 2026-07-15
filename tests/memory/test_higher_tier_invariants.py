@@ -206,21 +206,14 @@ class ForgetSelectorContractTests(unittest.TestCase):
 
     def test_before_selector_produces_correct_type(self) -> None:
         from daecore.memory.forget import ForgetSelector, _selector_to_dict
-        d = _selector_to_dict(
-            ForgetSelector(before='2026-01-01T00:00:00Z', by='created_at')
-        )
+        d = _selector_to_dict(ForgetSelector(before='2026-01-01T00:00:00Z'))
         self.assertEqual(d['type'], 'before')
-        self.assertEqual(d['by'], 'created_at')
+        self.assertNotIn('by', d)
 
     def test_all_selector_produces_all_type(self) -> None:
         from daecore.memory.forget import ForgetSelector, _selector_to_dict
         d = _selector_to_dict(ForgetSelector(all_records=True))
         self.assertEqual(d['type'], 'all')
-
-    def test_unsupported_by_field_raises(self) -> None:
-        from daecore.memory.forget import ForgetError, ForgetSelector, _selector_to_dict
-        with self.assertRaises(ForgetError):
-            _selector_to_dict(ForgetSelector(before='2026-01-01T00:00:00Z', by='updated_at'))
 
     def test_zero_active_selectors_raises(self) -> None:
         from daecore.memory.forget import ForgetError, ForgetSelector, _selector_to_dict

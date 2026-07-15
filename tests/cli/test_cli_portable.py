@@ -8,7 +8,7 @@ from daecore.memory.portable import PortableImportResult
 
 
 def _stub_import(calls):
-    def _import(config_arg, archive_arg, *, force):
+    def _import(config_arg, archive_arg, *, force, allow_unscanned=False):
         calls['import'] = (config_arg, archive_arg, force)
         return PortableImportResult(
             archive=archive_arg,

@@ -396,6 +396,112 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         self.assertNotIn('rekey_mixed_liveness', s.metadata)
 
 
+class ContentRekeyDeferredMergeTests(unittest.TestCase):
+    """``merge_collisions=False``: the automated-drain apply mode. Stranded
+    singletons re-key; multi-record collision groups pass through untouched —
+    a merge can bury a live record or fold cross-scope metadata, so the
+    automated path defers every collision to the operator's explicit apply."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = MemoryStore(Path(self._tmp.name))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _seed(self, records):
+        with self.store._locked():
+            existing = self.store._backend._read_records()
+            for r in records:
+                existing[r.id] = r
+            self.store._backend._write_records(existing)
+
+    def _two_scope_dups(self, content='dup content body'):
+        a = _record(content, scope='repo-a', workspace_id='ws-a', idx=0)
+        a.id = 'mem_old_a'
+        b = _record(content, scope='repo-b', workspace_id='ws-b', idx=5)
+        b.id = 'mem_old_b'
+        return a, b
+
+    def test_census_reports_singleton_rekeys_separately_from_collisions(self):
+        a, b = self._two_scope_dups('collision body')
+        single = _record('stranded singleton body', idx=9)
+        single.id = 'mem_stranded_single'
+        self._seed([a, b, single])
+        from daecore.memory.migrations.content_rekey import content_rekey
+        census = content_rekey(self.store, apply=False)
+        self.assertEqual(census['merge_groups'], 1)
+        self.assertEqual(census['records_rekeyed'], 3)   # every stale id
+        self.assertEqual(census['singleton_rekeys'], 1)  # the safe subset
+
+    def test_deferred_apply_rekeys_singletons_and_leaves_collisions_untouched(self):
+        a, b = self._two_scope_dups('deferred collision body')
+        a.recall_count = 2
+        b.recall_count = 3
+        single = _record('deferred singleton body', idx=9)
+        single.id = 'mem_stranded_single'
+        self._seed([a, b, single])
+        from daecore.memory.migrations.content_rekey import content_rekey
+        result = content_rekey(self.store, apply=True, merge_collisions=False)
+        self.assertTrue(result['applied'])
+        self.assertEqual(result['merge_groups_deferred'], 1)
+        self.assertEqual(result['records_removed'], 0)   # nothing merged
+        self.assertEqual(result['records_rekeyed'], 1)   # the singleton only
+        ids = {r.id for r in self.store.list_records(include_inactive=True)}
+        self.assertEqual(
+            ids,
+            {'mem_old_a', 'mem_old_b', memory_id('deferred singleton body')},
+        )
+        # The deferred members are byte-untouched: counters not folded.
+        by_id = {
+            r.id: r for r in self.store.list_records(include_inactive=True)
+        }
+        self.assertEqual(by_id['mem_old_a'].recall_count, 2)
+        self.assertEqual(by_id['mem_old_b'].recall_count, 3)
+
+    def test_deferred_apply_previews_mixed_group_without_burying_live(self):
+        a, b = self._two_scope_dups('mixed deferred body')
+        a.state = MemoryState.QUARANTINED  # dead member
+        b.state = MemoryState.ACTIVE       # live member
+        single = _record('companion singleton body', idx=9)
+        single.id = 'mem_stranded_companion'
+        self._seed([a, b, single])
+        from daecore.memory.migrations.content_rekey import content_rekey
+        result = content_rekey(self.store, apply=True, merge_collisions=False)
+        self.assertEqual(len(result['manual_review']), 1)
+        by_id = {
+            r.id: r for r in self.store.list_records(include_inactive=True)
+        }
+        # The live member was NOT buried under the dead sibling's state.
+        self.assertEqual(by_id['mem_old_b'].state, MemoryState.ACTIVE)
+        self.assertNotIn('rekey_mixed_liveness', by_id['mem_old_b'].metadata)
+
+    def test_deferred_apply_collision_only_store_writes_nothing(self):
+        a, b = self._two_scope_dups('collision-only body')
+        self._seed([a, b])
+        from daecore.memory.migrations.content_rekey import content_rekey
+        before = self.store._backend.records_path.read_bytes()
+        result = content_rekey(self.store, apply=True, merge_collisions=False)
+        self.assertEqual(result['records_rekeyed'], 0)
+        self.assertEqual(result['merge_groups_deferred'], 1)
+        # No safe work existed, so the store was not rewritten at all.
+        self.assertEqual(self.store._backend.records_path.read_bytes(), before)
+        # The debt stays visible: a rerun censuses the same deferred group.
+        census = content_rekey(self.store, apply=False)
+        self.assertEqual(census['merge_groups'], 1)
+
+    def test_explicit_full_apply_still_merges_after_a_deferral(self):
+        a, b = self._two_scope_dups('later merged body')
+        self._seed([a, b])
+        from daecore.memory.migrations.content_rekey import content_rekey
+        content_rekey(self.store, apply=True, merge_collisions=False)
+        result = content_rekey(self.store, apply=True)  # operator's explicit apply
+        self.assertEqual(result['merge_groups'], 1)
+        recs = self.store.list_records(include_inactive=True)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0].id, memory_id('later merged body'))
+
+
 class ContentRekeyCrashRecoveryTests(unittest.TestCase):
     """Fault injection: kill the JSONL migration AFTER the records file is
     replaced but BEFORE events/edges, then prove a rerun replays the journal and

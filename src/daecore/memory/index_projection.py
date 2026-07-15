@@ -119,7 +119,15 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
 
 
 def project_record(conn, record: MemoryRecord, embedding: list[float]) -> int:
-    """Upsert one record's index row. Caller owns the transaction/commit."""
+    """Upsert one record's index row. Caller owns the transaction/commit.
+
+    A scanner-flagged record is never projected — mirroring project_all_records,
+    a flagged body must not enter the index on the incremental write path either,
+    or an index-backed recall channel could surface it. Clearing the flag and
+    reprojecting restores the record. Returns 0 when the record is skipped.
+    """
+    if (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True:
+        return 0
     return storage.upsert_memory_chunk(
         conn,
         chunk=record_to_chunk(record),
@@ -143,8 +151,10 @@ def project_all_records(
     """Project every projectable record — the full re-projection used after
     a corpus rebuild and by reconcile paths. Terminal-state records (already
     dead at the runtime axis) are skipped; lifecycle-terminal records are
-    projected and filtered at query time like corpus chunks. Returns the
-    row count written. Caller commits.
+    projected and filtered at query time like corpus chunks. Scanner-flagged
+    records are ALSO skipped -- a flagged body never enters the index, so no
+    index-backed recall channel can leak it; clearing the flag and reprojecting
+    restores it. Returns the row count written. Caller commits.
 
     `embedding_cache` maps raw record content -> a prior embedding (from the
     pre-rebuild index). A record whose content is in the cache reuses that
@@ -156,7 +166,11 @@ def project_all_records(
     The cache is the caller's to invalidate on an embedder-model change (it
     passes an empty map then), mirroring the corpus embedding cache.
     """
-    live = [r for r in records if r.state not in TERMINAL_STATES]
+    live = [
+        r for r in records
+        if r.state not in TERMINAL_STATES
+        and (getattr(r, 'metadata', None) or {}).get('scanner_flagged') is not True
+    ]
     if not live:
         return 0
     cache = embedding_cache or {}
@@ -228,12 +242,19 @@ def hybrid_memory_hits(
         foreign_floor=foreign_floor,
     )
     hits = []
+    seen: set[str] = set()
+    missed = False
     for row in raw:
         memory_id = row.get('memory_id')
         if not memory_id:
             continue
         record = store.get(memory_id)
         if record is None:
+            # This index row references an id absent from the live store: the
+            # served generation lags the store (e.g. a content-rekey landed but
+            # this generation predates it). Note it so the stranded records are
+            # recovered from the store below instead of silently vanishing.
+            missed = True
             continue
         if scope is not None and not _scope_matches(record, scope):
             continue
@@ -247,6 +268,19 @@ def hybrid_memory_hits(
                 f'confidence={record.confidence:.2f}',
             ],
         ))
+        seen.add(record.id)
+    if missed:
+        # One or more served rows failed to hydrate. Union in a lexical scan over
+        # the live store, keyed on the content-only id both paths share, so a
+        # record stranded off this generation is still recalled. Clean records
+        # dedup against the hybrid hits (identical id); only the stranded subset is
+        # net-new. Fires only during index lag — transient and operator-visible via
+        # `daecore doctor` / the next refresh — never on a genuinely empty match.
+        from daecore.memory.search import search_memory
+        for h in search_memory(store, query, limit=max(limit * 4, limit), scope=scope):
+            if h.record.id not in seen:
+                hits.append(h)
+                seen.add(h.record.id)
     return hits
 
 

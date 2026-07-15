@@ -237,6 +237,37 @@ class ContextComposerTests(unittest.TestCase):
             self.assertEqual(win2["correction"]["original"]["content"], old.content)
             self.assertNotIn(old.id, {i["memory_id"] for i in expanded["items"]})
 
+    def test_include_superseded_redacts_flagged_predecessor(self):
+        # The opt-in expansion attaches the retired predecessor's content by id.
+        # When that predecessor is scanner-flagged, the clean winner still surfaces
+        # but the predecessor's body is redacted — provenance link kept (memory_id +
+        # a redaction marker), flagged body never attached.
+        from daecore.memory.correction import supersede_record
+        from daecore.retrieval.context_composer import retrieve_memory_context
+
+        now = datetime(2026, 6, 25, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(_config(Path(td)))
+            old = store.remember(
+                "portal secret token 3001 injection", now=now, scanner_flagged=True,
+            )
+            new = store.remember("portal secret token 3000 current", now=now)
+            supersede_record(
+                store, old.id, reason="Rotated token.",
+                winner=new, winner_created=True, now=now,
+            )
+
+            expanded = retrieve_memory_context(
+                store, "portal secret token", limit=5, record_activation=False,
+                include_superseded=True,
+            )
+            win = next(i for i in expanded["items"] if i["memory_id"] == new.id)
+            original = win["correction"]["original"]
+            self.assertEqual(original["memory_id"], old.id)
+            self.assertIsNone(original["content"])  # flagged predecessor body withheld
+            self.assertEqual(original["redacted"], "scanner_flagged")
+            self.assertNotIn(old.content, str(expanded))  # the flagged body never appears
+
     def test_terminal_record_is_filtered_from_recall_by_state(self):
         # Recall correctness must not depend on index freshness: a terminal record
         # is gated by STATE, so a stale embedding the active reaper hasn't removed
