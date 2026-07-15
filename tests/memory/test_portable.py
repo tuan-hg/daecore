@@ -14,6 +14,7 @@ from daecore.memory.portable import (
     export_portable_archive,
     import_portable_archive,
 )
+from daecore.memory.schema import memory_id
 
 
 def _config(root):
@@ -30,7 +31,6 @@ def test_export_writes_records_only_jsonl_and_normalizes_local_paths(tmp_path):
     store = MemoryStore(config)
     record = store.remember(
         f'Investigated {repo_file} and durable state in {memory_file}',
-        scope=str(config.repo_root),
         evidence={'file': str(repo_file)},
         metadata={'memory_file': str(memory_file)},
     )
@@ -46,6 +46,8 @@ def test_export_writes_records_only_jsonl_and_normalizes_local_paths(tmp_path):
     assert 'content' in lines[0]
     assert 'event_type' not in lines[0]
     assert 'source_id' not in lines[0]
+    # The retired per-record scope axis never appears in portable dicts.
+    assert 'scope' not in lines[0]
     assert str(config.repo_root) not in text
     assert str(config.memory_root) not in text
     assert '${REPO_ROOT}' in text
@@ -57,7 +59,6 @@ def test_import_restores_records_and_rebases_portable_paths(tmp_path):
     dest = _config(tmp_path / 'dest')
     source_record = MemoryStore(source).remember(
         f'Use {source.repo_root / "docs" / "lesson.md"} during review',
-        scope=str(source.repo_root),
         evidence={'file': str(source.repo_root / 'docs' / 'lesson.md')},
     )
     archive = tmp_path / 'portable.jsonl'
@@ -70,9 +71,53 @@ def test_import_restores_records_and_rebases_portable_paths(tmp_path):
     assert len(records) == 1
     imported = records[0]
     assert imported.id == source_record.id
-    assert imported.scope == str(dest.repo_root)
     assert str(dest.repo_root / 'docs' / 'lesson.md') in imported.content
     assert imported.evidence['file'] == str(dest.repo_root / 'docs' / 'lesson.md')
+
+
+def _archive_with_scope_value(tmp_path, scope_value):
+    """Export a real archive, then forge the retired `scope` key onto its
+    row — reproducing an archive exported before workspace attribution."""
+    source = _config(tmp_path / 'source')
+    MemoryStore(source).remember('legacy archive body')
+    archive = tmp_path / 'legacy.jsonl'
+    export_portable_archive(source, archive)
+    rows = [
+        json.loads(line)
+        for line in archive.read_text(encoding='utf-8').splitlines()
+        if line.strip()
+    ]
+    rows[0]['scope'] = scope_value
+    archive.write_text(
+        '\n'.join(json.dumps(row) for row in rows) + '\n', encoding='utf-8',
+    )
+    return archive
+
+
+def test_import_restores_archive_rows_that_predate_workspace_attribution(tmp_path):
+    # The retired free-text scope NEVER contributed to a record id: `memory_id`
+    # hashed normalized content alone, in this schema and the one before it. A
+    # row carrying a scope is therefore already content-keyed — it cannot
+    # collide with a content-keyed twin because it IS that twin — and it
+    # imports, unattributed.
+    dest = _config(tmp_path / 'dest')
+    archive = _archive_with_scope_value(tmp_path, 'github.com/acme/alpha')
+    result = import_portable_archive(dest, archive)
+    assert result.records_imported == 1
+    imported = MemoryStore(dest).list_records(include_inactive=True)
+    assert len(imported) == 1
+    # The id-integrity claim, asserted rather than assumed.
+    assert imported[0].id == memory_id(imported[0].content)
+    assert imported[0].workspace_id is None
+
+
+def test_import_accepts_rows_whose_scope_key_is_null(tmp_path):
+    # A null scope key (the old serializer emitted it unset) is content-keyed
+    # and fully compatible — refusing it would be over-refusal.
+    dest = _config(tmp_path / 'dest')
+    archive = _archive_with_scope_value(tmp_path, None)
+    result = import_portable_archive(dest, archive)
+    assert result.records_imported == 1
 
 
 def test_import_refuses_non_empty_store_without_force(tmp_path):

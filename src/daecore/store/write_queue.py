@@ -647,7 +647,6 @@ class WriteQueue:
                 content=record.get('content', ''),
                 types=types,
                 tier=tier,
-                scope=record.get('scope'),
                 tags=record.get('tags'),
                 confidence=record.get('confidence'),
                 state=MemoryState.CANDIDATE,
@@ -664,7 +663,6 @@ class WriteQueue:
                 content=record.get('content', ''),
                 types=types,
                 tier=tier,
-                scope=record.get('scope'),
                 tags=record.get('tags'),
                 confidence=record.get('confidence'),
                 state=MemoryState.CANDIDATE,
@@ -756,9 +754,9 @@ def _to_searcher_row(record: dict) -> dict:
         'type': types[0] if types else 'observation',
         'title': record.get('title'),
         'score': float(record.get('confidence', 0.70)),
-        # Carry scope so `_scope_filter_memtable_entries` can apply
-        # strict/relaxed/all gating against pending writes.
-        'scope': record.get('scope'),
+        # Carry origin-workspace attribution so the pending-write overlay can
+        # apply the install-wide [scope].mode strict/relaxed/all gating.
+        'workspace_id': record.get('workspace_id'),
         # Carry the scanner verdict so the recall WAL-overlay can withhold a
         # flagged pending write (the overlay appends directly to results,
         # bypassing the durable-hit content filter).

@@ -72,6 +72,8 @@ def _minimal_record_dict(
         'source': 'agent',
         'source_origin': 'unknown',
         'types': ['observation'],
+        # Retired legacy key: v2 rows on disk carried a free-text 'scope';
+        # from_dict must keep tolerating (ignoring) it.
         'scope': None,
         'confidence': 0.70,
         'strength': 0.55,
@@ -198,11 +200,19 @@ class MemoryStateContractTests(unittest.TestCase):
 class ForgetSelectorContractTests(unittest.TestCase):
     """_selector_to_dict enforces exactly-one invariant and rejects bad 'by'."""
 
-    def test_scope_selector_produces_correct_type(self) -> None:
+    def test_workspace_selector_produces_correct_type(self) -> None:
+        # The workspace selector resolves its token against the registry
+        # (unknown tokens fail loud), so register the workspace first — the
+        # conftest autouse fixture isolates DAECORE_HOME per test.
         from daecore.memory.forget import ForgetSelector, _selector_to_dict
-        d = _selector_to_dict(ForgetSelector(scope='my-project'))
-        self.assertEqual(d['type'], 'scope')
-        self.assertEqual(d['scope'], 'my-project')
+        from daecore.workspace.registry import WorkspaceEntry, register_workspace
+        register_workspace(WorkspaceEntry(
+            workspace_id='ws-my-project', display_name='my-project',
+            root_path='C:/tmp/my-project',
+        ))
+        d = _selector_to_dict(ForgetSelector(workspace='ws-my-project'))
+        self.assertEqual(d['type'], 'workspace')
+        self.assertEqual(d['workspace_id'], 'ws-my-project')
 
     def test_before_selector_produces_correct_type(self) -> None:
         from daecore.memory.forget import ForgetSelector, _selector_to_dict
@@ -223,7 +233,7 @@ class ForgetSelectorContractTests(unittest.TestCase):
     def test_two_active_selectors_raises(self) -> None:
         from daecore.memory.forget import ForgetError, ForgetSelector, _selector_to_dict
         with self.assertRaises(ForgetError):
-            _selector_to_dict(ForgetSelector(scope='x', all_records=True))
+            _selector_to_dict(ForgetSelector(workspace='x', all_records=True))
 
 
 @pytest.mark.property
@@ -318,12 +328,12 @@ class ForgetCancelAfterExecutedTests(unittest.TestCase):
             config = _config(root)
             store = MemoryStore(config)
             now = datetime(2026, 5, 1, tzinfo=UTC)
-            _remember_typed(store, 'some content', ['observation'], scope='test', now=now)
+            _remember_typed(store, 'some content', ['observation'], now=now)
 
             plan_confirmation = required_confirmation_phrase(1)
             result = schedule_forget(
                 config,
-                ForgetSelector(scope='test'),
+                ForgetSelector(before='2026-06-01'),
                 confirmation=plan_confirmation,
                 now=now,
                 delay_hours=1.0,

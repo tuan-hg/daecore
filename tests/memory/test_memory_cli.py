@@ -52,7 +52,6 @@ class MemoryCliTests(unittest.TestCase):
                 content="Agentic memory should decay adaptively.",
                 tier="short",
                 source="agent",
-                scope="test",
                 tag=["decay"],
                 confidence=0.8,
                 format="json",
@@ -114,13 +113,11 @@ class MemoryCliTests(unittest.TestCase):
             old = store.remember(
                 "Daecore mirror validation can rely on canonical git status.",
                 tier=MemoryTier.LONG,
-                scope="daecore",
                 confidence=0.45,
             )
             new = store.remember(
                 "Daecore mirror validation must use sync_to_public.py --check, not canonical git status.",
                 tier=MemoryTier.LONG,
-                scope="daecore",
                 confidence=0.92,
             )
             conflicts_args = types.SimpleNamespace(config=str(cfg), format="json")

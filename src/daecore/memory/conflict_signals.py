@@ -18,7 +18,7 @@ from daecore.memory.policy import (
     CONFLICT_SIGNAL_WEIGHTS,
     SEMANTIC_DIVERGENCE_COSINE_THRESHOLD,
 )
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.schema import MemoryRecord, origin_workspaces
 
 _WORD_RE = re.compile(r'[\w./\-]+', re.UNICODE)
 
@@ -295,7 +295,16 @@ def evaluate_conflict(
     cosine: float | None = None,
     threshold: float = CONFLICT_FLAG_THRESHOLD,
 ) -> ConflictReport:
-    if left.scope != right.scope:
+    # Records attributed to DISJOINT workspace origin-sets are parallel
+    # truths about different codebases, not a conflict; unattributed records
+    # conflict with anything (no identity to separate them). Disjointness is
+    # decided over the FULL origin set (primary + corroborations) — a shared
+    # record whose primary attribution is A but that B corroborated genuinely
+    # coexists with B-local records, so a B-local contradiction against it is
+    # a real conflict, not a parallel truth.
+    left_origins = origin_workspaces(left) - {None}
+    right_origins = origin_workspaces(right) - {None}
+    if left_origins and right_origins and not (left_origins & right_origins):
         return ConflictReport(
             flagged=False,
             score=0.0,

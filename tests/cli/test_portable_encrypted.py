@@ -54,7 +54,7 @@ def _make_record(
         source='test',
         types=['trap'],
         confidence=0.9,
-        scope=project_scope,
+        workspace_id=project_scope,
         created_at=created,
         updated_at=created,
         observed_at=created,

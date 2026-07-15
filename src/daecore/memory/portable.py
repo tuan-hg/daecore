@@ -226,6 +226,11 @@ def _read_portable_records(config, archive_path: Path) -> list[MemoryRecord]:
                 f'portable archive line {lineno} must be a memory record object'
             )
         restored = _restore_value(payload, tokens)
+        # A row predating workspace attribution still imports. Ids were always
+        # derived from normalized content ALONE — the retired free-text
+        # `scope` never contributed — so such a row is already content-keyed
+        # and cannot collide with a content-keyed twin; it IS that twin, and
+        # `from_dict` ignores the dead field. The record imports unattributed.
         try:
             record = MemoryRecord.from_dict(restored)
         except (KeyError, TypeError, ValueError) as exc:

@@ -1,18 +1,19 @@
-"""Cross-scope folded memories stay reachable under EITHER origin scope.
+"""Cross-workspace folded memories stay reachable under EITHER origin workspace.
 
-The content-only memory_id collapses the same insight written under different
-scopes onto ONE record. Three writers fold such collisions:
+The content-only memory_id collapses the same insight written from different
+workspaces onto ONE record. Three writers fold such collisions:
 
   * the live exact-id-dup reinforce path (engine._reinforce_existing_locked),
   * the near-duplicate suppress-and-reinforce path (same method), and
   * the one-time content-rekey migration (content_rekey.content_rekey).
 
-All three must record every contributing scope on the SINGLE key both scope
-readers consult -- metadata['migration_alternate_scopes'] (search._scope_matches
-and forget._scope_matches read ONLY that key). This file proves a folded memory
-is reachable by scoped recall AND scoped forget under the loser scope for the
-near-dup path and the migration path. (The exact-dup path is covered in
-test_content_rekey.py::CrossScopeReinforceTests.)
+All three must record every contributing origin on the SINGLE key both
+workspace readers consult -- metadata['corroboration_origins']
+(search._workspace_matches and forget._workspace_matches read ONLY that key
+beyond record.workspace_id). This file proves a folded memory is reachable by
+workspace-selected recall AND forget under the loser origin for the near-dup
+path and the migration path. (The exact-dup path is covered in
+test_content_rekey.py::CrossWorkspaceReinforceTests.)
 
 Fixture stores only -- never the live store. A FAKE near-dup probe is injected
 (no embedder, no ONNX), so this file is safe to run alongside others without the
@@ -52,31 +53,25 @@ def _remember_typed(store, content, types, **kw):
     )
 
 
-def _scope_selector(scope: str) -> dict:
-    return {'type': 'scope', 'scope': scope}
+def _workspace_selector(workspace_id: str) -> dict:
+    return {'type': 'workspace', 'workspace_id': workspace_id}
 
 
-class NearDupCrossScopeTests(unittest.TestCase):
+class NearDupCrossWorkspaceTests(unittest.TestCase):
     """Near-dup suppress-reinforce funnels through the same reinforce method,
-    so a near-variant written under a different scope must also tag the survivor
-    with the incoming scope on migration_alternate_scopes."""
+    so a near-variant written from a different workspace must also tag the
+    survivor with the incoming origin on corroboration_origins."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = MemoryStore(Path(self._tmp.name))
-        # Suppress the active-workspace lookup so the origin axis is inert and
-        # only the scope axis under test moves.
-        import daecore.workspace.registry as reg
-        self._orig = reg.resolve_active_workspace
-        reg.resolve_active_workspace = lambda: None
-        self.addCleanup(lambda: setattr(reg, 'resolve_active_workspace', self._orig))
 
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_near_dup_cross_scope_records_alternate_scope(self):
+    def test_near_dup_cross_workspace_records_corroboration_origin(self):
         base = 'the retry budget must be bounded per provider call'
-        survivor = _remember_typed(self.store, base, ['trap'], scope='repo-a')
+        survivor = _remember_typed(self.store, base, ['trap'], workspace_id='ws-a')
 
         # Wire a FAKE probe: any incoming content maps to the seeded survivor at
         # a cosine above threshold. No embedder / no index / no ONNX.
@@ -86,28 +81,28 @@ class NearDupCrossScopeTests(unittest.TestCase):
         eng._near_dup_probe = lambda content: (survivor.id, 0.99)
 
         # A near-variant (different wording -> exact-id MISS -> near-dup gate)
-        # written under repo-b. The write is suppressed and folded onto survivor.
+        # written from ws-b. The write is suppressed and folded onto survivor.
         variant = 'retry budgets should be bounded for each provider call'
-        result = _remember_typed(self.store, variant, ['trap'], scope='repo-b')
+        result = _remember_typed(self.store, variant, ['trap'], workspace_id='ws-b')
 
         recs = self.store.list_records(include_inactive=True)
         self.assertEqual(len(recs), 1, 'near-dup must suppress the second write')
         self.assertEqual(result.id, survivor.id)
-        self.assertEqual(result.scope, 'repo-a')
+        self.assertEqual(result.workspace_id, 'ws-a')
         self.assertIn(
-            'repo-b', result.metadata.get('migration_alternate_scopes', []),
+            'ws-b', result.metadata.get('corroboration_origins', []),
         )
-        # Reachable by scoped recall under the loser scope (query with words from
-        # the stored content so there is token overlap).
-        hits = search_memory(self.store, 'retry budget provider', scope='repo-b')
+        # Reachable by workspace-selected recall under the loser origin (query
+        # with words from the stored content so there is token overlap).
+        hits = search_memory(self.store, 'retry budget provider', workspace_id='ws-b')
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].record.id, survivor.id)
-        # And by scoped forget under the loser scope.
-        self.assertTrue(_matches_selector(result, _scope_selector('repo-b')))
-        self.assertTrue(_matches_selector(result, _scope_selector('repo-a')))
+        # And by workspace forget selection under the loser origin.
+        self.assertTrue(_matches_selector(result, _workspace_selector('ws-b')))
+        self.assertTrue(_matches_selector(result, _workspace_selector('ws-a')))
 
 
-def _seed_record(content, *, rid, scope, idx):
+def _seed_record(content, *, rid, workspace_id, idx):
     created = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
     rec = MemoryRecord(
         id=rid,
@@ -116,7 +111,7 @@ def _seed_record(content, *, rid, scope, idx):
         state=MemoryState.ACTIVE,
         source='test',
         types=['trap'],
-        scope=scope,
+        workspace_id=workspace_id,
         created_at=created,
         updated_at=created,
         observed_at=created,
@@ -128,10 +123,10 @@ def _seed_record(content, *, rid, scope, idx):
     return rec
 
 
-class ContentRekeyCrossScopeRecallForgetTests(unittest.TestCase):
-    """The migration writer must fold loser scopes onto the canonical key, not a
-    dead 'rekey_alternate_scopes' key, so scoped recall + scoped forget reach the
-    survivor under either origin scope after the one-time collapse."""
+class ContentRekeyCrossWorkspaceRecallForgetTests(unittest.TestCase):
+    """The migration writer must fold loser origins onto the canonical key so
+    workspace-selected recall + forget reach the survivor under either origin
+    workspace after the one-time collapse."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -147,10 +142,10 @@ class ContentRekeyCrossScopeRecallForgetTests(unittest.TestCase):
                 existing[r.id] = r
             self.store._backend._write_records(existing)
 
-    def test_migration_folds_loser_scope_onto_canonical_key(self):
+    def test_migration_folds_loser_origin_onto_canonical_key(self):
         content = 'the ledger posting must net to zero across both legs'
-        a = _seed_record(content, rid='mem_old_a', scope='repo-a', idx=0)
-        b = _seed_record(content, rid='mem_old_b', scope='repo-b', idx=5)
+        a = _seed_record(content, rid='mem_old_a', workspace_id='ws-a', idx=0)
+        b = _seed_record(content, rid='mem_old_b', workspace_id='ws-b', idx=5)
         self._seed([a, b])
 
         result = content_rekey(self.store, apply=True)
@@ -158,18 +153,18 @@ class ContentRekeyCrossScopeRecallForgetTests(unittest.TestCase):
         recs = self.store.list_records(include_inactive=True)
         self.assertEqual(len(recs), 1)
         survivor = recs[0]
-        # Canonical key carries the loser scope; the dead keys are absent.
+        # Canonical key carries the loser origin; the retired fold key is absent.
         self.assertIn(
-            'repo-b', survivor.metadata.get('migration_alternate_scopes', []),
+            'ws-b', survivor.metadata.get('corroboration_origins', []),
         )
-        self.assertNotIn('rekey_alternate_scopes', survivor.metadata)
-        # Scoped recall under the loser scope reaches the survivor.
-        hits = search_memory(self.store, 'ledger posting net zero', scope='repo-b')
+        self.assertNotIn('migration_alternate_scopes', survivor.metadata)
+        # Workspace-selected recall under the loser origin reaches the survivor.
+        hits = search_memory(self.store, 'ledger posting net zero', workspace_id='ws-b')
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].record.id, survivor.id)
-        # Scoped forget under either scope targets it.
-        self.assertTrue(_matches_selector(survivor, _scope_selector('repo-b')))
-        self.assertTrue(_matches_selector(survivor, _scope_selector('repo-a')))
+        # Workspace forget selection under either origin targets it.
+        self.assertTrue(_matches_selector(survivor, _workspace_selector('ws-b')))
+        self.assertTrue(_matches_selector(survivor, _workspace_selector('ws-a')))
 
 
 if __name__ == '__main__':

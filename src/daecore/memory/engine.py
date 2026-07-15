@@ -399,7 +399,6 @@ class Engine:
         *,
         tags: list[str] | None,
         evidence: dict[str, Any] | None,
-        scope: str | None,
         confidence: float,
         source: str,
         resolved_origin: str,
@@ -429,24 +428,24 @@ class Engine:
         if evidence:
             target.evidence.update(evidence)
         # Corroboration: the content-only id collapses the same insight written
-        # across workspaces onto this one record. Count DISTINCT origins (active
-        # workspace_id, or scope when no workspace is active) that have
+        # across workspaces onto this one record. Count DISTINCT origin
+        # workspaces (workspace_id) that have
         # independently written it. Increment only on a genuinely NEW origin — a
         # same-origin re-remember must not bump it. This is an observed signal;
         # it does NOT touch confidence (held flat below) and nothing reads it for
         # ranking yet. The origin definition here is IDENTICAL to the one the
         # content-rekey migration uses, so a migrated count and live increments
         # agree.
-        # Origin = the per-request workspace threaded from the WAL (resolved from
-        # the relay cwd at request time), so a re-remember from repo B is
-        # attributed to B even while the daemon pointer rests on repo A -- the
-        # SAME resolution the create path uses. Falls back to the live pointer
-        # only for direct callers (sentinel unset).
+        # Origin = the per-request workspace threaded from the write request
+        # (resolved from the relay cwd at request time), so a re-remember from
+        # repo B is attributed to B even while the daemon pointer rests on repo
+        # A -- the SAME resolution the create path uses. Falls back to the live
+        # pointer only for direct callers (sentinel unset).
         if workspace_id is _WORKSPACE_UNSET:
             from daecore.workspace.registry import resolve_active_workspace
-            incoming_origin = resolve_active_workspace() or scope
+            incoming_origin = resolve_active_workspace()
         else:
-            incoming_origin = workspace_id or scope
+            incoming_origin = workspace_id
         if incoming_origin is not None:
             seen_origins = list(
                 target.metadata.get('corroboration_origins') or []
@@ -455,7 +454,7 @@ class Engine:
                 # Seed with the record's own first-write origin so a same-origin
                 # re-remember on a record that predates this tracking does not
                 # get mis-counted as a new origin.
-                first_origin = target.workspace_id or target.scope
+                first_origin = target.workspace_id
                 if first_origin is not None:
                     seen_origins.append(first_origin)
             if incoming_origin not in seen_origins:
@@ -466,21 +465,6 @@ class Engine:
                 if len(seen_origins) > _CORROBORATION_ORIGINS_CAP:
                     seen_origins = seen_origins[-_CORROBORATION_ORIGINS_CAP:]
                 target.metadata['corroboration_origins'] = seen_origins
-        # Scope axis (distinct from the origin axis above): the content-only id
-        # folds the SAME insight written under different scopes onto this one
-        # record. The two scope readers (search._scope_matches,
-        # forget._scope_matches) consult ONLY metadata['migration_alternate_scopes'],
-        # so an incoming write under a scope != the survivor's must record that
-        # scope there -- else scoped recall_memory(scope=incoming) and scoped
-        # forget(scope=incoming) both miss the folded memory. Keyed on the
-        # INCOMING scope= parameter, NOT incoming_origin (origin is
-        # workspace-or-scope; scope is the axis the readers match). Mirrors the
-        # content-rekey migration and migration.merge_from writers.
-        if scope is not None and scope != target.scope:
-            alt_scopes = list(target.metadata.get('migration_alternate_scopes') or [])
-            if scope not in alt_scopes:
-                alt_scopes.append(scope)
-                target.metadata['migration_alternate_scopes'] = alt_scopes
         attempted_confidence = max(0.0, min(1.0, float(confidence)))
         target.metadata.setdefault('confidence_sources', []).append({
             'source': source,
@@ -569,7 +553,6 @@ class Engine:
         tier: MemoryTier | str | None = None,
         source: str = 'agent',
         types: list[str] | None = None,
-        scope: str | None = None,
         confidence: float | None = None,
         tags: list[str] | None = None,
         evidence: dict[str, Any] | None = None,
@@ -691,7 +674,7 @@ class Engine:
             if state == MemoryState.ACTIVE:
                 state = MemoryState.CANDIDATE
             confidence = min(confidence, 0.65)
-        record_id = memory_id(content, scope)
+        record_id = memory_id(content)
         if scanner_flagged:
             # Persist the scanner verdict on the durable record so
             # `install --check-records` and doctor can surface flagged
@@ -711,7 +694,6 @@ class Engine:
                     existing,
                     tags=tags,
                     evidence=evidence,
-                    scope=scope,
                     confidence=confidence,
                     source=source,
                     resolved_origin=resolved_origin,
@@ -739,7 +721,6 @@ class Engine:
                         matched,
                         tags=tags,
                         evidence=evidence,
-                        scope=scope,
                         confidence=confidence,
                         source=source,
                         resolved_origin=resolved_origin,
@@ -837,7 +818,6 @@ class Engine:
                 source=source,
                 source_origin=resolved_origin,
                 types=list(resolved_types),
-                scope=scope,
                 confidence=confidence,
                 strength=strength,
                 base_half_life_hours=half_life,

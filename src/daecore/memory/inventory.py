@@ -1,5 +1,5 @@
-"""Generated-memory inventory: type/tier/lifecycle/scope/class breakdown and
-a filtered record listing.
+"""Generated-memory inventory: type/tier/lifecycle/workspace/class breakdown
+and a filtered record listing.
 
 Mirrors the read/aggregation shape of :mod:`daecore.memory.budget` — one
 ``store.list_records(include_inactive=True)`` read, then a single counting
@@ -10,8 +10,10 @@ duplicate, its neighbors:
   * ``report stats``                     — corpus/index health, not
                                             memory-record content.
 This module answers a different question: what is actually IN the store,
-broken down by type/tier/lifecycle/scope/class, plus enough temporal and
-safety signal to spot a stale or under-scanned store at a glance.
+broken down by type/tier/lifecycle/workspace/class, plus enough temporal and
+safety signal to spot a stale or under-scanned store at a glance. Workspace
+buckets render registry display names; records written outside every
+registered workspace bucket as ``(unattributed)``.
 """
 from __future__ import annotations
 
@@ -25,9 +27,30 @@ from daecore.time_utils import format_time, utc_now
 
 DEFAULT_LISTING_LIMIT = 50
 
+UNATTRIBUTED_LABEL = '(unattributed)'
+
+
+def _workspace_display_map() -> dict[str, str]:
+    """workspace_id → display name from the registry; empty when unreadable."""
+    try:
+        from daecore.workspace.registry import load_registry
+
+        return {e.workspace_id: e.display_name for e in load_registry().workspaces}
+    except Exception:  # noqa: BLE001 — labeling enrichment only
+        return {}
+
+
+def _workspace_bucket(workspace_id: str | None, display: dict[str, str]) -> str:
+    """Bucket label for a record's origin workspace: display name when
+    registered, the raw ws-id when not (still real attribution), the
+    unattributed sentinel when absent."""
+    if workspace_id is None:
+        return UNATTRIBUTED_LABEL
+    return display.get(workspace_id, workspace_id)
+
 
 def memory_inventory_report(store, *, now=None) -> dict[str, Any]:
-    """Aggregate the live memory store into a type/tier/lifecycle/scope/class inventory.
+    """Aggregate the live memory store into a type/tier/lifecycle/workspace/class inventory.
 
     One ``store.list_records(include_inactive=True)`` read (same shape as
     :func:`daecore.memory.budget.memory_budget_report`), then a single
@@ -42,7 +65,8 @@ def memory_inventory_report(store, *, now=None) -> dict[str, Any]:
     by_tier: Counter[str] = Counter()
     by_lifecycle: Counter[str] = Counter()
     by_class: Counter[str] = Counter()
-    by_scope: Counter[str] = Counter()
+    by_workspace: Counter[str] = Counter()
+    display = _workspace_display_map()
     flagged = 0
     unavailable = 0
     oldest = None
@@ -73,7 +97,7 @@ def memory_inventory_report(store, *, now=None) -> dict[str, Any]:
         # record, never a corpus chunk, so MemoryClass.CORPUS never appears
         # here by construction (see memory_class_for_epistemic's docstring).
         by_class[memory_class_for_epistemic(record.epistemic_class).value] += 1
-        by_scope[record.scope or '(global)'] += 1
+        by_workspace[_workspace_bucket(record.workspace_id, display)] += 1
         if record.metadata.get('scanner_flagged') is True:
             flagged += 1
         if record.metadata.get('scanner_unavailable') is True:
@@ -101,7 +125,7 @@ def memory_inventory_report(store, *, now=None) -> dict[str, Any]:
         'by_tier': dict(by_tier),
         'by_lifecycle': dict(by_lifecycle),
         'by_class': dict(by_class),
-        'by_scope': dict(by_scope),
+        'by_workspace': dict(by_workspace),
         'safety': {
             'flagged': flagged,
             'unavailable': unavailable,
@@ -130,41 +154,47 @@ def filter_memory_records(
     content_type: str | None = None,
     tier: str | None = None,
     lifecycle: str | None = None,
-    scope: str | None = None,
+    workspace: str | None = None,
     flagged: bool = False,
     limit: int | None = DEFAULT_LISTING_LIMIT,
 ) -> list[dict[str, Any]]:
     """Filter ``records`` and shape matches into ``memory map`` listing rows.
 
-    Filters AND-combine. ``content_type``/``scope`` match the same
+    Filters AND-combine. ``content_type``/``workspace`` match the same
     residual bucketing the dashboard uses (``--type other`` matches a
-    record with ``content_type=None``; ``--scope '(global)'`` matches a
-    record with ``scope=None``). Matches sort newest-first before
+    record with ``content_type=None``; ``--workspace '(unattributed)'``
+    matches a record with no origin workspace; a workspace id or display
+    name matches its bucket). Matches sort newest-first before
     ``limit`` applies (``limit=None`` returns every match — the CLI's
     ``--all``), so a capped listing always shows the most recent records
     rather than an arbitrary store-order prefix.
     """
+    display = _workspace_display_map()
     matched = [
         record for record in records
         if (content_type is None or (record.content_type or 'other') == content_type)
         and (tier is None or record.tier.value == tier)
         and (lifecycle is None or record.state.value == lifecycle)
-        and (scope is None or (record.scope or '(global)') == scope)
+        and (
+            workspace is None
+            or _workspace_bucket(record.workspace_id, display) == workspace
+            or record.workspace_id == workspace
+        )
         and (not flagged or record.metadata.get('scanner_flagged') is True)
     ]
     matched.sort(key=lambda record: record.created_at, reverse=True)
     if limit is not None:
         matched = matched[:limit]
-    return [_row(record) for record in matched]
+    return [_row(record, display) for record in matched]
 
 
-def _row(record: MemoryRecord) -> dict[str, Any]:
+def _row(record: MemoryRecord, display: dict[str, str]) -> dict[str, Any]:
     return {
         'id': record.id,
         'content_type': record.content_type or 'other',
         'tier': record.tier.value,
         'lifecycle': record.state.value,
-        'scope': record.scope or '(global)',
+        'workspace': _workspace_bucket(record.workspace_id, display),
         'created_at': format_time(record.created_at),
         'flagged': record.metadata.get('scanner_flagged') is True,
         'summary': record.content[:160],

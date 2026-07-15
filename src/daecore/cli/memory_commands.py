@@ -228,7 +228,6 @@ def cmd_remember(args):
             args.content,
             tier=MemoryTier(args.tier),
             source=args.source,
-            scope=args.scope,
         )
     except KeyboardInterrupt:
         term.aborted(
@@ -1178,8 +1177,8 @@ def cmd_memory_graph(args):
 def cmd_memory_map(args):
     """Report a generated-memory inventory, or list records matching filters.
 
-    No filters/flags renders the type/tier/lifecycle/scope/class dashboard;
-    any of --type/--tier/--lifecycle/--scope/--flagged/--all switches to a
+    No filters/flags renders the type/tier/lifecycle/workspace/class dashboard;
+    any of --type/--tier/--lifecycle/--workspace/--flagged/--all switches to a
     filtered record listing. Does not duplicate `memory budget` (size/cap),
     `memory graph` (coactivation), or `report stats` (index health) — see
     daecore.memory.inventory's module docstring.
@@ -1188,7 +1187,7 @@ def cmd_memory_map(args):
 
     store = _memory_store(args)
     filters_requested = bool(
-        args.type or args.tier or args.lifecycle or args.scope
+        args.type or args.tier or args.lifecycle or args.workspace
         or args.flagged or args.all
     )
 
@@ -1214,7 +1213,7 @@ def cmd_memory_map(args):
             content_type=args.type,
             tier=args.tier,
             lifecycle=args.lifecycle,
-            scope=args.scope,
+            workspace=args.workspace,
             flagged=args.flagged,
             limit=limit,
         )
@@ -1223,7 +1222,7 @@ def cmd_memory_map(args):
                 'type': args.type,
                 'tier': args.tier,
                 'lifecycle': args.lifecycle,
-                'scope': args.scope,
+                'workspace': args.workspace,
                 'flagged': args.flagged,
                 'limit': limit,
             },
@@ -1266,31 +1265,6 @@ def _human_bytes(size) -> str:
             return f'{int(value)} {unit}' if unit == 'B' else f'{value:.1f} {unit}'
         value /= 1024
     return f'{value:.1f} GB'
-
-
-def _short_scope(scope: str) -> str:
-    """A short, readable label for a workspace scope: the ``owner/repo`` slug of a
-    remote URL or the last component of a filesystem path. Residual and global
-    markers pass through unchanged; the full scope is available via ``--json``."""
-    if not scope or scope in ('(global)', 'other'):
-        return scope or '(global)'
-    s = scope.rstrip('/')
-    if '://' in s:
-        s = s.split('://', 1)[1].removesuffix('.git')
-        parts = [p for p in s.split('/') if p]
-        if len(parts) >= 2:
-            return '/'.join(parts[-2:])
-        return parts[-1] if parts else scope
-    return s.replace('\\', '/').rstrip('/').rsplit('/', 1)[-1] or scope
-
-
-def _shorten_scope_counts(by_scope: dict) -> dict:
-    """Collapse scope keys to short labels, summing any that collide."""
-    out: dict[str, int] = {}
-    for scope, count in (by_scope or {}).items():
-        key = _short_scope(scope)
-        out[key] = out.get(key, 0) + count
-    return out
 
 
 def _inventory_bar(count: int, top: int, width: int, *, fill: str, thin: str) -> str:
@@ -1375,8 +1349,8 @@ def _render_memory_inventory(report, *, stream) -> None:
     compact = [
         (diamond, 'By tier', _join_counts(report['by_tier'])),
         (diamond, 'Class', _join_counts(report['by_class'])),
-        (diamond, 'Scope',
-         _join_counts(_shorten_scope_counts(report['by_scope']), residual='(global)')),
+        (diamond, 'Workspace',
+         _join_counts(report['by_workspace'], residual='(unattributed)')),
         (' ', 'Flagged',
          f"{safety['flagged']} flagged · {safety['unavailable']} unavailable"
          f"   {arrow} memory map --flagged"),
@@ -1411,7 +1385,7 @@ def _render_memory_listing(listing, *, stream) -> None:
         flag_note = '  [flagged]' if row['flagged'] else ''
         detail = (
             f"{row['content_type']} · {row['tier']} · {row['lifecycle']} · "
-            f"{row['scope']} · {row['created_at']}{flag_note} "
+            f"{row['workspace']} · {row['created_at']}{flag_note} "
             f"{term.arrow(stream)} {row['summary']}"
         )
         rows.append(('warn' if row['flagged'] else 'info', row['id'], detail))

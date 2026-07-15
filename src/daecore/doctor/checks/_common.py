@@ -2,12 +2,34 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from daecore.doctor.signals import DoctorFinding as DoctorFinding
 
 _EVENT_HISTORY_ACTIONABLE_WINDOW = timedelta(minutes=30)
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceTarget:
+    """One root a workspace-scoped doctor check runs against.
+
+    Doctor resolves its targets from the workspace registry (one target per
+    registered workspace, labeled by display name) so verdicts never depend on
+    the process working directory. A single unlabeled target carries the
+    explicit ``--project-root`` override or the empty-registry first-run
+    fallback (cwd), where per-row labeling would be noise.
+
+    ``label`` is for humans and ``workspace_id`` is for routing; the two must
+    not be conflated. Display names come from directory basenames, so they are
+    neither unique nor unforgeable — only the registry's ``workspace_id`` can
+    decide which root a repair is applied to.
+    """
+
+    root: Path
+    label: str | None = None
+    workspace_id: str | None = None
 
 
 def _store_presence(config) -> tuple[str, str | None]:

@@ -24,8 +24,15 @@ from daecore.time_utils import utc_now
 class RetrievalBackend(Protocol):
     """The retrieval surface infer needs, injected by the engine."""
 
-    def memory_items(self, query: str, *, limit: int) -> list[dict]:
-        """Lifecycle-gated generated-memory items (retrieve_memory_context shape)."""
+    def memory_items(
+        self, query: str, *, limit: int, cwd: str | None = None,
+    ) -> list[dict]:
+        """Lifecycle-gated generated-memory items (retrieve_memory_context shape).
+
+        ``cwd`` is the situation's launch directory; the backend resolves the
+        install-wide ``[scope].mode`` containment from it so proactive firing
+        honors the same workspace boundary as an explicit recall.
+        """
         ...
 
     def load_record(self, memory_id: str) -> MemoryRecord | None:
@@ -71,8 +78,11 @@ def infer_candidates(
     candidates: list[SalienceCandidate] = []
 
     # Generated-memory surface (lifecycle-gated). Items omit code_anchors/valid_at,
-    # so hydrate the full record for the OCI coordinate axes.
-    for item in backend.memory_items(query, limit=mem_limit):
+    # so hydrate the full record for the OCI coordinate axes. The situation's
+    # cwd threads through so the backend can resolve [scope].mode containment
+    # request-scoped — proactive firing must honor the same workspace boundary
+    # as an explicit recall.
+    for item in backend.memory_items(query, limit=mem_limit, cwd=situation.cwd):
         memory_id = item.get('memory_id')
         if not memory_id:
             continue
@@ -123,12 +133,10 @@ class DaemonRetrievalBackend:
         self,
         config,
         *,
-        scope: str | None = None,
         dense_threshold: float = 0.20,
         store=None,
     ):
         self._config = config
-        self._scope = scope
         self._dense_threshold = dense_threshold
         # An injected store lets the daemon share ONE MemoryStore across the
         # retrieval backend, the rule-stats channel, and the rules provider
@@ -141,9 +149,22 @@ class DaemonRetrievalBackend:
             self._store = MemoryStore(self._config)
         return self._store
 
-    def memory_items(self, query: str, *, limit: int) -> list[dict]:
+    def memory_items(
+        self, query: str, *, limit: int, cwd: str | None = None,
+    ) -> list[dict]:
+        import daecore.server as _s
         from daecore.retrieval.context_composer import retrieve_memory_context
-        result = retrieve_memory_context(self._get_store(), query, limit=limit, scope=self._scope)
+        # Install-wide [scope].mode containment, resolved per evaluation from
+        # the situation's cwd. The daemon is a shared singleton serving
+        # concurrent sessions, so the firing surface must never inherit
+        # another session's active pointer — and under strict mode an
+        # unresolvable workspace admits nothing (fail closed), exactly like
+        # an explicit recall.
+        workspace_filter = _s._workspace_containment_filter(self._config, cwd=cwd)
+        result = retrieve_memory_context(
+            self._get_store(), query, limit=limit,
+            workspace_filter=workspace_filter,
+        )
         return result.get('items', [])
 
     def load_record(self, memory_id: str) -> MemoryRecord | None:

@@ -17,6 +17,7 @@ from daecore.memory.schema import (
     MemoryEvent,
     MemoryRecord,
     format_time,
+    origin_workspaces,
     parse_time,
     utc_now,
 )
@@ -40,7 +41,7 @@ class ForgetError(RuntimeError):
 
 @dataclass(frozen=True)
 class ForgetSelector:
-    scope: str | None = None
+    workspace: str | None = None
     before: str | datetime | None = None
     all_records: bool = False
 
@@ -160,15 +161,42 @@ def _append_archon_event(
         os.fsync(fh.fileno())
 
 
+def _resolve_workspace_selector(token: str) -> str:
+    """Resolve a `--workspace` token (ws-id or unique display name) to a ws-id.
+
+    Fails loud on an unknown token — a forget selector must never silently
+    widen or match nothing because of a typo.
+    """
+    from daecore.workspace.registry import load_registry
+
+    try:
+        registry = load_registry()
+    except ValueError as exc:
+        raise ForgetError(f'workspace registry is not loadable: {exc}') from exc
+    if registry.get(token) is not None:
+        return token
+    named = [e for e in registry.workspaces if e.display_name == token]
+    if len(named) == 1:
+        return named[0].workspace_id
+    if len(named) > 1:
+        raise ForgetError(
+            f'workspace name {token!r} is ambiguous; use its workspace_id'
+        )
+    raise ForgetError(f'unknown workspace: {token!r} (not a registered id or name)')
+
+
 def _selector_to_dict(selector: ForgetSelector) -> dict[str, Any]:
     active = [
         value is not None and value is not False
-        for value in (selector.scope, selector.before, selector.all_records)
+        for value in (selector.workspace, selector.before, selector.all_records)
     ]
     if sum(active) != 1:
-        raise ForgetError('choose exactly one forget selector: --scope, --before, or --all')
-    if selector.scope is not None:
-        return {'type': 'scope', 'scope': selector.scope}
+        raise ForgetError('choose exactly one forget selector: --workspace, --before, or --all')
+    if selector.workspace is not None:
+        return {
+            'type': 'workspace',
+            'workspace_id': _resolve_workspace_selector(selector.workspace),
+        }
     if selector.before is not None:
         return {
             'type': 'before',
@@ -177,19 +205,16 @@ def _selector_to_dict(selector: ForgetSelector) -> dict[str, Any]:
     return {'type': 'all'}
 
 
-def _scope_matches(record: MemoryRecord, scope: str) -> bool:
-    if record.scope == scope:
-        return True
-    alternates = (record.metadata or {}).get('migration_alternate_scopes') or []
-    return scope in alternates
+def _workspace_matches(record: MemoryRecord, workspace_id: str) -> bool:
+    return workspace_id in origin_workspaces(record)
 
 
 def _matches_selector(record: MemoryRecord, selector: dict[str, Any]) -> bool:
     selector_type = selector['type']
     if selector_type == 'all':
         return True
-    if selector_type == 'scope':
-        return _scope_matches(record, selector['scope'])
+    if selector_type == 'workspace':
+        return _workspace_matches(record, selector['workspace_id'])
     if selector_type == 'before':
         # --before compares created_at only. A legacy persisted operation may
         # still carry a 'by' key; it is ignored so the comparison never widens
@@ -802,7 +827,15 @@ def _load_snapshot(path: Path) -> tuple[dict[str, Any], list[MemoryRecord], list
             if line.strip()
         ]
 
-    records = [MemoryRecord.from_dict(row) for row in read_rows('records')]
+    record_rows = read_rows('records')
+    # A row predating workspace attribution still restores. Its id was always
+    # derived from normalized content ALONE — the retired free-text `scope`
+    # never contributed — so the id a snapshot carries is exactly the id the
+    # current algorithm mints, and `from_dict` simply ignores the dead field.
+    # Such a record comes back unattributed rather than not at all: recovery
+    # exists to make forget reversible, and refusing the snapshot to avoid
+    # losing an attribution tag would trade the whole body for the label on it.
+    records = [MemoryRecord.from_dict(row) for row in record_rows]
     events = [MemoryEvent.from_dict(row) for row in read_rows('events')]
     edges = [MemoryEdge.from_dict(row) for row in read_rows('edges')]
     return manifest, records, events, edges

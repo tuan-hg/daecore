@@ -81,9 +81,9 @@ file hash, and chunk hash metadata. Records also carry
 `imported:codex` and the native-import type mapping. Stored chunk content is
 constrained to the target generated-memory tier budget before scanner review
 and persistence; the raw file hash remains metadata for idempotency and
-tombstone checks. Claude Code imports discovered from `daecore install` use
-the current project root as the exact Daecore scope, while Codex imports are
-user-wide. Claude Code consent is stored per project; Codex consent is
+tombstone checks. Claude Code imports discovered from `daecore install` resolve the
+`workspace_id` from the current project root, while Codex imports are
+unattributed (no workspace_id, visible everywhere). Claude Code consent is stored per project; Codex consent is
 user-wide in `~/.daecore/external_imports.json`.
 
 Native imports are generated-memory records, not corpus sources. They reuse

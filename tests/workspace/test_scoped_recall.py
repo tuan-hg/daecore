@@ -25,7 +25,6 @@ import daecore.server as server
 from daecore.cli import cmd_use
 from daecore.config import ConfigError, CrossWorkspaceConfig, load_config
 from daecore.config.loader import _parse_cross_workspace
-from daecore.config.scope import auto_detect_scope_mode
 from daecore.retrieval import indexer
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.storage.index_generations import resolve_index_path
@@ -1017,36 +1016,10 @@ class TestMemoryAxisScoping:
 # ---------------------------------------------------------------------------
 
 class TestMemoryScopeCoherence:
-    def _seed_two_scopes(self, tmp_path):
-        # Auto-detect counts distinct 'scope' values in records.jsonl (NOT the
-        # registry), so seed two to make auto-detect genuinely return 'strict'.
-        records = tmp_path / "home" / "memory" / "records.jsonl"
-        records.parent.mkdir(parents=True, exist_ok=True)
-        records.write_text(
-            '{"scope": "scope-a"}\n{"scope": "scope-b"}\n', encoding="utf-8"
-        )
-        return records
-
-    def test_global_forces_all_over_auto_detected_strict(self, tmp_path):
-        # Genuine strict: two distinct scopes -> auto-detect 'strict'. In global
-        # mode the loader must override it to 'all' so memory recall matches the
-        # all-merged corpus default. A regression narrowing the guard to only
-        # 'relaxed' would break exactly this path.
-        records = self._seed_two_scopes(tmp_path)
-        assert auto_detect_scope_mode(records) == "strict"  # premise is real
-        a = tmp_path / "a"
-        _make_workspace(a, doc_name="a.md", body="# A\n\nAlpha body content here for indexing.\n")
-        register_workspace(_entry("ws-a", a, "repo-a"))
-        register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
-        cfg = load_config(a / "daecore.toml", repo_root=a)
-        assert cfg.is_global is True
-        assert cfg.scope.mode == "all"
-
     def test_global_respects_operator_strict_override(self, tmp_path):
         # An explicit [scope] mode = "strict" is a deliberate operator choice
         # (the deferred multi-client isolation posture) and must NOT be clobbered
         # to 'all'. This is the branch most likely to regress silently.
-        self._seed_two_scopes(tmp_path)
         a = tmp_path / "a"
         a.mkdir(parents=True, exist_ok=True)
         (a / "daecore.toml").write_text(
@@ -1066,13 +1039,34 @@ class TestMemoryScopeCoherence:
 
     def test_no_registry_scope_not_forced_all(self, tmp_path):
         # No absorbed workspaces -> zero-workspace global install; the loader
-        # must NOT force scope.mode to 'all' (no workspaces -> auto-detect
-        # finds <=1 distinct scope, so relaxed/strict, not all).
+        # must NOT force scope.mode to 'all' (auto-detect counts REGISTERED
+        # workspaces, so <2 registered -> relaxed, not all).
         a = tmp_path / "solo"
         _make_workspace(a, doc_name="x.md", body="# X\n\nSolo content body here.\n")
         cfg = load_config(a / "daecore.toml", repo_root=a)
         assert cfg.is_global is True
         assert cfg.scope.mode in ("relaxed", "strict")
+
+    def test_auto_detect_multi_workspace_yields_all(self, tmp_path):
+        # The registry-based auto-detect: >=2 registered workspaces default the
+        # install-wide [scope] mode to 'all' (memory is federated across
+        # workspaces; silently narrowing recall to one would hide the others'
+        # records). This is the replacement contract for the retired free-text
+        # scope-value count auto-detect.
+        from daecore.config.scope import auto_detect_scope_mode
+
+        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
+        assert auto_detect_scope_mode() == "all"
+
+    def test_auto_detect_single_workspace_yields_relaxed(self, tmp_path):
+        # <2 registered workspaces -> 'relaxed'. Auto-detect can NEVER return
+        # 'strict' now (strict is an explicit operator opt-in only), so a single
+        # registered workspace lands on the relaxed default, not strict.
+        from daecore.config.scope import auto_detect_scope_mode
+
+        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        assert auto_detect_scope_mode() == "relaxed"
 
 
 class TestLegacyRegistryGuard:

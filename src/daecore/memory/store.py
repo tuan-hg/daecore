@@ -31,8 +31,6 @@ from daecore.memory.jsonl_backend import (
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
-from daecore.memory.migrations.migration import merge_from as _merge_from
-from daecore.memory.migrations.migration import migrate_per_repo_memory_if_needed
 from daecore.memory.schema import (
     TIER_CONTENT_BYTE_LIMITS,
     MemoryEdge,
@@ -57,7 +55,6 @@ __all__ = [
     'MemoryStoreLockTimeout',
     'MemoryStoreWriteError',
     'EcsRequiredButUnavailableError',
-    'migrate_per_repo_memory_if_needed',
     '_constrain_content',
     '_fit_utf8',
     '_DISTINCT_QUERIES_CAP',
@@ -723,7 +720,6 @@ class MemoryStore:
         tier: MemoryTier | str | None = None,
         source: str = 'agent',
         types: list[str] | None = None,
-        scope: str | None = None,
         confidence: float | None = None,
         tags: list[str] | None = None,
         evidence: dict[str, Any] | None = None,
@@ -759,7 +755,7 @@ class MemoryStore:
         return self._engine.remember(
             content,
             tier=tier, source=source, types=types,
-            scope=scope, confidence=confidence, tags=tags, evidence=evidence,
+            confidence=confidence, tags=tags, evidence=evidence,
             now=now, state=state, linked_memory_ids=linked_memory_ids,
             metadata=metadata, content_byte_limit=content_byte_limit,
             overload_threshold=overload_threshold,
@@ -809,15 +805,6 @@ class MemoryStore:
             record_ids, event_type,
             now=now, reason=reason, coactivate_all=coactivate_all,
         )
-
-    def merge_from(
-        self,
-        other: MemoryStore,
-        *,
-        source_scope: str | None = None,
-        now=None,
-    ) -> dict[str, int]:
-        return _merge_from(self, other, source_scope=source_scope, now=now)
 
     def update_many(
         self,

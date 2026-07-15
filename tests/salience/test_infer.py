@@ -22,7 +22,7 @@ class _FakeBackend:
         self._records = records or {}
         self._corpus = corpus or []
 
-    def memory_items(self, query, *, limit):
+    def memory_items(self, query, *, limit, cwd=None):
         return self._items[:limit]
 
     def load_record(self, memory_id):
@@ -115,3 +115,75 @@ def test_infer_admits_unflagged_record_alongside_flagged():
     )
     out = infer_candidates(SituationVector(prompt='x'), backend)
     assert [c.id for c in out] == ['ok']
+
+
+class _CwdProbeBackend(_FakeBackend):
+    """Records the cwd each memory_items call received."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.seen_cwd = []
+
+    def memory_items(self, query, *, limit, cwd=None):
+        self.seen_cwd.append(cwd)
+        return super().memory_items(query, limit=limit, cwd=cwd)
+
+
+def test_infer_threads_the_situations_cwd_into_memory_retrieval():
+    # SituationVector.cwd exists precisely so the firing path can resolve
+    # [scope].mode containment request-scoped; infer must hand it to the
+    # backend on every evaluation.
+    backend = _CwdProbeBackend()
+    infer_candidates(
+        SituationVector(prompt='refund', cwd='C:/repo/alpha'), backend,
+    )
+    assert backend.seen_cwd == ['C:/repo/alpha']
+
+
+def test_daemon_backend_resolves_containment_from_the_request_cwd(monkeypatch):
+    from types import SimpleNamespace
+
+    import daecore.retrieval.context_composer as composer
+    import daecore.server as srv
+    from daecore.salience.infer import DaemonRetrievalBackend
+
+    captured = {}
+
+    def fake_retrieve(store, query, *, limit, workspace_filter=None, **_kw):
+        captured['filter'] = workspace_filter
+        return {'items': []}
+
+    monkeypatch.setattr(composer, 'retrieve_memory_context', fake_retrieve)
+    monkeypatch.setattr(
+        srv, '_resolve_active_workspace',
+        lambda cwd=None: 'ws-a' if cwd == 'C:/repo/alpha' else None,
+    )
+    config = SimpleNamespace(scope=SimpleNamespace(mode='strict'))
+    backend = DaemonRetrievalBackend(config, store=object())
+
+    backend.memory_items('q', limit=5, cwd='C:/repo/alpha')
+    assert captured['filter'] == frozenset({'ws-a'})
+
+    # Strict mode with no resolvable workspace admits nothing (fail closed) --
+    # the shared active pointer of another session never leaks in.
+    backend.memory_items('q', limit=5, cwd=None)
+    assert captured['filter'] == frozenset()
+
+
+def test_daemon_backend_applies_no_filter_under_all_mode(monkeypatch):
+    from types import SimpleNamespace
+
+    import daecore.retrieval.context_composer as composer
+    from daecore.salience.infer import DaemonRetrievalBackend
+
+    captured = {}
+
+    def fake_retrieve(store, query, *, limit, workspace_filter=None, **_kw):
+        captured['filter'] = workspace_filter
+        return {'items': []}
+
+    monkeypatch.setattr(composer, 'retrieve_memory_context', fake_retrieve)
+    config = SimpleNamespace(scope=SimpleNamespace(mode='all'))
+    backend = DaemonRetrievalBackend(config, store=object())
+    backend.memory_items('q', limit=5, cwd='C:/repo/alpha')
+    assert captured['filter'] is None

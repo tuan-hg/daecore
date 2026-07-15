@@ -8,9 +8,9 @@ renders (the per-reminder cap can truncate the gate's survivors), so a truncated
 candidate leaves no phantom dedup mark. The hot path never invokes the
 mini-model.
 
-Inference is the sole firing model: there are no explicit operator rules. Each
-inferred candidate is scoped to the engine's project (cross-project candidates
-are refused). A corpus candidate's pedigree is bridged from its stored
+Inference is the sole firing model: there are no explicit operator rules.
+Generated memory is federated across workspaces, so candidates are not
+workspace-gated. A corpus candidate's pedigree is bridged from its stored
 `authority` facet: a canonical-root chunk is floor-eligible, a
 local/imported-root chunk maps to `imported` and stays outside the floor —
 recall-able but never pushed pre-attentively.
@@ -68,25 +68,25 @@ class SalienceResult:
 
 
 class SalienceEngine:
-    """Orchestrates the inference firing pipeline for one project scope.
+    """Orchestrates the inference firing pipeline.
 
     Holds the in-memory per-session state (the daemon is a singleton serving
     concurrent sessions). Inference is the sole firing model — there is no
-    explicit-rule registry to cache or refresh.
+    explicit-rule registry to cache or refresh. Generated memory is federated
+    across workspaces, so candidates are not workspace-gated here; workspace
+    attribution rides each candidate as provenance only.
     """
 
     def __init__(
         self,
         backend: RetrievalBackend,
         *,
-        scope: str | None = None,
         gate_config: GateConfig | None = None,
         coeffs: SpatialBiasConfig | None = None,
         on_fire: Callable[[SalienceResult, SituationVector], None] | None = None,
         per_reminder_tokens: int | None = None,
     ) -> None:
         self._backend = backend
-        self._scope = scope
         self._cfg = gate_config or GateConfig()
         self._coeffs = coeffs
         self._on_fire = on_fire
@@ -106,22 +106,12 @@ class SalienceEngine:
         silently — the firing modules carry no I/O coupling."""
         self._on_fire = on_fire
 
-    @property
-    def scope(self) -> str | None:
-        return self._scope
-
-    def _in_scope(self, project_id: str | None) -> bool:
-        # Fire only in the candidate's own project or as a global (None) memory;
-        # cross-project content is refused. An unscoped engine accepts all.
-        return project_id is None or self._scope is None or project_id == self._scope
-
     def evaluate(self, situation: SituationVector, *, now: datetime | None = None) -> SalienceResult:
         now = now or utc_now()
 
-        # ① Infer (both surfaces), scoped to this project. No session access
+        # ① Infer (both surfaces). No session access
         #    here, so this stays outside the per-session lock.
-        inferred = infer_candidates(situation, self._backend, coeffs=self._coeffs)
-        candidates = [c for c in inferred if self._in_scope(c.project_id)]
+        candidates = infer_candidates(situation, self._backend, coeffs=self._coeffs)
         # Skip NaN: the generated-memory channel carries no dense floor, so an
         # uncalibrated composite can be NaN, and `max` over a NaN is undefined.
         # top_score is audit-only (gates nothing) — keep it honest regardless.

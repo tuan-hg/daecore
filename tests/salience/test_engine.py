@@ -2,8 +2,9 @@
 
 Composition tests over the runtime order operators see: situation → infer →
 gate → compose → commit. Inference is the sole firing model — there are no
-explicit operator rules. Exercises the runtime seams: the fail-closed floor
-end-to-end, inferred firing, cross-project refusal, dedup across calls,
+explicit operator rules. Generated memory is federated across workspaces, so
+candidates are not workspace-gated. Exercises the runtime seams: the
+fail-closed floor end-to-end, inferred firing, dedup across calls,
 context-pressure skip, the generic adoption NUDGE, the audit decision field,
 the gate-decides / engine-commits split, and commit-only-what-renders under
 compose truncation.
@@ -23,7 +24,7 @@ def _rec(
     memory_kind=None,
     epistemic_class='canonical',
     validation_status='canonical',
-    scope=None,
+    workspace_id=None,
     action_vector=None,
 ):
     return MemoryRecord(
@@ -33,7 +34,7 @@ def _rec(
         memory_kind=memory_kind,
         epistemic_class=epistemic_class,
         validation_status=validation_status,
-        scope=scope,
+        workspace_id=workspace_id,
         action_vector=action_vector,
     )
 
@@ -46,7 +47,7 @@ class _FakeBackend:
         self._records = dict(records or {})
         self._corpus = list(corpus)
 
-    def memory_items(self, query, *, limit):
+    def memory_items(self, query, *, limit, cwd=None):
         return self._items[:limit]
 
     def load_record(self, memory_id):
@@ -65,7 +66,7 @@ class _SequenceBackend(_FakeBackend):
         super().__init__()
         self._n = 0
 
-    def memory_items(self, query, *, limit):
+    def memory_items(self, query, *, limit, cwd=None):
         self._n += 1
         rid = f'm{self._n}'
         self._records[rid] = _rec(rid, f'distinct guidance number {self._n} for the ledger')
@@ -93,11 +94,10 @@ def _situation(
     )
 
 
-def _engine(backend, *, scope='proj', on_fire=None, gate_config=None,
+def _engine(backend, *, on_fire=None, gate_config=None,
             per_reminder_tokens=None):
     return SalienceEngine(
         backend,
-        scope=scope,
         on_fire=on_fire,
         gate_config=gate_config,
         per_reminder_tokens=per_reminder_tokens,
@@ -159,16 +159,6 @@ class EngineFiringTests:
         res = _engine(backend).evaluate(_situation())
         assert res.fired
         assert res.fired_record_ids == ('c1',)
-
-    def test_cross_project_inferred_refused(self) -> None:
-        # The post-merge scope filter refuses a foreign-scope generated-memory
-        # record served by similarity — the production-likely cross-project path
-        # (the backend retrieves by similarity, not scope).
-        foreign = _rec('m-foreign', 'guidance from another project', scope='other-project')
-        backend = _FakeBackend(items=[{'memory_id': 'm-foreign', 'composite_score': 0.9}],
-                               records={'m-foreign': foreign})
-        res = _engine(backend, scope='proj').evaluate(_situation())
-        assert not res.fired
 
     def test_no_fire_leaves_result_clean(self) -> None:
         below = _rec('m1', 'synth advice', epistemic_class='generated_synth', validation_status='unverified')
@@ -398,10 +388,6 @@ class EngineApiTests:
         eng.set_on_fire(None)
         assert eng.evaluate(_situation()).fired
         assert seen == []  # rewired to None → no callback fires
-
-    def test_scope_property(self) -> None:
-        eng = _engine(_FakeBackend(), scope='proj-A')
-        assert eng.scope == 'proj-A'
 
 
 class EngineConcurrencyTests:

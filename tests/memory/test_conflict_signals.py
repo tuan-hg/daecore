@@ -29,12 +29,12 @@ from daecore.memory.policy import (
 from daecore.memory.schema import MemoryRecord, memory_id
 
 
-def _record(content: str, *, scope: str | None = 'global', tier: MemoryTier = MemoryTier.SHORT) -> MemoryRecord:
+def _record(content: str, *, workspace_id: str | None = None, tier: MemoryTier = MemoryTier.SHORT) -> MemoryRecord:
     return MemoryRecord(
-        id=memory_id(content, scope),
+        id=memory_id(content),
         content=content,
         tier=tier,
-        scope=scope,
+        workspace_id=workspace_id,
     )
 
 
@@ -176,13 +176,24 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual({s.name for s in report.signals}, {'supersession_marker'})
         self.assertFalse(report.flagged)
 
-    def test_different_scope_short_circuits(self):
+    def test_different_workspace_short_circuits(self):
+        # Two records attributed to DIFFERENT workspaces (both non-None) are
+        # parallel truths about different codebases — never a conflict.
         report = evaluate_conflict(
-            _record('Always use parity-check before push', scope='daecore'),
-            _record('Never use parity-check before push', scope='companion'),
+            _record('Always use parity-check before push', workspace_id='ws-daecore'),
+            _record('Never use parity-check before push', workspace_id='ws-companion'),
         )
         self.assertEqual(report.signals, ())
         self.assertFalse(report.flagged)
+
+    def test_unattributed_record_still_conflicts(self):
+        # An unattributed record (workspace_id=None) has no identity to
+        # separate it — it conflicts with anything, attributed or not.
+        report = evaluate_conflict(
+            _record('Always use parity-check before push', workspace_id='ws-daecore'),
+            _record('Never use parity-check before push'),
+        )
+        self.assertIn('antonym_pair', {signal.name for signal in report.signals})
 
 
 class AggregationTests(unittest.TestCase):
@@ -252,13 +263,11 @@ class ConflictPacketIntegrationTests(unittest.TestCase):
             store.remember(
                 'Agents must use parity-check before mirror push',
                 tier=MemoryTier.SHORT,
-                scope='daecore',
                 confidence=0.85,
             )
             store.remember(
                 'Agents must not use parity-check before mirror push',
                 tier=MemoryTier.SHORT,
-                scope='daecore',
                 confidence=0.60,
             )
             packets = build_conflict_packets(store)
@@ -272,8 +281,8 @@ class ConflictPacketIntegrationTests(unittest.TestCase):
             store = MemoryStore(_config(Path(td)))
             a_content = 'Configure database connections for production traffic'
             b_content = 'Tear down database connections for production traffic'
-            store.remember(a_content, tier=MemoryTier.SHORT, scope='infra')
-            store.remember(b_content, tier=MemoryTier.SHORT, scope='infra')
+            store.remember(a_content, tier=MemoryTier.SHORT)
+            store.remember(b_content, tier=MemoryTier.SHORT)
             packets = build_conflict_packets(store, embedder=_FakeEmbedder({
                 a_content: [1.0, 0.0],
                 b_content: [-1.0, 0.0],
@@ -292,12 +301,10 @@ class ConflictPacketIntegrationTests(unittest.TestCase):
             store.remember(
                 'Always run daecore refresh after pulling new sources',
                 tier=MemoryTier.SHORT,
-                scope='daecore',
             )
             store.remember(
                 'Never run daecore refresh after pulling new sources',
                 tier=MemoryTier.SHORT,
-                scope='daecore',
             )
             packets = build_conflict_packets(store, embedder=_BoomEmbedder())
             self.assertEqual(len(packets), 1)
@@ -309,14 +316,12 @@ class ConflictPacketIntegrationTests(unittest.TestCase):
             winner = store.remember(
                 'Agents must use parity-check before mirror push',
                 tier=MemoryTier.SHORT,
-                scope='daecore',
                 confidence=0.90,
                 evidence={'source': 'test'},
             )
             loser = store.remember(
                 'Agents must not use parity-check before mirror push',
                 tier=MemoryTier.SHORT,
-                scope='daecore',
                 confidence=0.50,
             )
             decisions = resolve_conflicts(store, apply=True)
@@ -331,13 +336,11 @@ class ConflictPacketIntegrationTests(unittest.TestCase):
             winner = store.remember(
                 'Agents must use parity-check before mirror push',
                 tier=MemoryTier.SHORT,
-                scope='daecore',
                 confidence=0.90,
             )
             loser = store.remember(
                 'Agents must not use parity-check before mirror push',
                 tier=MemoryTier.SHORT,
-                scope='daecore',
                 confidence=0.55,
             )
             packet = build_conflict_packets(store)[0]

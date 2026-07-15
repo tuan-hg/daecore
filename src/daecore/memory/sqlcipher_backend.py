@@ -40,6 +40,8 @@ from daecore.memory.jsonl_backend import (
     MemoryStoreWriteError,
 )
 from daecore.memory.schema import (
+    SCOPE_ATTRIBUTION_META_KEY,
+    LegacyScopeUnmigratedError,
     MemoryEdge,
     MemoryEvent,
     MemoryEventType,
@@ -88,6 +90,9 @@ class SqlcipherBackend:
         self._mode = mode
         self._conn_lock = threading.RLock()
         self._conn: Any | None = None
+        # Legacy-scope rewrite guard: only the CLEAN verdict is cached (see
+        # _assert_no_unmigrated_scope).
+        self._legacy_scope_clean = False
 
     # ------------------------------------------------------------------
     # Connection lifecycle
@@ -179,6 +184,38 @@ class SqlcipherBackend:
         ).fetchall()
         return [MemoryRecord.from_dict(json.loads(r['payload'])) for r in rows]
 
+    def _assert_no_unmigrated_scope(self) -> None:
+        """Refuse a full-record rewrite while un-migrated legacy scope exists.
+
+        Record serialization no longer emits the retired free-text ``scope``,
+        so any full rewrite would NULL the column store-wide — destroying the
+        only input the one-time `daecore store attribute` backfill maps onto
+        ``workspace_id``. Fail closed until that backfill has run.
+
+        Only the CLEAN verdict is cached (nothing can write a legacy scope
+        anymore, so clean is permanent). A dirty verdict re-censuses on every
+        attempt: a long-lived daemon must start accepting writes the moment
+        the operator's separate-process backfill lands, without a restart.
+        """
+        if self._legacy_scope_clean:
+            return
+        conn = self._connection()
+        present = False
+        if not conn.execute(
+            'SELECT 1 FROM daecore_meta WHERE key = ?',
+            (SCOPE_ATTRIBUTION_META_KEY,),
+        ).fetchone():
+            try:
+                present = bool(conn.execute(
+                    "SELECT 1 FROM records WHERE scope IS NOT NULL "
+                    "AND TRIM(scope) <> '' LIMIT 1"
+                ).fetchone())
+            except Exception:  # noqa: BLE001 — no scope column => nothing to protect
+                present = False
+        if present:
+            raise LegacyScopeUnmigratedError()
+        self._legacy_scope_clean = True
+
     def write_records(self, records: dict[str, MemoryRecord]) -> None:
         """Replace the stored records with the supplied mapping.
 
@@ -187,6 +224,7 @@ class SqlcipherBackend:
         backend uses DELETE+INSERT inside a single transaction so the
         end state is identical from the caller's point of view.
         """
+        self._assert_no_unmigrated_scope()
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
@@ -634,6 +672,7 @@ class SqlcipherBackend:
         events: list[MemoryEvent],
         edges: dict[str, MemoryEdge],
         bindings: list[dict[str, Any]] | None,
+        allow_unmigrated_scope: bool = False,
     ) -> None:
         """Persist a content-rekey's records+events+edges(+bindings) ATOMICALLY.
 
@@ -643,7 +682,16 @@ class SqlcipherBackend:
         is no half-migrated window where records are content-keyed but the
         events/edges/bindings still point at vanished old ids. ``bindings=None``
         means the caller has no binding plan to write (leave the table as-is).
+
+        ``allow_unmigrated_scope=True`` is reserved for the scope-attribution
+        backfill — the one rewrite that is ALLOWED to strip the retired legacy
+        scope, because mapping-then-stripping it is its entire job. Every other
+        caller is refused while un-migrated legacy scope exists (the ordering
+        that keeps a content rekey or archive import from destroying the
+        attribution evidence first).
         """
+        if not allow_unmigrated_scope:
+            self._assert_no_unmigrated_scope()
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')

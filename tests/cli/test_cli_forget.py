@@ -16,14 +16,14 @@ from daecore.memory.forget import (
 
 def _plan(record_count: int = 2) -> ForgetPlan:
     return ForgetPlan(
-        selector={'type': 'scope', 'scope': 'repo'},
+        selector={'type': 'workspace', 'workspace_id': 'repo'},
         record_ids=[f'mem_{idx}' for idx in range(record_count)],
         record_count=record_count,
         confirmation_phrase=required_confirmation_phrase(record_count),
     )
 
 
-def test_cmd_forget_scope_requires_exact_confirmation(monkeypatch, capsys):
+def test_cmd_forget_workspace_requires_exact_confirmation(monkeypatch, capsys):
     config = SimpleNamespace()
     calls: dict[str, object] = {}
     now = datetime(2026, 5, 22, tzinfo=UTC)
@@ -38,7 +38,7 @@ def test_cmd_forget_scope_requires_exact_confirmation(monkeypatch, capsys):
     monkeypatch.setattr('builtins.input', lambda _prompt='': 'wrong')
 
     args = SimpleNamespace(
-        scope='repo',
+        workspace='repo',
         before=None,
         by='created_at',
         all=False,
@@ -60,7 +60,7 @@ def test_cmd_forget_scope_requires_exact_confirmation(monkeypatch, capsys):
 
     assert forget_commands.cmd_forget(args) == 0
     assert calls['schedule'][0] is config
-    assert calls['schedule'][1].scope == 'repo'
+    assert calls['schedule'][1].workspace == 'repo'
     assert calls['schedule'][2] == required_confirmation_phrase(2)
     out = capsys.readouterr().out
     assert 'Forget scheduled' in out
@@ -90,7 +90,7 @@ def test_full_reset_disclosure_survives_the_connected_lifecycle(monkeypatch, cap
     monkeypatch.setattr(forget_commands, 'schedule_forget', lambda *_args, **_kwargs: result)
     monkeypatch.setattr('builtins.input', lambda _prompt='': plan.confirmation_phrase)
     args = SimpleNamespace(
-        scope=None,
+        workspace=None,
         before=None,
         by='created_at',
         all=True,
@@ -149,7 +149,7 @@ def test_cmd_forget_status_cancel_execute_due_and_recover(monkeypatch, capsys, t
     )
 
     assert forget_commands.cmd_forget(SimpleNamespace(
-        scope=None,
+        workspace=None,
         before=None,
         by='created_at',
         all=False,
@@ -163,7 +163,7 @@ def test_cmd_forget_status_cancel_execute_due_and_recover(monkeypatch, capsys, t
     assert '0.0s' in out
 
     assert forget_commands.cmd_forget(SimpleNamespace(
-        scope=None,
+        workspace=None,
         before=None,
         by='created_at',
         all=False,
@@ -176,7 +176,7 @@ def test_cmd_forget_status_cancel_execute_due_and_recover(monkeypatch, capsys, t
     assert 'forget operation cancelled' in out
 
     assert forget_commands.cmd_forget(SimpleNamespace(
-        scope=None,
+        workspace=None,
         before=None,
         by='created_at',
         all=False,
@@ -204,7 +204,7 @@ def test_cmd_forget_reports_core_errors(monkeypatch, capsys):
     )
 
     args = SimpleNamespace(
-        scope='repo',
+        workspace='repo',
         before=None,
         by='created_at',
         all=False,
@@ -228,7 +228,7 @@ def test_cmd_forget_execute_due_reports_io_failures(monkeypatch, capsys):
     )
 
     result = forget_commands.cmd_forget(SimpleNamespace(
-        scope=None,
+        workspace=None,
         before=None,
         by='created_at',
         all=False,

@@ -34,7 +34,7 @@ def _render_record_markdown(payload: dict) -> str:
         f"- state: `{record['state']}`",
         f"- types: `{', '.join(record['types'])}`",
         f"- source: `{record['source']}` ({record.get('source_origin', 'unknown')})",
-        f"- scope: `{record.get('scope') or ''}`",
+        f"- workspace: `{record.get('workspace_id') or ''}`",
         f"- confidence: `{record['confidence']:.3f}`",
         f"- strength: `{record['strength']:.3f}`",
         f"- created_at: `{record['created_at']}`",

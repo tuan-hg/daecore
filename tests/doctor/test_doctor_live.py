@@ -31,9 +31,11 @@ from daecore.doctor.checks import (  # noqa: E402
 
 
 def _cfg(repo: Path, sources: tuple, *, live_enabled: bool = True) -> Config:
+    # config_path is non-None: the overlap check only evaluates declared
+    # [[sources]] (registry toml workspaces, or an explicitly loaded config).
     return Config(
         repo_root=repo,
-        config_path=None,
+        config_path=repo / 'daecore.toml',
         index_path=repo / 'index.db',
         embedder_model='BAAI/bge-base-en-v1.5',
         reranker_model='jinaai/jina-reranker-v1-turbo-en',

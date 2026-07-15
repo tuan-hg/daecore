@@ -7,7 +7,7 @@ from datetime import datetime
 
 from daecore.memory.decay import current_strength
 from daecore.memory.policy import TERMINAL_STATES, is_scanner_flagged
-from daecore.memory.schema import MemoryRecord, MemoryTier
+from daecore.memory.schema import MemoryRecord, MemoryTier, origin_workspaces
 from daecore.time_utils import utc_now
 
 _TOKEN_RE = re.compile(r'[A-Za-z0-9_./-]+')
@@ -47,7 +47,6 @@ def _tokens(text: str) -> set[str]:
 def _record_text(record: MemoryRecord) -> str:
     return ' '.join([
         record.content,
-        record.scope or '',
         ' '.join(record.tags),
         ' '.join(record.linked_memory_ids),
     ])
@@ -93,20 +92,16 @@ def score_memory(
     return MemorySearchHit(record=record, score=round(score, 6), reasons=reasons)
 
 
-def _scope_matches(record, scope: str) -> bool:
-    """Match a record against a scope filter, honouring migration alternates.
+def _workspace_matches(record, workspace_id: str) -> bool:
+    """Match a record against a hard workspace-attribution filter.
 
-    Primary scope (`record.scope`) wins on lookup; records merged across
-    repos during the per-repo → user-home migration also carry alternate
-    scopes in `metadata['migration_alternate_scopes']` (per ADR Decision
-    6 collision semantic). A scope filter matches either side so a query
-    scoped to repo A still surfaces a record that originated in repo A
-    even after merging with an identical-content record from repo B.
+    Delegates to ``origin_workspaces`` — the record's own origin workspace
+    plus any additional origin the reinforce path recorded (the content-only
+    id folds the same insight written from several workspaces onto one
+    record). Unattributed records (``workspace_id=None``) never match a hard
+    selector — attribution is exact, never invented.
     """
-    if record.scope == scope:
-        return True
-    alternates = (record.metadata or {}).get('migration_alternate_scopes') or []
-    return scope in alternates
+    return workspace_id in origin_workspaces(record)
 
 
 def search_memory(
@@ -116,7 +111,7 @@ def search_memory(
     now: datetime | None = None,
     limit: int | None = 10,
     tier: MemoryTier | str | None = None,
-    scope: str | None = None,
+    workspace_id: str | None = None,
     include_terminal: bool = False,
 ) -> list[MemorySearchHit]:
     """Ranked lexical hits. ``limit=None`` returns the FULL ranked list (the
@@ -132,7 +127,7 @@ def search_memory(
     for record in store.list_records(include_inactive=include_terminal):
         if tier_filter and record.tier != tier_filter:
             continue
-        if scope is not None and not _scope_matches(record, scope):
+        if workspace_id is not None and not _workspace_matches(record, workspace_id):
             continue
         if is_scanner_flagged(record):
             # Content-safety: a scanner-flagged body is withheld from every

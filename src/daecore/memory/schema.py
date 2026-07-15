@@ -25,6 +25,80 @@ from daecore.time_utils import format_time, utc_now
 # + declared_types). Additive — v2 records read in with all four as None.
 MEMORY_SCHEMA_VERSION = 3
 
+# Store-meta marker set by the one-time scope->workspace attribution backfill
+# (`daecore store attribute`). Backends consult it before a full-record rewrite:
+# serialization no longer emits the retired free-text `scope`, so a rewrite
+# performed BEFORE the backfill has mapped those values would strip them
+# permanently — the store's only remaining attribution evidence.
+SCOPE_ATTRIBUTION_META_KEY = 'scope_attribution_migrated_at'
+
+
+def origin_workspaces(record) -> frozenset:
+    """Every workspace ``record``'s content is attributed to.
+
+    The primary ``workspace_id`` plus any additional origins the reinforce
+    path recorded in ``metadata['corroboration_origins']`` (the content-only
+    ``memory_id`` folds the same insight written from several workspaces onto
+    ONE record). For an unattributed record this is ``frozenset({None})`` —
+    the ``None`` member is exactly what a relaxed-mode admit-set matches.
+
+    THE single definition of workspace membership. Containment filters, hard
+    workspace selectors, and conflict disjointness must all consult this set,
+    never ``workspace_id`` alone: a record whose content workspace B
+    independently wrote can carry A as its primary attribution, and B must
+    still see and match it.
+
+    A free function, not a ``MemoryRecord`` method, because the read surfaces
+    that call it are duck-typed over anything carrying ``workspace_id`` +
+    ``metadata`` (store rows, overlay entries, test doubles); requiring a
+    concrete record type here would buy nothing and break those callers.
+    """
+    origins = (getattr(record, 'metadata', None) or {}).get(
+        'corroboration_origins'
+    ) or []
+    return frozenset(
+        {record.workspace_id, *(o for o in origins if isinstance(o, str))}
+    )
+
+
+def admits(record, workspace_filter: frozenset | None) -> bool:
+    """Whether ``workspace_filter`` may see ``record``'s content.
+
+    THE single admission decision. ``None`` means no containment at all (the
+    multi-workspace default); any frozenset admits a record iff its origin set
+    intersects, so an empty frozenset admits nothing — strict mode with no
+    resolvable active workspace fails closed.
+
+    Apply this at EVERY point that emits a record's content, not merely where
+    a result set is first assembled. Predecessor hydration, supersession-chain
+    substitution, and graph spreading all load records straight from the store
+    by id; filtering only the initial hits leaves each of them an open
+    disclosure path, because an admitted record's origin set is a superset of
+    neither its predecessors' nor its neighbors'.
+    """
+    if workspace_filter is None:
+        return True
+    return bool(origin_workspaces(record) & workspace_filter)
+
+
+class LegacyScopeUnmigratedError(RuntimeError):
+    """A record rewrite was refused because un-migrated legacy scope exists.
+
+    Raised by the storage backends' full-record rewrite paths while the store
+    still holds records carrying a raw free-text ``scope`` value that the
+    one-time attribution backfill has not yet mapped onto ``workspace_id``.
+    Reads never raise this — only writes are held back.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            'memory store still carries the retired free-text scope '
+            'attribution on some records; a rewrite would strip it before the '
+            'one-time backfill maps it onto workspace_id. Run '
+            '`daecore store attribute` to review the census, then '
+            '`daecore store attribute --apply`. Reads remain available.'
+        )
+
 
 class MemoryTier(str, Enum):
     SHORT = 'short'
@@ -80,6 +154,12 @@ class MemoryEventType(str, Enum):
     # agent write is re-stamped imported -> agent_authored, so the
     # trust-pedigree rewrite is audited.
     EPISTEMIC_RECLASSIFIED = 'epistemic_reclassified'
+    # Emitted by the one-shot attribution backfill when the retired free-text
+    # scope is mapped onto a registered `workspace_id`, so the rewrite of the
+    # attribution axis is audited. The synthetic
+    # `record_id='__scope_attribution__'` is intentional — the event covers the
+    # store-wide migration, not one record.
+    WORKSPACE_ATTRIBUTED = 'workspace_attributed'
     # Emitted by the content migration when an original record is replaced
     # by its rewritten successor(s) — the original survives with
     # lifecycle_state='superseded' and a parent link; never deleted.
@@ -213,15 +293,13 @@ def normalize_query(query: str) -> str:
     return ' '.join((query or '').lower().split())
 
 
-def memory_id(content: str, scope: str | None = None) -> str:
+def memory_id(content: str) -> str:
     """Content-addressed record id over normalized content ALONE.
 
-    Deliberately tier-FREE and scope-FREE: the same insight written across
-    workspaces is ONE memory that reinforces, not N fragments. `scope` is
-    accepted (call-sites pass it positionally and the live per-repo→home
-    migration at migration.py:75 still calls `memory_id(content, scope)`)
-    but is IGNORED for the id — it survives only as a single-origin
-    provenance tag on the record, never narrowing identity. Tier is likewise
+    Deliberately tier-FREE and workspace-FREE: the same insight written
+    across workspaces is ONE memory that reinforces, not N fragments.
+    Workspace attribution lives on `MemoryRecord.workspace_id` as provenance
+    and a soft ranking prior, never narrowing identity. Tier is likewise
     derived metadata (classifier stamps, re-threshold passes, decay can all
     move it) and an id encoding it would orphan the record on every re-stamp.
     """
@@ -321,7 +399,6 @@ class MemoryRecord:
     # backward-compat with single-value readers (resolver, training exporter).
     # See ADR Decision 2 amendment log entry dated 2026-05-09.
     types: list[str] = field(default_factory=lambda: ['observation'])
-    scope: str | None = None
     confidence: float = 0.70
     strength: float | None = None
     base_half_life_hours: float | None = None
@@ -379,8 +456,8 @@ class MemoryRecord:
     # memory is admitted unboosted. That is relevance ranking, not isolation:
     # irrelevant foreign memory can rank out, but no workspace is hard-hidden.
     workspace_id: str | None = None
-    # Number of DISTINCT origins (distinct workspace_id, or scope when no
-    # workspace is active) that independently wrote this exact content. With
+    # Number of DISTINCT origin workspaces (distinct workspace_id) that
+    # independently wrote this exact content. With
     # the content-only `memory_id`, the same insight from two repos collapses
     # onto one record; this counts how many such origins corroborated it. It is
     # an OBSERVED signal only — it does NOT feed confidence (duplicate-remember
@@ -431,7 +508,6 @@ class MemoryRecord:
             'source': self.source,
             'source_origin': self.source_origin,
             'types': list(self.types),
-            'scope': self.scope,
             'confidence': self.confidence,
             'strength': self.strength,
             'base_half_life_hours': self.base_half_life_hours,
@@ -584,7 +660,6 @@ class MemoryRecord:
             source=data.get('source', 'agent'),
             source_origin=data.get('source_origin', 'unknown'),
             types=record_types,
-            scope=data.get('scope'),
             confidence=float(data.get('confidence', 0.70)),
             strength=float(data.get('strength')) if data.get('strength') is not None else None,
             base_half_life_hours=(

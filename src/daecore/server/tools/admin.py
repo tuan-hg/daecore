@@ -205,16 +205,17 @@ def set_active_workspace(workspace_id: str, ctx: Context | None = None) -> str:
     """Set the active workspace for scoped recall (accepts a workspace id OR display name).
 
     **Call when:** you are working across several absorbed workspaces and want
-    ``scope='active'`` / ``workspaces='active'`` recalls to narrow the CORPUS to
+    ``workspaces='active'`` recalls to narrow the CORPUS to
     one workspace. Under the shipped ``[recall.cross_workspace] default =
     "global"`` a BARE recall is NOT narrowed — every workspace stays visible and
-    the active one is only a soft relevance prior; pass ``scope='active'`` (or
-    pin ``workspaces=``) for a hard single-workspace filter. Reversible and
+    the active one is only a soft relevance prior; pin ``workspaces='active'``
+    for a hard single-workspace filter. Reversible and
     idempotent: re-run any time, or pass a different id to switch.
 
-    Memory recall is unaffected by the active workspace in this release
-    (cross-workspace memory stays visible; per-workspace memory isolation is the
-    multi-client track). Single-repo installs have no registry — nothing to set.
+    Generated-memory recall stays federated regardless of the active workspace
+    (attribution is a soft ranking prior; the sole containment policy is the
+    install-wide ``[scope].mode``). Single-repo installs have no registry —
+    nothing to set.
     """
     import daecore.server as _s
     from daecore.workspace.registry import load_registry, write_active_workspace
@@ -248,7 +249,7 @@ def set_active_workspace(workspace_id: str, ctx: Context | None = None) -> str:
     write_active_workspace(entry.workspace_id)
     body = (
         f"Active workspace set to {entry.display_name} ({entry.workspace_id}). "
-        "scope='active' recalls now narrow the corpus to this workspace."
+        "workspaces='active' recalls now narrow the corpus to this workspace."
     )
     return _s._wrap_with_banner(
         'set_active_workspace',

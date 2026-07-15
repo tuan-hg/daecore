@@ -22,7 +22,7 @@ from daecore.time_utils import format_time
 
 def _selector_from_args(args) -> ForgetSelector:
     return ForgetSelector(
-        scope=args.scope,
+        workspace=args.workspace,
         before=args.before,
         all_records=bool(args.all),
     )
@@ -49,13 +49,13 @@ def _print_plan_warning(plan, *, connected: bool = False) -> None:
             persistent=True,
             stream=sys.stdout,
         )
-    elif selector_type == 'scope':
+    elif selector_type == 'workspace':
         term.step(
             'warn',
-            'Scoped generated-memory reset',
+            'Workspace-selected generated-memory reset',
             detail=(
                 f'will erase {plan.record_count} generated-memory record(s) '
-                f'under scope {plan.selector["scope"]!r}'
+                f'attributed to workspace {plan.selector["workspace_id"]!r}'
             ),
             stream=sys.stdout,
         )

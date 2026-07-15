@@ -330,14 +330,15 @@ class RecentMemoryItemsTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class RecentMemoryItemsScopeTests(unittest.TestCase):
-    SCOPE_A = 'https://github.com/acme/project-a.git'
-    SCOPE_B = 'https://github.com/acme/project-b.git'
+    WS_A = 'ws-projecta0001'
+    WS_B = 'ws-projectb0002'
 
-    def _make_record(self, record_id, scope):
-        """MemoryRecord-like namespace carrying scope + metadata.
+    def _make_record(self, record_id, workspace_id):
+        """MemoryRecord-like namespace carrying workspace_id + metadata.
 
-        `_scope_matches` reads `record.scope` AND `(record.metadata or {})`, so
-        both fields must exist or it raises AttributeError on the SimpleNamespace.
+        `_workspace_matches` reads `record.workspace_id` AND
+        `(record.metadata or {})`, so both fields must exist or it raises
+        AttributeError on the SimpleNamespace.
         """
         return types.SimpleNamespace(
             id=record_id,
@@ -345,58 +346,55 @@ class RecentMemoryItemsScopeTests(unittest.TestCase):
             updated_at=datetime(2026, 6, 22, 10, 0, 0, tzinfo=UTC),
             state=types.SimpleNamespace(value='active'),
             epistemic_class='agent_authored',
-            scope=scope,
+            workspace_id=workspace_id,
             metadata=None,
         )
 
     def _run(self, scope_mode):
         """Invoke `_recent_memory_items` with config.scope.mode=scope_mode and
-        `_detect_scope` pinned to SCOPE_A, over three records: A / foreign B /
-        unscoped. Returns the surfaced memory_id list."""
+        `_resolve_active_workspace` pinned to WS_A, over three records: A /
+        foreign B / unattributed. Returns the surfaced memory_id list."""
         from daecore.server.search import _recent_memory_items
 
         recs = [
-            self._make_record('a', self.SCOPE_A),
-            self._make_record('b', self.SCOPE_B),
-            self._make_record('unscoped', ''),
+            self._make_record('a', self.WS_A),
+            self._make_record('b', self.WS_B),
+            self._make_record('unscoped', None),
         ]
         fake_store = types.SimpleNamespace(
             list_records=lambda include_inactive=False: recs,
         )
-        # repo_root must exist on the config: the code evaluates
-        # Path(config.repo_root) BEFORE calling the (mocked) _detect_scope.
         fake_config = types.SimpleNamespace(
             scope=types.SimpleNamespace(mode=scope_mode),
-            repo_root='/tmp/project-a',
         )
 
         import daecore.memory as _dm
         import daecore.server as _sv
         orig_gc = _sv._get_config
         orig_store_cls = _dm.MemoryStore
-        orig_detect = _sv._detect_scope
+        orig_resolve = _sv._resolve_active_workspace
         _sv._get_config = lambda: fake_config
         _dm.MemoryStore = lambda cfg: fake_store
-        _sv._detect_scope = lambda p=None: self.SCOPE_A
+        _sv._resolve_active_workspace = lambda *a, **kw: self.WS_A
 
         try:
             results = _recent_memory_items(25)
         finally:
             _sv._get_config = orig_gc
             _dm.MemoryStore = orig_store_cls
-            _sv._detect_scope = orig_detect
+            _sv._resolve_active_workspace = orig_resolve
 
         return [r['memory_id'] for r in results]
 
     def test_strict_excludes_foreign_and_unscoped(self):
-        """strict: only the current-scope record A; foreign B AND unscoped excluded."""
+        """strict: only the current-workspace record A; foreign B AND unattributed excluded."""
         ids = self._run('strict')
         self.assertIn('a', ids)
         self.assertNotIn('b', ids)
         self.assertNotIn('unscoped', ids)
 
     def test_relaxed_admits_current_and_unscoped_excludes_foreign(self):
-        """relaxed: current scope A + unscoped; foreign B excluded."""
+        """relaxed: current workspace A + unattributed; foreign B excluded."""
         ids = self._run('relaxed')
         self.assertIn('a', ids)
         self.assertIn('unscoped', ids)

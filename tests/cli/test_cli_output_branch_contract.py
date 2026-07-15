@@ -472,7 +472,7 @@ def test_formatted_memory_leaf_zero_state_uses_exact_data_channel(
             memory_commands.cmd_memory_map,
             SimpleNamespace(
                 json=(fmt == "json"), type=None, tier=None, lifecycle=None,
-                scope=None, flagged=False, all=False, limit=50,
+                workspace=None, flagged=False, all=False, limit=50,
             ),
         ),
         "compact": (
@@ -607,7 +607,6 @@ def test_remember_success_uses_exact_requested_channel(
             content="Keep approval separate from source selection.",
             tier="short",
             source="operator",
-            scope="global",
             format=fmt,
         )
     )

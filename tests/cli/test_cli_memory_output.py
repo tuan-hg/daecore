@@ -178,7 +178,7 @@ def _configure_mutation_leaf_failure(monkeypatch, tmp_path, leaf, failure):
             memory, "_memory_store", lambda _args: SimpleNamespace(remember=_raise_failure)
         )
         return memory.cmd_remember, SimpleNamespace(
-            content="note", tier="short", source="operator", scope="global",
+            content="note", tier="short", source="operator",
             format="markdown",
         )
     if leaf == "activate":
@@ -366,7 +366,6 @@ def test_remember_command_concurrent_reinforcement_is_one_durable_record(
         content="Concurrent remembered transfer invariant.",
         tier="short",
         source="operator",
-        scope="global",
         format="json",
     )
 
@@ -506,13 +505,13 @@ def _seed_conflict(store):
     old = store.remember(
         "Daecore mirror validation can rely on canonical git status.",
         tier=MemoryTier.LONG,
-        scope="daecore",
+        workspace_id="daecore",
         confidence=0.45,
     )
     new = store.remember(
         "Daecore mirror validation must use sync_to_public.py --check, not canonical git status.",
         tier=MemoryTier.LONG,
-        scope="daecore",
+        workspace_id="daecore",
         confidence=0.92,
     )
     packet = build_conflict_packets(store)[0]
@@ -669,7 +668,6 @@ def test_remember_human_confirmation_uses_one_command_shape(monkeypatch, capsys)
             content="durable note",
             tier="short",
             source="operator",
-            scope="global",
             format="markdown",
         )
     )
@@ -1251,7 +1249,7 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
             memory.cmd_remember,
             SimpleNamespace(
                 content="first record", tier="short", source="operator",
-                scope="global", format="json",
+                format="json",
             ),
         ),
         "search": (
@@ -1264,7 +1262,7 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
         "map": (
             memory.cmd_memory_map,
             SimpleNamespace(
-                json=True, type=None, tier=None, lifecycle=None, scope=None,
+                json=True, type=None, tier=None, lifecycle=None, workspace=None,
                 flagged=False, all=False, limit=50,
             ),
         ),
@@ -1340,7 +1338,7 @@ def test_memory_leaf_real_populated_store_state_is_designed(
             memory.cmd_remember,
             SimpleNamespace(
                 content="Populated transfer memory record.", tier="short",
-                source="operator", scope="global", format="json",
+                source="operator", format="json",
             ),
         ),
         "search": (
@@ -1353,7 +1351,7 @@ def test_memory_leaf_real_populated_store_state_is_designed(
         "map": (
             memory.cmd_memory_map,
             SimpleNamespace(
-                json=True, type=None, tier=None, lifecycle=None, scope=None,
+                json=True, type=None, tier=None, lifecycle=None, workspace=None,
                 flagged=False, all=False, limit=50,
             ),
         ),

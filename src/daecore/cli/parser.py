@@ -81,6 +81,7 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'relocate': VisibilityClass.OPERATOR,
     'encrypt': VisibilityClass.DEV_ONLY,
     'rekey': VisibilityClass.DEV_ONLY,
+    'attribute': VisibilityClass.DEV_ONLY,
 }
 
 _REPORT_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -283,6 +284,7 @@ def build_parser() -> argparse.ArgumentParser:
     because build_parser() runs at call time, never at import time.
     """
     from daecore import cli as _cli
+
     # `cmd_memory_map` and `cmd_memory_clear_flag` are imported directly from
     # their owning module rather than via `_cli.cmd_memory_map` (the pattern
     # every sibling memory verb uses): daecore/cli/__init__.py re-exports
@@ -630,7 +632,10 @@ def build_parser() -> argparse.ArgumentParser:
         help='Schedule or manage generated-memory forget operations',
     )
     forget_group = forget_p.add_mutually_exclusive_group(required=True)
-    forget_group.add_argument('--scope', help='Forget records under this memory scope')
+    forget_group.add_argument(
+        '--workspace',
+        help='Forget records attributed to this workspace (id or display name)',
+    )
     forget_group.add_argument('--before', help='Forget records before this ISO-8601 date')
     forget_group.add_argument(
         '--all',
@@ -1323,7 +1328,6 @@ def build_parser() -> argparse.ArgumentParser:
     remember_p.add_argument('content')
     remember_p.add_argument('--tier', choices=['short', 'long'], default='short')
     remember_p.add_argument('--source', default='agent')
-    remember_p.add_argument('--scope')
     remember_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help(),
@@ -1435,7 +1439,9 @@ def build_parser() -> argparse.ArgumentParser:
         help='Filter by runtime lifecycle state',
     )
     memory_map_p.add_argument(
-        '--scope', help="Filter by scope ('(global)' selects unscoped records)",
+        '--workspace',
+        help="Filter by origin workspace (id or display name; "
+             "'(unattributed)' selects records with no origin workspace)",
     )
     memory_map_p.add_argument(
         '--flagged', action='store_true',
@@ -1652,6 +1658,42 @@ def build_parser() -> argparse.ArgumentParser:
         help='Write changes (default: dry-run census of would-merge groups).',
     )
     rekey_p.set_defaults(store_func=_cmd_migrate_content_rekey)
+
+    # store attribute: map the retired free-text scope onto workspace_id.
+    from daecore.cli.attribute_commands import (
+        cmd_store_attribute as _cmd_store_attribute,
+    )
+    attribute_p = store_sub.add_parser(
+        'attribute',
+        help=(
+            'Backfill workspace attribution from the retired scope field '
+            '(idempotent; dry-run by default).'
+        ),
+    )
+    attribute_p.add_argument(
+        '--map',
+        action='append',
+        metavar='SCOPE=WORKSPACE',
+        help=(
+            'Map a legacy scope value onto a workspace id or display name '
+            '(repeatable). Authoritative over auto-resolution.'
+        ),
+    )
+    attribute_p.add_argument(
+        '--unmapped',
+        choices=['refuse', 'unattribute'],
+        default='refuse',
+        help=(
+            'Disposition for scope values that resolve to no registered '
+            'workspace (default: refuse the apply rather than guess).'
+        ),
+    )
+    attribute_p.add_argument(
+        '--apply',
+        action='store_true',
+        help='Write changes (default: dry-run census of the proposed mapping).',
+    )
+    attribute_p.set_defaults(store_func=_cmd_store_attribute)
 
     _finalize_help_surface(store_sub, show_dev, _STORE_COMMAND_VISIBILITY)
     _finalize_help_surface(report_sub, show_dev, _REPORT_COMMAND_VISIBILITY)

@@ -88,7 +88,7 @@ def test_flagged_excluded_from_timeline_and_history():
             # the ONLY difference between the two records is the scanner verdict.
             rec = MemoryRecord(
                 id=memory_id(content), content=content, tier=MemoryTier.LONG,
-                state=MemoryState.ACTIVE, source="test", types=["trap"], scope=None,
+                state=MemoryState.ACTIVE, source="test", types=["trap"],
                 created_at=now, updated_at=now, observed_at=now, last_activated_at=now,
                 content_type="trap", epistemic_class="agent_authored",
                 validation_status="unverified",
@@ -155,7 +155,7 @@ def test_flagged_predecessor_not_resurrected_by_as_of():
     def _rec(rid, content, *, created, superseded_at, superseded_by, flagged, state):
         return MemoryRecord(
             id=rid, content=content, tier=MemoryTier.LONG, state=state,
-            source="test", types=["trap"], scope=None,
+            source="test", types=["trap"],
             created_at=created, updated_at=created, observed_at=created,
             last_activated_at=created, superseded_at=superseded_at,
             superseded_by=superseded_by, content_type="trap",

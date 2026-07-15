@@ -12,7 +12,7 @@ def test_explain_memory_record_returns_prov_payload(tmp_path):
     record = store.remember(
         "Use idempotency keys for provider retries.",
         source="codex",
-        scope="project-x",
+        workspace_id="ws-project-x",
         metadata={
             "session_id": "sess-1",
             "write_intent_id": "intent-1",
@@ -29,7 +29,7 @@ def test_explain_memory_record_returns_prov_payload(tmp_path):
     assert payload["generated_by_activity"] == "intent-1"
     assert payload["responsible_agent"] == "codex"
     assert payload["session_id"] == "sess-1"
-    assert payload["project_id"] == "project-x"
+    assert payload["workspace_id"] == "ws-project-x"
     assert payload["pssf_outcome"] == "T3_pass"
     assert payload["used_entities"] == ["docs/runbook.md"]
 

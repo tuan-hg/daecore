@@ -84,7 +84,7 @@ class WriteAndReadTests(WriteQueueTestBase):
         q.write(_record('a', 'alpha beta'))
         [row] = q.scan('beta')
         # Row shape must mirror SemanticSearcher results for the server union.
-        for field in ('chunk_id', 'text', 'content', 'source', 'score', 'scope'):
+        for field in ('chunk_id', 'text', 'content', 'source', 'score', 'workspace_id'):
             self.assertIn(field, row)
         self.assertEqual(row['chunk_id'], 'a')
         self.assertEqual(row['source'], 'memory')

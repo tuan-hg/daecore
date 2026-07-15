@@ -1405,13 +1405,19 @@ class TimelineMemoryMergeTests(unittest.TestCase):
 
 class TimelineScopeFilteringTests(unittest.TestCase):
     """Drive `_memory_timeline_items` through the server namespace with two
-    same-token records under DIFFERENT scopes, plus a superseded one in the
-    current scope. Strict mode (default) must hide the foreign-scope record;
-    scope='all' must surface both. Superseded inclusion is never regressed.
+    same-token records under DIFFERENT workspaces, plus a superseded one in
+    the current workspace. Strict mode (default) must hide the
+    foreign-workspace record; the real tool closure confirms containment
+    end-to-end. Superseded inclusion is never regressed.
+
+    There is no per-call scope selector anymore (generated memory is
+    federated; containment is derived solely from `[scope].mode` + the
+    resolved active workspace) — the retired opt-in-override coverage was
+    removed, not reshaped, when the free-text scope axis was retired.
     """
 
-    _CURRENT_SCOPE = "git@github.com:acme/current.git"
-    _OTHER_SCOPE = "git@github.com:acme/other.git"
+    _CURRENT_WS = "ws-currentproj01"
+    _OTHER_WS = "ws-otherproj0002"
 
     def setUp(self) -> None:
         from datetime import UTC, datetime
@@ -1440,7 +1446,7 @@ class TimelineScopeFilteringTests(unittest.TestCase):
             content="A scoped timeline note about ledger posting.",
             tier=MemoryTier.LONG,
             state=MemoryState.ACTIVE,
-            scope=self._CURRENT_SCOPE,
+            workspace_id=self._CURRENT_WS,
             valid_at=datetime(2025, 3, 1, tzinfo=UTC),
         )
         store.save_record(current)
@@ -1451,33 +1457,34 @@ class TimelineScopeFilteringTests(unittest.TestCase):
             content="A scoped timeline note about ledger posting.",
             tier=MemoryTier.LONG,
             state=MemoryState.ACTIVE,
-            scope=self._OTHER_SCOPE,
+            workspace_id=self._OTHER_WS,
             valid_at=datetime(2025, 4, 1, tzinfo=UTC),
         )
         store.save_record(other)
         self._ids["other"] = other.id
 
-        # Superseded record in the CURRENT scope — must still appear under both
-        # default and all-scopes (timeline is historical / include_inactive).
+        # Superseded record in the CURRENT workspace — must still appear under
+        # default containment (timeline is historical / include_inactive).
         superseded = MemoryRecord(
             id="mem_scope_superseded",
             content="A superseded scoped timeline note about ledger posting.",
             tier=MemoryTier.LONG,
             state=MemoryState.SUPERSEDED,
-            scope=self._CURRENT_SCOPE,
+            workspace_id=self._CURRENT_WS,
             valid_at=datetime(2024, 1, 1, tzinfo=UTC),
         )
         store.save_record(superseded)
         self._ids["superseded"] = superseded.id
 
-        # An UNSCOPED record (no scope set). relaxed mode must surface it
-        # alongside the current scope; strict must hide it (no scope to match).
+        # An UNATTRIBUTED record (no workspace_id set). relaxed mode must
+        # surface it alongside the current workspace; strict must hide it (no
+        # workspace to match).
         unscoped = MemoryRecord(
             id="mem_scope_unscoped",
             content="An unscoped timeline note about ledger posting.",
             tier=MemoryTier.LONG,
             state=MemoryState.ACTIVE,
-            scope=None,
+            workspace_id=None,
             valid_at=datetime(2025, 5, 1, tzinfo=UTC),
         )
         store.save_record(unscoped)
@@ -1486,29 +1493,31 @@ class TimelineScopeFilteringTests(unittest.TestCase):
         # A corpus index + searcher so the tool closure (which routes through
         # _search_timeline_merged -> _search_corpus) has something to call.
         # The corpus side is irrelevant to the scope assertions; only the
-        # memory side carries scope, so the dated chunks just need to exist.
+        # memory side carries workspace_id, so the dated chunks just need to
+        # exist.
         self.db_path = self._root / "timeline.db"
         _build_timeline_db(self.db_path)
         self._searcher = _open_searcher(self.db_path)
         self.addCleanup(self._searcher.close)
 
         self._real_get_config = self._server._get_config
-        self._real_detect_scope = self._server._detect_scope
+        self._real_resolve_active_workspace = self._server._resolve_active_workspace
         self._real_get_searcher = self._server._get_searcher
         self._real_get_model = self._server._get_model
         self._real_embed = self._server._embed
 
-        # A tmp repo has no git remote, so _detect_scope would return None and
-        # strict filtering against None would be meaningless. Pin it to the
-        # current scope so strict mode binds to a real value.
-        self._server._detect_scope = lambda p: self._CURRENT_SCOPE
+        # A tmp repo has no registered workspace, so _resolve_active_workspace
+        # would return None and strict filtering against None would be
+        # meaningless. Pin it to the current workspace so strict mode binds to
+        # a real value.
+        self._server._resolve_active_workspace = lambda *a, **kw: self._CURRENT_WS
         self._server._get_searcher = lambda: self._searcher
         self._server._embed = lambda text: _vec_for(text)
         self._server._get_model = lambda: SimpleNamespace(embed=lambda texts: iter([]))
 
         def _restore() -> None:
             self._server._get_config = self._real_get_config
-            self._server._detect_scope = self._real_detect_scope
+            self._server._resolve_active_workspace = self._real_resolve_active_workspace
             self._server._get_searcher = self._real_get_searcher
             self._server._get_model = self._real_get_model
             self._server._embed = self._real_embed
@@ -1533,37 +1542,14 @@ class TimelineScopeFilteringTests(unittest.TestCase):
         )
         ids = {it["memory_id"] for it in items}
         self.assertIn(self._ids["current"], ids)
-        # The foreign-scope record is hidden under strict default.
+        # The foreign-workspace record is hidden under strict default.
         self.assertNotIn(self._ids["other"], ids)
-        # Superseded current-scope record is still present (not regressed).
+        # Superseded current-workspace record is still present (not regressed).
         self.assertIn(self._ids["superseded"], ids)
-
-    def test_all_scopes_optin_returns_both(self) -> None:
-        self._set_mode("strict")
-        items = self._server._memory_timeline_items(
-            "ledger posting", since=None, until=None, max_results=20,
-            scope="all",
-        )
-        ids = {it["memory_id"] for it in items}
-        self.assertIn(self._ids["current"], ids)
-        # The explicit all-scopes opt-in surfaces the foreign-scope record.
-        self.assertIn(self._ids["other"], ids)
-        self.assertIn(self._ids["superseded"], ids)
-
-    def test_explicit_scope_filters_to_that_scope(self) -> None:
-        # An explicit non-'all' scope ignores config mode and filters to it.
-        self._set_mode("all")
-        items = self._server._memory_timeline_items(
-            "ledger posting", since=None, until=None, max_results=20,
-            scope=self._OTHER_SCOPE,
-        )
-        ids = {it["memory_id"] for it in items}
-        self.assertIn(self._ids["other"], ids)
-        self.assertNotIn(self._ids["current"], ids)
 
     def test_relaxed_returns_current_and_unscoped_excludes_foreign(self) -> None:
-        # relaxed (no explicit scope) admits the CURRENT scope OR unscoped
-        # records, and EXCLUDES the foreign scope. The prior buggy
+        # relaxed admits the CURRENT workspace OR unattributed records, and
+        # EXCLUDES the foreign workspace. The prior buggy
         # `else: filter_scope=None` treated relaxed as span-all and would have
         # returned the foreign record — this asserts the leak is closed.
         self._set_mode("relaxed")
@@ -1573,28 +1559,17 @@ class TimelineScopeFilteringTests(unittest.TestCase):
         ids = {it["memory_id"] for it in items}
         self.assertIn(self._ids["current"], ids)
         self.assertIn(self._ids["unscoped"], ids)
-        # The foreign-scope record must NOT leak under relaxed (no scope='all').
+        # The foreign workspace must NOT leak under relaxed mode.
         self.assertNotIn(self._ids["other"], ids)
-        # Superseded current-scope record still included (include_inactive).
+        # Superseded current-workspace record still included (include_inactive).
         self.assertIn(self._ids["superseded"], ids)
 
-    def test_relaxed_all_optin_still_surfaces_foreign_scope(self) -> None:
-        # Under relaxed config, the explicit scope='all' opt-in is the ONLY way
-        # to span foreign scopes — confirms relaxed itself is not span-all.
-        self._set_mode("relaxed")
-        items = self._server._memory_timeline_items(
-            "ledger posting", since=None, until=None, max_results=20,
-            scope="all",
-        )
-        ids = {it["memory_id"] for it in items}
-        self.assertIn(self._ids["other"], ids)
-
-    # ----- end-to-end tool closure: scope plumbed through both seams ---------
+    # ----- end-to-end tool closure: containment plumbed through the real tool -
 
     def test_tool_closure_strict_default_hides_foreign_scope(self) -> None:
         # Drives the REAL recall_timeline closure (tool -> _search_timeline_merged
-        # -> _memory_timeline_items). A regression dropping `scope=scope` at
-        # EITHER pass-through seam would resurface the foreign-scope record here.
+        # -> _memory_timeline_items). A regression in the [scope].mode wiring at
+        # EITHER seam would resurface the foreign-workspace record here.
         from daecore.server.tools import recall as _recall
         self._set_mode("strict")
         tool = _recall._make_timeline_recall_tool()
@@ -1603,17 +1578,6 @@ class TimelineScopeFilteringTests(unittest.TestCase):
         self.assertIn(self._ids["current"], out)
         self.assertIn(self._ids["superseded"], out)
         self.assertNotIn(self._ids["other"], out)
-
-    def test_tool_closure_all_scopes_optin_surfaces_foreign_scope(self) -> None:
-        from daecore.server.tools import recall as _recall
-        self._set_mode("strict")
-        tool = _recall._make_timeline_recall_tool()
-        out = tool("ledger posting", max_results=20, order="desc",
-                   scope="all", ctx=None)
-        self.assertIsInstance(out, str)
-        self.assertIn(self._ids["current"], out)
-        # The all-scopes opt-in, plumbed through both seams, surfaces it.
-        self.assertIn(self._ids["other"], out)
 
 
 # ===========================================================================

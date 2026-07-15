@@ -19,6 +19,8 @@ from daecore.memory.forget import (
     required_confirmation_phrase,
     schedule_forget,
 )
+from daecore.memory.schema import memory_id
+from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
 
 def _config(root):
@@ -28,30 +30,64 @@ def _config(root):
     )
 
 
-def _remember(store: MemoryStore, content: str, *, scope: str, now: datetime):
+def _remember(store: MemoryStore, content: str, *, now: datetime, workspace_id=None):
     return store.remember(
         content,
         types=['observation'],
-        scope=scope,
+        workspace_id=workspace_id,
         now=now,
     )
 
 
-def test_plan_forget_matches_scope_and_migration_alternate_scopes(tmp_path):
+def _register(tmp_path, workspace_id: str, name: str) -> None:
+    # The workspace selector resolves its token against the registry (fails
+    # loud on an unknown token), so a selector test must register the
+    # workspace first. Writes to the conftest-isolated DAECORE_HOME.
+    register_workspace(WorkspaceEntry(
+        workspace_id=workspace_id,
+        display_name=name,
+        root_path=str(tmp_path / name),
+    ))
+
+
+def test_plan_forget_matches_workspace_and_corroboration_origins(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    old = _remember(store, 'old scope', scope='old', now=now)
-    alternate = _remember(store, 'alternate scope', scope='new', now=now)
-    alternate.metadata['migration_alternate_scopes'] = ['old']
+    _register(tmp_path, 'ws-old', 'old')
+    old = _remember(store, 'old workspace', workspace_id='ws-old', now=now)
+    alternate = _remember(store, 'alternate workspace', workspace_id='ws-new', now=now)
+    alternate.metadata['corroboration_origins'] = ['ws-old']
     store.save_record(alternate)
-    _remember(store, 'new scope', scope='new', now=now)
+    _remember(store, 'new workspace', workspace_id='ws-new', now=now)
 
-    plan = plan_forget(config, ForgetSelector(scope='old'))
+    plan = plan_forget(config, ForgetSelector(workspace='ws-old'))
 
     assert plan.record_count == 2
     assert set(plan.record_ids) == {old.id, alternate.id}
     assert plan.confirmation_phrase == required_confirmation_phrase(2)
+
+
+def test_plan_forget_workspace_accepts_unique_display_name(tmp_path):
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    _register(tmp_path, 'ws-old', 'old')
+    old = _remember(store, 'named workspace', workspace_id='ws-old', now=now)
+
+    plan = plan_forget(config, ForgetSelector(workspace='old'))
+
+    assert plan.record_ids == [old.id]
+
+
+def test_plan_forget_workspace_rejects_unknown_token(tmp_path):
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    _remember(store, 'any memory', now=now)
+
+    with pytest.raises(ForgetError, match='unknown workspace'):
+        plan_forget(config, ForgetSelector(workspace='ws-nonexistent'))
 
 
 def test_plan_forget_before_defaults_to_created_at(tmp_path):
@@ -60,13 +96,11 @@ def test_plan_forget_before_defaults_to_created_at(tmp_path):
     old = _remember(
         store,
         'old memory',
-        scope='repo',
         now=datetime(2024, 1, 1, tzinfo=UTC),
     )
     _remember(
         store,
         'new memory',
-        scope='repo',
         now=datetime(2026, 1, 1, tzinfo=UTC),
     )
 
@@ -79,8 +113,8 @@ def test_plan_forget_all_uses_full_reset_confirmation(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    _remember(store, 'first memory', scope='repo', now=now)
-    _remember(store, 'second memory', scope='other', now=now)
+    _remember(store, 'first memory', now=now)
+    _remember(store, 'second memory', now=now)
 
     plan = plan_forget(config, ForgetSelector(all_records=True))
 
@@ -95,19 +129,20 @@ def test_schedule_forget_requires_matching_confirmation_and_writes_audit(tmp_pat
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, 12, tzinfo=UTC)
-    _remember(store, 'scoped memory', scope='repo', now=now)
+    _remember(store, 'target memory', now=now)
+    selector = ForgetSelector(before='2026-06-01')
 
     with pytest.raises(ForgetError, match='confirmation did not match'):
         schedule_forget(
             config,
-            ForgetSelector(scope='repo'),
+            selector,
             confirmation='wrong',
             now=now,
         )
 
     result = schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        selector,
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=0,
@@ -132,10 +167,10 @@ def test_cancel_forget_marks_pending_operation_canceled(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    _remember(store, 'cancel me', scope='repo', now=now)
+    _remember(store, 'cancel me', now=now)
     scheduled = schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(before='2026-06-01'),
         confirmation=required_confirmation_phrase(1),
         now=now,
     )
@@ -151,13 +186,13 @@ def test_execute_due_forgets_creates_snapshot_removes_records_and_recover_restor
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    first = _remember(store, 'forget first', scope='repo', now=now)
-    second = _remember(store, 'forget second', scope='repo', now=now)
-    keep = _remember(store, 'keep me', scope='other', now=now)
+    first = _remember(store, 'forget first', now=now)
+    second = _remember(store, 'forget second', now=now)
+    keep = _remember(store, 'keep me', now=now + timedelta(minutes=5))
     store.reinforce_edges([first.id, second.id])
     scheduled = schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(before=now + timedelta(minutes=1)),
         confirmation=required_confirmation_phrase(2),
         now=now,
         delay_hours=1,
@@ -187,6 +222,70 @@ def test_execute_due_forgets_creates_snapshot_removes_records_and_recover_restor
     assert len(MemoryStore(config).list_edges()) == 1
 
 
+def _forget_snapshot_with_scope_value(tmp_path, scope_value):
+    """Run a real forget, then forge the retired `scope` key onto the
+    snapshot's record rows — reproducing a snapshot written before workspace
+    attribution (no supported write path can produce the key anymore)."""
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    target = _remember(store, 'legacy snapshot body', now=now)
+    schedule_forget(
+        config,
+        ForgetSelector(before=now + timedelta(minutes=1)),
+        confirmation=required_confirmation_phrase(1),
+        now=now,
+        delay_hours=1,
+    )
+    executed = execute_due_forgets(config, now=now + timedelta(hours=2))
+    snapshot = executed[0].snapshot_path
+    records_file = snapshot / 'memory' / 'records.jsonl'
+    rows = [
+        json.loads(line)
+        for line in records_file.read_text(encoding='utf-8').splitlines()
+        if line.strip()
+    ]
+    rows[0]['scope'] = scope_value
+    records_file.write_text(
+        '\n'.join(json.dumps(row) for row in rows) + '\n', encoding='utf-8',
+    )
+    return config, snapshot, target, now
+
+
+def test_recover_restores_snapshot_rows_that_predate_workspace_attribution(tmp_path):
+    # The retired free-text scope NEVER contributed to a record id: `memory_id`
+    # hashed normalized content alone, in this schema and the one before it. So
+    # a row carrying a scope is already keyed exactly as the current algorithm
+    # would key it, and it restores. Refusing it would make forget — whose
+    # whole safety story is the recovery window — irreversible for every
+    # snapshot taken before the attribution migration.
+    config, snapshot, target, now = _forget_snapshot_with_scope_value(
+        tmp_path, 'agentaugment',
+    )
+    recovered = recover_forget_snapshot(config, snapshot, now=now + timedelta(days=1))
+    assert recovered.records_recovered == 1
+    restored = MemoryStore(config).get(target.id)
+    assert restored is not None
+    assert restored.content == target.content
+    # The id-integrity claim, asserted rather than assumed: the restored id is
+    # what the live content-only algorithm mints for that same content.
+    assert restored.id == memory_id(restored.content)
+    # The dead field is dropped, not carried: attribution degrades visibly to
+    # unattributed instead of inventing an identity for it.
+    assert restored.workspace_id is None
+
+
+def test_recover_accepts_rows_whose_scope_key_is_null(tmp_path):
+    # A null scope key (the old serializer emitted it unset) is content-keyed
+    # and fully compatible — refusing it would be over-refusal.
+    config, snapshot, target, now = _forget_snapshot_with_scope_value(
+        tmp_path, None,
+    )
+    recovered = recover_forget_snapshot(config, snapshot, now=now + timedelta(days=1))
+    assert recovered.records_recovered == 1
+    assert MemoryStore(config).get(target.id) is not None
+
+
 def test_execute_due_forgets_does_not_delete_until_executing_state_is_persisted(
     monkeypatch,
     tmp_path,
@@ -196,10 +295,10 @@ def test_execute_due_forgets_does_not_delete_until_executing_state_is_persisted(
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    record = _remember(store, 'journal before delete', scope='repo', now=now)
+    record = _remember(store, 'journal before delete', now=now)
     schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(before='2026-06-01'),
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=1,
@@ -229,10 +328,10 @@ def test_execute_due_forgets_resumes_interrupted_executing_operation(
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    record = _remember(store, 'resume final status', scope='repo', now=now)
+    record = _remember(store, 'resume final status', now=now)
     scheduled = schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(before='2026-06-01'),
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=1,
@@ -269,10 +368,10 @@ def test_recover_refuses_expired_snapshot(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    _remember(store, 'expire snapshot', scope='repo', now=now)
+    _remember(store, 'expire snapshot', now=now)
     schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(before='2026-06-01'),
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=1,

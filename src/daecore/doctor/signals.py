@@ -75,7 +75,7 @@ SignalName = Literal[
     'daecore-on-path',
     'event-log-errors',
     'scope-default',
-    'cwd-workspace-absorbed',
+    'workspace-registry',
     'scanner-flagged',
     'env-vars',
     'mcp-rate-limit',
@@ -115,6 +115,23 @@ class DoctorFinding:
     # `doctor --verbose`; always present in `--json`. None when the message
     # already carries everything.
     detail: str | None = None
+    # Registered-workspace display name when the finding came from a
+    # per-workspace check run (doctor iterates the workspace registry rather
+    # than keying on the process cwd). None for install-global checks and for
+    # single-target runs (`--project-root`, empty registry). Renderers append
+    # it to the row label; the check `name` itself stays a pure SignalName so
+    # the contract test and partition routing are unaffected.
+    #
+    # PRESENTATION ONLY. Never route a repair by this: it is derived from a
+    # directory basename, so nothing stops one workspace's name from equalling
+    # another's rendered form, and a repair keyed on it would land in the wrong
+    # repository. `workspace_id` is the routing key.
+    workspace: str | None = None
+    # Opaque routing key — the registry's machine-derived workspace_id for the
+    # target this finding came from. The registry guarantees these are unique,
+    # which display names cannot be: they are what `--fix` resolves a repair's
+    # root through. None for install-global checks and single-target runs.
+    workspace_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

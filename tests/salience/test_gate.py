@@ -24,7 +24,7 @@ def _cand(
     epistemic_class=EpistemicClass.CANONICAL.value,
     validation_status=ValidationStatus.CANONICAL.value,
     evidence=None,
-    project_id=None,
+    workspace_id=None,
     content_type=None,
 ):
     return SalienceCandidate(
@@ -37,7 +37,7 @@ def _cand(
         action_vector=None,
         content_type=content_type,
         evidence=dict(evidence or {}),
-        project_id=project_id,
+        workspace_id=workspace_id,
     )
 
 

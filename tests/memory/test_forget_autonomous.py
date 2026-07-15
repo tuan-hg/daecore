@@ -47,8 +47,10 @@ def _config(root):
     )
 
 
-def _remember(store: MemoryStore, content: str, *, scope: str, now: datetime):
-    return _remember_typed(store, content, ['observation'], scope=scope, now=now)
+def _remember(store: MemoryStore, content: str, *, now: datetime, workspace_id=None):
+    return _remember_typed(
+        store, content, ['observation'], workspace_id=workspace_id, now=now,
+    )
 
 
 def _archon_rows(config) -> list[dict]:
@@ -62,11 +64,13 @@ def _archon_rows(config) -> list[dict]:
     ]
 
 
-def _schedule_one(config, store, *, now, content='forget me', scope='repo', delay_hours=1):
-    _remember(store, content, scope=scope, now=now)
+def _schedule_one(config, store, *, now, content='forget me', delay_hours=1):
+    # The sweep/watermark tests need SOME selector, not workspace matching;
+    # `before` avoids the registry round-trip the workspace selector performs.
+    _remember(store, content, now=now)
     return schedule_forget(
         config,
-        ForgetSelector(scope=scope),
+        ForgetSelector(before=now + timedelta(minutes=1)),
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=delay_hours,
@@ -101,10 +105,10 @@ def test_watermark_due_includes_executing(tmp_path, monkeypatch):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    record = _remember(store, 'resume me', scope='repo', now=now)
+    record = _remember(store, 'resume me', now=now)
     schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(before=now + timedelta(minutes=1)),
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=1,
@@ -137,10 +141,10 @@ def test_autonomous_sweep_deletes_and_audits_with_trigger(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    record_id = _remember(store, 'auto forget', scope='repo', now=now).id
+    record_id = _remember(store, 'auto forget', now=now).id
     schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(before=now + timedelta(minutes=1)),
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=1,
@@ -179,10 +183,10 @@ def test_cancelled_forget_not_swept(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    record_id = _remember(store, 'cancel before sweep', scope='repo', now=now).id
+    record_id = _remember(store, 'cancel before sweep', now=now).id
     scheduled = schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(before=now + timedelta(minutes=1)),
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=1,
@@ -202,10 +206,10 @@ def test_double_invocation_idempotent(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    record_id = _remember(store, 'idempotent forget', scope='repo', now=now).id
+    record_id = _remember(store, 'idempotent forget', now=now).id
     schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(before=now + timedelta(minutes=1)),
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=1,
@@ -233,10 +237,10 @@ def test_concurrent_sweeps_single_effect(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    record_id = _remember(store, 'race forget', scope='repo', now=now).id
+    record_id = _remember(store, 'race forget', now=now).id
     schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(before=now + timedelta(minutes=1)),
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=1,
@@ -289,10 +293,10 @@ def test_cancel_vs_sweep_consistent(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    record_id = _remember(store, 'cancel race', scope='repo', now=now).id
+    record_id = _remember(store, 'cancel race', now=now).id
     sched = schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(before=now + timedelta(minutes=1)),
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=1,
@@ -359,16 +363,22 @@ def test_schedule_vs_sweep_no_resurrection(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    rec_a = _remember(store, 'first scope-a', scope='repo', now=now).id
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    for wsid, name in (('ws-a', 'repo-a'), ('ws-b', 'repo-b')):
+        register_workspace(WorkspaceEntry(
+            workspace_id=wsid, display_name=name,
+            root_path=str(tmp_path / name),
+        ))
+    rec_a = _remember(store, 'first workspace-a', workspace_id='ws-a', now=now).id
     sched_a = schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(workspace='ws-a'),
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=1,
     )
     # A second, distinct target so the new schedule does not overlap op A.
-    _remember(store, 'second scope-b', scope='global', now=now)
+    _remember(store, 'second workspace-b', workspace_id='ws-b', now=now)
 
     due_at = now + timedelta(hours=1, seconds=1)
     barrier = threading.Barrier(2)
@@ -388,7 +398,7 @@ def test_schedule_vs_sweep_no_resurrection(tmp_path):
             sched_b_out.append(
                 schedule_forget(
                     config,
-                    ForgetSelector(scope='global'),
+                    ForgetSelector(workspace='ws-b'),
                     confirmation=required_confirmation_phrase(1),
                     now=due_at,
                     delay_hours=1,
@@ -421,10 +431,10 @@ def test_mcp_throttle_fires_once_per_window(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    record_id = _remember(store, 'throttled forget', scope='repo', now=now).id
+    record_id = _remember(store, 'throttled forget', now=now).id
     schedule_forget(
         config,
-        ForgetSelector(scope='repo'),
+        ForgetSelector(before=now + timedelta(minutes=1)),
         confirmation=required_confirmation_phrase(1),
         now=now,
         delay_hours=1,

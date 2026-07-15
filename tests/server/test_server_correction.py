@@ -98,7 +98,7 @@ class SupersedeEndToEndTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
-            rec = _fresh_store(server).remember('Staff portal is on port 3001.', scope='daecore')
+            rec = _fresh_store(server).remember('Staff portal is on port 3001.')
 
             result = server.supersede_memory(
                 target_memory_id=rec.id, correction_reason='Staff portal is 3002, not 3001.',
@@ -115,7 +115,7 @@ class SupersedeEndToEndTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
-            rec = _fresh_store(server).remember('Web portal is on port 3001.', scope='daecore')
+            rec = _fresh_store(server).remember('Web portal is on port 3001.')
 
             result = server.supersede_memory(
                 target_memory_id=rec.id,
@@ -138,7 +138,7 @@ class SupersedeEndToEndTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             rec = _fresh_store(server).remember(
-                'Canonical doc says X.', scope='daecore', epistemic_class='canonical',
+                'Canonical doc says X.', epistemic_class='canonical',
             )
 
             result = server.supersede_memory(target_memory_id=rec.id, correction_reason='try')
@@ -155,7 +155,7 @@ class RevertToolTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
-            rec = _fresh_store(server).remember('Reversible fact.', scope='daecore')
+            rec = _fresh_store(server).remember('Reversible fact.')
             server.supersede_memory(target_memory_id=rec.id, correction_reason='retire it')
             cid = _correction_id(server)
 
@@ -169,7 +169,7 @@ class RevertToolTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
-            rec = _fresh_store(server).remember('Web portal is on port 3001.', scope='daecore')
+            rec = _fresh_store(server).remember('Web portal is on port 3001.')
             server.supersede_memory(
                 target_memory_id=rec.id,
                 correction_reason='Correct port.',
@@ -206,7 +206,7 @@ class AnnotateToolTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
-            rec = _fresh_store(server).remember('A memory.', scope='daecore')
+            rec = _fresh_store(server).remember('A memory.')
             result = server.annotate_memory(
                 target_memory_id=rec.id, annotation_class='bogus', content='x',
             )
@@ -216,7 +216,7 @@ class AnnotateToolTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
-            rec = _fresh_store(server).remember('A memory.', scope='daecore')
+            rec = _fresh_store(server).remember('A memory.')
             result = server.annotate_memory(
                 target_memory_id=rec.id, annotation_class='stale', content='',
             )
@@ -226,7 +226,7 @@ class AnnotateToolTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
-            rec = _fresh_store(server).remember('Outbox polled every 60s.', scope='daecore')
+            rec = _fresh_store(server).remember('Outbox polled every 60s.')
             result = server.annotate_memory(
                 target_memory_id=rec.id, annotation_class='conflicts_with',
                 content='canonical says 10s', evidence_refs=['canon.md::chunk-3'],
@@ -241,7 +241,7 @@ class AnnotateToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             rec = _fresh_store(server).remember(
-                'Canonical fact.', scope='daecore', epistemic_class='canonical',
+                'Canonical fact.', epistemic_class='canonical',
             )
             result = server.annotate_memory(
                 target_memory_id=rec.id, annotation_class='stale', content='x',
@@ -257,7 +257,7 @@ class AnnotateToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             rec = _fresh_store(server).remember(
-                'Imported fact.', scope='daecore', epistemic_class='imported',
+                'Imported fact.', epistemic_class='imported',
             )
             result = server.annotate_memory(
                 target_memory_id=rec.id, annotation_class='stale', content='x',
@@ -274,7 +274,7 @@ class AnnotateToolTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
-            rec = _fresh_store(server).remember('A memory.', scope='daecore')
+            rec = _fresh_store(server).remember('A memory.')
             with mock.patch(
                 'daecore.server.tools.correction._scan_new_content',
                 return_value=(False, True),
@@ -303,7 +303,7 @@ class SupersedeOrphanGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            rec = store.remember('Port is 3001.', scope='daecore')
+            rec = store.remember('Port is 3001.')
             supersede_record(store, rec.id, reason='retire it')  # target now retired
 
             before = len(_fresh_store(server)._backend._read_records())
@@ -331,7 +331,7 @@ class SupersedeOrphanGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            rec = store.remember('Port is 3001.', scope='daecore')
+            rec = store.remember('Port is 3001.')
 
             def _selective(store_, mid, **kwargs):
                 if mid == rec.id:
@@ -374,7 +374,7 @@ class SupersedeOrphanGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            target = store.remember('Port is 3001.', scope='daecore')
+            target = store.remember('Port is 3001.')
 
             def _fail_on_target(store_, mid, **kwargs):
                 if mid == target.id:
@@ -421,8 +421,8 @@ class SupersedeOrphanGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            target = store.remember('Port is 3001.', scope='daecore')
-            bystander = store.remember('Port is 3000.', scope='daecore')  # independent, good
+            target = store.remember('Port is 3001.')
+            bystander = store.remember('Port is 3000.')  # independent, good
 
             def _fail_on_target(store_, mid, **kwargs):
                 if mid == target.id:
@@ -450,7 +450,7 @@ class SupersedeOrphanGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            target = store.remember('Port is 3001.', scope='daecore')
+            target = store.remember('Port is 3001.')
 
             def _oserror_on_target(store_, mid, **kwargs):
                 if mid == target.id:
@@ -478,7 +478,7 @@ class SupersedeOrphanGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            target = store.remember('Port is 3001.', scope='daecore')
+            target = store.remember('Port is 3001.')
 
             server.supersede_memory(
                 target_memory_id=target.id, correction_reason='replace it',
@@ -501,8 +501,8 @@ class MergeToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            a = store.remember('Logs ship to stdout.', scope='daecore')
-            b = store.remember('Logs ship to a file.', scope='daecore')
+            a = store.remember('Logs ship to stdout.')
+            b = store.remember('Logs ship to a file.')
 
             result = server.merge_memories(
                 target_memory_ids=[a.id, b.id],
@@ -525,8 +525,8 @@ class MergeToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            a = store.remember('Fact one.', scope='daecore')
-            b = store.remember('Fact two.', scope='daecore')
+            a = store.remember('Fact one.')
+            b = store.remember('Fact two.')
             server.merge_memories(
                 target_memory_ids=[a.id, b.id], new_content='Facts one and two.',
                 correction_reason='merge them',
@@ -546,7 +546,7 @@ class MergeToolTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
-            a = _fresh_store(server).remember('Solo.', scope='daecore')
+            a = _fresh_store(server).remember('Solo.')
             result = server.merge_memories(
                 target_memory_ids=[a.id, a.id], new_content='x', correction_reason='y',
             )
@@ -557,8 +557,8 @@ class MergeToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            a = store.remember('A.', scope='daecore')
-            b = store.remember('B.', scope='daecore')
+            a = store.remember('A.')
+            b = store.remember('B.')
             result = server.merge_memories(
                 target_memory_ids=[a.id, b.id], new_content='', correction_reason='y',
             )
@@ -568,7 +568,7 @@ class MergeToolTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
-            a = _fresh_store(server).remember('A.', scope='daecore')
+            a = _fresh_store(server).remember('A.')
             result = server.merge_memories(
                 target_memory_ids=[a.id, 'mem_ghost'], new_content='Merged.',
                 correction_reason='y',
@@ -581,8 +581,8 @@ class MergeToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            a = store.remember('Generated.', scope='daecore')
-            b = store.remember('Canonical.', scope='daecore', epistemic_class='canonical')
+            a = store.remember('Generated.')
+            b = store.remember('Canonical.', epistemic_class='canonical')
             result = server.merge_memories(
                 target_memory_ids=[a.id, b.id], new_content='Merged.', correction_reason='y',
             )
@@ -603,9 +603,9 @@ class TerminalCollapseGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            retired = store.remember('The cache backend is memcached.', scope='daecore')
+            retired = store.remember('The cache backend is memcached.')
             supersede_record(store, retired.id, reason='retire it')  # now terminal
-            target = store.remember('The cache backend is redis.', scope='daecore')
+            target = store.remember('The cache backend is redis.')
 
             result = server.supersede_memory(
                 target_memory_id=target.id, correction_reason='fix it',
@@ -623,10 +623,10 @@ class TerminalCollapseGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            retired = store.remember('Consolidated fact about rails.', scope='daecore')
+            retired = store.remember('Consolidated fact about rails.')
             supersede_record(store, retired.id, reason='retire it')
-            a = store.remember('Fragment A.', scope='daecore')
-            b = store.remember('Fragment B.', scope='daecore')
+            a = store.remember('Fragment A.')
+            b = store.remember('Fragment B.')
 
             result = server.merge_memories(
                 target_memory_ids=[a.id, b.id],
@@ -651,8 +651,8 @@ class TerminalCollapseGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            a = store.remember('Fragment A.', scope='daecore')
-            b = store.remember('Fragment B.', scope='daecore')
+            a = store.remember('Fragment A.')
+            b = store.remember('Fragment B.')
 
             def _fail_once(store_, target_ids, **kwargs):
                 raise CorrectionError('simulated crash after the hidden mint')
@@ -687,7 +687,7 @@ class AsOfReadOnlyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            rec = store.remember('Webhook retry uses exponential backoff.', scope='daecore')
+            rec = store.remember('Webhook retry uses exponential backoff.')
 
             server.recall_memory(query='webhook retry backoff')  # control: activates
             activated = _fresh_store(server).get(rec.id)
@@ -710,7 +710,7 @@ class AsOfReadOnlyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            old = store.remember('The primary index is lexical.', scope='daecore',
+            old = store.remember('The primary index is lexical.',
                                  now=datetime(2026, 1, 1, tzinfo=UTC))
             server.supersede_memory(
                 target_memory_id=old.id, correction_reason='switched the index strategy',
@@ -732,7 +732,7 @@ class AsOfReadOnlyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            rec = store.remember('Held flag is quarantinedtokenxyz.', scope='daecore',
+            rec = store.remember('Held flag is quarantinedtokenxyz.',
                                  now=datetime(2026, 1, 1, tzinfo=UTC))
             # QUARANTINED is the runtime (MemoryState) axis the resolve_history
             # filter keys on; lifecycle_state is a separate axis, left valid.
@@ -752,9 +752,9 @@ class AsOfReadOnlyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
-            store.remember('The deploy pipeline uses canaryword.', scope='daecore',
+            store.remember('The deploy pipeline uses canaryword.',
                            now=datetime(2026, 1, 1, tzinfo=UTC))
-            old = store.remember('The cache layer uses predword.', scope='daecore',
+            old = store.remember('The cache layer uses predword.',
                                  now=datetime(2026, 1, 1, tzinfo=UTC))
             server.supersede_memory(
                 target_memory_id=old.id, correction_reason='swapped cache',

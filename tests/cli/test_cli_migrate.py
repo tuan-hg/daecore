@@ -55,7 +55,7 @@ def _make_record_dict(idx: int) -> dict:
         source='test',
         types=['trap'],
         confidence=0.80,
-        scope='migrate-test',
+        workspace_id='migrate-test',
         created_at=created,
         updated_at=created,
         observed_at=created,

@@ -97,19 +97,27 @@ def test_discovery_reads_only_native_memory_dirs_and_known_files(tmp_path, monke
         'feedback_rules.md',
         'project_state.md',
     }
-    assert claude.scope == '/tmp/project'
+    # No project_root was supplied, so attribution stays None — never an
+    # identity invented from the encoded project dir name.
+    assert claude.workspace_id is None
     assert {item.basename for item in codex.files} == {
         'memory_summary.md',
         'raw_memories.md',
     }
 
 
-def test_claude_discovery_with_project_root_uses_exact_project_scope(
+def test_claude_discovery_with_project_root_selects_exact_project_dir(
     tmp_path, monkeypatch,
 ):
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
     fake_home = _wire_home(monkeypatch, tmp_path)
     project = tmp_path / 'Test User' / 'sample-app'
     project.mkdir(parents=True)
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-sample', display_name='sample-app',
+        root_path=str(project),
+    ))
     matching_memory = (
         fake_home / '.claude' / 'projects' / _claude_project_dir_name(project) / 'memory'
     )
@@ -123,7 +131,9 @@ def test_claude_discovery_with_project_root_uses_exact_project_scope(
 
     assert len(sources) == 1
     assert sources[0].kind == SOURCE_CLAUDE
-    assert sources[0].scope == str(project.resolve())
+    # Attribution resolves through the workspace registry from project_root —
+    # the registered ws-id, never a git URL or decoded path.
+    assert sources[0].workspace_id == 'ws-sample'
     assert sources[0].path == matching_memory.resolve()
 
 
@@ -150,7 +160,7 @@ class _FakeClassifier:
         )
 
 
-def test_import_persists_provenance_scope_and_type_mapping(tmp_path, monkeypatch):
+def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monkeypatch):
     fake_home = _wire_home(monkeypatch, tmp_path)
     claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
     claude_memory.mkdir(parents=True)
@@ -170,7 +180,9 @@ def test_import_persists_provenance_scope_and_type_mapping(tmp_path, monkeypatch
     record = records[0]
     assert record.source == 'imported:claude-code'
     assert record.source_origin == 'imported'
-    assert record.scope == '/tmp/project'
+    # Discovered without project_root -> unattributed (workspace_id=None);
+    # attribution is registry-resolved, never invented from the dir name.
+    assert record.workspace_id is None
     # Routing facets come from the classifier; the declared type is provenance only.
     assert record.types == ['constraint']
     assert record.content_type == 'constraint'
@@ -234,12 +246,21 @@ def test_import_tier_follows_classified_facet_not_declared(tmp_path, monkeypatch
     assert record.declared_types == ['constraint']
 
 
-def test_import_repairs_prior_claude_records_with_lossy_decoded_scope(
+def test_import_reattributes_prior_claude_records_when_root_registered(
     tmp_path, monkeypatch,
 ):
+    # A record first imported unattributed (no project_root) is REPAIRED in
+    # place — same record, records_updated not a duplicate — when a re-import
+    # resolves the project root to a registered workspace.
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
     fake_home = _wire_home(monkeypatch, tmp_path)
     project = tmp_path / 'Test User' / 'sample-app'
     project.mkdir(parents=True)
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-sample', display_name='sample-app',
+        root_path=str(project),
+    ))
     claude_memory = (
         fake_home / '.claude' / 'projects' / _claude_project_dir_name(project) / 'memory'
     )
@@ -247,8 +268,8 @@ def test_import_repairs_prior_claude_records_with_lossy_decoded_scope(
     (claude_memory / 'feedback_rules.md').write_text('Always use exact decimals.', encoding='utf-8')
     cfg = _config(tmp_path)
 
-    old_scope_source = discover_native_memory_sources(fake_home)[0]
-    first = import_native_memory_sources(cfg, [old_scope_source])
+    unattributed_source = discover_native_memory_sources(fake_home)[0]
+    first = import_native_memory_sources(cfg, [unattributed_source])
     repaired_source = discover_native_memory_sources(fake_home, project_root=project)[0]
     repaired = import_native_memory_sources(cfg, [repaired_source])
 
@@ -256,7 +277,7 @@ def test_import_repairs_prior_claude_records_with_lossy_decoded_scope(
     assert first.records_imported == 1
     assert repaired.records_updated == 1
     assert len(records) == 1
-    assert records[0].scope == str(project.resolve())
+    assert records[0].workspace_id == 'ws-sample'
     assert records[0].metadata['_daecore_source_path'].endswith('feedback_rules.md')
 
 

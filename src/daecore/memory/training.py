@@ -94,7 +94,7 @@ def _base_example(
         'state': record.state.value,
         'type': record.type,
         'types': list(record.types),
-        'scope': record.scope,
+        'workspace_id': record.workspace_id,
         'confidence': record.confidence,
         'strength': record.strength,
         'recall_count': record.recall_count,

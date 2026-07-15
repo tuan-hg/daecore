@@ -67,14 +67,12 @@ from daecore.server.formatting import (
 )
 from daecore.server.lifecycle import (
     _background_rebuild_and_swap,
-    _detect_scope,
     _embed,
     _get_config,
     _get_model,
     _get_salience_engine,
     _get_searcher,
     _get_write_queue,
-    _maybe_migrate_per_repo_memory,
     _profile,
     _profile_recall,
     _profile_state,
@@ -110,7 +108,6 @@ from daecore.server.search import (
     _recent_memory_items,
     _resolve_scoping,
     _resolve_workspace_ids,
-    _scope_filter_memtable_entries,
     _search_corpus,
     _search_corpus_by_facets,
     _search_corpus_for_profile,
@@ -119,6 +116,8 @@ from daecore.server.search import (
     _search_source,
     _search_timeline_merged,
     _union_memtable,
+    _workspace_containment_filter,
+    _workspace_filter_memtable_entries,
     _workspace_rowids_for,
 )
 
@@ -283,7 +282,7 @@ INTENT-TO-TOOL TABLE:
                                 — chronological context for "what changed around
                                 <when>?", ordered by time, not best-match
                                 relevance.
-  - remember(content, scope?)
+  - remember(content)
                                 write/store/save durable agent memory — free-form prose, no
                                 type labels (the classifier stamps the facets);
                                 confidence + tags are system-derived, not agent-set.

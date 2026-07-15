@@ -89,7 +89,7 @@ EXPECTED_BUCKET: dict[str, str] = {
     # FAIL — see its docstring in daecore.doctor.checks), which is
     # status-routed to internal_handling by partition_findings' own
     # `if f.status == 'INFO'` branch BEFORE the name sets are consulted, same
-    # mechanism as cwd-workspace-absorbed above. The synthetic FAIL finding
+    # mechanism as workspace-registry above. The synthetic FAIL finding
     # this contract constructs below exercises only the NAME route (this
     # check is not in any of _BREACH_SIGNALS / _OPERATOR_HARDWARE_SIGNALS /
     # _INTERNAL_HANDLING_SIGNALS), which correctly falls to the upstream
@@ -113,7 +113,7 @@ EXPECTED_BUCKET: dict[str, str] = {
     'daecore-on-path':      'upstream_patch_required',
     'event-log-errors':     'upstream_patch_required',
     'scope-default':        'upstream_patch_required',
-    'cwd-workspace-absorbed': 'internal_handling',
+    'workspace-registry':   'internal_handling',
     'scanner-flagged':      'upstream_patch_required',
     'env-vars':             'upstream_patch_required',
     'mcp-rate-limit':       'upstream_patch_required',

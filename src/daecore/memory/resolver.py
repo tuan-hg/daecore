@@ -39,7 +39,6 @@ class ResolutionAction(str, Enum):
     MERGE = 'merge'
     SUPERSEDE = 'supersede'
     QUARANTINE = 'quarantine'
-    SCOPE_SPLIT = 'scope_split'
     NONE = 'none'
 
 
@@ -164,14 +163,14 @@ def build_conflict_packets(
                 'created_at': format_time(now),
                 'records': [left.to_dict(), right.to_dict()],
                 'record_ids': [left.id, right.id],
-                'scope': left.scope,
+                'workspace_id': left.workspace_id,
                 'suggested_action': suggested_action.value,
                 'suggested_winner_id': winner.id if suggested_action == ResolutionAction.SUPERSEDE else None,
                 'suggested_loser_id': loser.id if suggested_action == ResolutionAction.SUPERSEDE else None,
                 'suggested_confidence': confidence,
                 'evidence': {
                     'shared_terms': _shared_terms(left, right),
-                    'same_scope': left.scope == right.scope,
+                    'same_workspace': left.workspace_id == right.workspace_id,
                     'confidence_delta': round(abs(left.confidence - right.confidence), 4),
                     'left_validation_count': left.validated_use_count,
                     'right_validation_count': right.validated_use_count,
@@ -352,8 +351,7 @@ def apply_agent_resolution(
             merged_content = str(decision.get('merged_content') or '').strip()
             if not merged_content:
                 raise ValueError('merge requires merged_content')
-            merged_scope = decision.get('scope') or winner.scope
-            if memory_id(merged_content, merged_scope) in {winner.id, loser.id}:
+            if memory_id(merged_content) in {winner.id, loser.id}:
                 raise ValueError(
                     'merge resolved to an existing conflict participant; use supersede or provide distinct merged_content'
                 )
@@ -362,12 +360,12 @@ def apply_agent_resolution(
                 tier=winner.tier,
                 source='agent-resolution',
                 declared_types=list(winner.types),
-                scope=merged_scope,
                 confidence=confidence,
                 now=now,
                 state=MemoryState.CANDIDATE,
                 linked_memory_ids=[winner.id, loser.id],
                 metadata={'merged_from': [winner.id, loser.id], 'conflict_id': conflict_id},
+                workspace_id=winner.workspace_id,
             )
             for record in (winner, loser):
                 apply_supersession_fields(record, created, now=now)
@@ -385,18 +383,6 @@ def apply_agent_resolution(
                     raise ValueError(f'Unknown quarantine record_id: {record_id}')
                 record.state = MemoryState.QUARANTINED
                 record.conflict_count += 1
-                record.updated_at = now
-                changed.append(record)
-
-        elif action == ResolutionAction.SCOPE_SPLIT:
-            scope_overrides = dict(decision.get('scope_overrides') or {})
-            if not scope_overrides:
-                raise ValueError('scope_split requires scope_overrides')
-            for record_id, scope in scope_overrides.items():
-                record = records.get(record_id)
-                if record is None:
-                    raise ValueError(f'Unknown scope_split record_id: {record_id}')
-                record.scope = str(scope)
                 record.updated_at = now
                 changed.append(record)
 
@@ -452,7 +438,7 @@ def resolve_conflicts(
                 winner_id=winner.id,
                 loser_id=loser.id,
                 confidence=confidence,
-                reason='Higher-confidence same-scope memory superseded weaker conflicting memory.',
+                reason='Higher-confidence same-workspace memory superseded weaker conflicting memory.',
             ))
             break
     if apply and pairs:

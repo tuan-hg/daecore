@@ -30,14 +30,12 @@ class ConflictResolutionTests(unittest.TestCase):
             old = store.remember(
                 "Daecore mirror validation can rely on canonical git status.",
                 tier=MemoryTier.LONG,
-                scope="daecore",
                 confidence=0.45,
                 now=now - timedelta(days=40),
             )
             new = store.remember(
                 "Daecore mirror validation must use sync_to_public.py --check, not canonical git status.",
                 tier=MemoryTier.LONG,
-                scope="daecore",
                 confidence=0.92,
                 now=now,
                 evidence={"command": "sync_to_public.py --check"},
@@ -62,14 +60,12 @@ class ConflictResolutionTests(unittest.TestCase):
             old = store.remember(
                 "Daecore mirror validation can rely on canonical git status.",
                 tier=MemoryTier.LONG,
-                scope="daecore",
                 confidence=0.45,
                 now=now - timedelta(days=40),
             )
             new = store.remember(
                 "Daecore mirror validation must use sync_to_public.py --check, not canonical git status.",
                 tier=MemoryTier.LONG,
-                scope="daecore",
                 confidence=0.92,
                 now=now,
                 evidence={"command": "sync_to_public.py --check"},
@@ -105,14 +101,12 @@ class ConflictResolutionTests(unittest.TestCase):
             old = store.remember(
                 "Daecore mirror validation can rely on canonical git status.",
                 tier=MemoryTier.LONG,
-                scope="daecore",
                 confidence=0.45,
                 now=now - timedelta(days=40),
             )
             new = store.remember(
                 "Daecore mirror validation must use sync_to_public.py --check, not canonical git status.",
                 tier=MemoryTier.LONG,
-                scope="daecore",
                 confidence=0.92,
                 now=now,
             )
@@ -137,14 +131,12 @@ class ConflictResolutionTests(unittest.TestCase):
             first = store.remember(
                 "Use parity checks after Daecore mirror sync.",
                 tier=MemoryTier.LONG,
-                scope="daecore",
                 confidence=0.80,
                 now=now,
             )
             second = store.remember(
                 "Use ruff after Daecore mirror sync.",
                 tier=MemoryTier.LONG,
-                scope="daecore",
                 confidence=0.82,
                 now=now,
             )
@@ -161,21 +153,19 @@ class ConflictResolutionTests(unittest.TestCase):
 
             self.assertEqual(store.get(second.id).state, MemoryState.ACTIVE)
 
-    def test_auto_resolver_supersedes_weaker_same_scope_memory(self):
+    def test_auto_resolver_supersedes_weaker_conflicting_memory(self):
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
             old = store.remember(
                 "Daecore mirror validation can rely on canonical git status.",
                 tier=MemoryTier.LONG,
-                scope="daecore",
                 confidence=0.45,
                 now=now - timedelta(days=40),
             )
             new = store.remember(
                 "Daecore mirror validation must use sync_to_public.py --check, not canonical git status.",
                 tier=MemoryTier.LONG,
-                scope="daecore",
                 confidence=0.92,
                 now=now,
                 evidence={"command": "sync_to_public.py --check"},
@@ -191,20 +181,22 @@ class ConflictResolutionTests(unittest.TestCase):
             self.assertEqual(old_after.state, MemoryState.SUPERSEDED)
             self.assertEqual(new_after.state, MemoryState.ACTIVE)
 
-    def test_auto_resolver_scope_splits_non_conflicting_contexts(self):
+    def test_auto_resolver_never_conflicts_across_workspaces(self):
+        # Records attributed to DIFFERENT workspaces (both non-None) are
+        # parallel truths about different codebases, never a conflict.
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
             store.remember(
                 "Use canonical venv for mirror tests.",
                 tier=MemoryTier.SHORT,
-                scope="windows",
+                workspace_id="ws-windows",
                 now=now,
             )
             store.remember(
                 "Use local venv for mirror tests.",
                 tier=MemoryTier.SHORT,
-                scope="linux",
+                workspace_id="ws-linux",
                 now=now,
             )
 

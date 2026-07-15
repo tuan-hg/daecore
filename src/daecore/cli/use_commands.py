@@ -1,6 +1,6 @@
 """`daecore use [workspace]` — set (or show) the active workspace for scoped recall.
 
-The active workspace is the target of `scope='active'` / `workspaces='active'`
+The active workspace is the target of `workspaces='active'`
 corpus recalls. Under the shipped `[recall.cross_workspace] default = "global"`
 a bare recall is NOT narrowed to it — every workspace stays visible and the
 active one is only a soft relevance prior. It is stored in
@@ -88,7 +88,7 @@ def cmd_use(args) -> int:
     term.step(
         'ok',
         f"active workspace -> {entry.display_name} ({entry.workspace_id})",
-        detail="scope='active' recalls now narrow the corpus to this workspace",
+        detail="workspaces='active' recalls now narrow the corpus to this workspace",
         stream=sys.stderr,
     )
     term.summary('active workspace updated', stream=sys.stderr)

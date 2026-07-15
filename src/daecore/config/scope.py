@@ -1,42 +1,37 @@
-"""Scope auto-detection heuristic for daecore recall filtering."""
+"""Scope-mode auto-detection for the install-wide memory containment policy."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from daecore.config.schema import VALID_SCOPE_MODES, ConfigError, ScopeConfig
 
 
-def count_distinct_scopes(records_path: Path) -> int:
-    """Count distinct non-empty scope values in *records_path*.
+def count_registered_workspaces() -> int:
+    """Count registered workspaces; 0 when the registry is absent/unreadable.
 
-    Returns 0 when the file is absent or unreadable.  Used by scope
-    auto-detect to decide between ``relaxed`` (0 or 1 scope) and
-    ``strict`` (≥2 scopes) defaults.
+    Drives the ``[scope]`` mode auto-detect: containment is keyed on
+    origin-workspace attribution, so the registry — not the store's
+    historical contents — is the signal for whether more than one
+    workspace exists.
     """
-    if not records_path.exists():
-        return 0
-    scopes: set[str] = set()
     try:
-        for line in records_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            scope_val = obj.get("scope") or ""
-            if scope_val:
-                scopes.add(scope_val)
-    except OSError:
+        from daecore.workspace.registry import load_registry
+
+        return len(load_registry().workspaces)
+    except Exception:  # noqa: BLE001 — absent/malformed registry means no workspaces
         return 0
-    return len(scopes)
 
 
-def auto_detect_scope_mode(records_path: Path) -> str:
-    """Return ``"strict"`` when ≥2 distinct scopes are in the store, else ``"relaxed"``."""
-    return "strict" if count_distinct_scopes(records_path) >= 2 else "relaxed"
+def auto_detect_scope_mode(records_path: Path | None = None) -> str:
+    """Auto-detected ``[scope]`` mode.
+
+    Multi-workspace installs default to ``all`` (memory is federated across
+    workspaces; silently narrowing recall to one workspace would hide the
+    others' records); single/zero-workspace installs default to ``relaxed``.
+    ``records_path`` is accepted for call-site parity and unused — the
+    registry, not the store file, carries the signal.
+    """
+    return "all" if count_registered_workspaces() >= 2 else "relaxed"
 
 
 def _build_scope_config(raw: dict, records_path: Path) -> ScopeConfig:

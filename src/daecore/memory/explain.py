@@ -35,7 +35,7 @@ def explain_memory_record(store: MemoryStore, memory_id: str) -> dict[str, Any]:
         "used_entities": used_entities,
         "responsible_agent": record.source,
         "session_id": metadata.get("session_id"),
-        "project_id": record.scope,
+        "workspace_id": record.workspace_id,
         "source_epistemic_class": record.epistemic_class,
         "pssf_outcome": metadata.get("pssf_outcome") or evidence.get("pssf_outcome"),
         "causal_parents": causal_parents,

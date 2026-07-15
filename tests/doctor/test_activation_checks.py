@@ -292,7 +292,6 @@ class TestContentRekeyPending:
             state=MemoryState.ACTIVE,
             source='test',
             types=['trap'],
-            scope=None,
             created_at=created,
             updated_at=created,
             observed_at=created,
@@ -371,7 +370,6 @@ class TestContentRekeyIntegrity:
             state=MemoryState.ACTIVE,
             source='test',
             types=['trap'],
-            scope=None,
             created_at=created,
             updated_at=created,
             observed_at=created,
@@ -436,12 +434,19 @@ class TestContentRekeyIntegrity:
         store = MemoryStore(cfg)
         now = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)
         import daecore.workspace.registry as reg
+        from daecore.workspace.registry import WorkspaceEntry, register_workspace
         _orig = reg.resolve_active_workspace
         reg.resolve_active_workspace = lambda: None
         try:
+            register_workspace(WorkspaceEntry(
+                workspace_id='ws-drop',
+                display_name='drop-repo',
+                root_path=str(tmp_path / 'drop-repo'),
+            ))
             keep = _remember_typed(store, 'keeper insight body', ['trap'], now=now)
             drop = _remember_typed(
-                store, 'to-be-forgotten insight body', ['trap'], scope='repo', now=now,
+                store, 'to-be-forgotten insight body', ['trap'],
+                workspace_id='ws-drop', now=now,
             )
         finally:
             reg.resolve_active_workspace = _orig
@@ -459,7 +464,7 @@ class TestContentRekeyIntegrity:
         # Schedule + execute an immediate forget of the dropped record.
         schedule_forget(
             cfg,
-            ForgetSelector(scope='repo'),
+            ForgetSelector(workspace='ws-drop'),
             confirmation=required_confirmation_phrase(1),
             now=now,
             delay_hours=0,

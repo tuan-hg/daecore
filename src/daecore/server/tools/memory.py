@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import time
-from pathlib import Path
 
 from mcp.server.fastmcp import Context
 
@@ -20,18 +19,40 @@ from daecore.server.tool_runtime import mcp_tool_guard
 logger = logging.getLogger(__name__)
 
 
+def _workspace_attribution_label(workspace_id: str | None) -> str:
+    """Human label for a write's origin-workspace attribution.
+
+    Attribution degrades VISIBLY: an unresolvable request cwd yields an
+    explicit "unattributed" label rather than an invented identity.
+    """
+    if workspace_id is None:
+        return (
+            'unattributed — the request cwd is not a registered workspace '
+            '(run `daecore absorb` there to attribute future writes)'
+        )
+    try:
+        from daecore.workspace.registry import load_registry
+
+        entry = load_registry().get(workspace_id)
+        if entry is not None:
+            return f'{entry.display_name} ({workspace_id})'
+    except Exception:  # noqa: BLE001 — labeling only; the stamp already happened
+        pass
+    return workspace_id
+
+
 def _format_remember_success_body(
     record_id: str,
     wal_record: dict[str, object],
     *,
-    resolved_scope: str,
+    workspace_label: str,
     agent_runtime: str | None,
 ) -> str:
     lines = [
         f"Stored `{record_id}`",
         'status: candidate | facets: classified at flush (async)',
         'durability: WAL acknowledged; background flush pending',
-        f"scope: {resolved_scope}",
+        f"workspace: {workspace_label}",
         f"source: {agent_runtime or 'unknown'}",
     ]
     if wal_record.get('_daecore_scanner_flagged'):
@@ -64,7 +85,6 @@ def daecore_session_token_budget(
 def recall_memory(
     query: str,
     max_results: int = 20,
-    scope: str | None = None,
     include_candidates: bool = True,
     include_superseded: bool = False,
     as_of: str | None = None,
@@ -101,12 +121,14 @@ def recall_memory(
     promoted memories). Overload-flagged memories are always
     suppressed regardless.
 
-    **Scope:** memory is portable across workspaces. By default `recall_memory`
-    honours `[scope] mode`: `strict` restricts to the current workspace scope,
-    `all` spans every scope, and an explicit `scope=` overrides either mode.
-    Scope values are typically git remote URLs like `git@github.com:user/repo.git`.
-    Records merged across repos during migration carry alternate scopes; a
-    `scope=` filter matches the primary scope OR any alternate.
+    **Workspace posture:** generated memory is federated across workspaces —
+    there is no per-call workspace selector. Under the default `global`
+    posture, memory attributed to the active workspace gets a soft relevance
+    boost; foreign-origin memory must clear the foreign dense floor;
+    unattributed memory is admitted unboosted. The sole containment policy is
+    the install-wide `[scope] mode` (`strict` restricts to the active
+    workspace's attributed records, `relaxed` adds unattributed ones,
+    `all` — the multi-workspace default — spans everything).
 
     Each call activates the returned memories (recall_count++) — recall is
     itself a lifecycle event. Caching is bypassed for the same reason.
@@ -116,8 +138,6 @@ def recall_memory(
             `recall_<source>` tools; dense retrieval works best on
             question-passage shapes.
         max_results: cap on returned memories (default 20).
-        scope: optional workspace identifier to filter on. None follows the
-            configured scope mode.
         include_superseded: opt-in heavy read. When True, a returned winner (a
             memory that corrected another) carries the retired original's content
             under `correction.original`, fetched by id from the store — the loser
@@ -152,20 +172,19 @@ def recall_memory(
     config = _s._get_config()
     scope_config = getattr(config, 'scope', None)
     scope_mode = getattr(scope_config, 'mode', 'all')
-    read_scope = scope
-    if read_scope is None and scope_mode == 'strict':
-        read_scope = _s._detect_scope(Path(config.repo_root))
-    # Global-posture soft scoping for the memory axis: a bare recall_memory
-    # (no explicit `scope`) under the `global` default boosts active-workspace-
-    # origin memory and floor-gates foreign-origin memory, mirroring the corpus
-    # axis. An explicit `scope` is hard isolation and stays the trust boundary.
-    _local_workspace_ids = None
-    _foreign_floor = None
-    if scope is None:
-        _request_cwd = _s._extract_request_cwd(ctx)
-        _, _local_workspace_ids, _foreign_floor = _s._resolve_scoping(
-            config, None, cwd=_request_cwd
-        )
+    _request_cwd = _s._extract_request_cwd(ctx)
+    _active_ws = _s._resolve_active_workspace(cwd=_request_cwd)
+    # Install-wide containment policy ([scope].mode) as a workspace-attribution
+    # admit-set — the shared builder every memory read surface uses. The
+    # active workspace and mode stay as locals because the pending-write
+    # overlay and the zero-result message render them.
+    _workspace_filter = _s._workspace_containment_filter(config, cwd=_request_cwd)
+    # Global-posture soft scoping for the memory axis: recall_memory under the
+    # `global` default boosts active-workspace-origin memory and floor-gates
+    # foreign-origin memory, mirroring the corpus axis.
+    _, _local_workspace_ids, _foreign_floor = _s._resolve_scoping(
+        config, None, cwd=_request_cwd
+    )
     store = MemoryStore(config)
     # Hybrid memory recall: the searcher + query embedding route retrieval
     # through the shared index's written/imported rows; the lexical scorer
@@ -176,12 +195,13 @@ def recall_memory(
     except Exception:  # noqa: BLE001 — no index is a valid state here
         _searcher, _q_emb = None, None
     memory_context = retrieve_memory_context(
-        store, query, limit=max_results, scope=read_scope,
+        store, query, limit=max_results,
         include_candidates=include_candidates,
         include_superseded=include_superseded,
         searcher=_searcher, query_embedding=_q_emb,
         local_workspace_ids=_local_workspace_ids,
         foreign_floor=_foreign_floor,
+        workspace_filter=_workspace_filter,
         # An as_of query is a read-only historical view ("what was believed at
         # T?"); it must NOT reinforce or promote today's active head. Suppress
         # activation on the time-travel path; normal recall still activates.
@@ -198,14 +218,11 @@ def recall_memory(
         try:
             wq = _s._get_write_queue()
             raw_memtable = wq.scan(query, limit=max_results)
-            if read_scope is not None:
-                filtered = [e for e in raw_memtable if e.get('scope') == read_scope]
-            else:
-                filtered = _s._scope_filter_memtable_entries(
-                    raw_memtable,
-                    scope_mode,
-                    _s._detect_scope(Path(config.repo_root)),
-                )
+            filtered = _s._workspace_filter_memtable_entries(
+                raw_memtable,
+                scope_mode,
+                _active_ws,
+            )
             seen_ids = {it.get('memory_id') for it in items}
             for row in filtered:
                 rid = row.get('chunk_id')
@@ -242,10 +259,14 @@ def recall_memory(
         # active hits are present (resolving just the current set would silently
         # drop it — the prior `not items` gate had exactly that hole). The
         # historical scan is restricted to SUPERSEDED records so lifecycle-hidden
-        # archived/quarantined memories never resurface; scoped to read_scope.
+        # archived/quarantined memories never resurface.
         from daecore.memory.as_of import resolve_history
         items, _sub, _drop, _exp = resolve_history(
-            items, query, as_of_dt, store, scope=read_scope, limit=max_results,
+            items, query, as_of_dt, store, limit=max_results,
+            # The predecessor scan is store-wide; re-apply the same
+            # containment the live read used or a historical query would
+            # re-admit foreign-workspace predecessors.
+            workspace_filter=_workspace_filter,
         )
         as_of_note = (
             f"\n\n_as_of {as_of}: substituted {_sub}, dropped {_drop}, "
@@ -257,32 +278,35 @@ def recall_memory(
     parts = _format_memory_results('Generated Memory', items)
     if parts:
         body = '\n'.join(parts)
-    else:
-        if read_scope is not None:
-            if scope is None and scope_mode == 'strict':
-                body = (
-                    "No matching generated memory in current workspace scope "
-                    f"`{read_scope}` above lifecycle gates. Strict scope is "
-                    "enabled; pass an explicit `scope=` for another workspace, "
-                    "set `[scope].mode = \"all\"` to span all generated "
-                    "memory, or use `brief(task)` / a targeted recall tool "
-                    "for canonical evidence."
-                )
-            else:
-                body = (
-                    f"No matching generated memory in scope `{read_scope}` "
-                    "above lifecycle gates. Try `recall_memory(query)` for "
-                    "the default workspace scope, pass a different `scope=`, "
-                    "or use `brief(task)` / a targeted recall tool "
-                    "for canonical evidence."
-                )
-        else:
-            body = (
-                'No matching generated memory found above lifecycle gates. '
-                'For canonical evidence on this topic, try `brief(task)` or a '
-                'targeted recall tool (`recall_risks`, `recall_decisions`, '
-                '`recall_constraints`, `recall_mechanism`, `recall_procedure`).'
+    elif _workspace_filter is not None:
+        if _active_ws is not None:
+            contained = f"attributed to the active workspace (`{_active_ws}`)"
+            if scope_mode == 'relaxed':
+                contained += " or unattributed to any workspace"
+        elif scope_mode == 'relaxed':
+            contained = (
+                "unattributed to any workspace (no active workspace resolved; "
+                "relaxed mode still admits unattributed records)"
             )
+        else:
+            contained = (
+                "attributed to an active workspace (none resolved — strict mode "
+                "admits nothing from an unregistered directory)"
+            )
+        body = (
+            f"No matching generated memory {contained} above lifecycle "
+            f"gates. `[scope].mode = \"{scope_mode}\"` contains recall to "
+            "workspace-attributed records; set `[scope].mode = \"all\"` to "
+            "span all generated memory, or use `brief(task)` / a targeted "
+            "recall tool for canonical evidence."
+        )
+    else:
+        body = (
+            'No matching generated memory found above lifecycle gates. '
+            'For canonical evidence on this topic, try `brief(task)` or a '
+            'targeted recall tool (`recall_risks`, `recall_decisions`, '
+            '`recall_constraints`, `recall_mechanism`, `recall_procedure`).'
+        )
     if as_of_note:
         body = body + as_of_note
     elapsed_ms = (time.perf_counter() - t0) * 1000
@@ -339,7 +363,6 @@ def recall_memory(
 @mcp_tool_guard('remember')
 def remember(
     content: str,
-    scope: str | None = None,
     ctx: Context | None = None,
 ) -> str:
     """Write, store, save, or remember durable agent memory in the store.
@@ -370,11 +393,12 @@ def remember(
     server-stamped from the MCP `clientInfo.name` handshake; agents
     cannot fake or omit it.
 
-    **Scope:** by default the server stamps the record with the current
-    working directory's git remote URL (or the absolute path if no
-    remote). Agents may override `scope=` to attribute the memory to a
-    different repo (e.g., when working on a related codebase the user is
-    actively navigating between).
+    **Workspace attribution:** the server stamps the record's origin
+    workspace (`workspace_id`) from the request's working directory,
+    resolved against the workspace registry. A cwd outside every registered
+    workspace stores the memory unattributed — visibly, never under an
+    invented identity. Attribution is provenance plus a soft ranking prior;
+    it never hides the memory from other workspaces.
 
     **System-driven fields:** `confidence` and `tags` are not agent-settable —
     confidence derives from the classifier's facet posterior, and tags carry
@@ -384,7 +408,6 @@ def remember(
     Args:
         content: the memory body — coherent free-form prose. State the
             insight directly; one distinct insight per call.
-        scope: optional override of the server-detected scope.
 
     Returns: the new (or dedup-reinforced) memory record's id and a
     compact lifecycle summary.
@@ -394,20 +417,16 @@ def remember(
     from daecore.store.write_queue import MemTableFullError, WriteQueue
 
     _s._check_mcp_rate_limit('remember', ctx)
-    config = _s._get_config()
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
     # Resolve write provenance from the SAME per-request cwd the relay stamps for
     # recall (recall / recall_memory call _extract_request_cwd too) -- NOT the
     # daemon-global pointer. The daemon is a singleton serving concurrent sessions
-    # from different repos; resolving scope + workspace at the global pointer (or
+    # from different repos; resolving the workspace at the global pointer (or
     # later, at async drain time) can stamp a write under whichever repo was last
-    # active. Resolve here, at request handling, and carry both on the WAL record
+    # active. Resolve here, at request handling, and carry it on the WAL record
     # so the drainer never re-resolves against a since-changed pointer. cwd absent
-    # (cold CLI / pre-cwd relay) -> the configured repo_root and the pointer, the
-    # prior behavior.
+    # (cold CLI / pre-cwd relay) -> the pointer, the prior behavior.
     _request_cwd = _s._extract_request_cwd(ctx)
-    _scope_cwd = Path(_request_cwd) if _request_cwd else Path(config.repo_root)
-    resolved_scope = scope if scope is not None else _s._detect_scope(_scope_cwd)
     resolved_workspace_id = _s._resolve_active_workspace(cwd=_request_cwd)
 
     from daecore.memory.schema import (
@@ -423,23 +442,20 @@ def remember(
         _constrain_content as _mem_constrain,
     )
 
-    # The id is content-addressed, tier-free, and scope-free; constrain at the
-    # widest (LONG) byte budget for the id computation. If the classified tier
-    # lands narrower and truncates, the stored id can differ for oversized
-    # content — the success body labels the id accordingly. resolved_scope is
-    # passed for call-site parity but no longer affects the id; it survives as a
-    # provenance stamp on the WAL record below.
+    # The id is content-addressed, tier-free, and workspace-free; constrain at
+    # the widest (LONG) byte budget for the id computation. If the classified
+    # tier lands narrower and truncates, the stored id can differ for oversized
+    # content — the success body labels the id accordingly.
     constrained_content_for_id, _ = _mem_constrain(
         content, _MEM_LIMITS[_MemoryTier.LONG],
     )
-    record_id = _memory_id(constrained_content_for_id, resolved_scope)
+    record_id = _memory_id(constrained_content_for_id)
 
     wal_record = {
         "id": record_id,
         "content": content,
         "types": None,
         "tier": None,
-        "scope": resolved_scope,
         "workspace_id": resolved_workspace_id,
         "_stamped_source": agent_runtime,
         "epistemic_class": EpistemicClass.AGENT_AUTHORED.value,
@@ -472,7 +488,7 @@ def remember(
     body = _format_remember_success_body(
         record_id,
         wal_record,
-        resolved_scope=resolved_scope,
+        workspace_label=_workspace_attribution_label(resolved_workspace_id),
         agent_runtime=agent_runtime,
     )
     return _s._wrap_with_banner(
@@ -587,20 +603,18 @@ def brief(
             dense_threshold=0.20,
             cwd=_request_cwd,
         )
-    memory_scope = None
+    # Install-wide [scope].mode containment, resolved from the REQUEST cwd
+    # (the shared active pointer must never decide another session's
+    # containment). Resolved OUTSIDE the degradation try: the historical
+    # resolve_history merge reuses it, and a failed memory read must not
+    # leave it unbound.
+    _ws_filter = _s._workspace_containment_filter(config, cwd=_request_cwd)
     try:
-        scope_config = getattr(config, 'scope', None)
-        scope_mode = getattr(scope_config, 'mode', 'all')
-        memory_scope = (
-            _s._detect_scope(Path(config.repo_root))
-            if scope_mode == 'strict'
-            else None
-        )
         memory_context = retrieve_memory_context(
             MemoryStore(config),
             query,
             limit=max_memory,
-            scope=memory_scope,
+            workspace_filter=_ws_filter,
             searcher=_s._get_searcher(),
             query_embedding=q,
             # as_of is a read-only historical view — do not activate / promote
@@ -626,7 +640,11 @@ def brief(
             )
             _hist_items, _sub_m, _drop_m, _exp_m = resolve_history(
                 memory_context.get('items', []), query, as_of_dt, _as_of_store,
-                scope=memory_scope, limit=max_memory,
+                limit=max_memory,
+                # The predecessor scan is store-wide; re-apply the same
+                # containment the live read used or a historical query would
+                # re-admit foreign-workspace predecessors.
+                workspace_filter=_ws_filter,
             )
             memory_context['items'] = _hist_items
             as_of_status = {

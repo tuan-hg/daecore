@@ -1,7 +1,7 @@
 """Search helpers and MCP input validators for the Daecore server.
 
 Functions here call `_get_config`, `_get_searcher`, `_get_model`, and
-`_detect_scope` via a lazy `daecore.server` import so that test-side
+sibling singletons via a lazy `daecore.server` import so that test-side
 assignments like `server._get_config = lambda: ...` patch the live binding
 visible to these helpers at call time.
 
@@ -21,7 +21,8 @@ from daecore.retrieval.reconstitution import (
 from daecore.server.scoping import (
     _resolve_scoping,
     _resolve_workspace_ids,  # noqa: F401 — re-exported via daecore.server
-    _scope_filter_memtable_entries,
+    _workspace_containment_filter,  # noqa: F401 — re-exported via daecore.server
+    _workspace_filter_memtable_entries,
     _workspace_rowids_for,
 )
 
@@ -203,14 +204,13 @@ def _union_memtable(
     """Union *results* with MemTable entries from the WriteQueue.
 
     Fresh writes that have not yet been flushed to SQLite are surfaced
-    via ``WriteQueue.scan()`` (lexical token-overlap). Scope filter is
-    applied using the current config's scope mode. Results are
+    via ``WriteQueue.scan()`` (lexical token-overlap). The install-wide
+    ``[scope].mode`` workspace containment is applied over each entry's
+    origin-workspace attribution. Results are
     deduplicated by ``chunk_id`` (index results) or ``id`` (MemTable).
     MemTable entries are appended after index results and the combined
     list is capped at ``top_k``.
     """
-    from pathlib import Path
-
     import daecore.server as _s
 
     try:
@@ -220,10 +220,10 @@ def _union_memtable(
 
     config = _s._get_config()
     scope_mode = config.scope.mode
-    current_scope = _s._detect_scope(Path(config.repo_root))
+    active_ws = _s._resolve_active_workspace()
 
     raw_memtable = wq.scan(query_text, limit=top_k)
-    filtered = _scope_filter_memtable_entries(raw_memtable, scope_mode, current_scope)
+    filtered = _workspace_filter_memtable_entries(raw_memtable, scope_mode, active_ws)
 
     seen_ids: set = {r.get("chunk_id") or r.get("id") for r in results}
     extra: list[dict] = []
@@ -464,7 +464,7 @@ def _memory_timeline_items(
     since: str | None,
     until: str | None,
     max_results: int,
-    scope: str | None = None,
+    request_cwd: str | None = None,
 ) -> list[dict]:
     """Memory records matching `query_text`, shaped as timeline hits.
 
@@ -477,14 +477,13 @@ def _memory_timeline_items(
     scores on) keeps "matches topic" consistent across the two tools without
     re-running lifecycle scoring.
 
-    Scope is applied BEFORE token matching, with the same policy as
-    generated-memory recall so a strict-scope workspace never leaks another
-    project's records onto its timeline. `scope=None` follows `config.scope.mode`:
-    strict restricts to the detected current scope; relaxed admits the current
-    scope OR records with no scope set (NOT every scope); `mode='all'` spans every
-    scope. An explicit `scope='all'` is the per-call all-scopes override that skips
-    filtering regardless of config; any other explicit `scope=` value filters to
-    that scope (matching primary OR migration-alternate scopes via `_scope_matches`).
+    The install-wide `[scope].mode` workspace containment is applied BEFORE
+    token matching, with the same policy as generated-memory recall so a
+    strict-mode install never leaks another workspace's records onto its
+    timeline: `all` (the multi-workspace default) spans everything; `strict`
+    admits only records attributed to the active workspace (fail closed with
+    none resolvable); `relaxed` adds unattributed records. There is no
+    per-call selector — generated memory is federated.
 
     Each item is stamped with a `corpus_date` string so the one shared
     `_order_timeline_hits` windows and sorts corpus and memory items together,
@@ -495,38 +494,18 @@ def _memory_timeline_items(
     """
     import daecore.server as _s
     from daecore.memory import MemoryStore
-    from daecore.memory.search import _scope_matches, _tokens
+    from daecore.memory.search import _tokens, _workspace_matches
 
     config = _s._get_config()
     store = MemoryStore(config)
 
-    # Resolve the scope predicate. Modes mirror generated-memory recall:
-    #   - 'all' (explicit) or config mode 'all'  → no filtering (every scope).
-    #   - strict (explicit non-'all' scope, or strict config with no explicit
-    #     scope) → only records matching that scope.
-    #   - relaxed (config mode relaxed/unknown with no explicit scope) → the
-    #     CURRENT scope OR unscoped records. _scope_matches alone does NOT admit
-    #     an empty scope, so the "OR unscoped" allowance is explicit here. This
-    #     is what keeps relaxed from leaking foreign-scope records: unfiltered
-    #     behaviour is reserved for the 'all' opt-in.
     scope_mode = getattr(getattr(config, 'scope', None), 'mode', 'all')
-    filter_scope: str | None = None  # the scope to match against (None = unset)
-    allow_unscoped = False           # admit records with no scope set
-    span_all = False                 # no scope filtering at all
-    if scope == 'all':
-        span_all = True
-    elif scope is not None:
-        # An explicit non-'all' scope wins over config mode (including 'all').
-        filter_scope = scope
-    elif scope_mode == 'all':
-        span_all = True
-    elif scope_mode == 'strict':
-        from pathlib import Path as _Path
-        filter_scope = _s._detect_scope(_Path(config.repo_root))
-    else:  # relaxed: current scope OR unscoped records
-        from pathlib import Path as _Path
-        filter_scope = _s._detect_scope(_Path(config.repo_root))
-        allow_unscoped = True
+    span_all = scope_mode == 'all'
+    allow_unattributed = scope_mode not in ('all', 'strict')  # relaxed/unknown
+    # Request-cwd precedence: the daemon serves concurrent sessions from
+    # different repos, so containment must track THIS request's workspace,
+    # never the shared active pointer another session may have set.
+    active_ws = None if span_all else _s._resolve_active_workspace(cwd=request_cwd)
 
     q_terms = _tokens(query_text)
     items: list[dict] = []
@@ -537,9 +516,9 @@ def _memory_timeline_items(
             # it surfaces only through the operator review path.
             continue
         if not span_all:
-            record_unscoped = not record.scope
-            scoped_match = filter_scope is not None and _scope_matches(record, filter_scope)
-            if not ((allow_unscoped and record_unscoped) or scoped_match):
+            unattributed = record.workspace_id is None
+            attributed_match = active_ws is not None and _workspace_matches(record, active_ws)
+            if not ((allow_unattributed and unattributed) or attributed_match):
                 continue
         corpus_date = _memory_timeline_date(record)
         if corpus_date is None:
@@ -552,7 +531,7 @@ def _memory_timeline_items(
         if until is not None and corpus_date > until:
             continue
         r_terms = _tokens(
-            ' '.join([record.content, record.scope or '', ' '.join(record.tags)])
+            ' '.join([record.content, ' '.join(record.tags)])
         )
         if q_terms and not (q_terms & r_terms):
             continue
@@ -590,7 +569,7 @@ def _search_timeline_merged(
     order: str = 'desc',
     max_results: int,
     dense_threshold: float,
-    scope: str | None = None,
+    request_cwd: str | None = None,
 ) -> list[dict]:
     """Unified timeline: corpus `corpus_date` hits + memory bi-temporal records.
 
@@ -616,7 +595,7 @@ def _search_timeline_merged(
     try:
         memory_items = _memory_timeline_items(
             query_text, since=since, until=until, max_results=max_results,
-            scope=scope,
+            request_cwd=request_cwd,
         )
     except Exception:  # noqa: BLE001 — memory is best-effort; degrade to corpus-only
         memory_items = []
@@ -646,7 +625,9 @@ def _to_utc_iso(dt) -> str:
     return aware.astimezone(UTC).isoformat()
 
 
-def _recent_memory_items(max_results: int) -> list[dict]:
+def _recent_memory_items(
+    max_results: int, *, request_cwd: str | None = None
+) -> list[dict]:
     """Active written/imported memory records, most-recently-MODIFIED first.
 
     Ordered by updated_at (true wall-clock write time). Derived (shelf-class)
@@ -656,35 +637,24 @@ def _recent_memory_items(max_results: int) -> list[dict]:
     import daecore.server as _s
     from daecore.memory import MemoryStore
     from daecore.memory.index_projection import memory_class_for_record
-    from daecore.memory.search import _scope_matches
+    from daecore.memory.search import _workspace_matches
     config = _s._get_config()
     try:
         records = MemoryStore(config).list_records(include_inactive=False)
     except Exception:  # noqa: BLE001 — memory best-effort; degrade to corpus-only
         return []
 
-    # Resolve the scope predicate. Mirrors `_memory_timeline_items` EXACTLY so a
-    # strict-scope workspace never leaks another project's records onto its
-    # recency browse. `_recent_memory_items` is parameter-less (no per-call scope
-    # override), so the ladder starts at config mode:
-    #   - 'all' (the shipped global-recency default) → no filtering (every scope).
-    #   - strict → only records matching the detected current scope.
-    #   - relaxed → the CURRENT scope OR unscoped records (NOT every scope);
-    #     `_scope_matches` alone does not admit an empty scope, so "OR unscoped"
-    #     is explicit. Unfiltered behaviour stays reserved for the 'all' opt-in.
+    # Install-wide [scope].mode containment. Mirrors `_memory_timeline_items`
+    # EXACTLY so a strict-mode install never leaks another workspace's records
+    # onto its recency browse: `all` (the multi-workspace default) spans
+    # everything; `strict` admits only records attributed to the active
+    # workspace (fail closed); `relaxed` adds unattributed records.
     scope_mode = getattr(getattr(config, 'scope', None), 'mode', 'all')
-    filter_scope: str | None = None
-    allow_unscoped = False
-    span_all = False
-    if scope_mode == 'all':
-        span_all = True
-    elif scope_mode == 'strict':
-        from pathlib import Path as _Path
-        filter_scope = _s._detect_scope(_Path(config.repo_root))
-    else:  # relaxed: current scope OR unscoped records
-        from pathlib import Path as _Path
-        filter_scope = _s._detect_scope(_Path(config.repo_root))
-        allow_unscoped = True
+    span_all = scope_mode == 'all'
+    allow_unattributed = scope_mode not in ('all', 'strict')  # relaxed/unknown
+    # Request-cwd precedence: containment tracks THIS request's workspace,
+    # never the shared active pointer another session may have set.
+    active_ws = None if span_all else _s._resolve_active_workspace(cwd=request_cwd)
 
     rows = []
     for rec in records:
@@ -693,9 +663,9 @@ def _recent_memory_items(max_results: int) -> list[dict]:
             # browse (see memory.policy.is_scanner_flagged).
             continue
         if not span_all:
-            record_unscoped = not rec.scope
-            scoped_match = filter_scope is not None and _scope_matches(rec, filter_scope)
-            if not ((allow_unscoped and record_unscoped) or scoped_match):
+            unattributed = rec.workspace_id is None
+            attributed_match = active_ws is not None and _workspace_matches(rec, active_ws)
+            if not ((allow_unattributed and unattributed) or attributed_match):
                 continue
         klass = memory_class_for_record(rec)
         if klass == 'derived':
@@ -760,7 +730,9 @@ def _recent_corpus_items(max_results: int) -> list[dict]:
     return items
 
 
-def _search_history_merged(max_results: int) -> list[dict]:
+def _search_history_merged(
+    max_results: int, *, request_cwd: str | None = None
+) -> list[dict]:
     """Most-recently-modified items across corpus + written + imported memory.
 
     No query or embedding — pure recency browse. Merges both surfaces, sorts
@@ -771,7 +743,10 @@ def _search_history_merged(max_results: int) -> list[dict]:
     never errors.
     """
     items = [
-        it for it in (_recent_memory_items(max_results) + _recent_corpus_items(max_results))
+        it for it in (
+            _recent_memory_items(max_results, request_cwd=request_cwd)
+            + _recent_corpus_items(max_results)
+        )
         if it.get('last_modified')
     ]
     items.sort(key=lambda it: it['last_modified'], reverse=True)

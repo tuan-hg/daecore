@@ -37,7 +37,6 @@ def _store(td: str) -> MemoryStore:
 
 def _remember(store, content, **kw):
     kw.setdefault('tier', MemoryTier.LONG)
-    kw.setdefault('scope', 'daecore')
     kw.setdefault('now', NOW)
     return store.remember(content, **kw)
 
@@ -47,7 +46,7 @@ def _mint_hidden_winner(store, content, pending_target_id, *, now=NOW):
     (state=superseded, lifecycle 'active') carrying the pending marker so
     merge_records flips it ACTIVE in the same write that hides the targets."""
     return store.remember(
-        content, tier=MemoryTier.LONG, scope='daecore',
+        content, tier=MemoryTier.LONG,
         state=MemoryState.SUPERSEDED, lifecycle_state='active',
         metadata={SAC_PENDING_WINNER_MARKER: pending_target_id}, now=now,
     )

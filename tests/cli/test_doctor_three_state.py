@@ -58,7 +58,7 @@ class DoctorThreeStateTests(unittest.TestCase):
         from daecore.cli import daemon_commands as dc
         buf = io.StringIO()
         with patch.object(sys, 'stdout', buf), \
-             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch.object(dc, '_doctor_global_config', return_value=_StubConfig(self._tmp)), \
              patch('daecore.doctor.checks.run_all_checks', return_value=self._stub_checks()):
             dc.cmd_doctor(self._make_args())
         out = buf.getvalue()
@@ -72,7 +72,7 @@ class DoctorThreeStateTests(unittest.TestCase):
         from daecore.cli import daemon_commands as dc
         buf = io.StringIO()
         with patch.object(sys, 'stdout', buf), \
-             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch.object(dc, '_doctor_global_config', return_value=_StubConfig(self._tmp)), \
              patch('daecore.doctor.checks.run_all_checks', return_value=self._stub_checks()):
             dc.cmd_doctor(self._make_args(three_state=True))
         out = buf.getvalue()
@@ -89,7 +89,7 @@ class DoctorThreeStateTests(unittest.TestCase):
         checks, _meta = self._stub_checks()
         buf = io.StringIO()
         with patch.object(sys, 'stdout', buf), \
-             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch.object(dc, '_doctor_global_config', return_value=_StubConfig(self._tmp)), \
              patch('daecore.doctor.checks.run_all_checks', return_value=(checks, {})):
             dc.cmd_doctor(self._make_args(three_state=True))
 
@@ -110,7 +110,7 @@ class DoctorThreeStateTests(unittest.TestCase):
         (self._tmp / 'meta.enc').write_bytes(b'placeholder')
         buf = io.StringIO()
         with patch.object(sys, 'stdout', buf), \
-             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch.object(dc, '_doctor_global_config', return_value=_StubConfig(self._tmp)), \
              patch('daecore.doctor.checks.run_all_checks', return_value=self._stub_checks()):
             dc.cmd_doctor(self._make_args(three_state=False))
         out = buf.getvalue()
@@ -152,7 +152,7 @@ class DoctorActivationExitTests(unittest.TestCase):
             (self._tmp / 'meta.enc').write_bytes(b'placeholder')
         buf = io.StringIO()
         with patch.object(sys, 'stdout', buf), \
-             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch.object(dc, '_doctor_global_config', return_value=_StubConfig(self._tmp)), \
              patch('daecore.doctor.checks.run_all_checks', return_value=checks):
             rc = dc.cmd_doctor(self._args(json_mode=json_mode, three_state=three_state))
         return rc, buf.getvalue()
@@ -214,7 +214,7 @@ class DoctorReconcilerReadbackExitTests(unittest.TestCase):
         ], {})
         buf = io.StringIO()
         with patch.object(sys, 'stdout', buf), \
-             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch.object(dc, '_doctor_global_config', return_value=_StubConfig(self._tmp)), \
              patch('daecore.doctor.checks.run_all_checks', return_value=checks):
             rc = dc.cmd_doctor(self._args(json_mode=json_mode, three_state=three_state))
         return rc, buf.getvalue()
@@ -323,7 +323,7 @@ class DoctorDiscoveryCascadeNoticeExitTests(unittest.TestCase):
         ], {})
         buf = io.StringIO()
         with patch.object(sys, 'stdout', buf), \
-             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch.object(dc, '_doctor_global_config', return_value=_StubConfig(self._tmp)), \
              patch('daecore.doctor.checks.run_all_checks', return_value=checks):
             rc = dc.cmd_doctor(self._args(json_mode=json_mode, three_state=three_state))
         return rc, buf.getvalue()
@@ -559,7 +559,7 @@ class DoctorProblemsFirstTests(unittest.TestCase):
         from daecore.cli import daemon_commands as dc
         buf = io.StringIO()
         with patch.object(sys, 'stdout', buf), \
-             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch.object(dc, '_doctor_global_config', return_value=_StubConfig(self._tmp)), \
              patch('daecore.doctor.checks.run_all_checks', return_value=(checks, {})):
             rc = dc.cmd_doctor(self._args(show_all=show_all))
         return rc, buf.getvalue()

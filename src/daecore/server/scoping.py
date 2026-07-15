@@ -1,55 +1,19 @@
 """Workspace scoping for the MCP server's recall and memory surfaces.
 
-Resolves WHERE a request's reads and writes are scoped: the per-record
-memory `scope` string (git-origin URL or absolute path), the active
-workspace for `scope='active'` corpus recall (request-cwd precedence over
-the persisted pointer), the hard workspace-id selection / rowid allow-set
-for corpus narrowing, the soft local-boost channel of the `global` recall
-posture, and the MemTable scope filter for not-yet-flushed writes.
+Resolves WHERE a request's reads and writes are scoped: the active
+workspace (request-cwd precedence over the persisted pointer) that stamps
+`MemoryRecord.workspace_id` and drives `workspaces='active'` corpus recall,
+the hard workspace-id selection / rowid allow-set for corpus narrowing,
+the soft local-boost channel of the `global` recall posture, and the
+pending-write overlay's workspace filter.
 
 Singleton accessors (`_get_config`, `_get_searcher`, ...) and sibling
 scoping helpers resolve through `daecore.server` at call time, so
-test-side assignments like `server._detect_scope = ...` patch the live
-binding these functions observe.
+test-side assignments patch the live binding these functions observe.
 """
 from __future__ import annotations
 
-from pathlib import Path
-
 from daecore import envconf
-
-
-def _detect_scope(cwd: Path | None = None) -> str:
-    """Resolve the per-record ``scope`` for memory writes initiated by an MCP tool.
-
-    Preference order: ``.git/config`` origin URL of the server's working
-    directory, falling back to the absolute working-directory path when the
-    repo has no remote. The returned string is what ``MemoryRecord.scope``
-    carries on records this server creates; agents can override at the tool
-    entry point.
-    """
-    base = (cwd or Path.cwd()).resolve()
-    git_dir = base / '.git'
-    if git_dir.is_file():
-        try:
-            text = git_dir.read_text(encoding='utf-8', errors='ignore')
-            prefix = 'gitdir:'
-            if text.lower().startswith(prefix):
-                git_dir = (base / text[len(prefix):].strip()).resolve()
-        except OSError:
-            git_dir = base / '.git'
-    config_path = git_dir / 'config'
-    try:
-        import configparser
-        parser = configparser.ConfigParser()
-        parser.read(config_path, encoding='utf-8')
-        if parser.has_section('remote "origin"'):
-            url = parser.get('remote "origin"', 'url', fallback='').strip()
-            if url:
-                return url
-    except (OSError, configparser.Error):
-        pass
-    return str(base.resolve())
 
 
 def _resolve_active_workspace(cwd: str | None = None) -> str | None:
@@ -103,16 +67,47 @@ def _resolve_active_workspace(cwd: str | None = None) -> str | None:
     return resolve_active_workspace()
 
 
-def _scope_filter_memtable_entries(
+def _workspace_containment_filter(config, *, cwd: str | None = None) -> frozenset | None:
+    """The install-wide ``[scope].mode`` containment policy as an admit-set.
+
+    THE single construction of the workspace-attribution admit-set every
+    generated-memory read surface applies (recall, brief, facet federation,
+    historical resolve, salience firing). Keeping one builder keeps the policy
+    from drifting per-surface:
+
+      ``all``      -> ``None`` (no filter; the multi-workspace default)
+      ``strict``   -> ``{active}``, or the EMPTY set when no workspace
+                      resolves (fail closed)
+      ``relaxed``  -> ``{active, None}`` (active + unattributed)
+
+    ``cwd`` is the per-request launch directory; it takes precedence over the
+    shared active pointer so a concurrent session from another repo can never
+    decide this request's containment. Matching is by origin-set intersection
+    (``MemoryRecord.origin_workspaces()``), so a ``None`` member admits
+    unattributed records.
+    """
+    import daecore.server as _s
+
+    scope_mode = getattr(getattr(config, 'scope', None), 'mode', 'all')
+    if scope_mode == 'all':
+        return None
+    active = _s._resolve_active_workspace(cwd)
+    if scope_mode == 'strict':
+        return frozenset({active}) if active is not None else frozenset()
+    return frozenset({active, None})
+
+
+def _workspace_filter_memtable_entries(
     entries: list[dict],
     scope_mode: str,
-    current_scope: str,
+    active_workspace_id: str | None,
 ) -> list[dict]:
-    """Filter MemTable scan results by scope mode (Delta 2 — Item 9 integration).
+    """Filter pending-write overlay entries by the install-wide scope mode.
 
-    Modes:
-      ``strict``   only entries whose scope matches current_scope
-      ``relaxed``  entries matching current_scope OR with no scope set
+    Modes (keyed on origin-workspace attribution):
+      ``strict``   only entries attributed to the active workspace; with no
+                   active workspace nothing matches (fail closed)
+      ``relaxed``  entries attributed to the active workspace OR unattributed
       ``all``      no filtering
 
     Unknown modes fall back to ``relaxed``.
@@ -121,12 +116,12 @@ def _scope_filter_memtable_entries(
         return entries
     result: list[dict] = []
     for entry in entries:
-        entry_scope = entry.get("scope") or ""
+        entry_ws = entry.get("workspace_id") or None
         if scope_mode == "strict":
-            if entry_scope == current_scope:
+            if active_workspace_id is not None and entry_ws == active_workspace_id:
                 result.append(entry)
         else:  # relaxed (default)
-            if not entry_scope or entry_scope == current_scope:
+            if entry_ws is None or entry_ws == active_workspace_id:
                 result.append(entry)
     return result
 

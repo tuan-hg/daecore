@@ -2,9 +2,9 @@
 
 Locks in: returned memory ids are durable; per-source recalls never carry
 MemTable rows under another source's authority; MemTable rows preserve
-scope so the scope filter can act; scanner verdict survives WriteQueue
-drain into durable metadata; embedder warmup never blocks the launcher's
-bind+pidfile readiness path.
+workspace_id so the workspace filter can act; scanner verdict survives
+WriteQueue drain into durable metadata; embedder warmup never blocks the
+launcher's bind+pidfile readiness path.
 """
 from __future__ import annotations
 
@@ -44,17 +44,16 @@ class StableIdTests:
 
         content = 'A reusable observation about decay correctness.'
         types_in = ['observation']
-        scope = 'https://github.com/org/repo'
 
         resolved_tier = tier_for_types(types_in)
         constrained, _ = _constrain_content(content, TIER_CONTENT_BYTE_LIMITS[resolved_tier])
-        expected = memory_id(constrained, scope)
+        expected = memory_id(constrained)
 
         resolved_tier_2 = MemoryTier(resolved_tier)
         constrained_2, _ = _constrain_content(
             content, TIER_CONTENT_BYTE_LIMITS[resolved_tier_2],
         )
-        server_computed = memory_id(constrained_2, scope)
+        server_computed = memory_id(constrained_2)
 
         assert server_computed == expected, (
             'server-side id must equal MemoryStore-side id so supersede_memory + '
@@ -81,11 +80,10 @@ class StableIdTests:
 
         content = 'durable observation for round-trip test'
         types_in = ['observation']
-        scope = None
 
         tier = tier_for_types(types_in)
         constrained, _ = _constrain_content(content, TIER_CONTENT_BYTE_LIMITS[tier])
-        server_id = memory_id(constrained, scope)
+        server_id = memory_id(constrained)
 
         store = MemoryStore(tmp_path)
         wq = WriteQueue(
@@ -98,7 +96,6 @@ class StableIdTests:
             'content': content,
             'types': types_in,
             'tier': None,
-            'scope': scope,
             'tags': None,
             'confidence': 0.70,
             '_stamped_source': None,
@@ -121,11 +118,10 @@ class StableIdTests:
 
         content = 'idempotent observation'
         tier = tier_for_types(['observation'])
-        scope = None
         constrained, _ = _constrain_content(content, TIER_CONTENT_BYTE_LIMITS[tier])
 
-        a = memory_id(constrained, scope)
-        b = memory_id(constrained, scope)
+        a = memory_id(constrained)
+        b = memory_id(constrained)
         assert a == b
 
 
@@ -145,25 +141,25 @@ class PerSourceMemTableLeakTests:
         assert '_union_memtable(' not in body
 
 
-class ScopeOnRowTests:
-    def test_to_searcher_row_includes_scope(self):
+class WorkspaceIdOnRowTests:
+    def test_to_searcher_row_includes_workspace_id(self):
         from daecore.store.write_queue import _to_searcher_row
         record = {
             'id': 'mem_abc',
             'content': 'hello',
-            'scope': 'https://github.com/org/repo',
+            'workspace_id': 'ws-repo-a',
             'types': ['observation'],
             'confidence': 0.7,
         }
         row = _to_searcher_row(record)
-        assert row.get('scope') == 'https://github.com/org/repo'
+        assert row.get('workspace_id') == 'ws-repo-a'
 
-    def test_to_searcher_row_scope_none_passes_through(self):
+    def test_to_searcher_row_workspace_id_none_passes_through(self):
         from daecore.store.write_queue import _to_searcher_row
-        record = {'id': 'mem_def', 'content': 'no scope', 'scope': None}
+        record = {'id': 'mem_def', 'content': 'no workspace'}
         row = _to_searcher_row(record)
-        assert 'scope' in row
-        assert row['scope'] is None
+        assert 'workspace_id' in row
+        assert row['workspace_id'] is None
 
 
 class ScannerFlagPersistenceTests:
@@ -182,7 +178,7 @@ class ScannerFlagPersistenceTests:
                     types=['observation'],
                     tier=SimpleNamespace(value='short'),
                     state=SimpleNamespace(value='candidate'),
-                    scope=None,
+                    workspace_id=None,
                     source='agent',
                     source_origin='unknown',
                 )

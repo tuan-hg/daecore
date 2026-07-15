@@ -106,7 +106,10 @@ class NativeMemorySource:
     path: Path
     files: tuple[NativeMemoryFile, ...]
     consent_key: str
-    scope: str | None = None
+    # Origin-workspace attribution for imported records: the registered
+    # workspace containing the source's project root, or None when the root
+    # is unknown or unregistered (never an invented identity).
+    workspace_id: str | None = None
 
     @property
     def provenance(self) -> str:
@@ -314,7 +317,7 @@ def record_consent(source: NativeMemorySource, *, enabled: bool = True) -> None:
             'kind': source.kind,
             'enabled': bool(enabled),
             'source_path': str(source.path),
-            'scope': source.scope,
+            'workspace_id': source.workspace_id,
             'consent_key': source.consent_key,
             'consented_at': previous.get('consented_at') or now,
             'updated_at': now,
@@ -411,16 +414,11 @@ def _discover_claude_sources(
         files = tuple(_iter_importable_files(memory_dir, SOURCE_CLAUDE))
         if files or include_empty:
             encoded_project = project_dir.name
-            scope = (
-                _detect_project_scope(project_root)
-                if project_root is not None
-                else _decode_claude_project_scope(encoded_project)
-            )
             sources.append(NativeMemorySource(
                 kind=SOURCE_CLAUDE,
                 path=memory_dir,
                 files=files,
-                scope=scope,
+                workspace_id=_workspace_id_for_root(project_root),
                 consent_key=f'imported:{SOURCE_CLAUDE}:{encoded_project}',
             ))
     return sources
@@ -439,7 +437,7 @@ def _discover_codex_source(root: Path, *, include_empty: bool) -> NativeMemorySo
         kind=SOURCE_CODEX,
         path=memory_dir,
         files=files,
-        scope=None,
+        workspace_id=None,
         consent_key=f'imported:{SOURCE_CODEX}',
     )
 
@@ -703,7 +701,7 @@ def _import_chunk(
         and existing.state == MemoryState.ACTIVE
         and existing.metadata.get('_daecore_content_hash') == content_hash
         and existing.metadata.get('_daecore_chunk_hash') == chunk.chunk_hash
-        and existing.scope == source.scope
+        and existing.workspace_id == source.workspace_id
         and existing.content == stored_content
         and bool(existing.metadata.get('scanner_flagged')) == bool(scan['flagged'])
     ):
@@ -753,7 +751,7 @@ def _import_chunk(
         source=source.provenance,
         source_origin='imported',
         types=routing_types,
-        scope=source.scope,
+        workspace_id=source.workspace_id,
         confidence=0.55,
         recall_count=prior.recall_count if prior else 0,
         successful_use_count=prior.successful_use_count if prior else 0,
@@ -1078,39 +1076,23 @@ def _encode_claude_project_dir(project_root: Path) -> str:
     return ''.join('-' if char in {':', '\\', '/', ' '} else char for char in text)
 
 
-def _detect_project_scope(project_root: Path) -> str:
-    base = Path(project_root).expanduser().resolve()
-    git_dir = base / '.git'
-    if git_dir.is_file():
-        try:
-            text = git_dir.read_text(encoding='utf-8', errors='ignore')
-            prefix = 'gitdir:'
-            if text.lower().startswith(prefix):
-                git_dir = (base / text[len(prefix):].strip()).resolve()
-        except OSError:
-            git_dir = base / '.git'
-    config_path = git_dir / 'config'
+def _workspace_id_for_root(project_root: Path | None) -> str | None:
+    """The registered workspace containing ``project_root``, or None.
+
+    Attribution never invents identity: an unknown or unregistered root
+    imports unattributed rather than under a synthesized label.
+    """
+    if project_root is None:
+        return None
     try:
-        import configparser
-        parser = configparser.ConfigParser()
-        parser.read(config_path, encoding='utf-8')
-        if parser.has_section('remote "origin"'):
-            url = parser.get('remote "origin"', 'url', fallback='').strip()
-            if url:
-                return url
-    except (OSError, configparser.Error):
-        pass
-    return str(base)
+        from daecore.workspace.registry import load_registry
 
-
-def _decode_claude_project_scope(encoded: str) -> str:
-    """Best-effort decode for Claude's project-dir path encoding."""
-    if len(encoded) >= 3 and encoded[1:3] == '--' and encoded[0].isalpha():
-        rest = encoded[3:].replace('-', '\\')
-        return f'{encoded[0]}:\\{rest}'
-    if encoded.startswith('-'):
-        return '/' + encoded[1:].replace('-', '/')
-    return encoded
+        entry = load_registry().workspace_for_path(
+            str(Path(project_root).expanduser().resolve())
+        )
+        return entry.workspace_id if entry is not None else None
+    except Exception:  # noqa: BLE001 — attribution is best-effort provenance
+        return None
 
 
 def _legacy_consent_key(entry: dict[str, Any]) -> str | None:

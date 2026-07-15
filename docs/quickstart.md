@@ -165,19 +165,22 @@ control what gets indexed, not what tools exist. The agent sees:
 - `recall_history()` — **parameter-less** recency browse answering "what
   was just worked on": the most-recently-modified items across corpus and
   written + imported memory (derived excluded), newest first.
-- `recall_memory(query, max_results=20, scope?)` — semantic search over the
+- `recall_memory(query, max_results=20)` — semantic search over the
   generated adaptive memory channel. Lifecycle-gated; lower-authority than
-  canonical recalls. In strict scope mode, omitted `scope` means the current
-  workspace; pass explicit `scope=` to query another workspace's generated
-  memory.
-- `remember(content, scope?)` —
+  canonical recalls. There is no per-call workspace selector; the
+  install-wide `[scope].mode` (`strict` restricts to the active workspace's
+  attributed records, `all` spans everything) is the sole containment
+  policy.
+- `remember(content)` —
   write reusable generated memory under the Daecore home. Content is
   free-form; a comprehension classifier stamps the facet set
   (trap / decision / constraint / mechanism / procedure; observation
-  residual) from the content, and durability derives from the stamps. Legacy plaintext
-  homes use `~/.daecore/memory/`; encrypted homes use per-project
-  SQLCipher `store.enc` files. Records start as lower-trust candidates
-  and are promoted only by lifecycle signals.
+  residual) from the content, and durability derives from the stamps. The
+  server stamps the record's origin `workspace_id` from the caller's working
+  directory (unattributed if it falls outside every registered workspace).
+  Legacy plaintext homes use `~/.daecore/memory/`; encrypted homes use
+  per-project SQLCipher `store.enc` files. Records start as lower-trust
+  candidates and are promoted only by lifecycle signals.
   A success response means the memory write was persisted; unconfirmed
   lock/disk failures are returned as explicit errors.
 - `brief(task, max_corpus=10, max_memory=10)` — one budget-aware packet

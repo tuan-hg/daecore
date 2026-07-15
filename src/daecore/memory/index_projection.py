@@ -85,12 +85,11 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
         'source': 'memory',
         'source_path': f'memory://{record.id}',
         'section_path': None,
-        'title': record.scope,
+        'title': None,
         'type': 'memory',
         'metadata': {
             'tier': record.tier.value,
             'state': record.state.value,
-            'scope': record.scope,
             'tags': list(record.tags or []),
             'source': record.source,
             'epistemic_class': record.epistemic_class,
@@ -203,7 +202,6 @@ def hybrid_memory_hits(
     query_embedding,
     *,
     limit: int,
-    scope: str | None = None,
     local_workspace_ids: tuple[str, ...] | None = None,
     foreign_floor: float | None = None,
 ):
@@ -212,7 +210,7 @@ def hybrid_memory_hits(
     Returns a list of MemorySearchHit (record + score + reasons), or None
     when the index carries no written/imported rows — the caller then falls
     back to the lexical scorer (fresh install / isolated store). Lifecycle
-    gating, scope filtering against the LIVE record, and activation stay
+    gating against the LIVE record and activation stay
     with the caller: the index row may lag the record by one outbox hop, so
     every governance decision reads the store copy.
 
@@ -224,7 +222,7 @@ def hybrid_memory_hits(
     but stays admitted. Both default None -> no scoping (byte-identical to the
     pre-scoping behaviour), which the salience / eval call-sites rely on.
     """
-    from daecore.memory.search import MemorySearchHit, _scope_matches
+    from daecore.memory.search import MemorySearchHit
 
     rowids = searcher._rowids_for_facets(
         None, memory_classes=['written', 'imported'],
@@ -256,8 +254,6 @@ def hybrid_memory_hits(
             # recovered from the store below instead of silently vanishing.
             missed = True
             continue
-        if scope is not None and not _scope_matches(record, scope):
-            continue
         score = float(row.get('score') or 0.0)
         hits.append(MemorySearchHit(
             record=record,
@@ -277,7 +273,7 @@ def hybrid_memory_hits(
         # net-new. Fires only during index lag — transient and operator-visible via
         # `daecore doctor` / the next refresh — never on a genuinely empty match.
         from daecore.memory.search import search_memory
-        for h in search_memory(store, query, limit=max(limit * 4, limit), scope=scope):
+        for h in search_memory(store, query, limit=max(limit * 4, limit)):
             if h.record.id not in seen:
                 hits.append(h)
                 seen.add(h.record.id)

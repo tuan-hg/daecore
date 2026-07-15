@@ -1003,11 +1003,12 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_unfixable,
         description='Scope mode is operator-configured via [scope] in daecore.toml.',
     ),
-    'cwd-workspace-absorbed': RemediationEntry(
+    'workspace-registry': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Run `daecore absorb <path>` to index this workspace into the global corpus; '
-                    'the index/schema checks reflect your other absorbed workspaces.',
+        description='Run `daecore absorb <path>` to register a workspace, `daecore refresh --all` '
+                    'to index registered workspaces, or repair stale entries in '
+                    '~/.daecore/config.toml.',
     ),
     # Encrypted Canonical Storage — operator-action remediations for the
     # F-encstore-* doctor signals. All UNFIXABLE because the failures
@@ -1211,13 +1212,17 @@ def resolve_remediation(
         'setup-ledger-writer',
         'setup-schema-version',
     }:
+        # The setup plan (and its one-shot apply) is scoped per workspace root:
+        # a multi-workspace doctor pass plans and applies once per root rather
+        # than reusing the first root's plan everywhere.
+        setup_key = f'setup-drift@{ctx.project_root}'
         try:
             cache = cache if cache is not None else {}
-            if 'setup-drift' not in cache:
+            if setup_key not in cache:
                 from daecore.doctor.remediation.setup_drift import _resolve_setup_plan
 
-                cache['setup-drift'] = _resolve_setup_plan(ctx)
-            setup_plan = cache['setup-drift']
+                cache[setup_key] = _resolve_setup_plan(ctx)
+            setup_plan = cache[setup_key]
             if isinstance(setup_plan, int):
                 raise RuntimeError(f'setup planning exited with code {setup_plan}')
         except Exception as exc:  # noqa: BLE001 - planning fails closed
@@ -1231,7 +1236,7 @@ def resolve_remediation(
                     'setup remediation planning failed: '
                     f'{type(exc).__name__}: {exc}'
                 ),
-                execution_key='setup-drift',
+                execution_key=setup_key,
             )
         return ResolvedRemediation(
             check_name,
@@ -1240,7 +1245,7 @@ def resolve_remediation(
             entry.fn,
             kind='setup-drift',
             payload=setup_plan,
-            execution_key='setup-drift',
+            execution_key=setup_key,
         )
     # Freeze the actual callable. A registry edit during an interactive prompt
     # cannot redirect the approved action to a different implementation.

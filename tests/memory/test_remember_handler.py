@@ -24,7 +24,7 @@ def test_remember_returns_after_wal_fsync_not_sqlite(tmp_path):
         "content": "test memory content",
         "types": ["observation"],
         "_stamped_source": "claude-code",
-        "scope": "test-scope",
+        "workspace_id": "ws-test",
         "tier": None,
         "tags": None,
         "confidence": 0.70,
@@ -58,7 +58,7 @@ def test_stamped_source_propagates_to_memory_store(tmp_path):
             return SimpleNamespace(id="mem_fake", types=["observation"],
                                    tier=SimpleNamespace(value="short"),
                                    state=SimpleNamespace(value="candidate"),
-                                   scope="test", source="claude-code",
+                                   workspace_id="ws-test", source="claude-code",
                                    source_origin="stamped")
 
     from daecore.store.write_queue import WriteQueue
@@ -73,7 +73,7 @@ def test_stamped_source_propagates_to_memory_store(tmp_path):
         "content": "stamped content",
         "types": ["observation"],
         "_stamped_source": "cursor-agent",
-        "scope": "https://github.com/org/repo",
+        "workspace_id": "ws-orgrepo",
         "tier": None,
         "tags": None,
         "confidence": 0.80,
@@ -114,7 +114,6 @@ def test_remember_sets_scanner_flag_on_hit(tmp_path):
         "content": flagged_content,
         "types": ["observation"],
         "_stamped_source": None,
-        "scope": None,
         "tier": None,
         "tags": None,
         "confidence": 0.70,

@@ -39,7 +39,9 @@ class SalienceCandidate:
     invalid_at: datetime | None = None
     evidence: dict[str, Any] = field(default_factory=dict)
     linked_memory_ids: tuple[str, ...] = ()
-    project_id: str | None = None
+    # Origin-workspace attribution (provenance only; generated memory is
+    # federated, so this never gates firing).
+    workspace_id: str | None = None
 
     @classmethod
     def from_record(
@@ -64,7 +66,7 @@ class SalienceCandidate:
             invalid_at=record.invalid_at,
             evidence=dict(record.evidence or {}),
             linked_memory_ids=tuple(record.linked_memory_ids or ()),
-            project_id=record.scope,
+            workspace_id=record.workspace_id,
         )
 
     @classmethod
@@ -92,7 +94,7 @@ class SalienceCandidate:
             invalid_at=None,
             evidence=dict(hit.get('evidence') or {}),
             linked_memory_ids=(),
-            project_id=None,
+            workspace_id=None,
         )
 
 

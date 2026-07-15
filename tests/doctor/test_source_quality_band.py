@@ -30,7 +30,8 @@ def _make_index(tmp_path, rows):
         conn.execute(
             "CREATE TABLE IF NOT EXISTS chunks ("
             "id TEXT PRIMARY KEY, source TEXT, source_path TEXT, "
-            "content TEXT, metadata TEXT, content_types TEXT, section_path TEXT)"
+            "content TEXT, metadata TEXT, content_types TEXT, "
+            "section_path TEXT, workspace_id TEXT)"
         )
         for i, row in enumerate(rows):
             source, sp, content, meta = row[:4]
@@ -50,8 +51,15 @@ def _make_index(tmp_path, rows):
 
 
 def _cfg(db, *names):
+    # config_path is non-None so the declared-source arms treat this
+    # fabricated config as an explicitly loaded toml (the check's fallback
+    # target when no registered workspace declares its own daecore.toml).
     src = lambda n: type("Src", (), {"name": n})()  # noqa: E731
-    return type("Cfg", (), {"index_path": str(db), "sources": [src(n) for n in names]})()
+    return type("Cfg", (), {
+        "index_path": str(db),
+        "sources": [src(n) for n in names],
+        "config_path": str(db.parent / "daecore.toml"),
+    })()
 
 
 def _abstain(shape="unknown"):

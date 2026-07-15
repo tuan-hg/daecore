@@ -26,7 +26,7 @@ from daecore.memory.schema import (  # noqa: E402
 )
 
 
-def _record(content, *, scope, workspace_id, idx, rid):
+def _record(content, *, workspace_id, idx, rid):
     created = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
     return MemoryRecord(
         id=rid,
@@ -35,7 +35,6 @@ def _record(content, *, scope, workspace_id, idx, rid):
         state=MemoryState.ACTIVE,
         source='test',
         types=['trap'],
-        scope=scope,
         workspace_id=workspace_id,
         created_at=created,
         updated_at=created,
@@ -60,10 +59,10 @@ class ContentRekeyEncryptedBackendTests(unittest.TestCase):
         shutil.rmtree(self._tmp, ignore_errors=True)
 
     def test_apply_merges_on_encrypted_backend(self):
-        a = _record('encrypted dup body', scope='repo-a', workspace_id='ws-a',
+        a = _record('encrypted dup body', workspace_id='ws-a',
                     idx=0, rid='mem_enc_a')
         a.recall_count = 2
-        b = _record('encrypted dup body', scope='repo-b', workspace_id='ws-b',
+        b = _record('encrypted dup body', workspace_id='ws-b',
                     idx=5, rid='mem_enc_b')
         b.recall_count = 3
         with self.store._locked():
@@ -90,10 +89,10 @@ class ContentRekeyEncryptedBackendTests(unittest.TestCase):
 
     def test_apply_rekeys_stranded_singleton_on_encrypted_backend(self):
         # The modal operator case (a normal single-repo store: legacy records, no
-        # two-scope dups) must re-key the stranded singleton onto its content-only
+        # cross-workspace dups) must re-key the stranded singleton onto its content-only
         # id on the ENCRYPTED backend too, so a later remember reinforces rather
         # than fragments.
-        rec = _record('enc stranded body', scope='repo-a', workspace_id='ws-a',
+        rec = _record('enc stranded body', workspace_id='ws-a',
                       idx=0, rid='mem_enc_stale_preR2')
         with self.store._locked():
             existing = self.store._backend._read_records()
@@ -119,9 +118,9 @@ class ContentRekeyEncryptedBackendTests(unittest.TestCase):
         # the corpus/retrieval index, never bindings. Assert the FK follows the
         # survivor id after a merge.
         content = 'anchored insight body'
-        a = _record(content, scope='repo-a', workspace_id='ws-a',
+        a = _record(content, workspace_id='ws-a',
                     idx=0, rid='mem_enc_anchor_a')
-        b = _record(content, scope='repo-b', workspace_id='ws-b',
+        b = _record(content, workspace_id='ws-b',
                     idx=5, rid='mem_enc_anchor_b')
         with self.store._locked():
             existing = self.store._backend._read_records()
@@ -163,7 +162,7 @@ class ContentRekeyEncryptedBackendTests(unittest.TestCase):
         # The modal single-repo case: one legacy singleton re-keyed (no merge).
         # A binding on its old id must follow to the content-only id.
         content = 'singleton anchored body'
-        rec = _record(content, scope='repo-a', workspace_id='ws-a',
+        rec = _record(content, workspace_id='ws-a',
                       idx=0, rid='mem_enc_single_old')
         with self.store._locked():
             existing = self.store._backend._read_records()
@@ -188,7 +187,7 @@ class ContentRekeyEncryptedBackendTests(unittest.TestCase):
         # from id_map) is out of scope for the rekey -- left unchanged, not
         # rewritten to some surviving id.
         content = 'dangler-coexist body'
-        rec = _record(content, scope='repo-a', workspace_id='ws-a',
+        rec = _record(content, workspace_id='ws-a',
                       idx=0, rid='mem_enc_coexist_old')
         with self.store._locked():
             existing = self.store._backend._read_records()
@@ -229,10 +228,10 @@ class ContentRekeyEncryptedCrashRecoveryTests(unittest.TestCase):
 
     def test_crash_inside_transaction_rolls_back_then_rerun_repairs(self):
         content = 'enc crash body'
-        a = _record(content, scope='repo-a', workspace_id='ws-a',
+        a = _record(content, workspace_id='ws-a',
                     idx=0, rid='mem_enc_crash_a')
         a.recall_count = 2
-        b = _record(content, scope='repo-b', workspace_id='ws-b',
+        b = _record(content, workspace_id='ws-b',
                     idx=5, rid='mem_enc_crash_b')
         b.recall_count = 3
         with self.store._locked():

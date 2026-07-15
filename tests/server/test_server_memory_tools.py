@@ -82,14 +82,19 @@ class RecallMemoryTests(unittest.TestCase):
 
     def test_instructions_do_not_advertise_removed_remember_params(self):
         # Contract guard: the remember tool dropped agent-set tags/confidence
-        # (system-derived now). The server guidance must match the registered
-        # signature, or MCP clients submit now-invalid args and see tool-call
-        # validation failures instead of durable writes.
+        # (system-derived now) and the free-text scope param (workspace_id
+        # attribution is now server-resolved, not agent-supplied). The server
+        # guidance must match the registered signature, or MCP clients submit
+        # now-invalid args and see tool-call validation failures instead of
+        # durable writes.
         server, _ = _load_server_with_config(_BASIC_TOML)
         text = server._INSTRUCTIONS
-        self.assertIn('remember(content, scope?)', text)
         self.assertNotIn('tags?', text)
         self.assertNotIn('confidence?', text)
+        # The INTENT-TO-TOOL TABLE must not advertise the retired `scope?`
+        # param: `remember` takes no `scope`, so a client following the
+        # guidance would submit an invalid arg and hit a validation failure.
+        self.assertNotIn('scope?', text)
 
     def test_instructions_do_not_advertise_per_source_recall_scheme(self):
         # The recall surface is fixed (facet tools + memory/timeline/history);
@@ -139,7 +144,18 @@ class RecallMemoryTests(unittest.TestCase):
 
     def test_recall_memory_zero_result_routing_nudge(self):
         from unittest.mock import patch
+
+        from daecore.config.schema import ScopeConfig
+
         server, _ = _load_server_with_config(_BASIC_TOML)
+        # This pins the UNFILTERED zero-result body (no [scope].mode
+        # containment) — set mode='all' explicitly since the schema default
+        # is 'relaxed', which routes through a different (containment-aware)
+        # zero-result message.
+        server._state._config = replace(
+            server._state._config,
+            scope=ScopeConfig(mode='all', _auto_detected=False),
+        )
         empty_context = {'items': [], 'filtered_total': 0,
                          'filtered_reasons': {}}
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
@@ -166,7 +182,7 @@ class RecallMemoryTests(unittest.TestCase):
                     {
                         'chunk_id': 'mem-pending',
                         'content': 'pending memtable content about topic10',
-                        'scope': 'scope-a',
+                        'workspace_id': None,
                         'score': 0.5,
                     },
                 ]
@@ -175,7 +191,7 @@ class RecallMemoryTests(unittest.TestCase):
                    return_value=empty_context), \
              patch('daecore.memory.MemoryStore', autospec=True), \
              patch.object(server, '_get_write_queue', return_value=FakeWriteQueue()):
-            body = server.recall_memory('topic10', scope='scope-a')
+            body = server.recall_memory('topic10')
 
         self.assertIn('memory:mem-pending', body)
         self.assertIn('pending memtable content about topic10', body)
@@ -198,7 +214,7 @@ class RecallMemoryTests(unittest.TestCase):
                     {
                         'chunk_id': 'mem-pending',
                         'content': 'pending memtable content about topic10',
-                        'scope': 'scope-a',
+                        'workspace_id': None,
                         'score': 0.5,
                     },
                 ]
@@ -209,7 +225,7 @@ class RecallMemoryTests(unittest.TestCase):
              patch('daecore.memory.search.search_memory', return_value=[]), \
              patch.object(server, '_get_write_queue', return_value=FakeWriteQueue()):
             body = server.recall_memory(
-                'topic10', scope='scope-a', as_of='2020-01-01')
+                'topic10', as_of='2020-01-01')
 
         self.assertEqual(scan_calls, [])  # overlay gated off on a time-travel read
         self.assertNotIn('mem-pending', body)
@@ -229,14 +245,14 @@ class RecallMemoryTests(unittest.TestCase):
                     {
                         'chunk_id': 'mem-flagged',
                         'content': 'flagged pending injection body about topic11',
-                        'scope': 'scope-a',
+                        'workspace_id': None,
                         'score': 0.9,
                         'scanner_flagged': True,
                     },
                     {
                         'chunk_id': 'mem-clean',
                         'content': 'clean pending content about topic11',
-                        'scope': 'scope-a',
+                        'workspace_id': None,
                         'score': 0.5,
                         'scanner_flagged': False,
                     },
@@ -246,7 +262,7 @@ class RecallMemoryTests(unittest.TestCase):
                    return_value=empty_context), \
              patch('daecore.memory.MemoryStore', autospec=True), \
              patch.object(server, '_get_write_queue', return_value=FakeWriteQueue()):
-            body = server.recall_memory('topic11', scope='scope-a')
+            body = server.recall_memory('topic11')
 
         self.assertNotIn('mem-flagged', body)  # flagged pending write withheld
         self.assertNotIn('flagged pending injection body about topic11', body)
@@ -269,10 +285,12 @@ class RecallMemoryTests(unittest.TestCase):
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_context) as fake_retrieve, \
              patch('daecore.memory.MemoryStore', autospec=True), \
-             patch.object(server, '_detect_scope', return_value='scope-a'):
+             patch.object(server, '_resolve_active_workspace', return_value='ws-a'):
             server.recall_memory('q')
 
-        self.assertEqual(fake_retrieve.call_args.kwargs['scope'], 'scope-a')
+        self.assertEqual(
+            fake_retrieve.call_args.kwargs['workspace_filter'], frozenset({'ws-a'}),
+        )
 
     def test_recall_memory_logs_max_results_to_query_log(self):
         from unittest.mock import patch
@@ -512,10 +530,12 @@ class BriefBudgetTests(unittest.TestCase):
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory) as fake_retrieve, \
              patch('daecore.memory.MemoryStore', autospec=True), \
-             patch.object(server, '_detect_scope', return_value='scope-a'):
+             patch.object(server, '_resolve_active_workspace', return_value='ws-a'):
             server.brief('q')
 
-        self.assertEqual(fake_retrieve.call_args.kwargs['scope'], 'scope-a')
+        self.assertEqual(
+            fake_retrieve.call_args.kwargs['workspace_filter'], frozenset({'ws-a'}),
+        )
 
     def test_brief_uses_single_global_corpus_search(self):
         from unittest.mock import patch
@@ -708,8 +728,9 @@ class Phase25McpRememberTests(unittest.TestCase):
     """Memory-write policy multi-type regression coverage. The
     `remember` MCP tool is the agent-reachable write surface — it
     forces `state='candidate'` (per Decision 3 tiered-trust), stamps
-    `source` from MCP `clientInfo.name`, and auto-detects `scope` from
-    the server's working directory.
+    `source` from MCP `clientInfo.name`, and stamps `workspace_id`
+    from the resolved active workspace (request cwd against the
+    workspace registry).
     """
 
     def _temp_store_config(self, td):
@@ -799,7 +820,7 @@ class Phase25McpRememberTests(unittest.TestCase):
             self.assertIn('status: candidate | facets: classified at flush (async)', body)
             self.assertIn('durability: WAL acknowledged; background flush pending', body)
             self.assertIn('source: codex-cli', body)
-            self.assertIn('scope:', body)
+            self.assertIn('workspace:', body)
             self.assertNotIn('WAL-acked, drainer pending', body)
             self.assertNotIn('persistence:', body)
 
@@ -832,40 +853,6 @@ class Phase25McpRememberTests(unittest.TestCase):
             # daecore_remember writes are agent-authored, not the imported
             # catch-all default. Guards write-path -> flush -> store stamping.
             self.assertEqual(r.epistemic_class, 'agent_authored')
-
-    def test_remember_agent_scope_override(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            server._state._write_queue = None
-            ctx = self._ctx_with_client('claude-code')
-            server.remember(
-                content="cross-repo memory",
-                scope='git@github.com:user/other-repo.git',
-                ctx=ctx,
-            )
-            self._flush_queue(server, td)
-            from daecore.memory import MemoryStore
-            store = MemoryStore(self._temp_store_config(td))
-            r = list(store.list_records())[0]
-            self.assertEqual(r.scope, 'git@github.com:user/other-repo.git')
-
-    def test_remember_auto_detects_scope_when_omitted(self):
-        # Server detects scope from the loaded config's repo root; on a
-        # test repo without a git remote the fallback is that absolute
-        # repo-root path. It must not use the process cwd, because MCP
-        # launchers often start outside the target workspace.
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            server._state._write_queue = None
-            ctx = self._ctx_with_client('claude-code')
-            server.remember(content="auto-scope memory", ctx=ctx)
-            self._flush_queue(server, td)
-            from daecore.memory import MemoryStore
-            store = MemoryStore(self._temp_store_config(td))
-            r = list(store.list_records())[0]
-            self.assertEqual(r.scope, str(Path(td).resolve()))
 
     def test_remember_reports_unpersisted_write_failure(self):
         # Delta 1: remember now routes through WriteQueue.write (WAL-first).
@@ -968,44 +955,6 @@ class Phase25McpRememberTests(unittest.TestCase):
                 self.assertNotIn('memory write was not persisted', body)
             finally:
                 self._stop_queue(server)
-
-
-class Phase2RecallMemoryScopeMcpTests(unittest.TestCase):
-    """ADR Decision 6. The `recall_memory` MCP tool exposes a
-    `scope=` parameter so agents working across related repos can pin
-    recall to a single workspace's memories. Zero-result on a scoped
-    recall hints the agent at the broader span before falling back to
-    canonical sources.
-    """
-
-    def test_recall_memory_filters_by_scope(self):
-        from unittest.mock import patch
-        server, _ = _load_server_with_config(_BASIC_TOML)
-
-        captured: dict = {}
-
-        def fake_retrieve(store, query, *, limit, scope=None, **_kw):
-            captured['scope'] = scope
-            return {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
-
-        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   side_effect=fake_retrieve), \
-             patch('daecore.memory.MemoryStore', autospec=True):
-            server.recall_memory('q', scope='git@github.com:user/repo-a.git')
-        self.assertEqual(captured['scope'], 'git@github.com:user/repo-a.git')
-
-    def test_recall_memory_zero_result_with_scope_hints_at_broader_span(self):
-        from unittest.mock import patch
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        empty = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
-        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=empty), \
-             patch('daecore.memory.MemoryStore', autospec=True):
-            body = server.recall_memory('q', scope='git@github.com:user/repo-a.git')
-        # Body must mention the scope and the unscoped recall fallback
-        # so the agent knows there's a broader span to try.
-        self.assertIn('git@github.com:user/repo-a.git', body)
-        self.assertIn('recall_memory(query)', body)
 
 
 class Phase3AutoHealRoundTripTests(unittest.TestCase):

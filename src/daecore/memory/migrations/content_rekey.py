@@ -99,11 +99,11 @@ def _is_dead(record: MemoryRecord) -> bool:
 
 
 def _origin_of(record: MemoryRecord) -> str | None:
-    """The single corroboration origin of a record: its active-workspace tag,
-    or its scope when no workspace was active. IDENTICAL to the definition the
+    """The single corroboration origin of a record: its origin-workspace tag.
+    IDENTICAL to the definition the
     live reinforce path uses (engine.py), so migrated counts and post-migration
     increments agree."""
-    return record.workspace_id or record.scope
+    return record.workspace_id
 
 
 def _highest_trust(values: list[str | None], order: tuple[str, ...]) -> str | None:
@@ -241,8 +241,8 @@ def content_rekey(
         merge_groups = {cid: ids for cid, ids in groups.items() if len(ids) > 1}
         records_removed = sum(len(ids) - 1 for ids in merge_groups.values())
         # A singleton written before the id change still carries its stale
-        # legacy id on disk (the legacy key was `f'{scope or ""}\n{content}'`, so
-        # EVERY legacy id -- even scope=None -- differs from the content-only id).
+        # legacy id on disk (the legacy key folded the retired free-text scope
+        # string into the hash, so EVERY legacy id differs from the content-only id).
         # Such a record must be re-keyed too, else a later `remember` of the same
         # content cannot find it (engine.py:435 is an exact content-only-id get,
         # no fallback) and CREATES A DUPLICATE -- exactly the fragmentation this
@@ -433,28 +433,11 @@ def content_rekey(
             if sample_origins:
                 survivor.metadata['corroboration_origins'] = sample_origins
 
-            # Collided loser scopes go onto the SAME key both scope readers
-            # consult -- search._scope_matches and forget._scope_matches read
-            # ONLY metadata['migration_alternate_scopes'] (migration.py:96-99
-            # is the canonical writer precedent). Merge with any existing list,
-            # dedupe, sort -- so a record folded across repo-a/repo-b still
-            # surfaces under either scope on scoped recall AND scoped forget. The
-            # prior 'rekey_alternate_scopes' key was dead (no reader). The
-            # workspace axis has NO reader anywhere; corroboration_origins
-            # already captures workspace origins, so a separate workspace
-            # alternates key is dropped rather than left dead.
-            alt_scopes = [
-                r.scope for r in losers
-                if r.scope and r.scope != survivor.scope
-            ]
-            if alt_scopes:
-                existing_alts = list(
-                    survivor.metadata.get('migration_alternate_scopes') or []
-                )
-                for s in alt_scopes:
-                    if s not in existing_alts:
-                        existing_alts.append(s)
-                survivor.metadata['migration_alternate_scopes'] = sorted(set(existing_alts))
+            # Collided losers' workspace origins are already captured above in
+            # metadata['corroboration_origins'] — the SAME key the workspace
+            # readers (search._workspace_matches, forget._workspace_matches)
+            # consult — so a record folded across workspaces still surfaces
+            # under either origin on workspace-selected recall AND forget.
             survivor.metadata['rekey_merged_from'] = merged_from
 
             # State / lifecycle: MOST-RESTRICTIVE wins, never inherit-from-group[0].

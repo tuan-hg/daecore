@@ -197,34 +197,78 @@ def _summarize_names(count_label: str, entries: list[str], *, max_inline: int = 
     return count_label, f"{count_label}: {', '.join(entries)}"
 
 
+def _workspace_display_map() -> dict[str, str]:
+    """workspace_id → display name from the registry; empty when unreadable."""
+    try:
+        from daecore.workspace.registry import load_registry
+
+        return {e.workspace_id: e.display_name for e in load_registry().workspaces}
+    except Exception:  # noqa: BLE001 — labeling enrichment only
+        return {}
+
+
+def _declared_workspace_configs() -> list[tuple[str | None, str | None, object]]:
+    """Resolved configs for registered workspaces that declare a daecore.toml.
+
+    Returns ``(workspace_id, display_name, config)`` triples. Declared-source
+    checks (glob overlap, declared-but-zero-chunks, facet-suppression
+    coverage) only have a basis where an operator wrote ``[[sources]]``;
+    autodetect workspaces declare nothing, so they are skipped rather than
+    compared against a template default that was never theirs.
+    """
+    from daecore.workspace.registry import load_registry
+
+    out: list[tuple[str | None, str | None, object]] = []
+    try:
+        reg = load_registry()
+    except Exception:  # noqa: BLE001 — the workspace-registry check owns this
+        return out
+    for entry in reg.workspaces:
+        toml_path = Path(entry.root_path) / 'daecore.toml'
+        if not toml_path.is_file():
+            continue
+        try:
+            from daecore.config import load_config
+
+            cfg = load_config(toml_path, repo_root=Path(entry.root_path))
+        except Exception:  # noqa: BLE001 — a broken toml surfaces via its own workspace's config check
+            continue
+        out.append((entry.workspace_id, entry.display_name, cfg))
+    return out
+
+
 def _check_source_quality(config) -> DoctorFinding:
-    """Per-source post-refresh quality audit.
+    """Per-source post-refresh quality audit over the shared index.
 
-    For every ``[[sources]]`` block in ``daecore.toml``, surface anomalies
-    that suggest the parser misfired or the auto-detect picked the wrong
-    arm:
+    The index-derived arms read the index rows themselves, grouped by
+    (workspace, source), so the verdict is install-global and never depends
+    on the process working directory:
 
-      - chunk_count == 0          → FAIL  (parser produced no output)
-      - >80% chunks <50 chars     → WARN  (parser fragmenting or stub content)
       - chunk_count == 1          → WARN  (parser collapsed everything; likely shape mismatch)
+      - >80% chunks <50 chars     → WARN  (parser fragmenting or stub content)
       - parser_trace.band LOW/ABSTAIN → WARN  (shape detector was not confident;
                                               file dispatched to safe-superset)
-      - facet-suppressed source w/ NULL content_types → WARN  (source-routed tool
-                                              suppressed but chunks unstamped, so
-                                              unreachable via its facet tool)
       - >10% chunks oversized + unsplit → WARN  (a bullet/record longer than
                                               MAX_SECTION_CHARS not run through the
                                               body splitter — truncates silently
                                               at the embedder window)
 
-    Skipped silently when the config has no ``[[sources]]`` (default-template
-    install) or when the index doesn't exist yet (``daecore refresh`` not run).
+    The declared-source arms need a ``[[sources]]`` declaration to compare
+    against, so they run per registered workspace that ships its own
+    daecore.toml (autodetect workspaces declare nothing):
+
+      - declared source w/ chunk_count == 0 → FAIL  (parser produced no output)
+      - facet-suppressed source w/ NULL content_types → WARN  (source-routed tool
+                                              suppressed but chunks unstamped, so
+                                              unreachable via its facet tool)
+
+    Memory projections (``source = 'memory'``) are store-derived rows, not
+    parser output — excluded from every arm. Skipped when the index doesn't
+    exist yet (``daecore refresh`` not run).
     """
     p = resolve_index_path(Path(config.index_path))
     if not p.exists():
         return DoctorFinding('source-quality', 'SKIP', 'no index')
-    if not config.sources:
-        return DoctorFinding('source-quality', 'SKIP', 'no [[sources]] in config')
 
     from daecore import storage
     try:
@@ -232,17 +276,24 @@ def _check_source_quality(config) -> DoctorFinding:
     except Exception as e:
         return DoctorFinding('source-quality', 'FAIL', f'open_db failed: {e}')
 
+    display = _workspace_display_map()
+
+    def _label(ws_id, src_name: str) -> str:
+        ws = display.get(ws_id)
+        return f'{ws}/{src_name}' if ws else src_name
+
     try:
         cur = conn.cursor()
         try:
             rows = cur.execute(
-                "SELECT source, COUNT(*) AS n, "
+                "SELECT workspace_id, source, COUNT(*) AS n, "
                 "SUM(CASE WHEN length(content) < 50 THEN 1 ELSE 0 END) AS short_n "
-                "FROM chunks GROUP BY source"
+                "FROM chunks WHERE source != 'memory' "
+                "GROUP BY workspace_id, source"
             ).fetchall()
         except Exception as e:
             return DoctorFinding('source-quality', 'FAIL', f'query failed: {e}')
-        per_source = {row[0]: (row[1], row[2] or 0) for row in rows}
+        per_source = {(row[0], row[1]): (row[2], row[3] or 0) for row in rows}
 
         # Shape-detection band arm: files whose detection verdict fell below the
         # confidence bar (parser_trace.band in LOW/ABSTAIN) were dispatched to
@@ -250,40 +301,19 @@ def _check_source_quality(config) -> DoctorFinding:
         # possibly mis-detected file. parser_trace is JSON in `metadata`;
         # NULL/absent band is excluded by the IN filter (pinned-parser chunks
         # have no parser_trace). Degrades to no-op if JSON1 is unavailable.
-        low_abstain: dict[str, int] = {}
+        low_abstain: dict[tuple, int] = {}
         try:
-            for src_name, n_files in cur.execute(
-                "SELECT source, COUNT(DISTINCT source_path) "
+            for ws_id, src_name, n_files in cur.execute(
+                "SELECT workspace_id, source, COUNT(DISTINCT source_path) "
                 "FROM chunks "
-                "WHERE json_extract(metadata, '$.parser_trace.band') "
+                "WHERE source != 'memory' "
+                "AND json_extract(metadata, '$.parser_trace.band') "
                 "IN ('LOW', 'ABSTAIN') "
-                "GROUP BY source"
+                "GROUP BY workspace_id, source"
             ).fetchall():
-                low_abstain[src_name] = n_files
+                low_abstain[(ws_id, src_name)] = n_files
         except Exception:  # noqa: BLE001 — JSON1 missing / legacy index; arm is additive
             low_abstain = {}
-
-        # Facet-suppression coverage arm: a source whose source-routed recall
-        # tool is suppressed (decisions/rules/design source names, or trap
-        # names/parsers) relies ENTIRELY on its facet tool, which matches on
-        # `content_types`. Chunks left with NULL content_types (no override /
-        # frontmatter AND no classifier — e.g. a partial warm where the
-        # classifier bundle failed to download) are unreachable: no source tool,
-        # no facet match. Surface them so the operator can add [[overrides]]
-        # pins, `type:` frontmatter, or repair the classifier.
-        from daecore.retrieval.recall_policy import source_has_facet_recall
-        suppressed = {s.name for s in config.sources if source_has_facet_recall(s)}
-        stranded: dict[str, int] = {}
-        if suppressed:
-            try:
-                for src_name, n in cur.execute(
-                    "SELECT source, COUNT(*) FROM chunks "
-                    "WHERE content_types IS NULL GROUP BY source"
-                ).fetchall():
-                    if src_name in suppressed and n:
-                        stranded[src_name] = n
-            except Exception:  # noqa: BLE001 — column missing / legacy index; arm is additive
-                stranded = {}
 
         # Oversized-blob arm: a chunk longer than MAX_SECTION_CHARS that carries
         # no split-suffix is an unsplit blob that truncates at the embedder
@@ -293,35 +323,81 @@ def _check_source_quality(config) -> DoctorFinding:
         # is NOT run through the splitter. Degrades to no-op on a legacy index
         # with no section_path column.
         from daecore.parsers.builtin import MAX_SECTION_CHARS
-        oversized: dict[str, int] = {}
+        oversized: dict[tuple, int] = {}
         try:
-            for src_name, n_blob in cur.execute(
-                "SELECT source, COUNT(*) FROM chunks "
-                "WHERE length(content) > ? AND (section_path IS NULL OR ("
+            for ws_id, src_name, n_blob in cur.execute(
+                "SELECT workspace_id, source, COUNT(*) FROM chunks "
+                "WHERE source != 'memory' "
+                "AND length(content) > ? AND (section_path IS NULL OR ("
                 "section_path NOT LIKE '%(part %/%' "
                 "AND section_path NOT LIKE 'part %/%' "
                 "AND section_path NOT LIKE 'block %/%')) "
-                "GROUP BY source",
+                "GROUP BY workspace_id, source",
                 (MAX_SECTION_CHARS,),
             ).fetchall():
                 if n_blob:
-                    oversized[src_name] = n_blob
+                    oversized[(ws_id, src_name)] = n_blob
         except Exception:  # noqa: BLE001 — section_path column missing / legacy index; arm is additive
             oversized = {}
 
-        zero_chunks: list[str] = []
         short_dominant: list[str] = []
         single_chunk: list[str] = []
-        for src in config.sources:
-            n, short_n = per_source.get(src.name, (0, 0))
-            if n == 0:
-                zero_chunks.append(src.name)
-                continue
+        for (ws_id, src_name), (n, short_n) in sorted(
+            per_source.items(), key=lambda kv: _label(kv[0][0], kv[0][1])
+        ):
             if n == 1:
-                single_chunk.append(src.name)
+                single_chunk.append(_label(ws_id, src_name))
                 continue
             if short_n / n > 0.80:
-                short_dominant.append(f'{src.name} ({100 * short_n // n}% short)')
+                short_dominant.append(
+                    f'{_label(ws_id, src_name)} ({100 * short_n // n}% short)'
+                )
+
+        # Declared arms: run against each registered workspace's own toml.
+        # An explicitly loaded config outside the registry checks itself (its
+        # declared sources compare against unattributed index rows, the
+        # pre-registry single-workspace layout). Facet-suppression coverage —
+        # a source whose source-routed recall tool is suppressed relies
+        # ENTIRELY on its facet tool, which matches on `content_types`;
+        # NULL-stamped chunks there are unreachable.
+        from daecore.retrieval.recall_policy import source_has_facet_recall
+
+        declared_targets = _declared_workspace_configs()
+        if (
+            not declared_targets
+            and getattr(config, 'config_path', None) is not None
+            and config.sources
+        ):
+            declared_targets = [(None, None, config)]
+
+        zero_chunks: list[str] = []
+        stranded: dict[str, int] = {}
+        # `_label` resolves the display name from `display` itself, so the
+        # name carried alongside the id here is unused.
+        for ws_id, _ws_name, ws_cfg in declared_targets:
+            declared_names = {s.name for s in ws_cfg.sources}
+            present = {
+                src for (row_ws, src) in per_source if row_ws == ws_id
+            }
+            for missing in sorted(declared_names - present):
+                zero_chunks.append(_label(ws_id, missing))
+            suppressed = {
+                s.name for s in ws_cfg.sources if source_has_facet_recall(s)
+            }
+            if suppressed:
+                try:
+                    for src_name, n in cur.execute(
+                        # `IS ?` (not `= ?`) so the unattributed fallback
+                        # target (ws_id=None) matches NULL workspace rows.
+                        "SELECT source, COUNT(*) FROM chunks "
+                        "WHERE content_types IS NULL AND workspace_id IS ? "
+                        "GROUP BY source",
+                        (ws_id,),
+                    ).fetchall():
+                        if src_name in suppressed and n:
+                            stranded[_label(ws_id, src_name)] = n
+                except Exception:  # noqa: BLE001 — column missing / legacy index; arm is additive
+                    pass
 
         # Each arm renders compact on the default screen (names inline only
         # while the list stays short) and hands the full enumeration to
@@ -344,8 +420,10 @@ def _check_source_quality(config) -> DoctorFinding:
             _arm(f'{len(short_dominant)} short-dominant', short_dominant)
         if low_abstain:
             flagged = [
-                f'{name} ({cnt} file{"" if cnt == 1 else "s"})'
-                for name, cnt in sorted(low_abstain.items())
+                f'{_label(ws_id, name)} ({cnt} file{"" if cnt == 1 else "s"})'
+                for (ws_id, name), cnt in sorted(
+                    low_abstain.items(), key=lambda kv: _label(kv[0][0], kv[0][1])
+                )
             ]
             n_flagged_files = sum(low_abstain.values())
             _arm(
@@ -365,10 +443,12 @@ def _check_source_quality(config) -> DoctorFinding:
                 flagged_s,
             )
         blob_dominant = [
-            f'{name} ({100 * n_blob // per_source[name][0]}% oversized)'
-            for name, n_blob in sorted(oversized.items())
-            if per_source.get(name, (0, 0))[0]
-            and n_blob / per_source[name][0] > 0.10
+            f'{_label(key[0], key[1])} ({100 * n_blob // per_source[key][0]}% oversized)'
+            for key, n_blob in sorted(
+                oversized.items(), key=lambda kv: _label(kv[0][0], kv[0][1])
+            )
+            if per_source.get(key, (0, 0))[0]
+            and n_blob / per_source[key][0] > 0.10
         ]
         if blob_dominant:
             _arm(
@@ -388,7 +468,7 @@ def _check_source_quality(config) -> DoctorFinding:
             )
         return DoctorFinding(
             'source-quality', 'OK',
-            f'{len(config.sources)} source(s) producing chunks',
+            f'{len(per_source)} source(s) producing chunks',
         )
     finally:
         conn.close()
@@ -403,40 +483,61 @@ def _check_overlapping_sources(config) -> DoctorFinding:
     on overlap, so flagging it lets the user fix the config before
     drift surfaces as missing chunks. README documents the contract
     in the live-reindex section.
+
+    Overlap needs a declared glob set, so the check runs per registered
+    workspace that ships its own daecore.toml (each expanded under that
+    workspace's root, never the process cwd). An explicitly loaded config
+    outside the registry checks itself; autodetect-only installs have
+    nothing declared and skip.
     """
     from daecore.parsers import expand_paths
 
-    file_sets: list[tuple[str, set[Path]]] = []
-    for source in config.sources:
-        try:
-            paths = {
-                p.resolve()
-                for p in expand_paths(
-                    source.path,
-                    source.path_glob,
-                    source.glob,
-                    source.recursive,
-                    config.repo_root,
-                    exclude_globs=source.exclude_globs,
-                )
-                if p.is_file()
-            }
-        except OSError:
-            continue
-        file_sets.append((source.name, paths))
+    targets = [
+        (ws_name, ws_cfg) for _ws_id, ws_name, ws_cfg in _declared_workspace_configs()
+    ]
+    if not targets and config.config_path is not None and config.sources:
+        targets = [(None, config)]
+    if not targets:
+        return DoctorFinding(
+            'source-globs', 'SKIP',
+            'no declared [[sources]] — autodetect workspaces declare nothing',
+        )
 
     overlaps: list[str] = []
-    for i, (name_a, set_a) in enumerate(file_sets):
-        for name_b, set_b in file_sets[i + 1:]:
-            shared = set_a & set_b
-            if shared:
-                # Show one example file so the user can grep their
-                # config for the offending entry.
-                example = next(iter(shared))
-                overlaps.append(f'{name_a} ↔ {name_b} ({example.name})')
+    n_sets = 0
+    for ws_name, ws_cfg in targets:
+        file_sets: list[tuple[str, set[Path]]] = []
+        for source in ws_cfg.sources:
+            try:
+                paths = {
+                    p.resolve()
+                    for p in expand_paths(
+                        source.path,
+                        source.path_glob,
+                        source.glob,
+                        source.recursive,
+                        ws_cfg.repo_root,
+                        exclude_globs=source.exclude_globs,
+                    )
+                    if p.is_file()
+                }
+            except OSError:
+                continue
+            file_sets.append((source.name, paths))
+        n_sets += len(file_sets)
+
+        prefix = f'{ws_name}: ' if ws_name else ''
+        for i, (name_a, set_a) in enumerate(file_sets):
+            for name_b, set_b in file_sets[i + 1:]:
+                shared = set_a & set_b
+                if shared:
+                    # Show one example file so the user can grep their
+                    # config for the offending entry.
+                    example = next(iter(shared))
+                    overlaps.append(f'{prefix}{name_a} ↔ {name_b} ({example.name})')
 
     if not overlaps:
-        return DoctorFinding('source-globs', 'OK', f'{len(file_sets)} source(s); no overlaps')
+        return DoctorFinding('source-globs', 'OK', f'{n_sets} source(s); no overlaps')
     return DoctorFinding(
         'source-globs',
         'WARN',

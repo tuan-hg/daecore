@@ -80,7 +80,7 @@ def test_forget_exact_phrase_is_collected_by_term_prompt(monkeypatch):
 
     phrase = required_confirmation_phrase(2)
     plan = ForgetPlan(
-        selector={"type": "scope", "scope": "repo"},
+        selector={"type": "workspace", "workspace_id": "repo"},
         record_ids=["mem_1", "mem_2"],
         record_count=2,
         confirmation_phrase=phrase,
@@ -97,7 +97,7 @@ def test_forget_exact_phrase_is_collected_by_term_prompt(monkeypatch):
 
     rc = forget_commands.cmd_forget(
         SimpleNamespace(
-            scope="repo",
+            workspace="repo",
             before=None,
             by="created_at",
             all=False,
@@ -117,7 +117,7 @@ def test_forget_prompt_interrupts_before_scheduling(monkeypatch):
 
     phrase = required_confirmation_phrase(1)
     plan = ForgetPlan(
-        selector={"type": "scope", "scope": "repo"},
+        selector={"type": "workspace", "workspace_id": "repo"},
         record_ids=["mem_1"],
         record_count=1,
         confirmation_phrase=phrase,
@@ -139,7 +139,7 @@ def test_forget_prompt_interrupts_before_scheduling(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         forget_commands.cmd_forget(
             SimpleNamespace(
-                scope="repo",
+                workspace="repo",
                 before=None,
                 by="created_at",
                 all=False,

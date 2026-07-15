@@ -133,8 +133,8 @@ def export_rewrite_batches(store, out_dir: str | Path) -> dict[str, Any]:
     """Write the rewrite work-list as JSONL batches. Read-only on the store.
 
     Each line carries everything an editor needs: id, content, declared
-    types, scope, tags, structure flag. Returns the census used by the
-    dry-run report.
+    types, workspace attribution, tags, structure flag. Returns the census
+    used by the dry-run report.
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -146,7 +146,7 @@ def export_rewrite_batches(store, out_dir: str | Path) -> dict[str, Any]:
             'record_id': r.id,
             'content': r.content,
             'types': list(r.types),
-            'scope': r.scope,
+            'workspace_id': r.workspace_id,
             'tags': list(r.tags or []),
             'tier': r.tier.value,
             'state': r.state.value,
@@ -270,7 +270,7 @@ def apply_rewrite_plan(
         for part in rewrites:
             child = store.remember(
                 content=part['content'],
-                scope=record.scope,
+                workspace_id=record.workspace_id,
                 tags=list(record.tags or []),
                 confidence=record.confidence,
                 source=record.source,

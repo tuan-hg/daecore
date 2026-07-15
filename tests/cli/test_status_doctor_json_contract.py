@@ -226,7 +226,9 @@ def test_doctor_json_config_load_failure_is_a_domain_fail_not_an_internal_error(
     # is still a COMPLETE, valid report (one synthetic "config" FAIL) --
     # not a command-level internal error. ok stays true; only emit_error
     # (build/serialize failures) sets it false.
-    with mock.patch.object(dc, '_load_config', side_effect=RuntimeError('bad toml')):
+    with mock.patch.object(
+        dc, '_doctor_global_config', side_effect=RuntimeError('bad toml'),
+    ):
         code, obj = _run_json(dc.cmd_doctor, _doctor_args())
 
     assert code == exit_codes.FAILED

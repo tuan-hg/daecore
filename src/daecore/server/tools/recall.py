@@ -232,26 +232,22 @@ def _make_facet_recall_tool(
             )
             _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
             memory_items = []
-            memory_scope = None
+            # Install-wide [scope].mode containment, resolved from the REQUEST
+            # cwd (the shared active pointer must never decide another
+            # session's containment). Resolved OUTSIDE the degradation try
+            # below: the historical resolve_history merge reuses it, and a
+            # failed memory read must not leave it unbound.
+            config = _s._get_config()
+            _ws_filter = _s._workspace_containment_filter(config, cwd=request_cwd)
             if federate_memory:
-                from pathlib import Path
-
                 from daecore.memory import MemoryStore
                 from daecore.retrieval.context_composer import retrieve_memory_context
                 try:
-                    config = _s._get_config()
-                    scope_config = getattr(config, 'scope', None)
-                    scope_mode = getattr(scope_config, 'mode', 'all')
-                    memory_scope = (
-                        _s._detect_scope(Path(config.repo_root))
-                        if scope_mode == 'strict'
-                        else None
-                    )
                     memory_context = retrieve_memory_context(
                         MemoryStore(config),
                         query,
                         limit=max_results,
-                        scope=memory_scope,
+                        workspace_filter=_ws_filter,
                         searcher=_s._get_searcher(),
                         query_embedding=q,
                         local_workspace_ids=local_workspace_ids,
@@ -281,12 +277,24 @@ def _make_facet_recall_tool(
                 # lives only in a retired version still surfaces — and
                 # SUPERSEDED-only keeps archived/quarantined records hidden. Only
                 # when memory is actually being federated.
-                results, _sub_c, _drop_c, _exp_c = apply_as_of(results, as_of_dt, _as_of_store)
+                results, _sub_c, _drop_c, _exp_c = apply_as_of(
+                    results, as_of_dt, _as_of_store,
+                    # Corpus rows carry no memory_id and pass through
+                    # untouched, so this is inert for them. It matters because
+                    # the corpus channel can also return memory-class rows: any
+                    # that arrive get their chain walk contained rather than
+                    # resolved store-wide.
+                    workspace_filter=_ws_filter,
+                )
                 _sub_m = _drop_m = _exp_m = 0
                 if federate_memory:
                     memory_items, _sub_m, _drop_m, _exp_m = resolve_history(
                         memory_items, query, as_of_dt, _as_of_store,
-                        scope=memory_scope, limit=max_results,
+                        limit=max_results,
+                        # The predecessor scan is store-wide; re-apply the
+                        # same containment the live read used or a historical
+                        # query would re-admit foreign-workspace predecessors.
+                        workspace_filter=_ws_filter,
                     )
                 as_of_note = (
                     f"\n\n_as_of {as_of}: substituted {_sub_c + _sub_m}, "
@@ -443,7 +451,6 @@ def _make_timeline_recall_tool():
         until: str | None = None,
         max_results: int = 20,
         order: str = 'desc',
-        scope: str | None = None,
         as_of: str | None = None,
         ctx=None,
     ) -> str:
@@ -459,6 +466,7 @@ def _make_timeline_recall_tool():
         max_results = _s._clamp_max_results(max_results)
         order = 'asc' if str(order).lower() == 'asc' else 'desc'
         agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+        request_cwd = _s._extract_request_cwd(ctx)
 
         as_of_dt = None
         if as_of is not None:
@@ -488,15 +496,26 @@ def _make_timeline_recall_tool():
             # Timeline orders by date, not dense affinity; a permissive
             # floor keeps older-but-relevant dated hits in the window.
             dense_threshold=_s._MCP_DEFAULT_THRESHOLD,
-            scope=scope,
+            # Containment resolves from THIS request's cwd, never the shared
+            # active pointer another concurrent session may have set.
+            request_cwd=request_cwd,
         )
         _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
         as_of_note = ''
         if as_of_dt is not None:
             from daecore.memory import MemoryStore
             from daecore.memory.as_of import apply_as_of
+            config = _s._get_config()
             results, _sub, _drop, _exp = apply_as_of(
-                results, as_of_dt, MemoryStore(_s._get_config())
+                results, as_of_dt, MemoryStore(config),
+                # The merged stream carries memory rows, and the chain walk
+                # loads their predecessors straight from the store — so the
+                # containment the merge already applied has to be re-applied
+                # here, resolved from THIS request's cwd, or a historical
+                # timeline discloses foreign-workspace versions.
+                workspace_filter=_s._workspace_containment_filter(
+                    config, cwd=request_cwd,
+                ),
             )
             as_of_note = (
                 f"\n\n_as_of {as_of}: substituted {_sub}, dropped {_drop}, "
@@ -586,11 +605,11 @@ def _make_timeline_recall_tool():
         "sorted by date. Memory items carry a `generated_memory` provenance "
         "marker and `memory_id`; superseded memory records are included at their "
         "`valid_at` because a timeline is historical.\n\n"
-        "Memory items honor the configured `[scope] mode` by default — a "
-        "strict-scope workspace sees only its own records, never another "
-        "project's. Pass `scope='all'` to span every scope regardless of "
-        "config, or an explicit workspace scope to filter to it (mirrors "
-        "`recall_memory`'s `scope=` override).\n\n"
+        "Memory items honor the install-wide `[scope] mode` containment — "
+        "`all` (the multi-workspace default) spans everything, `strict` "
+        "restricts to records attributed to the active workspace, `relaxed` "
+        "adds unattributed ones. Generated memory is federated: there is no "
+        "per-call workspace selector.\n\n"
         "Args:\n"
         "    query: a natural-language question.\n"
         "    since: optional inclusive lower bound, ISO date (YYYY-MM-DD).\n"
@@ -598,9 +617,7 @@ def _make_timeline_recall_tool():
         "    max_results: cap on returned items (default 20).\n"
         "    order: 'desc' (newest first, default) or 'asc' (oldest first).\n"
         "    as_of: ISO-8601 timestamp — reconstruct the stream as believed at "
-        "that time (each thread shown at the version current then).\n"
-        "    scope: None follows `[scope] mode`; 'all' spans every scope; any "
-        "other value filters memory items to that workspace scope.\n\n"
+        "that time (each thread shown at the version current then).\n\n"
         "Honest degradation: corpus `corpus_date` is empty until the schema-v10 "
         "refresh stamps it, so the stream is memory-only against a freshly-built "
         "index and fills in corpus dates after refresh.\n"
@@ -631,13 +648,18 @@ def _make_history_recall_tool():
         _s._check_mcp_rate_limit(tool_name, ctx)
         t0 = time.perf_counter()
         agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+        request_cwd = _s._extract_request_cwd(ctx)
 
         # No result cache: reads the mutable memory store (records.jsonl)
         # directly. A remember() between two calls would otherwise serve a
         # stale hit. Mirrors recall_timeline and recall_memory on this point.
         _s._profile_recall('cache_miss')
         t = time.perf_counter()
-        results = _s._search_history_merged(_s._HISTORY_MAX_RESULTS)
+        # Containment resolves from THIS request's cwd, never the shared
+        # active pointer another concurrent session may have set.
+        results = _s._search_history_merged(
+            _s._HISTORY_MAX_RESULTS, request_cwd=request_cwd,
+        )
         _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
         t = time.perf_counter()
 

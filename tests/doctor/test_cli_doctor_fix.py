@@ -17,6 +17,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from daecore.doctor.checks import WorkspaceTarget  # noqa: E402
 from daecore.doctor.checks import run_fix as _doctor_run_fix  # noqa: E402
 from daecore.doctor.remediation import (  # noqa: E402
     REMEDIATION_REGISTRY,
@@ -40,7 +41,7 @@ class DoctorFixOrchestratorTests:
             checks=checks,
             memory_stats={},
             config=None,
-            project_root=tmp_path,
+            targets=[WorkspaceTarget(root=tmp_path)],
             yes=False,
             dry_run=True,
         )
@@ -56,7 +57,7 @@ class DoctorFixOrchestratorTests:
             checks=checks,
             memory_stats={},
             config=None,
-            project_root=tmp_path,
+            targets=[WorkspaceTarget(root=tmp_path)],
             yes=False,
             dry_run=True,
         )
@@ -75,7 +76,7 @@ class DoctorFixOrchestratorTests:
             checks=checks,
             memory_stats={},
             config=None,
-            project_root=tmp_path,
+            targets=[WorkspaceTarget(root=tmp_path)],
             yes=False,
             dry_run=True,
         )
@@ -114,7 +115,7 @@ class DoctorFixOrchestratorTests:
             checks=checks,
             memory_stats={},
             config=None,
-            project_root=tmp_path,
+            targets=[WorkspaceTarget(root=tmp_path)],
             yes=False,
             dry_run=False,
         )
@@ -122,7 +123,7 @@ class DoctorFixOrchestratorTests:
             checks=checks,
             memory_stats={},
             config=None,
-            project_root=tmp_path,
+            targets=[WorkspaceTarget(root=tmp_path)],
             yes=True,
             dry_run=False,
         )
@@ -155,7 +156,7 @@ class DoctorFixOrchestratorTests:
             checks=[DoctorFinding('__prompt_decline__', 'WARN', 'needs repair')],
             memory_stats={},
             config=None,
-            project_root=tmp_path,
+            targets=[WorkspaceTarget(root=tmp_path)],
             yes=False,
             dry_run=False,
         )
@@ -203,7 +204,7 @@ class DoctorFixOrchestratorTests:
             checks=[DoctorFinding('__prompt_frozen__', 'WARN', 'needs repair')],
             memory_stats={},
             config=None,
-            project_root=tmp_path,
+            targets=[WorkspaceTarget(root=tmp_path)],
             yes=False,
             dry_run=False,
         )
@@ -253,7 +254,7 @@ class DoctorFixOrchestratorTests:
             checks=[DoctorFinding('gpu', 'WARN', 'CPU-only runtime')],
             memory_stats={},
             config=None,
-            project_root=tmp_path,
+            targets=[WorkspaceTarget(root=tmp_path)],
             yes=False,
             dry_run=False,
         )
@@ -269,7 +270,7 @@ class DoctorFixOrchestratorTests:
             checks=checks,
             memory_stats={},
             config=None,
-            project_root=tmp_path,
+            targets=[WorkspaceTarget(root=tmp_path)],
             yes=False,
             dry_run=True,
         )
@@ -288,7 +289,7 @@ class DoctorFixOrchestratorTests:
             checks=checks,
             memory_stats={},
             config=None,
-            project_root=tmp_path,
+            targets=[WorkspaceTarget(root=tmp_path)],
             yes=False,
             dry_run=True,
         )

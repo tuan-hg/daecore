@@ -40,7 +40,7 @@ def _seed_record(store, content, stale_id):
         state=MemoryState.ACTIVE,
         source="test",
         types=["trap"],
-        scope="repo-a",
+        workspace_id="repo-a",
         created_at=created,
         updated_at=created,
         observed_at=created,

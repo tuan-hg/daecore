@@ -13,11 +13,11 @@ from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier, memory_
 _DIM = 8
 
 
-def _rec(content: str, scope: str | None = None) -> MemoryRecord:
-    rid = memory_id(content, scope)
+def _rec(content: str) -> MemoryRecord:
+    rid = memory_id(content)
     return MemoryRecord(
         id=rid, content=content, tier=MemoryTier.SHORT, state=MemoryState.ACTIVE,
-        types=["observation"], scope=scope,
+        types=["observation"],
     )
 
 

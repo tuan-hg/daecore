@@ -413,7 +413,7 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
             self.assertEqual(r.tier, MemoryTier.SHORT)
 
     def test_remember_dedup_unions_types(self):
-        # Same content + tier + scope hash to the same record_id; the
+        # Same content hashes to the same (content-only) record_id; the
         # second writer asserting `pattern` should append, not replace.
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
@@ -481,244 +481,63 @@ class Phase2StoreRelocationTests(unittest.TestCase):
                     os.environ['DAECORE_MEMORY_HOME'] = prior
 
 
-class Phase2RecallScopeFilterTests(unittest.TestCase):
-    """ADR Decision 6. `recall_memory` accepts a `scope=` filter
-    so agents working in mixed-trust contexts can keep recall contained
-    to a single repo's memories.
+class Phase2RecallWorkspaceFilterTests(unittest.TestCase):
+    """`search_memory` accepts a `workspace_id=` filter keyed on the
+    machine-derived origin-workspace attribution.
     """
 
-    def test_search_memory_filters_by_scope(self):
+    def test_search_memory_filters_by_workspace(self):
         from daecore.memory.search import search_memory
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
             store.remember(
                 "memory in repo A about decimal precision",
-                tier=MemoryTier.SHORT, scope='git@github.com:user/repo-a.git',
+                tier=MemoryTier.SHORT, workspace_id='ws-aaaa',
             )
             store.remember(
                 "memory in repo B about decimal precision",
-                tier=MemoryTier.SHORT, scope='git@github.com:user/repo-b.git',
+                tier=MemoryTier.SHORT, workspace_id='ws-bbbb',
             )
             hits = search_memory(
                 store, 'decimal precision', limit=10,
-                scope='git@github.com:user/repo-a.git',
+                workspace_id='ws-aaaa',
             )
             self.assertEqual(len(hits), 1)
-            self.assertEqual(hits[0].record.scope, 'git@github.com:user/repo-a.git')
+            self.assertEqual(hits[0].record.workspace_id, 'ws-aaaa')
 
-    def test_search_memory_no_scope_spans_all(self):
+    def test_search_memory_no_workspace_filter_spans_all(self):
         from daecore.memory.search import search_memory
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
             store.remember(
                 "decimal precision in repo A",
-                tier=MemoryTier.SHORT, scope='repo-a',
+                tier=MemoryTier.SHORT, workspace_id='ws-aaaa',
             )
             store.remember(
                 "decimal precision in repo B",
-                tier=MemoryTier.SHORT, scope='repo-b',
+                tier=MemoryTier.SHORT, workspace_id='ws-bbbb',
             )
             hits = search_memory(store, 'decimal precision', limit=10)
             self.assertEqual(len(hits), 2)
 
-    def test_search_memory_scope_matches_migration_alternates(self):
-        # A record's primary scope is first-write-wins; on migration
-        # collision the secondary scope joins `metadata
-        # ['migration_alternate_scopes']`. A scope filter must match
-        # against either side or scope-filtered recall would lose
-        # records merged across repos.
+    def test_search_memory_workspace_filter_excludes_unattributed(self):
+        # A hard workspace selector matches attribution exactly; records with
+        # no origin workspace are not swept into it.
         from daecore.memory.search import search_memory
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            r = store.remember(
-                "shared memory across repos",
-                tier=MemoryTier.SHORT, scope='repo-a',
+            store.remember(
+                "unattributed decimal precision note",
+                tier=MemoryTier.SHORT, workspace_id=None,
             )
-            # Manually inject an alternate scope as the migration helper
-            # would do on collision.
-            r.metadata.setdefault('migration_alternate_scopes', []).append('repo-b')
-            store.save_record(r)
-            hits_a = search_memory(store, 'shared memory', limit=10, scope='repo-a')
-            hits_b = search_memory(store, 'shared memory', limit=10, scope='repo-b')
-            self.assertEqual(len(hits_a), 1)
-            self.assertEqual(len(hits_b), 1)
-            # Same record surfaces under either scope.
-            self.assertEqual(hits_a[0].record.id, hits_b[0].record.id)
-
-
-class Phase2MigrationHelperTests(unittest.TestCase):
-    """ADR Decision 6. One-shot per-repo → user-home memory
-    migration with collision-set scope semantics.
-    """
-
-    def test_migration_merges_records_and_marks_source_migrated(self):
-        from daecore.memory.store import migrate_per_repo_memory_if_needed
-        with tempfile.TemporaryDirectory() as td:
-            repo = Path(td) / 'repo'
-            home = Path(td) / 'home'
-            (repo / '.daecore' / 'memory').mkdir(parents=True)
-
-            # Seed a per-repo store via the back-compat path.
-            src = MemoryStore(_config(repo))
-            src.remember("legacy per-repo memory", tier=MemoryTier.SHORT)
-
-            counters = migrate_per_repo_memory_if_needed(
-                repo, home, source_scope='git@github.com:user/repo-a.git',
+            hits = search_memory(
+                store, 'decimal precision', limit=10, workspace_id='ws-aaaa',
             )
-            self.assertIsNotNone(counters)
-            self.assertEqual(counters['records_added'], 1)
+            self.assertEqual(len(hits), 0)
 
-            # Source `.daecore/memory` renamed to a `migrated.<date>` marker.
-            self.assertFalse((repo / '.daecore' / 'memory').exists())
-            markers = list((repo / '.daecore').glob('memory.migrated.*'))
-            self.assertEqual(len(markers), 1)
 
-            # Home store now has the record with scope populated.
-            home_store = MemoryStore(types.SimpleNamespace(memory_root=home))
-            records = home_store.list_records()
-            self.assertEqual(len(records), 1)
-            self.assertEqual(records[0].scope, 'git@github.com:user/repo-a.git')
-
-    def test_migration_is_idempotent(self):
-        from daecore.memory.store import migrate_per_repo_memory_if_needed
-        with tempfile.TemporaryDirectory() as td:
-            repo = Path(td) / 'repo'
-            home = Path(td) / 'home'
-            (repo / '.daecore' / 'memory').mkdir(parents=True)
-            src = MemoryStore(_config(repo))
-            src.remember("seeded", tier=MemoryTier.SHORT)
-            first = migrate_per_repo_memory_if_needed(
-                repo, home, source_scope='repo-a',
-            )
-            self.assertIsNotNone(first)
-            # Re-running is a no-op — source dir already renamed.
-            second = migrate_per_repo_memory_if_needed(
-                repo, home, source_scope='repo-a',
-            )
-            self.assertIsNone(second)
-
-    def test_migration_collision_captures_alternate_scopes(self):
-        # Same content_id colliding across repos: primary scope is
-        # first-write-wins; second source's scope lands in
-        # `metadata['migration_alternate_scopes']` so a scope-filtered
-        # recall still surfaces the record under either origin.
-        from daecore.memory.store import migrate_per_repo_memory_if_needed
-        with tempfile.TemporaryDirectory() as td:
-            home = Path(td) / 'home'
-            repo_a = Path(td) / 'repo_a'
-            repo_b = Path(td) / 'repo_b'
-            (repo_a / '.daecore' / 'memory').mkdir(parents=True)
-            (repo_b / '.daecore' / 'memory').mkdir(parents=True)
-            # Seed both per-repo stores with identical content + tier so
-            # they hash to the same record_id.
-            for repo in (repo_a, repo_b):
-                src = MemoryStore(_config(repo))
-                src.remember("shared insight across repos", tier=MemoryTier.SHORT)
-            migrate_per_repo_memory_if_needed(
-                repo_a, home, source_scope='repo-a',
-            )
-            migrate_per_repo_memory_if_needed(
-                repo_b, home, source_scope='repo-b',
-            )
-            home_store = MemoryStore(types.SimpleNamespace(memory_root=home))
-            records = home_store.list_records()
-            self.assertEqual(len(records), 1)
-            r = records[0]
-            self.assertEqual(r.scope, 'repo-a')  # first-write-wins
-            self.assertIn(
-                'repo-b',
-                r.metadata.get('migration_alternate_scopes', []),
-            )
-
-    def test_migration_no_op_when_source_dir_absent(self):
-        from daecore.memory.store import migrate_per_repo_memory_if_needed
-        with tempfile.TemporaryDirectory() as td:
-            repo = Path(td) / 'repo'
-            repo.mkdir()
-            home = Path(td) / 'home'
-            counters = migrate_per_repo_memory_if_needed(
-                repo, home, source_scope='repo-a',
-            )
-            self.assertIsNone(counters)
-
-    def test_migration_rekeys_record_id_on_scope_stamp(self):
-        # `record_id = memory_id(content)` is now content-ONLY (scope dropped
-        # from identity). The per-repo migration still STAMPS
-        # scope=source_scope on the record as provenance, but that no longer
-        # changes the id — the id is content-stable across the scope-stamp. The
-        # migration's real contract is unchanged: a subsequent home-store write
-        # with the same content dedups onto the migrated record exactly once.
-        from daecore.memory.store import migrate_per_repo_memory_if_needed
-        with tempfile.TemporaryDirectory() as td:
-            repo = Path(td) / 'repo'
-            home = Path(td) / 'home'
-            (repo / '.daecore' / 'memory').mkdir(parents=True)
-            src = MemoryStore(_config(repo))
-            seeded = src.remember(
-                "legacy content", tier=MemoryTier.SHORT, scope=None,
-            )
-            seeded_old_id = seeded.id
-
-            migrate_per_repo_memory_if_needed(
-                repo, home, source_scope='repo-a',
-            )
-            home_store = MemoryStore(types.SimpleNamespace(memory_root=home))
-            migrated = home_store.list_records()[0]
-            # Content-only id is stable across the scope-stamp; scope still
-            # survives as a provenance field.
-            self.assertEqual(migrated.id, seeded_old_id)
-            self.assertEqual(migrated.scope, 'repo-a')
-
-            # A fresh home-store write with the same (content, tier,
-            # scope) must dedup-hit the migrated record, not create a
-            # second one.
-            fresh = home_store.remember(
-                "legacy content",
-                tier=MemoryTier.SHORT,
-                scope='repo-a',
-            )
-            self.assertEqual(fresh.id, migrated.id)
-            records = home_store.list_records()
-            self.assertEqual(len(records), 1, "dedup must fire — no duplicate")
-
-    def test_migration_rekeys_events_and_edges_with_records(self):
-        from daecore.memory.schema import memory_edge_id
-        from daecore.memory.store import migrate_per_repo_memory_if_needed
-        with tempfile.TemporaryDirectory() as td:
-            repo = Path(td) / 'repo'
-            home = Path(td) / 'home'
-            (repo / '.daecore' / 'memory').mkdir(parents=True)
-            src = MemoryStore(_config(repo))
-            a = src.remember("legacy edge source", tier=MemoryTier.SHORT, scope=None)
-            b = src.remember("legacy edge target", tier=MemoryTier.SHORT, scope=None)
-            old_ids = {a.id, b.id}
-            src.activate(
-                a.id,
-                MemoryEventType.USED,
-                reason='paired legacy recall',
-                coactivated_ids=[b.id],
-            )
-
-            migrate_per_repo_memory_if_needed(repo, home, source_scope='repo-a')
-
-            home_store = MemoryStore(types.SimpleNamespace(memory_root=home))
-            new_ids = {record.id for record in home_store.list_records()}
-            # Content-only id: the scope-stamp no longer rekeys, so the
-            # migrated records keep their original content-stable ids. Both
-            # source records have distinct content, so both survive. Event/edge
-            # FK integrity (below) is the part that still matters.
-            self.assertEqual(old_ids, new_ids)
-            for event in home_store.list_events():
-                if event.record_id == '__migration__':
-                    continue
-                self.assertIn(event.record_id, new_ids)
-                self.assertTrue(set(event.coactivated_ids).issubset(new_ids))
-            edges = home_store.list_edges()
-            self.assertEqual(len(edges), 1)
-            edge = edges[0]
-            self.assertIn(edge.source_id, new_ids)
-            self.assertIn(edge.target_id, new_ids)
-            self.assertEqual(edge.id, memory_edge_id(edge.source_id, edge.target_id, edge.edge_type))
+class LegacySchemaReadTests(unittest.TestCase):
+    """Read-boundary coercions for records persisted under older schemas."""
 
     def test_schema_from_dict_reads_legacy_single_type(self):
         # One-rev-back legacy: records written with `'type': 'X'` (single

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore.memory.schema import (
+    LegacyScopeUnmigratedError,
     MemoryEdge,
     MemoryEvent,
     MemoryEventType,
@@ -70,6 +71,9 @@ class JsonlBackend:
         self._thread_lock = threading.RLock()
         self._lock_depth = 0
         self._lock_handle = None
+        # Legacy-scope rewrite guard: only the CLEAN verdict is cached (see
+        # _assert_no_unmigrated_scope).
+        self._legacy_scope_clean = False
         self.lock_timeout_seconds = max(
             0.0,
             float(getattr(
@@ -220,7 +224,42 @@ class JsonlBackend:
             return None
         return max(candidates)
 
+    def _assert_no_unmigrated_scope(self) -> None:
+        """Refuse a full-record rewrite while un-migrated legacy scope exists.
+
+        Record serialization no longer emits the retired free-text ``scope``,
+        so rewriting ``records.jsonl`` would drop the key from every line —
+        destroying the only input the one-time `daecore store attribute`
+        backfill maps onto ``workspace_id``. Fail closed until that backfill
+        has run.
+
+        Only the CLEAN verdict is cached (nothing can write a legacy scope
+        anymore, so clean is permanent). A dirty verdict re-censuses the raw
+        lines on every attempt: a long-lived daemon must start accepting
+        writes the moment the operator's separate-process backfill lands,
+        without a restart.
+        """
+        if self._legacy_scope_clean:
+            return
+        try:
+            lines = self.records_path.read_text(encoding='utf-8').splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            value = payload.get('scope')
+            if isinstance(value, str) and value.strip():
+                raise LegacyScopeUnmigratedError()
+        self._legacy_scope_clean = True
+
     def _write_records(self, records: dict[str, MemoryRecord]) -> None:
+        self._assert_no_unmigrated_scope()
         ordered = sorted(records.values(), key=lambda r: (r.created_at, r.id))
         self._atomic_write_text(
             self.records_path,
@@ -254,6 +293,7 @@ class JsonlBackend:
         events: list[MemoryEvent],
         edges: dict[str, MemoryEdge],
         bindings: list[dict[str, Any]] | None = None,
+        allow_unmigrated_scope: bool = False,
     ) -> None:
         """Persist a content-rekey's records+events+edges as a crash-safe unit.
 
@@ -264,7 +304,15 @@ class JsonlBackend:
         which replays the journal. The journal is removed only after all three
         files are in their final state. ``bindings`` is accepted for interface
         parity with the encrypted backend but ignored -- the JSONL backend has
-        no bindings table."""
+        no bindings table.
+
+        ``allow_unmigrated_scope=True`` is reserved for the scope-attribution
+        backfill — the one rewrite allowed to strip the retired legacy scope,
+        because mapping-then-stripping it is its entire job. Every other caller
+        is refused while un-migrated legacy scope exists.
+        """
+        if not allow_unmigrated_scope:
+            self._assert_no_unmigrated_scope()
         self._ensure_dir()
         records_text = ''.join(
             json.dumps(r.to_dict(), sort_keys=True) + '\n'

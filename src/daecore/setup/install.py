@@ -836,24 +836,16 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         return 1
     # Scope default auto-detect — disclose chosen default + opt-out.
     try:
-        from pathlib import Path as _Path
+        from daecore.config import auto_detect_scope_mode, count_registered_workspaces
 
-        from daecore.config import auto_detect_scope_mode, count_distinct_scopes
-
-        _mem_home = envconf.get('DAECORE_MEMORY_HOME')
-        _records = (
-            _Path(_mem_home).expanduser() / 'records.jsonl'
-            if _mem_home
-            else home() / 'memory' / 'records.jsonl'
-        )
-        _scope_count = count_distinct_scopes(_records)
-        _scope_mode = auto_detect_scope_mode(_records)
+        _ws_count = count_registered_workspaces()
+        _scope_mode = auto_detect_scope_mode()
         term.step(
             'info',
             'scope default',
             detail=(
                 f'auto-detected -> {_scope_mode!r} '
-                f'({_scope_count} distinct scope(s) in store); '
+                f'({_ws_count} registered workspace(s)); '
                 'override with [scope] mode = "strict|relaxed|all" in daecore.toml'
             ),
             stream=sys.stdout,

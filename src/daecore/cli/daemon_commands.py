@@ -1649,12 +1649,88 @@ def _start_idle_watcher(idle_timeout_sec, pidfile):
 _DOCTOR_JSON_SCHEMA = 1
 
 
+def _doctor_workspace_targets(args) -> list:
+    """Resolve the workspace roots doctor's workspace-scoped checks run against.
+
+    Doctor reports the daecore system's global status, so the targets come
+    from the workspace registry — one labeled target per registered workspace
+    — and never from the process cwd. An explicit ``--project-root`` narrows
+    the run to that single root; an empty or unreadable registry falls back
+    to the cwd (the pre-registry single-workspace posture), where labeling
+    would be noise.
+    """
+    from daecore.doctor.checks import WorkspaceTarget
+
+    explicit = getattr(args, 'project_root', None)
+    if explicit:
+        return [WorkspaceTarget(root=Path(explicit).resolve())]
+    try:
+        from daecore.workspace.registry import load_registry
+
+        registry = load_registry()
+    except Exception:  # noqa: BLE001 — the workspace-registry check surfaces this
+        registry = None
+    if registry is not None and registry.workspaces:
+        # `workspace_id` is what `run_fix` routes on — the registry guarantees
+        # those are unique. The label is a rendering convenience: two repos
+        # named alike in different parents get their ids appended so a reader
+        # can tell the rows apart, but nothing keys off that text (a workspace
+        # is free to be named literally what another one's label renders as,
+        # which is exactly why routing must not read it).
+        names = [entry.display_name for entry in registry.workspaces]
+        return [
+            WorkspaceTarget(
+                root=Path(entry.root_path).resolve(),
+                label=(
+                    entry.display_name
+                    if names.count(entry.display_name) == 1
+                    else f'{entry.display_name} ({entry.workspace_id})'
+                ),
+                workspace_id=entry.workspace_id,
+            )
+            for entry in registry.workspaces
+        ]
+    return [WorkspaceTarget(root=Path.cwd().resolve())]
+
+
+def _doctor_global_config(args):
+    """Load doctor's config from a CWD-INDEPENDENT global identity.
+
+    An explicit ``--config`` names a file and always wins. An explicit
+    ``--project-root`` pins the load to that root (the operator asked for that
+    workspace's view). Otherwise the load is pinned to the daecore home — the
+    invocation directory's ``daecore.toml`` must neither govern the
+    install-wide report (its salience/source settings would silently apply to
+    every workspace) nor abort it (a malformed foreign toml would fail a
+    report that is supposed to be global). Per-workspace checks resolve each
+    registered root's own config separately inside ``run_all_checks``.
+    """
+    from daecore.config import load_config
+    from daecore.paths import home
+    explicit_config = getattr(args, 'config', None)
+    if explicit_config:
+        return load_config(explicit_config)
+    explicit_root = getattr(args, 'project_root', None)
+    return load_config(None, repo_root=explicit_root or home())
+
+
+def _finding_row_label(finding) -> str:
+    """Row label for a finding: the check name, suffixed with the workspace
+    display name when the finding came from a per-workspace run."""
+    if getattr(finding, 'workspace', None):
+        return f'{finding.name} ({finding.workspace})'
+    return finding.name
+
+
 def cmd_doctor(args, *, config_override=None, connected: bool = False):
-    """Run health checks on the install + workspace and surface anything broken.
+    """Run health checks on the install and every registered workspace.
 
     Exit code: 1 if any FAIL, 0 otherwise (WARN does not fail). Designed
     to be the first thing an AI agent runs after `daecore install` to validate
     the setup, and the first thing a human runs when retrieval feels off.
+    Verdicts are global — workspace-scoped checks iterate the workspace
+    registry, so running doctor from a foreign directory reports the same
+    system status as running it from a registered workspace.
     """
     from daecore.doctor.checks import (
         report as doctor_report,
@@ -1666,7 +1742,7 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
     )
 
     try:
-        config = config_override if config_override is not None else _load_config(args)
+        config = config_override if config_override is not None else _doctor_global_config(args)
     except Exception as e:
         if getattr(args, 'json', False):
             # A config that won't load is itself a valid, complete report — a
@@ -1693,7 +1769,7 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
             )
         return exit_codes.FAILED
 
-    project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
+    targets = _doctor_workspace_targets(args)
     # One live phase line while the slow probes (daemon socket/HTTP, codex
     # subprocess, encrypted-store integrity) run — but only on the human
     # paths. --json keeps stdout a clean machine payload, so it runs the
@@ -1720,7 +1796,7 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
     as_json = bool(getattr(args, 'json', False))
     def _run_checks():
         checks, memory_stats = run_all_checks(
-            config, project_root, progress=emit_progress,
+            config, targets, progress=emit_progress,
         )
         return checks, memory_stats, status_summary(checks)
 
@@ -1755,7 +1831,7 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
                 checks=checks,
                 memory_stats=memory_stats,
                 config=config,
-                project_root=project_root,
+                targets=targets,
                 yes=bool(getattr(args, 'yes', False)),
                 dry_run=bool(getattr(args, 'dry_run', False)),
                 flow=flow,
@@ -1835,7 +1911,7 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
                 [
                     (
                         'fail' if f.status in {'FAIL', 'ACTIVATION'} else 'warn',
-                        f.name,
+                        _finding_row_label(f),
                         f.message,
                     )
                     for f in findings
@@ -1871,7 +1947,7 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
             handoff = _render_handoff(finding, templates=templates)
             if handoff:
                 term.step(
-                    'info', f'{finding.name} AI handoff',
+                    'info', f'{_finding_row_label(finding)} AI handoff',
                     detail=handoff,
                     stream=sys.stdout,
                 )
@@ -1947,7 +2023,11 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
         # IS the data.
         term.report(
             [
-                (_step_status.get(finding.status, 'info'), finding.name, finding.message)
+                (
+                    _step_status.get(finding.status, 'info'),
+                    _finding_row_label(finding),
+                    finding.message,
+                )
                 for finding in checks
             ],
             stream=sys.stdout,
@@ -1956,7 +2036,8 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
             for finding in checks:
                 if finding.detail:
                     term.step(
-                        'info', f'{finding.name} detail', detail=finding.detail,
+                        'info', f'{_finding_row_label(finding)} detail',
+                        detail=finding.detail,
                         stream=sys.stdout,
                     )
     else:
@@ -1968,13 +2049,14 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
         for finding in surfaced:
             term.step(
                 _step_status.get(finding.status, 'info'),
-                finding.name,
+                _finding_row_label(finding),
                 detail=finding.message,
                 stream=sys.stdout,
             )
             if verbose and finding.detail:
                 term.step(
-                    'info', f'{finding.name} detail', detail=finding.detail,
+                    'info', f'{_finding_row_label(finding)} detail',
+                    detail=finding.detail,
                     stream=sys.stdout,
                 )
 

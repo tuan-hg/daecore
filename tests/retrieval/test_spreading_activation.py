@@ -24,6 +24,37 @@ def test_spreading_activation_surfaces_one_hop_neighbors(tmp_path, monkeypatch):
     assert results[1]["spread"] is True
 
 
+def test_spreading_activation_withholds_a_foreign_workspace_neighbor(tmp_path, monkeypatch):
+    """An edge is free to cross workspaces, so the NEIGHBOR's origin set
+    decides — never the seed's. A reader being allowed to see a record says
+    nothing about what that record happens to be linked to, and without this
+    every coactivation is a disclosure channel out of the reader's workspace.
+    """
+    from daecore.memory import MemoryStore
+    from daecore.retrieval.spreading_activation import spread_memory_results
+
+    monkeypatch.setenv("DAECORE_SPREADING_ACTIVATION", "on")
+    config = SimpleNamespace(memory_root=tmp_path / "memory", repo_root=tmp_path)
+    store = MemoryStore(config)
+    a = store.remember("Auth invariant", zone="auth", workspace_id="ws-a")
+    b = store.remember("Auth retry detail", zone="auth", workspace_id="ws-b")
+    store.reinforce_edges([a.id, b.id], weight_delta=0.5)
+    seed = [{"memory_id": a.id, "score": 0.8, "zone": "auth"}]
+
+    contained = spread_memory_results(
+        store, seed, max_results=2, workspace_filter=frozenset({"ws-a"}),
+    )
+    assert [item["memory_id"] for item in contained] == [a.id]
+
+    # Vacuity guard: the edge is real and DOES spread for a reader whose
+    # admit-set covers the neighbor — so the assertion above is containment
+    # doing the work, not a missing edge.
+    visible = spread_memory_results(
+        store, seed, max_results=2, workspace_filter=frozenset({"ws-a", "ws-b"}),
+    )
+    assert [item["memory_id"] for item in visible] == [a.id, b.id]
+
+
 def test_spreading_activation_respects_zone_fence(tmp_path, monkeypatch):
     from daecore.memory import MemoryStore
     from daecore.retrieval.spreading_activation import spread_memory_results

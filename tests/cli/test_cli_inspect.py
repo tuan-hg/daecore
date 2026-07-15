@@ -15,7 +15,7 @@ def _record(memory_id: str, content: str) -> dict[str, object]:
         'types': ['observation'],
         'source': 'agent',
         'source_origin': 'generated',
-        'scope': None,
+        'workspace_id': None,
         'confidence': 0.7,
         'strength': 0.55,
         'created_at': '2026-05-22T00:00:00Z',

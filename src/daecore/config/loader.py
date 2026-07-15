@@ -1066,7 +1066,10 @@ def _build_config(
         ),
     )
 
-    # Scope default: env > toml > auto-detect from records file.
+    # Scope default: toml > registry-driven auto-detect. The auto-detect keys
+    # on the workspace registry directly (multi-workspace → 'all', so memory
+    # recall spans every workspace like corpus recall does; single/zero →
+    # 'relaxed'). An explicit [scope] mode in daecore.toml always wins.
     memory_home_env_scope = envconf.get('DAECORE_MEMORY_HOME')
     _records_path_for_scope = (
         Path(memory_home_env_scope).expanduser() / 'records.jsonl'
@@ -1074,22 +1077,6 @@ def _build_config(
         else home() / 'memory' / 'records.jsonl'
     )
     scope_cfg = _build_scope_config(data.get("scope") or {}, _records_path_for_scope)
-    # Memory coherence in global (multi-workspace) mode. ScopeConfig auto-detect
-    # returns 'strict' at >=2 distinct scopes — exactly the multi-workspace
-    # absorb case. Left as-is, memory recall would silently narrow to the current
-    # workspace while corpus recall spans all of them, contradicting the locked
-    # all-merged default. When >=2 workspaces are absorbed AND the mode was
-    # auto-detected (not an explicit operator override), span every workspace's
-    # memory so both axes default to all-merged. With 0 or 1 workspace there is
-    # nothing to merge across, so the auto-detected mode (relaxed/strict) stands.
-    # Per-workspace memory isolation is a future multi-client posture.
-    if (
-        len(_reg.workspaces) > 1
-        and getattr(scope_cfg, "_auto_detected", False)
-        and scope_cfg.mode != "all"
-    ):
-        from dataclasses import replace as _replace
-        scope_cfg = _replace(scope_cfg, mode="all")
     cross_workspace_cfg = _parse_cross_workspace(
         (data.get("recall") or {}).get("cross_workspace") or {}
     )

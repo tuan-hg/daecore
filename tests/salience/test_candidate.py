@@ -15,7 +15,7 @@ def test_from_record_maps_all_fields():
         action_vector='guard', zone='payments',
         code_anchors=[{'file_path_pattern': 'pay.py', 'symbol_name': 'charge'}],
         valid_at=now, linked_memory_ids=['m2'], evidence={'derived_from': 'm9'},
-        scope='proj-a',
+        workspace_id='ws-proj-a',
     )
     c = SalienceCandidate.from_record(rec, score=0.7)
     assert c.id == 'm1'
@@ -30,7 +30,7 @@ def test_from_record_maps_all_fields():
     assert c.valid_at == now
     assert c.linked_memory_ids == ('m2',)
     assert c.evidence == {'derived_from': 'm9'}
-    assert c.project_id == 'proj-a'
+    assert c.workspace_id == 'ws-proj-a'
 
 
 def test_from_corpus_hit_injects_canonical_pedigree_and_null_coords():

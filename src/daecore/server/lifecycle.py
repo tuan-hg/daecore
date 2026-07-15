@@ -19,7 +19,6 @@ from pathlib import Path
 
 from daecore import envconf, storage
 from daecore.config import Config
-from daecore.memory.store import migrate_per_repo_memory_if_needed
 from daecore.observability import profile_io as _profile_io
 from daecore.retrieval.indexer import (
     _index_is_stale,
@@ -29,7 +28,6 @@ from daecore.retrieval.indexer import (
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server import _state  # noqa: PLC0415 — submodule, no circular risk
 from daecore.server.scoping import (
-    _detect_scope,
     _resolve_active_workspace,  # noqa: F401 — re-exported via daecore.server
 )
 
@@ -657,14 +655,12 @@ def _get_salience_engine():
             from daecore.salience.infer import DaemonRetrievalBackend
 
             config = _get_config()
-            scope = _detect_scope(config.repo_root)
             sal = config.salience
             store = MemoryStore(config)
-            backend = DaemonRetrievalBackend(config, scope=scope, store=store)
+            backend = DaemonRetrievalBackend(config, store=store)
 
             _state._salience_engine = SalienceEngine(
                 backend,
-                scope=scope,
                 gate_config=GateConfig(
                     relevance_threshold=sal.relevance_threshold,
                     observation_relevance_threshold=sal.observation_relevance_threshold,
@@ -714,46 +710,6 @@ def _start_salience_warm() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _maybe_migrate_per_repo_memory(config) -> None:
-    """Trigger the idempotent per-repo to user-home memory migration.
-
-    Runs once per process start during warmup. Idempotent — the migration
-    helper renames the source directory after a successful merge, so a
-    second invocation finds nothing to migrate. Skipped silently when
-    ``config.memory_root`` is None (means tests or scripts that opted out
-    of the user-home portable store), or when ``DAECORE_DISABLE_MIGRATION=1``
-    is set (belt-and-suspenders escape hatch for tests that re-import
-    ``daecore.server`` and do not want migration to fire across runs).
-    """
-    if envconf.get('DAECORE_DISABLE_MIGRATION'):
-        return
-    home = getattr(config, 'memory_root', None)
-    if home is None:
-        return
-    repo_root = getattr(config, 'repo_root', None)
-    if repo_root is None:
-        return
-    repo_path = Path(repo_root).resolve()
-    home_path = Path(home).expanduser()
-    per_repo_memory = (repo_path / '.daecore' / 'memory').resolve()
-    if not per_repo_memory.is_dir():
-        return
-    if home_path.resolve() == per_repo_memory:
-        # Pathological: home dir IS the per-repo dir; do not self-migrate.
-        return
-    source_scope = _detect_scope(repo_path)
-    counters = migrate_per_repo_memory_if_needed(
-        repo_path, home_path, source_scope=source_scope,
-    )
-    if counters and counters['records_added'] + counters['records_collided'] > 0:
-        print(
-            f"daecore: migrated per-repo memory → {home_path} "
-            f"({counters['records_added']} added, "
-            f"{counters['records_collided']} collisions)",
-            file=sys.stderr,
-        )
-
-
 def _warmup() -> None:
     """Pre-load DB + embedder + reranker so first tool call is hot.
 
@@ -779,18 +735,6 @@ def _warmup() -> None:
     t = time.perf_counter()
     config = _get_config()
     _profile('config_load', (time.perf_counter() - t) * 1000)
-    # Per-repo memory migration runs once per process start. Idempotent;
-    # detects ``<repo_root>/.daecore/memory/`` and merges into the user-home
-    # memory store (config.memory_root). Unset DAECORE_MEMORY_HOME or a
-    # missing per-repo dir is a no-op. Failures here must not block
-    # warmup — log and proceed.
-    try:
-        t = time.perf_counter()
-        _maybe_migrate_per_repo_memory(config)
-        _profile('migration', (time.perf_counter() - t) * 1000)
-    except Exception as e:  # pragma: no cover — defensive
-        print(f"daecore: per-repo memory migration skipped: {e}",
-              file=sys.stderr)
     skip = bool(envconf.get('DAECORE_WARMUP_SKIP_REBUILD'))
     t = time.perf_counter()
     from daecore.storage import index_generations as gens

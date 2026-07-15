@@ -38,7 +38,7 @@ from daecore.config.schema import (
 from daecore.config.scope import (
     _build_scope_config,
     auto_detect_scope_mode,
-    count_distinct_scopes,
+    count_registered_workspaces,
 )
 
 __all__ = [
@@ -75,5 +75,5 @@ __all__ = [
     # scope
     "_build_scope_config",
     "auto_detect_scope_mode",
-    "count_distinct_scopes",
+    "count_registered_workspaces",
 ]

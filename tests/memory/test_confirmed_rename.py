@@ -114,7 +114,6 @@ class TestSelfReinforcementGuard:
             epistemic_class=EpistemicClass.CONFIRMED.value,
             action_vector='recommend',
             source='manual-source',
-            scope=None,
             confidence=1.0,
         )
         rules = [r for r in store.list_records() if r.memory_kind == MemoryKind.PROCEDURAL.value]

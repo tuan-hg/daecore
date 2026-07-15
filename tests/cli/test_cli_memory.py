@@ -207,12 +207,12 @@ def test_delegated_subcommand_config_overrides_global_config(
             },
         ),
         (
-            ['daecore', 'store', 'forget', '--scope', 'repo'],
+            ['daecore', 'store', 'forget', '--workspace', 'repo'],
             'cmd_forget',
             {
                 'cmd': 'store',
                 'store_cmd': 'forget',
-                'scope': 'repo',
+                'workspace': 'repo',
                 'before': None,
                 'all': False,
                 'status': None,
@@ -226,7 +226,7 @@ def test_delegated_subcommand_config_overrides_global_config(
             {
                 'cmd': 'store',
                 'store_cmd': 'forget',
-                'scope': None,
+                'workspace': None,
                 'before': '2025-01-01',
                 'all': False,
                 'status': None,
@@ -324,7 +324,7 @@ def test_memory_map_wires_handler_and_parses_flags() -> None:
 
     ns = build_parser().parse_args([
         'memory', 'map', '--type', 'trap', '--tier', 'long',
-        '--lifecycle', 'active', '--scope', 'daecore',
+        '--lifecycle', 'active', '--workspace', 'daecore',
         '--flagged', '--limit', '5', '--all', '--json',
     ])
 
@@ -333,7 +333,7 @@ def test_memory_map_wires_handler_and_parses_flags() -> None:
     assert ns.type == 'trap'
     assert ns.tier == 'long'
     assert ns.lifecycle == 'active'
-    assert ns.scope == 'daecore'
+    assert ns.workspace == 'daecore'
     assert ns.flagged is True
     assert ns.limit == 5
     assert ns.all is True
@@ -347,7 +347,7 @@ def test_memory_map_defaults_have_no_filters_and_json_off() -> None:
 
     assert ns.memory_func is cmd_memory_map
     assert ns.memory_cmd == 'map'
-    for attr in ('type', 'tier', 'lifecycle', 'scope'):
+    for attr in ('type', 'tier', 'lifecycle', 'workspace'):
         assert getattr(ns, attr) is None
     assert ns.flagged is False
     assert ns.limit == 50
@@ -398,7 +398,7 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
 
     def _args(**overrides):
         base = dict(
-            config=str(cfg), type=None, tier=None, lifecycle=None, scope=None,
+            config=str(cfg), type=None, tier=None, lifecycle=None, workspace=None,
             flagged=False, limit=50, all=False, json=False,
         )
         base.update(overrides)

@@ -26,7 +26,7 @@ def _make_record(idx: int):
         source='test',
         types=['trap', 'pattern'],
         confidence=0.85,
-        scope='unit-test',
+        workspace_id='ws-unit-test',
         created_at=created,
         updated_at=created,
         observed_at=created,
@@ -105,6 +105,8 @@ class SqlcipherBackendTests(unittest.TestCase):
                 # multi-axis fields preserved
                 self.assertEqual(got.content_type, orig.content_type)
                 self.assertEqual(got.epistemic_class, orig.epistemic_class)
+                # origin-workspace attribution survives the round trip
+                self.assertEqual(got.workspace_id, orig.workspace_id)
         finally:
             backend.close()
 

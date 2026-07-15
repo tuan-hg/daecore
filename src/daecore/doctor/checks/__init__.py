@@ -32,7 +32,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -46,6 +46,7 @@ from daecore.doctor.checks._common import (  # noqa: F401
     ARG_MEMORY_STATS,
     ARG_NONE,
     ARG_PROJECT_ROOT,
+    WorkspaceTarget,
     _is_current_actionable_event,
     _parse_event_datetime,
     _path_mtime_utc,
@@ -53,11 +54,11 @@ from daecore.doctor.checks._common import (  # noqa: F401
 from daecore.doctor.checks.encryption import (  # noqa: F401
     _check_content_rekey_integrity,
     _check_content_rekey_pending,
-    _check_plaintext_at_rest,
     _check_keychain_unreachable_at_startup,
     _check_machine_derived_tier_refused,
     _check_migration_verify_fail,
     _check_page_checksum_mismatch,
+    _check_plaintext_at_rest,
     _check_project_key_decrypt_fail,
     _check_tpm_unavailable_after_opt_in,
 )
@@ -111,9 +112,9 @@ from daecore.doctor.checks.salience import (  # noqa: F401
     _salience_relay_installed,
 )
 from daecore.doctor.checks.scope import (  # noqa: F401
-    _check_cwd_workspace_absorbed,
     _check_read_audit_rate,
     _check_scope_default,
+    _check_workspace_registry,
     _load_scope_state,
     _save_scope_state,
     _scope_state_path,
@@ -159,7 +160,7 @@ for _n in (
     '_check_content_rekey_integrity',
     '_check_content_rekey_pending',
     '_check_plaintext_at_rest',
-    '_check_cwd_workspace_absorbed',
+    '_check_workspace_registry',
     '_check_discovery_cascade_notice',
     '_check_embed_geometry',
     '_check_embedder_cache',
@@ -1479,6 +1480,13 @@ def _serialize_finding(finding: DoctorFinding) -> dict:
     }
     if finding.detail is not None:
         row['detail'] = finding.detail
+    if finding.workspace is not None:
+        row['workspace'] = finding.workspace
+    if finding.workspace_id is not None:
+        # Additive: `workspace` is a display name and can repeat across rows,
+        # so a machine consumer needs the id to attribute a finding to exactly
+        # one workspace.
+        row['workspace_id'] = finding.workspace_id
     if finding.payload is None:
         return row
     if dataclasses.is_dataclass(finding.payload) and not isinstance(finding.payload, type):
@@ -1590,7 +1598,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('daecore-on-path', _check_daecore_on_path, ARG_NONE),
     ('event-log-errors', _check_event_log_errors, ARG_NONE),
     ('scope-default', _check_scope_default, ARG_CONFIG),
-    ('cwd-workspace-absorbed', _check_cwd_workspace_absorbed, ARG_CONFIG),
+    ('workspace-registry', _check_workspace_registry, ARG_CONFIG),
     ('scanner-flagged', _check_scanner_flagged, ARG_NONE),
     ('env-vars', _check_unknown_env_vars, ARG_NONE),
     ('mcp-rate-limit', _check_mcp_rate_limit_anomaly, ARG_NONE),
@@ -1651,7 +1659,7 @@ _SLOW_CHECK_SPINNERS: dict[str, str] = {
 
 
 def run_all_checks(
-    config, project_root: Path, *, progress: bool = False,
+    config, targets: Sequence[WorkspaceTarget], *, progress: bool = False,
 ) -> tuple[list[DoctorFinding], dict]:
     """Run every check in :data:`CHECK_REGISTRY` and gather memory stats.
 
@@ -1659,6 +1667,14 @@ def run_all_checks(
     here so callers (renderer, ``--fix`` dispatcher) reuse the same
     snapshot. The ``memory-store`` row in ``checks`` is built from this
     snapshot rather than calling the store a second time.
+
+    ``targets`` carries the workspace roots the workspace-scoped checks run
+    against — one per registered workspace in the default global run, or a
+    single unlabeled root under ``--project-root`` / an empty registry.
+    Install-global checks run exactly once regardless; workspace-scoped
+    checks (``ARG_PROJECT_ROOT`` / ``ARG_CONFIG_PROJECT_ROOT``) run once per
+    target with the target's label stamped onto each finding, so the verdict
+    never depends on the process working directory.
 
     Dispatch is driven by each registry entry's ``arg_kind`` so adding a
     new check is a single-line registry edit; no parallel update to a
@@ -1673,6 +1689,19 @@ def run_all_checks(
     with or without it.
     """
     import contextlib
+    import dataclasses
+
+    if not targets:
+        raise ValueError('run_all_checks requires at least one workspace target')
+
+    def _stamped(finding: DoctorFinding, target: WorkspaceTarget) -> DoctorFinding:
+        if target.label is None:
+            return finding
+        # The label renders; the id routes. Stamping both keeps `--fix` from
+        # ever having to infer a root from presentation text.
+        return dataclasses.replace(
+            finding, workspace=target.label, workspace_id=target.workspace_id,
+        )
 
     with (term.phases(stream=sys.stdout) if progress
           else contextlib.nullcontext()) as ph:
@@ -1685,6 +1714,31 @@ def run_all_checks(
         with _probe('reading memory store'):
             memory_stats = _memory_stats(config)
 
+        ws_configs: dict = {}
+
+        def _workspace_config(target: WorkspaceTarget):
+            """The target root's OWN resolved config, cached per root.
+
+            A per-workspace check runs under the config that governs THAT
+            workspace — never the invocation directory's ``daecore.toml``,
+            which would silently apply one repo's settings to every other. A
+            root whose config fails to parse yields a FAIL finding for that
+            workspace instead of aborting the global report.
+            """
+            cached = ws_configs.get(target.root)
+            if cached is None:
+                from daecore.config import load_config
+                try:
+                    cached = (load_config(None, repo_root=target.root), None)
+                except Exception as exc:  # noqa: BLE001 — surfaced as the finding
+                    cached = (None, DoctorFinding(
+                        name='config',
+                        status='FAIL',
+                        message=f'workspace config failed to load: {exc}',
+                    ))
+                ws_configs[target.root] = cached
+            return cached
+
         checks: list[DoctorFinding] = []
         for name, fn, arg_kind in CHECK_REGISTRY:
             label = _SLOW_CHECK_SPINNERS.get(name) if progress else None
@@ -1694,9 +1748,17 @@ def run_all_checks(
                 elif arg_kind == ARG_CONFIG:
                     checks.append(safe_run_check(fn, config))
                 elif arg_kind == ARG_PROJECT_ROOT:
-                    checks.append(safe_run_check(fn, project_root))
+                    for target in targets:
+                        checks.append(_stamped(safe_run_check(fn, target.root), target))
                 elif arg_kind == ARG_CONFIG_PROJECT_ROOT:
-                    checks.append(safe_run_check(fn, config, project_root))
+                    for target in targets:
+                        ws_config, ws_failure = _workspace_config(target)
+                        if ws_failure is not None:
+                            checks.append(_stamped(ws_failure, target))
+                            continue
+                        checks.append(
+                            _stamped(safe_run_check(fn, ws_config, target.root), target)
+                        )
                 elif arg_kind == ARG_MEMORY_STATS:
                     # Reuse the precomputed snapshot rather than re-reading the store.
                     checks.append(fn(memory_stats))
@@ -1714,7 +1776,7 @@ def run_fix(
     checks: list[DoctorFinding],
     memory_stats: dict,
     config,
-    project_root: Path,
+    targets: Sequence[WorkspaceTarget],
     yes: bool,
     dry_run: bool,
     flow=None,
@@ -1724,6 +1786,17 @@ def run_fix(
     Returns 0 when every fixable finding is resolved (or there were no
     fixable findings); 1 when at least one remediation failed or
     required a prompt the operator didn't pass with --yes.
+
+    A finding stamped with a workspace id is repaired against that workspace's
+    registered root (the same root its check ran against); unstamped findings
+    use the first target. Repairs for the same underlying plan deduplicate per
+    root, never across roots.
+
+    Routing keys on the registry's ``workspace_id``, never on the display
+    label: labels come from directory basenames, so one workspace can be named
+    exactly what another workspace's label renders as, and routing by text
+    would silently apply a repair — including the approval-free AUTO tier — to
+    the wrong repository.
     """
     from dataclasses import replace
 
@@ -1736,17 +1809,37 @@ def run_fix(
         resolve_remediation,
     )
 
-    ctx = RemediationContext(
-        project_root=project_root,
-        yes=yes,
-        dry_run=dry_run,
-        config=config,
-    )
+    if not targets:
+        raise ValueError('run_fix requires at least one workspace target')
+    routed = [t for t in targets if t.workspace_id is not None]
+    root_by_id = {t.workspace_id: t.root for t in routed}
+    if len(root_by_id) != len(routed):
+        # The registry mints unique ids, so this is unreachable from a healthy
+        # registry — and precisely why it must abort rather than pick a winner:
+        # a collapsed key means some repair would be applied to a root nothing
+        # asked for.
+        raise ValueError(
+            'doctor workspace targets carry duplicate workspace ids; refusing '
+            'to apply repairs that cannot be routed to exactly one root'
+        )
+    default_root = targets[0].root
+
+    def _ctx_for(finding: DoctorFinding) -> RemediationContext:
+        # An unstamped (install-global or single-target) finding has no id and
+        # falls through to the default root; `None` is never a key above.
+        return RemediationContext(
+            project_root=root_by_id.get(finding.workspace_id, default_root),
+            yes=yes,
+            dry_run=dry_run,
+            config=config,
+        )
 
     # Resolve tier/applicability for the complete pass before applying any
     # repair. PROMPT approval then selects rows from this unchanged plan;
     # AUTO remains approval-free and INTERACTIVE/UNFIXABLE never gains an
-    # apply path from --yes.
+    # apply path from --yes. Per-finding contexts carry the finding's own
+    # workspace root so a multi-workspace pass plans each repair where its
+    # check ran.
     resolution_cache: dict[str, object] = {}
     planned = [
         (
@@ -1754,7 +1847,7 @@ def run_fix(
             resolve_remediation(
                 finding.name,
                 finding.status,
-                ctx=ctx,
+                ctx=_ctx_for(finding),
                 cache=resolution_cache,
             ),
         )
@@ -1828,7 +1921,8 @@ def run_fix(
                 ),
             )
         else:
-            row_ctx = replace(ctx, yes=True) if approval is not None else ctx
+            finding_ctx = _ctx_for(finding)
+            row_ctx = replace(finding_ctx, yes=True) if approval is not None else finding_ctx
             if plan.execution_key and plan.execution_key in applied_outcomes:
                 outcome = applied_outcomes[plan.execution_key]
             else:

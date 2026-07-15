@@ -146,7 +146,7 @@ def supersede_memory(
         constrained, _ = _constrain_content(
             new_content, TIER_CONTENT_BYTE_LIMITS[MemoryTier.LONG],
         )
-        prospective_id = memory_id(constrained, target.scope)
+        prospective_id = memory_id(constrained)
         if prospective_id == target.id:
             return (
                 "ERROR: new_content is identical to the target memory. Change it, "
@@ -199,7 +199,6 @@ def supersede_memory(
         # orphan compensation.
         winner = store.remember(
             new_content,
-            scope=target.scope,
             confidence=target.confidence,
             source=agent_runtime,
             source_origin='override',
@@ -211,6 +210,7 @@ def supersede_memory(
             lifecycle_state='active',
             scanner_flagged=flagged,
             scanner_unavailable=unavailable,
+            workspace_id=target.workspace_id,
         )
         # Honor winner_created only when the minted id matches the pre-checked id;
         # a tier-truncation drift on oversized content falls back to not-created so
@@ -306,7 +306,7 @@ def merge_memories(
     Args:
         target_memory_ids: ≥2 distinct memory ids to consolidate (e.g.
             `[mem_abc…, mem_def…]`), as returned by `recall_memory`. Must share a
-            scope.
+            workspace attribution.
         new_content: the consolidated memory body. Required — a merge always
             authors a replacement (there is no retire-only merge).
         correction_reason: short (≤256 char) why — what is being consolidated and
@@ -353,7 +353,8 @@ def merge_memories(
     store = MemoryStore(config)
 
     # Pre-mint validation of EVERY target (cheap deterministic guards before any
-    # mint): exists, generated, not already retired, single shared scope. The core
+    # mint): exists, generated, not already retired, one shared workspace
+    # attribution. The core
     # re-checks under the commit lock; this rejects the common refusals before a
     # replacement is minted, so a refused merge never leaves an orphan replacement.
     targets = []
@@ -374,11 +375,17 @@ def merge_memories(
             )
         targets.append(t)
 
-    # memory_id is content+scope addressed, so a cross-scope merge would mint a
-    # winner in one scope while superseding targets in another — incoherent. Refuse.
-    scope = targets[0].scope
-    if any(t.scope != scope for t in targets):
-        return "ERROR: all merge targets must share a scope; cannot merge across scopes."
+    # A merge folds cross-record provenance into ONE winner; targets attributed
+    # to DIFFERENT workspaces would fold one workspace's provenance under
+    # another's attribution — incoherent. Refuse. Unattributed targets merge
+    # with anything (no identity to contradict).
+    attributed = {t.workspace_id for t in targets if t.workspace_id is not None}
+    if len(attributed) > 1:
+        return (
+            "ERROR: merge targets are attributed to different workspaces; "
+            "cannot merge across workspace attributions."
+        )
+    winner_workspace_id = next(iter(attributed), None)
 
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
     now = utc_now()
@@ -393,7 +400,7 @@ def merge_memories(
     constrained, _ = _constrain_content(
         new_content, TIER_CONTENT_BYTE_LIMITS[MemoryTier.LONG],
     )
-    prospective_id = memory_id(constrained, scope)
+    prospective_id = memory_id(constrained)
     if prospective_id in set(distinct):
         return (
             "ERROR: new_content is identical to one of the merge targets. Change it "
@@ -446,7 +453,6 @@ def merge_memories(
     # (activate_winner) flips it ACTIVE in the SAME write that hides the targets.
     winner = store.remember(
         new_content,
-        scope=scope,
         confidence=winner_confidence,
         source=agent_runtime,
         source_origin='override',
@@ -458,6 +464,7 @@ def merge_memories(
         lifecycle_state='active',
         scanner_flagged=flagged,
         scanner_unavailable=unavailable,
+        workspace_id=winner_workspace_id,
     )
     winner_created = (not existed_before) and (winner.id == prospective_id)
 
