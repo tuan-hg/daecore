@@ -76,6 +76,90 @@ def test_absorb_registers_and_builds(tmp_path, capsys):
     assert index_exists(tmp_path / "home" / "index.db")
 
 
+def test_absorb_first_workspace_sets_active_pointer(tmp_path):
+    # Corpus recall defaults to the active workspace and returns an empty
+    # corpus when none resolves. Absorbing into an empty registry is
+    # unambiguously the first workspace, so it must become active — otherwise
+    # a fresh install's very first recall resolves nothing.
+    #
+    # The step announcing this is a transient lifecycle-rail state (like
+    # "registered workspace", see `test_absorb_emits_loading_states`) and
+    # does not survive into final captured output, so this asserts the
+    # durable effect -- the on-disk active-workspace pointer -- not the text.
+    root = tmp_path / "repo-a"
+    _make_workspace(
+        root, doc_name="a.md",
+        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+    assert read_active_workspace() is None
+
+    rc = _absorb(root)
+    assert rc == 0
+
+    registry = load_registry()
+    assert registry is not None and len(registry.workspaces) == 1
+    assert read_active_workspace() == registry.workspaces[0].workspace_id
+
+
+def test_absorb_first_workspace_active_pointer_failure_is_non_fatal(
+    tmp_path, monkeypatch,
+):
+    # Registration + indexing are the primary function of absorb; a failure
+    # writing the (best-effort) active pointer must be swallowed as a warning
+    # rather than failing the whole command -- the workspace is still
+    # registered and indexed either way.
+    from daecore.workspace import registry as registry_module
+
+    root = tmp_path / "repo-a"
+    _make_workspace(
+        root, doc_name="a.md",
+        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+
+    def _boom(_workspace_id):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(registry_module, "write_active_workspace", _boom)
+
+    rc = _absorb(root)
+    assert rc == 0
+    registry = load_registry()
+    assert registry is not None and len(registry.workspaces) == 1
+    assert read_active_workspace() is None
+
+
+def test_absorb_into_nonempty_registry_preserves_operator_use_choice(tmp_path):
+    # A second (or later) absorb registers into an ALREADY-populated registry,
+    # so the ambiguity that makes "first workspace" unambiguous is gone --
+    # the active pointer must be left exactly as the operator set it, never
+    # reassigned to whatever was just absorbed.
+    from daecore.workspace.registry import write_active_workspace
+
+    root_a = tmp_path / "repo-a"
+    root_b = tmp_path / "repo-b"
+    _make_workspace(
+        root_a, doc_name="a.md",
+        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+    _make_workspace(
+        root_b, doc_name="b.md",
+        body="# Beta\n\nThe beta workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+
+    assert _absorb(root_a) == 0
+    workspace_a = load_registry().workspaces[0].workspace_id
+    write_active_workspace(workspace_a)
+
+    assert _absorb(root_b) == 0
+    registry = load_registry()
+    assert registry is not None and len(registry.workspaces) == 2
+    assert read_active_workspace() == workspace_a
+
+
 def test_absorb_build_failure_keeps_registry_and_returns_1(tmp_path, capsys):
     # An index-build failure must NOT roll back the registry entry: the
     # registry is the durable record of the operator's deliberate intake intent

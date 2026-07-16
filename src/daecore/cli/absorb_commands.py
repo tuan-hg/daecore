@@ -123,6 +123,7 @@ def _cmd_absorb(args, *, flow) -> int:
         WorkspaceEntry,
         load_registry,
         register_workspace,
+        write_active_workspace,
     )
 
     raw_path = getattr(args, 'path', None)
@@ -433,6 +434,32 @@ def _cmd_absorb(args, *, flow) -> int:
         detail=f'{ident.workspace_id} ({ident.display_name})',
         stream=sys.stderr,
     )
+
+    if not plan.registry.workspaces:
+        # `plan.registry` is the registry snapshot from BEFORE this absorb
+        # (revalidated unchanged by `_validate_absorb_plan` and by
+        # `register_workspace`'s `expected_registry` fence), so an empty one
+        # here means this is unambiguously the first workspace ever absorbed
+        # -- there is no operator `daecore use` choice to clobber. Corpus
+        # recall defaults to the active workspace and returns an empty
+        # corpus when none resolves, so without this the fresh-install path
+        # (absorb, then launch an agent host from outside the repo root)
+        # would land in that unresolved state on its very first recall.
+        try:
+            write_active_workspace(entry.workspace_id)
+            term.step(
+                'ok',
+                'active workspace set',
+                detail=f'{ident.workspace_id} (first registered workspace)',
+                stream=sys.stderr,
+            )
+        except OSError as exc:
+            term.step(
+                'warn',
+                'could not set active workspace',
+                detail=f'{exc}; run `daecore use {ident.workspace_id}` to set it',
+                stream=sys.stderr,
+            )
 
     from daecore.retrieval.indexer import build_workspace_index
     flow.stage('verify', 'Build and verify index', detail=entry.display_name)
