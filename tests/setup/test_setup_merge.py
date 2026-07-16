@@ -5,6 +5,7 @@ CREATE, MERGE_SECTION / MERGE_KEYS, NOOP, STALE_REFRESH, CUSTOMIZED.
 """
 from __future__ import annotations
 
+import copy
 import json
 import sys
 from pathlib import Path
@@ -94,6 +95,33 @@ JSON_PATCH = json.dumps({
         }
     ]
 })
+
+JSON_ORDERED_PATCH = json.dumps({
+    'patches': [
+        {
+            'op': 'upsert-by-sentinel',
+            'path': '/hooks/SessionStart',
+            'sentinel': 'first@1',
+            'value': {
+                '_daecore_owned': 'first@1',
+                'hooks': [{'type': 'command', 'command': 'node first.js'}],
+            },
+        },
+        {
+            'op': 'upsert-by-sentinel',
+            'path': '/hooks/SessionStart',
+            'sentinel': 'second@1',
+            'value': {
+                '_daecore_owned': 'second@1',
+                'hooks': [{'type': 'command', 'command': 'node second.js'}],
+            },
+        },
+    ],
+})
+
+
+def _render_test_json(doc):
+    return json.dumps(doc, indent=2, sort_keys=True) + '\n'
 
 
 class JsonPatchTests:
@@ -204,6 +232,177 @@ class JsonPatchTests:
         edited = json.dumps(doc, indent=2)
         plan2 = eng.plan(edited, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
         assert plan2.action == MergeAction.CUSTOMIZED
+
+    def test_unowned_array_neighbors_do_not_change_owned_plan(self, tmp_path):
+        eng = JsonPatchEngine()
+        user_a = {'hooks': [{'type': 'command', 'command': 'node user-a.js'}]}
+        user_b = {'hooks': [{'type': 'command', 'command': 'node user-b.js'}]}
+        initial = json.dumps({'hooks': {'SessionStart': [user_a, user_b]}})
+        target = tmp_path / 'settings.json'
+        eng.apply(
+            target,
+            eng.plan(initial, JSON_ORDERED_PATCH, '1.0.0', template_hash='h1'),
+        )
+        installed = json.loads(target.read_text(encoding='utf-8'))
+
+        variants = []
+        removed = copy.deepcopy(installed)
+        removed['hooks']['SessionStart'].pop(0)
+        variants.append(removed)
+        inserted = copy.deepcopy(installed)
+        inserted['hooks']['SessionStart'].insert(
+            3,
+            {'hooks': [{'type': 'command', 'command': 'node plugin.js'}]},
+        )
+        variants.append(inserted)
+        moved = copy.deepcopy(installed)
+        moved['hooks']['SessionStart'].insert(
+            3,
+            moved['hooks']['SessionStart'].pop(0),
+        )
+        variants.append(moved)
+
+        for variant in variants:
+            plan = eng.plan(
+                _render_test_json(variant),
+                JSON_ORDERED_PATCH,
+                '1.0.0',
+                template_hash='h1',
+            )
+            assert plan.action == MergeAction.NOOP
+            assert plan.payload is None
+
+    def test_unowned_neighbor_with_foreign_json_formatting_is_noop(self, tmp_path):
+        eng = JsonPatchEngine()
+        target = tmp_path / 'settings.json'
+        eng.apply(
+            target,
+            eng.plan(None, JSON_ORDERED_PATCH, '1.0.0', template_hash='h1'),
+        )
+        doc = json.loads(target.read_text(encoding='utf-8'))
+        doc['hooks']['SessionStart'].insert(
+            1,
+            {'hooks': [{'type': 'command', 'command': 'node plugin.js'}]},
+        )
+        plugin_rendered = json.dumps(doc, indent=4)
+
+        plan = eng.plan(
+            plugin_rendered,
+            JSON_ORDERED_PATCH,
+            '1.0.0',
+            template_hash='h1',
+        )
+        assert plan.action == MergeAction.NOOP
+        assert plan.payload is None
+
+    def test_nonsemantic_marker_matching_current_patch_is_one_time_stale(self, tmp_path):
+        eng = JsonPatchEngine()
+        target = tmp_path / 'settings.json'
+        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'))
+        doc = json.loads(target.read_text(encoding='utf-8'))
+        doc['_daecore_setup_content_hash'] = 'nonsemantic'
+
+        plan = eng.plan(
+            _render_test_json(doc),
+            JSON_PATCH,
+            '1.0.0',
+            template_hash='h1',
+        )
+        assert plan.action == MergeAction.STALE_REFRESH
+        eng.apply(target, plan)
+        assert eng.plan(
+            target.read_text(encoding='utf-8'),
+            JSON_PATCH,
+            '1.0.0',
+            template_hash='h1',
+        ).action == MergeAction.NOOP
+
+    def test_owned_entry_moved_to_wrong_event_is_customized(self, tmp_path):
+        eng = JsonPatchEngine()
+        target = tmp_path / 'settings.json'
+        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'))
+        doc = json.loads(target.read_text(encoding='utf-8'))
+        owned = doc['hooks']['SessionStart'].pop(0)
+        doc['hooks']['Stop'] = [owned]
+
+        plan = eng.plan(
+            _render_test_json(doc),
+            JSON_PATCH,
+            '1.0.0',
+            template_hash='h1',
+        )
+        assert plan.action == MergeAction.CUSTOMIZED
+
+    def test_missing_owned_entry_is_customized(self, tmp_path):
+        eng = JsonPatchEngine()
+        target = tmp_path / 'settings.json'
+        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'))
+        doc = json.loads(target.read_text(encoding='utf-8'))
+        doc['hooks']['SessionStart'].clear()
+
+        plan = eng.plan(
+            _render_test_json(doc),
+            JSON_PATCH,
+            '1.0.0',
+            template_hash='h1',
+        )
+        assert plan.action == MergeAction.CUSTOMIZED
+
+    def test_duplicate_owned_entry_is_customized(self, tmp_path):
+        eng = JsonPatchEngine()
+        target = tmp_path / 'settings.json'
+        eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'))
+        doc = json.loads(target.read_text(encoding='utf-8'))
+        doc['hooks']['SessionStart'].append(
+            copy.deepcopy(doc['hooks']['SessionStart'][0]),
+        )
+
+        plan = eng.plan(
+            _render_test_json(doc),
+            JSON_PATCH,
+            '1.0.0',
+            template_hash='h1',
+        )
+        assert plan.action == MergeAction.CUSTOMIZED
+
+    def test_owned_order_change_is_customized_and_payload_converges(self, tmp_path):
+        eng = JsonPatchEngine()
+        patches = json.loads(JSON_ORDERED_PATCH)['patches']
+        first = patches[0]['value']
+        second = patches[1]['value']
+        user = {'hooks': [{'type': 'command', 'command': 'node user.js'}]}
+        initial = json.dumps({'hooks': {'SessionStart': [first, user, second]}})
+        target = tmp_path / 'settings.json'
+        eng.apply(
+            target,
+            eng.plan(initial, JSON_ORDERED_PATCH, '1.0.0', template_hash='h1'),
+        )
+        doc = json.loads(target.read_text(encoding='utf-8'))
+        entries = doc['hooks']['SessionStart']
+        entries[0], entries[2] = entries[2], entries[0]
+
+        plan = eng.plan(
+            _render_test_json(doc),
+            JSON_ORDERED_PATCH,
+            '1.0.0',
+            template_hash='h1',
+        )
+        assert plan.action == MergeAction.CUSTOMIZED
+        proposed_entries = json.loads(plan.payload)['hooks']['SessionStart']
+        assert [entry.get('_daecore_owned') for entry in proposed_entries] == [
+            'first@1',
+            None,
+            'second@1',
+        ]
+        assert proposed_entries[1] == user
+
+        eng.apply(target, plan)
+        assert eng.plan(
+            target.read_text(encoding='utf-8'),
+            JSON_ORDERED_PATCH,
+            '1.0.0',
+            template_hash='h1',
+        ).action == MergeAction.NOOP
 
     def test_stale_on_template_hash_change(self, tmp_path):
         eng = JsonPatchEngine()

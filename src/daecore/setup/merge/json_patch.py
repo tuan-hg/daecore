@@ -114,9 +114,12 @@ class JsonPatchEngine:
             compute_content_hash(_canonical_json(current_owned_payload)) if current_owned_payload else None
         )
 
+        expected_doc: dict[str, Any] = {}
+        self._apply_patches(expected_doc, patches)
+        expected_owned_payload = _collect_owned_payload(expected_doc)
+
         new_doc = copy.deepcopy(base)
-        for patch in patches:
-            self._apply_patch(new_doc, patch)
+        self._apply_patches(new_doc, patches)
 
         new_doc[SETUP_VERSION_KEY] = version
         new_doc[SETUP_TEMPLATE_HASH_KEY] = template_hash
@@ -126,7 +129,7 @@ class JsonPatchEngine:
 
         new_text = _canonical_json(new_doc, indent=2) + '\n'
         existing_text = '' if existing is None else existing
-        if existing_text and existing_text.rstrip() == new_text.rstrip():
+        if existing is not None and _canonical_json(base) == _canonical_json(new_doc):
             return MergePlan(
                 action=MergeAction.NOOP,
                 target_path=Path('<unbound>'),
@@ -142,17 +145,23 @@ class JsonPatchEngine:
             rationale = 'No settings.json present; creating with Daecore patches.'
         elif (
             recorded_content_hash is not None
-            and current_owned_hash is not None
             and recorded_content_hash != current_owned_hash
             and recorded_template_hash == template_hash
         ):
-            # Recorded content hash drifted from on-disk hash AND template
-            # is unchanged — user edited Daecore-owned entries since install.
-            action = MergeAction.CUSTOMIZED
-            rationale = (
-                'Daecore-owned settings.json entries have been edited since install. '
-                'Run `daecore setup --refresh-templates` to resolve (prompts first).'
-            )
+            if current_owned_payload != expected_owned_payload:
+                # The template itself is unchanged, and the semantic owned
+                # projection differs from what that template declares.
+                action = MergeAction.CUSTOMIZED
+                rationale = (
+                    'Daecore-owned settings.json entries have been edited since install. '
+                    'Run `daecore setup --refresh-templates` to resolve (prompts first).'
+                )
+            else:
+                action = MergeAction.STALE_REFRESH
+                rationale = (
+                    'Daecore-owned entries match the current template; refreshing '
+                    'ownership hash metadata.'
+                )
         elif base.get(SETUP_VERSION_KEY) is None:
             action = MergeAction.MERGE_KEYS
             rationale = 'Daecore patches absent; inserting alongside existing entries.'
@@ -179,6 +188,15 @@ class JsonPatchEngine:
         tmp = path.with_suffix(path.suffix + '.daecore-tmp')
         tmp.write_text(plan.payload, encoding='utf-8', newline='\n')
         tmp.replace(path)
+
+    def _apply_patches(
+        self,
+        doc: dict[str, Any],
+        patches: list[dict[str, Any]],
+    ) -> None:
+        for patch in patches:
+            self._apply_patch(doc, patch)
+        _converge_owned_array_order(doc, patches)
 
     def _apply_patch(self, doc: dict[str, Any], patch: dict[str, Any]) -> None:
         op = patch.get('op')
@@ -324,6 +342,49 @@ def _find_by_sentinel(array: list[Any], sentinel: str) -> int | None:
         if isinstance(item, dict) and item.get(SENTINEL_KEY) == sentinel:
             return idx
     return None
+
+
+def _converge_owned_array_order(
+    doc: dict[str, Any],
+    patches: list[dict[str, Any]],
+) -> None:
+    """Order managed array entries by patch order without moving peer slots."""
+    desired_by_pointer: dict[str, list[str]] = {}
+    for patch in patches:
+        op = patch.get('op')
+        if op not in ('upsert-by-sentinel', 'remove-by-sentinel'):
+            continue
+        pointer = patch['path']
+        sentinel = patch['sentinel']
+        desired = desired_by_pointer.setdefault(pointer, [])
+        if op == 'remove-by-sentinel':
+            if sentinel in desired:
+                desired.remove(sentinel)
+        elif sentinel not in desired:
+            desired.append(sentinel)
+
+    for pointer, desired in desired_by_pointer.items():
+        if len(desired) < 2:
+            continue
+        parent, leaf = _resolve_pointer(doc, pointer, create_missing=False)
+        array = parent.get(leaf)
+        if not isinstance(array, list):
+            continue
+
+        desired_set = set(desired)
+        owned_slots: list[int] = []
+        owned_by_sentinel: dict[str, dict[str, Any]] = {}
+        for idx, item in enumerate(array):
+            if not isinstance(item, dict):
+                continue
+            sentinel = item.get(SENTINEL_KEY)
+            if sentinel in desired_set:
+                owned_slots.append(idx)
+                owned_by_sentinel[sentinel] = item
+
+        ordered = [owned_by_sentinel[sentinel] for sentinel in desired]
+        for idx, item in zip(owned_slots, ordered, strict=True):
+            array[idx] = item
 
 
 def _find_legacy_equivalent_entries(
@@ -516,27 +577,35 @@ def _tokenize_command_string(command: str) -> list[str]:
 
 
 def _collect_owned_payload(doc: dict[str, Any]) -> dict[str, Any]:
-    """Walk the doc and collect every dict carrying a `_daecore_owned` key.
+    """Return the semantic tree containing every sentinel-owned object.
 
-    The resulting nested view is hashed to detect customisation —
-    structurally significant only for Daecore-owned entries, ignoring
-    user-authored neighbours that shift around innocuously.
+    Dictionary placement and owned-array order remain significant. Unowned
+    branches are pruned, so user or plugin array peers never enter the hash.
     """
-    collected: dict[str, Any] = {}
-    _walk_for_owned(doc, [], collected)
-    return collected
+    contains_owned, projection = _project_owned_subtree(doc)
+    if contains_owned and isinstance(projection, dict):
+        return projection
+    return {}
 
 
-def _walk_for_owned(node: Any, path: list[str], collected: dict[str, Any]) -> None:
+def _project_owned_subtree(node: Any) -> tuple[bool, Any]:
     if isinstance(node, dict):
         if SENTINEL_KEY in node:
-            collected['/'.join(path) or '/'] = node
-            return  # Don't double-count nested owned entries; outer wins.
+            return True, node  # Don't double-count nested owned entries; outer wins.
+        projected_dict: dict[str, Any] = {}
         for key, value in node.items():
-            _walk_for_owned(value, path + [str(key)], collected)
-    elif isinstance(node, list):
-        for idx, value in enumerate(node):
-            _walk_for_owned(value, path + [str(idx)], collected)
+            contains_owned, projected = _project_owned_subtree(value)
+            if contains_owned:
+                projected_dict[key] = projected
+        return bool(projected_dict), projected_dict
+    if isinstance(node, list):
+        projected_list: list[Any] = []
+        for value in node:
+            contains_owned, projected = _project_owned_subtree(value)
+            if contains_owned:
+                projected_list.append(projected)
+        return bool(projected_list), projected_list
+    return False, None
 
 
 def _canonical_json(data: Any, *, indent: int | None = None) -> str:
