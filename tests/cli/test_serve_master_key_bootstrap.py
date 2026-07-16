@@ -10,6 +10,7 @@ import sys
 import tempfile
 import types
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
@@ -169,6 +170,9 @@ class BootstrapMasterKeyTests(unittest.TestCase):
             def __truediv__(self, _other):
                 return self
 
+            def exists(self):
+                return False
+
             def glob(self, _pattern):
                 raise OSError('simulated enumeration failure')
 
@@ -296,6 +300,151 @@ class BootstrapMasterKeyTests(unittest.TestCase):
             sqlcipher_keystore.resolve_key = original
         self.assertIsNone(key)
         self.assertEqual(sentinel['calls'], 0)
+
+    def test_existing_store_rejects_wrong_resolved_master_key(self) -> None:
+        from daecore.security.keys import (
+            derive_project_key,
+            validate_master_key_against_existing_artifacts,
+        )
+        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+        from daecore.storage.encrypted import open_encrypted_db
+
+        project_dir = self._tmp / 'projects' / 'p1'
+        store_path = project_dir / 'store.enc'
+        correct_master = bytes(range(32))
+        conn = open_encrypted_db(
+            store_path,
+            derive_project_key(correct_master, 'p1'),
+            durability='full',
+        )
+        try:
+            conn.execute('CREATE TABLE proof (value TEXT)')
+            conn.execute("INSERT INTO proof VALUES ('ok')")
+            conn.commit()
+        finally:
+            conn.close()
+
+        config = types.SimpleNamespace(
+            memory_root=self._tmp / 'memory',
+            index_path=self._tmp / 'index.db',
+        )
+        with self.assertRaisesRegex(
+            KeystoreUnavailableError,
+            'rejected the resolved master key',
+        ):
+            validate_master_key_against_existing_artifacts(
+                config,
+                b'x' * 32,
+            )
+
+        validate_master_key_against_existing_artifacts(config, correct_master)
+
+    def test_existing_encrypted_index_rejects_wrong_resolved_master_key(self) -> None:
+        from daecore.security.keys import (
+            derive_index_key,
+            validate_master_key_against_existing_artifacts,
+        )
+        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.index_key import mark_index_encrypted
+
+        index_path = self._tmp / 'index.db'
+        correct_master = bytes(reversed(range(32)))
+        conn = open_encrypted_db(
+            index_path,
+            derive_index_key(correct_master),
+            durability='full',
+        )
+        try:
+            conn.execute('CREATE TABLE proof (value TEXT)')
+            conn.execute("INSERT INTO proof VALUES ('ok')")
+            conn.commit()
+        finally:
+            conn.close()
+        mark_index_encrypted(index_path)
+
+        config = types.SimpleNamespace(
+            memory_root=self._tmp / 'memory',
+            index_path=index_path,
+        )
+        with self.assertRaisesRegex(
+            KeystoreUnavailableError,
+            'rejected the resolved master key',
+        ):
+            validate_master_key_against_existing_artifacts(
+                config,
+                b'y' * 32,
+            )
+
+        validate_master_key_against_existing_artifacts(config, correct_master)
+
+    def test_serve_keeps_diagnostic_plane_for_relocated_store_with_missing_key(
+        self,
+    ) -> None:
+        from daecore.cli import daemon_commands
+        from daecore.security import lock_state
+        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+
+        relocated = self._tmp / 'relocated'
+        relocated_store = relocated / 'projects' / 'default' / 'store.enc'
+        relocated_store.parent.mkdir(parents=True)
+        relocated_store.write_bytes(b'encrypted-store-placeholder')
+        config = types.SimpleNamespace(
+            index_path=self._tmp / 'index.db',
+            memory_root=relocated / 'memory',
+            security=types.SimpleNamespace(encrypt_at_rest=True),
+        )
+        args = types.SimpleNamespace(
+            host='127.0.0.1',
+            port=0,
+            idle_timeout_sec=0,
+            pidfile=str(self._tmp / 'daemon.pid'),
+            allow_remote=False,
+            config=None,
+        )
+        lease = mock.MagicMock()
+        missing = KeystoreUnavailableError('test key unavailable')
+        lock_state.clear_locked()
+        try:
+            with mock.patch.object(
+                daemon_commands, '_check_singleton', return_value=None,
+            ), mock.patch.object(
+                daemon_commands, '_load_daemon_config', return_value=config,
+            ), mock.patch.object(
+                daemon_commands, '_ensure_daemon_store_filesystems', return_value=None,
+            ), mock.patch.object(
+                daemon_commands, 'bootstrap_master_key', side_effect=missing,
+            ), mock.patch(
+                'daecore.daemon.lock.acquire_exclusive',
+                side_effect=lambda _path: nullcontext(),
+            ), mock.patch.object(
+                daemon_commands, '_start_heartbeat', return_value=None,
+            ), mock.patch.object(
+                daemon_commands, '_start_scheduler',
+            ) as scheduler, mock.patch.object(
+                daemon_commands, '_start_reconciler_loop',
+            ) as reconciler, mock.patch.object(
+                daemon_commands, '_start_convergence_executor',
+            ) as convergence, mock.patch(
+                'threading.Thread',
+            ) as thread, mock.patch(
+                'daecore.server.run_http', return_value=None,
+            ) as run_http:
+                rc = daemon_commands._cmd_serve_with_lifecycle_lease(
+                    args,
+                    startup_lease=lease,
+                )
+
+            self.assertIsNone(rc)
+            self.assertTrue(lock_state.snapshot().locked)
+            run_http.assert_called_once_with(host='127.0.0.1', port=0)
+            scheduler.assert_not_called()
+            reconciler.assert_not_called()
+            convergence.assert_not_called()
+            # Only the pidfile publisher is constructed. Model warmup is not.
+            self.assertEqual(thread.call_count, 1)
+        finally:
+            lock_state.clear_locked()
 
     def test_lazy_project_key_derivation(self) -> None:
         from daecore.cli.daemon_commands import _PROJECT_KEY_CACHE

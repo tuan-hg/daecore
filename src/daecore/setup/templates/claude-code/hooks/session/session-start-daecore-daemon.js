@@ -314,6 +314,14 @@ function daemonEnv(root = projectDir()) {
 }
 
 function spawnDaemon() {
+  const root = projectDir();
+  if (disabled(root)) {
+    return {
+      spawned: false,
+      disabled: true,
+      error: 'daemon spawn skipped while Daecore is disabled',
+    };
+  }
   const maintenance = lifecycleMaintenance();
   if (maintenance) {
     return {
@@ -330,7 +338,6 @@ function spawnDaemon() {
       error: 'daemon spawn deferred by Daecore uninstall recovery',
     };
   }
-  const root = projectDir();
   const env = daemonEnv(root);
   const resolved = resolveDaecoreCli(env);
   if (!resolved.command) return { spawned: false, error: resolved.error };

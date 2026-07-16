@@ -33,6 +33,9 @@ def daemon_spawn_refusal(
     )
     if recovery is not None:
         return recovery
+    disabled = user_disabled_spawn_refusal()
+    if disabled is not None:
+        return disabled
     try:
         decision = read_lifecycle_decision()
     except (LifecycleGateError, OSError) as exc:
@@ -42,6 +45,20 @@ def daemon_spawn_refusal(
             reason=f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
         )
     return decision if decision.active else None
+
+
+def user_disabled_spawn_refusal() -> MaintenanceDecision | None:
+    """Return the durable user-scope kill-switch as a spawn refusal."""
+    from daecore.sentinel.lifecycle import is_disabled
+
+    if not is_disabled(scope='user'):
+        return None
+    return MaintenanceDecision(
+        active=True,
+        operation='disable',
+        retryable=False,
+        reason='Daecore is disabled user-wide; run `daecore enable` to restore it',
+    )
 
 
 def uninstall_spawn_refusal(
@@ -77,7 +94,11 @@ def render_daemon_spawn_refusal(
     payload = decision.as_dict()
     if isinstance(decision, MaintenanceDecision):
         payload = {
-            'kind': 'daecore.lifecycle.maintenance',
+            'kind': (
+                'daecore.lifecycle.disabled'
+                if decision.operation == 'disable'
+                else 'daecore.lifecycle.maintenance'
+            ),
             **payload,
         }
     from daecore import term
@@ -89,4 +110,5 @@ __all__ = [
     'daemon_spawn_refusal',
     'render_daemon_spawn_refusal',
     'uninstall_spawn_refusal',
+    'user_disabled_spawn_refusal',
 ]

@@ -106,7 +106,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     _assert_guard_precedes_action(
         'src/daecore/scripts/mcp_relay.py',
         '_maybe_spawn_daemon',
-        '_native_lifecycle_spawn_refusal()',
+        '_native_lifecycle_disabled()',
         'subprocess.Popen',
     )
     _assert_guard_precedes_action(
@@ -164,6 +164,10 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     hook = hook_path.read_text(encoding='utf-8')
     assert hook.count('childProcess.spawn(') == 1
     assert hook.count('childProcess.spawnSync(') == 1
+    spawn_function = hook[hook.index('function spawnDaemon()'):]
+    assert spawn_function.index('disabled(root)') < spawn_function.index(
+        'childProcess.spawn(',
+    )
     assert hook.index('const maintenance = lifecycleMaintenance();') < hook.index(
         'childProcess.spawn(',
     )

@@ -31,6 +31,65 @@ def load_launcher(monkeypatch, tmp_path):
     return module
 
 
+def test_user_disabled_launcher_exits_before_proxy_or_spawn(
+    monkeypatch, tmp_path, capsys,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "disabled").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        launcher,
+        "_tcp_alive",
+        lambda *_args, **_kwargs: pytest.fail("disabled launcher must not probe"),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        launcher._route_and_run()
+
+    assert exc.value.code == 0
+    assert "disabled" in capsys.readouterr().err.lower()
+
+
+def test_project_disabled_launcher_exits_without_stopping_shared_daemon(
+    monkeypatch, tmp_path, capsys,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    project = tmp_path / "project"
+    (project / ".daecore").mkdir(parents=True)
+    (project / ".daecore" / "disabled").write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(
+        launcher,
+        "_tcp_alive",
+        lambda *_args, **_kwargs: pytest.fail("disabled project must not proxy"),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        launcher._route_and_run()
+
+    assert exc.value.code == 0
+    assert "disabled" in capsys.readouterr().err.lower()
+
+
+def test_disabled_launcher_reconnect_does_not_respawn_daemon(
+    monkeypatch, tmp_path,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "disabled").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        launcher,
+        "_tcp_alive",
+        lambda *_args, **_kwargs: pytest.fail("disabled reconnect must not probe"),
+    )
+
+    assert launcher._ensure_daemon_for_reconnect(
+        "127.0.0.1", 7424, False, 1.0
+    ) is False
+
+
 def test_source_checkout_launcher_exports_src_root_to_child_env(monkeypatch, tmp_path):
     monkeypatch.setenv("PYTHONPATH", "existing-path")
     launcher = load_launcher(monkeypatch, tmp_path)

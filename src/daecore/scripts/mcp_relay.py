@@ -138,6 +138,18 @@ def _daecore_home() -> Path:
     return Path.home() / ".daecore"
 
 
+def _native_lifecycle_disabled() -> bool:
+    """Mirror the user/project disable-sentinel gate without imports."""
+    try:
+        if (_daecore_home() / "disabled").exists():
+            return True
+        if _LAUNCH_CWD is not None:
+            return (Path(_LAUNCH_CWD) / ".daecore" / "disabled").exists()
+    except OSError:
+        return False
+    return False
+
+
 def _pidfile_path() -> Path:
     return _daecore_home() / "daemon.pid"
 
@@ -905,6 +917,11 @@ def _recover_unreachable_daemon(
     against the live daemon.
     """
     request_id = _frame_id(frame)
+    if _native_lifecycle_disabled():
+        if request_id is not None:
+            state.settle(request_id)
+            _write_frame(out, _retry_me_error(request_id))
+        return
     daemon_alive = _tcp_alive(host, port)
     if _update_in_progress():
         if request_id is not None:
@@ -1366,6 +1383,13 @@ def _windowless_prefix(prefix: list[str] | None) -> list[str] | None:
 def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     """Best-effort cold-start: shell out to the venv ``daecore serve`` (no
     daecore import). Returns True once the daemon binds, False otherwise."""
+    if _native_lifecycle_disabled():
+        print(
+            "daecore relay: Daecore is disabled; run `daecore enable` to resume.",
+            file=sys.stderr,
+        )
+        return False
+
     import subprocess
 
     refusal = _native_lifecycle_spawn_refusal()
@@ -1434,6 +1458,12 @@ def main() -> None:
     resolves + (best-effort) spawns the daemon, then runs the stdio<->HTTP pump.
     """
     _force_utf8_stdio()
+    if _native_lifecycle_disabled():
+        print(
+            "daecore relay: Daecore is disabled; run `daecore enable` to resume.",
+            file=sys.stderr,
+        )
+        sys.exit(0)
     if _update_in_progress():
         print(
             "daecore relay: a daecore update is in progress; "

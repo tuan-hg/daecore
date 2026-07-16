@@ -118,6 +118,100 @@ def test_relay_module_source_has_no_daecore_or_thirdparty_import():
     assert not offenders, f"relay imports forbidden native-bearing modules: {offenders}"
 
 
+def test_relay_user_disabled_exits_before_probe_or_proxy(monkeypatch, tmp_path):
+    relay = _load_relay()
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "disabled").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.setattr(relay, "_force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(
+        relay,
+        "_resolve_daemon_url",
+        lambda: pytest.fail("disabled relay must not probe or proxy"),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        relay.main()
+
+    assert exc.value.code == 0
+
+
+def test_relay_project_disabled_exits_before_probe_or_proxy(
+    monkeypatch,
+    tmp_path,
+):
+    project = tmp_path / "project"
+    (project / ".daecore").mkdir(parents=True)
+    (project / ".daecore" / "disabled").write_text("{}", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    relay = _load_relay()
+    monkeypatch.setattr(relay, "_force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(
+        relay,
+        "_resolve_daemon_url",
+        lambda: pytest.fail("disabled relay must not probe or proxy"),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        relay.main()
+
+    assert exc.value.code == 0
+
+
+def test_relay_disabled_never_spawns(monkeypatch, tmp_path):
+    relay = _load_relay()
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "disabled").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
+    monkeypatch.setattr(relay, "_native_uninstall_spawn_refusal", lambda: None)
+    monkeypatch.setattr(
+        relay,
+        "_daecore_serve_command",
+        lambda: pytest.fail("disabled relay must not resolve a spawn command"),
+    )
+
+    assert relay._maybe_spawn_daemon("127.0.0.1", 7424, 0.1) is False
+
+
+def test_relay_disabled_recovery_fails_back_without_probe(monkeypatch, tmp_path):
+    relay = _load_relay()
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "disabled").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.setattr(
+        relay,
+        "_tcp_alive",
+        lambda *_args, **_kwargs: pytest.fail("disabled recovery must not probe"),
+    )
+    state = relay._RelayState()
+    frame = {"jsonrpc": "2.0", "id": 17, "method": "tools/list"}
+    state.observe_downstream(frame)
+    out = io.StringIO()
+
+    relay._recover_unreachable_daemon(
+        "http://127.0.0.1:7424/mcp",
+        "127.0.0.1",
+        7424,
+        frame,
+        state,
+        {"id": None, "timeout": 1.0},
+        out,
+        0.1,
+    )
+
+    response = json.loads(out.getvalue())
+    assert response["id"] == 17
+    assert response["error"]["code"] == -32000
+    assert 17 not in state.pending
+
+
 # --------------------------------------------------------------------------- #
 # Protocol-version lock-step with the daemon-side constant.
 # --------------------------------------------------------------------------- #

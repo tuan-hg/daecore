@@ -1002,6 +1002,25 @@ def _render_uninstall_spawn_refusal():
     return refusal
 
 
+def _lifecycle_disabled() -> bool:
+    """True when this launcher is disabled at user or current-project scope."""
+    from daecore.sentinel.lifecycle import is_disabled_any
+
+    return is_disabled_any(project_root=Path.cwd())
+
+
+def _exit_if_lifecycle_disabled() -> None:
+    """Exit cleanly before a disabled launcher can proxy or spawn."""
+    if not _lifecycle_disabled():
+        return
+    print(
+        'daecore: disabled by lifecycle sentinel — '
+        'run `daecore enable` to restore. (See `daecore status`.)',
+        file=sys.stderr,
+    )
+    raise SystemExit(0)
+
+
 def _spawn_daemon_detached(
     host: str,
     port: int,
@@ -1360,6 +1379,8 @@ def _ensure_daemon_for_reconnect(
     on a fingerprint mismatch — that, plus the existing handshake replay +
     tools/list_changed nudge, is what makes a `daecore update` reconnect
     transparently without the host re-running `/mcp`."""
+    if _lifecycle_disabled():
+        return False
     if _render_uninstall_spawn_refusal() is not None:
         return False
     if _tcp_alive(host, port):
@@ -1765,6 +1786,7 @@ def _route_and_run() -> None:
     off            — run in-process over stdio (operator's explicit choice).
     force          — proxy to daemon; fail hard if not reachable.
     """
+    _exit_if_lifecycle_disabled()
     if _update_in_progress():
         print(
             "daecore launcher: a daecore update is in progress; "

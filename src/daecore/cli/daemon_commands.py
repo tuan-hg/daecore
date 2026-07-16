@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,11 @@ from daecore import envconf, term
 from daecore.cli import data, exit_codes, machine
 from daecore.cli.common import _load_config, _load_daemon_config
 from daecore.daemon.identity import runtime_fingerprint
-from daecore.security.keys import bootstrap_master_key, derive_project_key
+from daecore.security.keys import (
+    bootstrap_master_key,
+    derive_project_key,
+    validate_master_key_against_existing_artifacts,
+)
 from daecore.setup.fs_probe import read_virtualization_ack
 
 _LIFECYCLE_STATUS = {
@@ -22,16 +27,55 @@ _LIFECYCLE_STATUS = {
     'error': 'fail',
 }
 
+@dataclass(frozen=True)
+class DaemonControlResult:
+    """Outcome of the singleton-daemon leg of a lifecycle transition."""
 
-def _render_lifecycle_results(label: str, results) -> int:
-    """Render SentinelResult rows as term steps; return exit code."""
+    status: str
+    detail: str
+
+
+def _render_lifecycle_results(
+    label: str,
+    results,
+    *,
+    daemon_result: DaemonControlResult | None = None,
+) -> int:
+    """Render static sentinel results for dry-runs and no-op transitions.
+
+    `daemon_result` carries a same-call daemon reconciliation outcome for a
+    sentinel no-op (see `_reconcile_daemon_for_noop`). The sentinel not
+    changing does not mean the daemon already matched its intent — a prior
+    invocation may have flipped the sentinel and then failed to stop/start
+    the daemon — so this still has to gate the final verdict rather than
+    rubber-stamping "nothing changed".
+    """
     if not results:
         term.summary('no applicable scope changed', stream=sys.stdout)
-        return 0
+        return exit_codes.OK
     if all(r.status == 'noop' for r in results):
         action = 'enabled' if 'enable' in label and 'disable' not in label else 'disabled'
+        if daemon_result is not None and daemon_result.status == 'error':
+            term.step(
+                'fail', 'daemon reconciliation', detail=daemon_result.detail,
+                stream=sys.stdout,
+            )
+            term.summary(
+                f'sentinel already {action}; daemon reconciliation failed',
+                ok=False, stream=sys.stdout,
+            )
+            return exit_codes.FAILED
+        if daemon_result is not None and daemon_result.status in ('stopped', 'started'):
+            # The sentinel needed no change, but the daemon was out of sync
+            # with it (a prior run's stop/start leg failed) — surface the
+            # repair so a quiet "nothing changed" verdict never hides that
+            # the daemon actually moved this time.
+            term.step(
+                'ok', f'daemon {daemon_result.status}', detail=daemon_result.detail,
+                stream=sys.stdout,
+            )
         term.summary(f'already {action} — nothing changed', stream=sys.stdout)
-        return 0
+        return exit_codes.OK
     term.header(label, stream=sys.stdout)
     errors = 0
     dry_run = any(str(r.status).startswith('dry-run-') for r in results)
@@ -54,7 +98,227 @@ def _render_lifecycle_results(label: str, results) -> int:
         ok=errors == 0,
         stream=sys.stdout,
     )
-    return 1 if errors else 0
+    return exit_codes.FAILED if errors else exit_codes.OK
+
+
+def _reconcile_daemon_for_noop(
+    *,
+    scope: str,
+    dry_run: bool,
+    results,
+    daemon_control,
+) -> DaemonControlResult | None:
+    """Verify + repair daemon state when a live transition changed nothing.
+
+    A no-op on the sentinel is not a no-op on the daemon: the live daemon
+    does not continuously enforce the sentinel file, so a prior invocation
+    could have flipped it and then failed to stop/start the daemon, leaving
+    the two out of sync. Every non-dry-run invocation touching the 'user'
+    scope re-verifies the daemon against the sentinel's intent, even when
+    the sentinel itself needed no change this call. `daemon_control` (one of
+    `_stop_daemon_for_lifecycle` / `_start_daemon_for_lifecycle`) already
+    checks live state before acting, so calling it here is cheap when the
+    daemon already matches intent.
+    """
+    if dry_run or scope not in ('user', 'all') or not results:
+        return None
+    if not all(r.status == 'noop' for r in results):
+        return None
+    return daemon_control()
+
+
+def _sentinel_transition_expected(
+    *,
+    scope: str,
+    project_root: Path,
+    target_disabled: bool,
+) -> bool:
+    """Whether at least one requested scope differs from the target state."""
+    from daecore.sentinel.lifecycle import is_disabled
+
+    scopes = ('user', 'project') if scope == 'all' else (scope,)
+    return any(
+        is_disabled(
+            scope=requested_scope,
+            project_root=project_root if requested_scope == 'project' else None,
+        ) != target_disabled
+        for requested_scope in scopes
+    )
+
+
+def _finish_lifecycle_transition(
+    flow,
+    *,
+    action: str,
+    results,
+    daemon_result: DaemonControlResult | None,
+) -> int:
+    """Close a live enable/disable rail with one truthful verdict."""
+    errors = [
+        f'{result.scope} {result.target_path}: {result.detail}'
+        for result in results
+        if result.status == 'error'
+    ]
+    if daemon_result is not None and daemon_result.status == 'error':
+        errors.append(daemon_result.detail)
+    if errors:
+        flow.finish('failed', detail='; '.join(errors))
+        return exit_codes.FAILED
+
+    past = 'enabled' if action == 'enable' else 'disabled'
+    changed_status = 'removed' if action == 'enable' else 'created'
+    if not any(result.status == changed_status for result in results):
+        flow.finish('complete', detail=f'already {past}; nothing changed')
+        return exit_codes.OK
+
+    detail = past
+    if daemon_result is not None:
+        detail += '; daemon healthy' if action == 'enable' else '; daemon stopped'
+    flow.finish('complete', detail=detail)
+    return exit_codes.OK
+
+
+def _run_lifecycle_transition(
+    *,
+    label: str,
+    action: str,
+    sentinel_stage: str,
+    daemon_stage: str,
+    daemon_stage_detail: str,
+    transition,
+    daemon_control,
+    results=None,
+) -> int:
+    """Run one real toggle through a single live lifecycle row."""
+    with term.lifecycle(label, stream=sys.stdout) as flow:
+        if results is None:
+            flow.stage('apply', sentinel_stage)
+            results = transition()
+
+        daemon_result = None
+        # Reconcile whenever THIS call touched user scope, not only when the
+        # sentinel value changed on this call: the live daemon does not
+        # continuously enforce the sentinel, so a user-scope result of
+        # 'noop' can still mean the daemon is out of sync with it (a prior
+        # invocation's stop/start leg failed after its sentinel write
+        # succeeded). `daemon_control` already checks live state first, so
+        # this is cheap when nothing actually needs to move.
+        if any(result.scope == 'user' for result in results):
+            flow.stage('apply', daemon_stage, detail=daemon_stage_detail)
+            daemon_result = daemon_control()
+        return _finish_lifecycle_transition(
+            flow,
+            action=action,
+            results=results,
+            daemon_result=daemon_result,
+        )
+
+
+def _stop_daemon_for_lifecycle() -> DaemonControlResult:
+    """Stop the owned singleton and hold off racing daemon startups."""
+    from daecore.daemon.lifecycle_gate import (
+        LifecycleGateError,
+        LifecycleMode,
+        acquire_lifecycle_lease,
+    )
+    from daecore.scripts import mcp_launcher
+
+    try:
+        attempt = acquire_lifecycle_lease(
+            LifecycleMode.MAINTENANCE,
+            operation='disable',
+            timeout_sec=float(envconf.get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC')),
+        )
+    except (LifecycleGateError, OSError, TypeError, ValueError) as exc:
+        return DaemonControlResult(
+            'error',
+            f'could not acquire lifecycle control: {type(exc).__name__}: {exc}',
+        )
+    if attempt.lease is None:
+        return DaemonControlResult(
+            'error',
+            attempt.decision.reason or 'another lifecycle operation is active',
+        )
+
+    lease = attempt.lease
+    try:
+        _url, host, port, _explicit_url = mcp_launcher._resolve_daemon_url()
+        if not mcp_launcher._tcp_alive(host, port):
+            return DaemonControlResult('absent', f'{host}:{port} was not running')
+
+        health = mcp_launcher._read_daemon_health(host, port)
+        health_owned = mcp_launcher._health_claims_daecore(health)
+        pidfile_owned = mcp_launcher._pidfile_claims_daemon(host, port)
+        if not health_owned and not pidfile_owned:
+            return DaemonControlResult(
+                'error',
+                f'{host}:{port} is bound but Daecore ownership is not proven',
+            )
+
+        if health_owned:
+            mcp_launcher._request_daemon_replace(host, port)
+        pid = mcp_launcher._pidfile_daemon_pid(host, port)
+        if pid is not None and not mcp_launcher._terminate_pid(pid):
+            return DaemonControlResult(
+                'error',
+                f'daemon pid {pid} did not terminate',
+            )
+        if not mcp_launcher._wait_for_tcp_down(host, port):
+            return DaemonControlResult(
+                'error',
+                f'{host}:{port} remained reachable after shutdown',
+            )
+        try:
+            mcp_launcher._pidfile_path().unlink(missing_ok=True)
+        except OSError:
+            pass
+        return DaemonControlResult('stopped', f'{host}:{port} is down')
+    except Exception as exc:  # noqa: BLE001 - convert process faults to CLI state
+        return DaemonControlResult(
+            'error',
+            f'daemon shutdown failed: {type(exc).__name__}: {exc}',
+        )
+    finally:
+        lease.release()
+
+
+def _start_daemon_for_lifecycle() -> DaemonControlResult:
+    """Start or adopt the trusted singleton after enable removes its sentinel."""
+    from daecore.daemon.spawn_guard import daemon_spawn_refusal
+    from daecore.scripts import mcp_launcher
+
+    try:
+        refusal = daemon_spawn_refusal()
+        if refusal is not None:
+            return DaemonControlResult(
+                'error',
+                getattr(refusal, 'reason', '') or 'daemon startup is refused',
+            )
+        _url, host, port, explicit_url = mcp_launcher._resolve_daemon_url()
+        if mcp_launcher._daemon_alive_and_trusted(
+            host,
+            port,
+            explicit_url=explicit_url,
+        ):
+            return DaemonControlResult('running', f'{host}:{port} was already healthy')
+        if mcp_launcher._tcp_alive(host, port):
+            if not mcp_launcher._recover_untrusted_daemon(host, port):
+                return DaemonControlResult(
+                    'error',
+                    f'{host}:{port} could not be replaced safely',
+                )
+            return DaemonControlResult('started', f'{host}:{port} is healthy')
+        if not mcp_launcher._spawn_and_wait_with_backoff(host, port, explicit_url):
+            return DaemonControlResult(
+                'error',
+                f'{host}:{port} did not become healthy',
+            )
+        return DaemonControlResult('started', f'{host}:{port} is healthy')
+    except Exception as exc:  # noqa: BLE001 - convert process faults to CLI state
+        return DaemonControlResult(
+            'error',
+            f'daemon startup failed: {type(exc).__name__}: {exc}',
+        )
 
 
 def cmd_disable(args):
@@ -62,7 +326,11 @@ def cmd_disable(args):
 
     Durable disable sentinel file at `~/.daecore/disabled` (user scope) or
     `<project>/.daecore/disabled` (project scope). Memory store untouched.
-    Reverse with `daecore enable`.
+    User/all scope also stops the singleton daemon, and re-verifies it is
+    stopped even when the sentinel was already set — the sentinel and the
+    live daemon are independent state, so a repeat call still checks and
+    repairs the daemon rather than trusting the earlier attempt. Reverse
+    with `daecore enable`.
     """
     from daecore.sentinel.lifecycle import disable as lifecycle_disable
 
@@ -71,20 +339,60 @@ def cmd_disable(args):
     dry_run = bool(getattr(args, 'dry_run', False))
     reason = getattr(args, 'reason', None)
 
-    results = lifecycle_disable(
+    def _transition():
+        return lifecycle_disable(
+            scope=scope,
+            project_root=project_root,
+            reason=reason,
+            dry_run=dry_run,
+        )
+
+    label = 'daecore disable (dry-run)' if dry_run else 'daecore disable'
+    transition_expected = not dry_run and _sentinel_transition_expected(
         scope=scope,
         project_root=project_root,
-        reason=reason,
-        dry_run=dry_run,
+        target_disabled=True,
     )
-    label = 'daecore disable (dry-run)' if dry_run else 'daecore disable'
-    return _render_lifecycle_results(label, results)
+    if transition_expected:
+        return _run_lifecycle_transition(
+            label=label,
+            action='disable',
+            sentinel_stage='Create disabled state',
+            daemon_stage='Stop daemon',
+            daemon_stage_detail='waiting for shutdown',
+            transition=_transition,
+            daemon_control=_stop_daemon_for_lifecycle,
+        )
+
+    results = _transition()
+    if not dry_run and any(result.status == 'created' for result in results):
+        return _run_lifecycle_transition(
+            label=label,
+            action='disable',
+            sentinel_stage='Create disabled state',
+            daemon_stage='Stop daemon',
+            daemon_stage_detail='waiting for shutdown',
+            transition=_transition,
+            daemon_control=_stop_daemon_for_lifecycle,
+            results=results,
+        )
+    daemon_result = _reconcile_daemon_for_noop(
+        scope=scope,
+        dry_run=dry_run,
+        results=results,
+        daemon_control=_stop_daemon_for_lifecycle,
+    )
+    return _render_lifecycle_results(label, results, daemon_result=daemon_result)
 
 
 def cmd_enable(args):
     """Re-enable Daecore hooks + MCP server by removing the disable sentinel.
 
-    Inverse of `daecore disable`. Idempotent on already-enabled scopes.
+    User/all scope also starts the singleton daemon, and re-verifies it is
+    running even when the sentinel was already absent — the sentinel and the
+    live daemon are independent state, so a repeat call still checks and
+    repairs the daemon rather than trusting the earlier attempt. Inverse of
+    `daecore disable`. Idempotent on already-enabled scopes.
     """
     from daecore.sentinel.lifecycle import enable as lifecycle_enable
 
@@ -92,13 +400,49 @@ def cmd_enable(args):
     scope = getattr(args, 'scope', 'user')
     dry_run = bool(getattr(args, 'dry_run', False))
 
-    results = lifecycle_enable(
+    def _transition():
+        return lifecycle_enable(
+            scope=scope,
+            project_root=project_root,
+            dry_run=dry_run,
+        )
+
+    label = 'daecore enable (dry-run)' if dry_run else 'daecore enable'
+    transition_expected = not dry_run and _sentinel_transition_expected(
         scope=scope,
         project_root=project_root,
-        dry_run=dry_run,
+        target_disabled=False,
     )
-    label = 'daecore enable (dry-run)' if dry_run else 'daecore enable'
-    return _render_lifecycle_results(label, results)
+    if transition_expected:
+        return _run_lifecycle_transition(
+            label=label,
+            action='enable',
+            sentinel_stage='Remove disabled state',
+            daemon_stage='Start daemon',
+            daemon_stage_detail='waiting for health',
+            transition=_transition,
+            daemon_control=_start_daemon_for_lifecycle,
+        )
+
+    results = _transition()
+    if not dry_run and any(result.status == 'removed' for result in results):
+        return _run_lifecycle_transition(
+            label=label,
+            action='enable',
+            sentinel_stage='Remove disabled state',
+            daemon_stage='Start daemon',
+            daemon_stage_detail='waiting for health',
+            transition=_transition,
+            daemon_control=_start_daemon_for_lifecycle,
+            results=results,
+        )
+    daemon_result = _reconcile_daemon_for_noop(
+        scope=scope,
+        dry_run=dry_run,
+        results=results,
+        daemon_control=_start_daemon_for_lifecycle,
+    )
+    return _render_lifecycle_results(label, results, daemon_result=daemon_result)
 
 
 def cmd_version(args):
@@ -176,6 +520,7 @@ def cmd_status(args):
         _d_models_warm = _snap.get('models_warm')
         _d_models_str = 'warm' if _d_models_warm else ('cold' if _d_models_warm is not None else '-')
         _d_countdown = _snap.get('idle_countdown_sec')
+        _d_locked = _snap.get('locked') or {}
         return (
             report,
             project_root,
@@ -186,6 +531,7 @@ def cmd_status(args):
             _d_models_warm,
             _d_models_str,
             _d_countdown,
+            _d_locked,
         )
 
     gathered_ok, gathered = machine.guard_json_call(
@@ -206,6 +552,7 @@ def cmd_status(args):
         _d_models_warm,
         _d_models_str,
         _d_countdown,
+        _d_locked,
     ) = gathered
 
     if as_json:
@@ -217,6 +564,7 @@ def cmd_status(args):
                 'accelerator': _d_accel_label if _daemon_alive else None,
                 'models_warm': _d_models_warm if _daemon_alive else None,
                 'idle_countdown_sec': _d_countdown if _daemon_alive else None,
+                'locked': _d_locked if _daemon_alive else None,
             },
             'user': {
                 'disabled': report.user_disabled,
@@ -244,6 +592,11 @@ def cmd_status(args):
             ('accelerator', _d_accel_label),
             ('models', _d_models_str),
             ('idle shutdown in', _dfmt(_d_countdown)),
+            (
+                'store',
+                'locked — run `daecore doctor`'
+                if _d_locked.get('active') else 'available',
+            ),
         ], stream=sys.stdout)
     else:
         term.step('skip', 'daemon', detail='not running', stream=sys.stdout)
@@ -414,6 +767,10 @@ def cmd_serve(args):
         LifecycleMode,
         acquire_lifecycle_lease,
     )
+    from daecore.daemon.spawn_guard import (
+        render_daemon_spawn_refusal,
+        user_disabled_spawn_refusal,
+    )
     from daecore.daemon.uninstall_transaction import (
         INSTALL_TRANSACTION_ENV_VAR,
         RecoveryStatus,
@@ -421,6 +778,11 @@ def cmd_serve(args):
         recover_uninstall_transaction,
     )
     from daecore.paths import home
+
+    disabled = user_disabled_spawn_refusal()
+    if disabled is not None:
+        render_daemon_spawn_refusal(disabled)
+        return exit_codes.OK
 
     # A crashed committed full uninstall owns startup semantically even after
     # its process-scoped OS lease is released. Recover it before competing for
@@ -557,18 +919,52 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 )
                 raise SystemExit(exit_codes.USAGE) from None
             _bootstrap_cfg = _daemon_cfg
+            from daecore.security import lock_state as _lock_state
             from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+            _lock_state.clear_locked()
             try:
                 _master_key = bootstrap_master_key(_bootstrap_cfg)
+                if _master_key is not None:
+                    validate_master_key_against_existing_artifacts(
+                        _bootstrap_cfg,
+                        _master_key,
+                    )
             except KeystoreUnavailableError as exc:
+                from daecore.security.keys import (
+                    encrypted_artifacts_present_for_config,
+                )
+                from daecore.storage.index_key import index_activation_marker
+
+                _index_base = getattr(_bootstrap_cfg, 'index_path', None)
+                _encrypted_existing = encrypted_artifacts_present_for_config(
+                    _bootstrap_cfg
+                )
+                if _index_base is not None:
+                    _encrypted_existing = (
+                        _encrypted_existing
+                        or index_activation_marker(_index_base).exists()
+                    )
+                if not _encrypted_existing:
+                    term.step(
+                        'fail', 'daemon keystore is unavailable', detail=str(exc),
+                        stream=sys.stderr,
+                    )
+                    raise SystemExit(exit_codes.USAGE) from None
+                _master_key = None
+                _lock_state.set_locked(str(exc))
                 term.step(
-                    'fail', 'daemon keystore is unavailable', detail=str(exc),
+                    'warn', 'daemon started in locked diagnostic mode',
+                    detail=(
+                        'master key unavailable; health remains available, '
+                        'content tools are refused. Check the OS keychain, then '
+                        'run `daecore doctor`'
+                    ),
                     stream=sys.stderr,
                 )
-                raise SystemExit(exit_codes.USAGE) from None
             # In-process cache; per-project keys derive lazily on first
-            # access. None master means encryption-at-rest is OFF; the
-            # daemon stays on the JSONL backend.
+            # access. A None master is either an explicit plaintext posture or
+            # locked diagnostic mode; content dispatch is refused in the
+            # latter before a backend can be selected.
             _PROJECT_KEY_CACHE.set_master(_master_key)
             # NOTE: the serving config (searcher, embedder, recall tools, and the
             # intent instructions) is resolved by server.lifecycle._get_config(),
@@ -634,12 +1030,13 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # real recall/write may briefly wait on a model lock if warmup
             # hasn't finished — acceptable; orphan-proc accumulation from a
             # failed launcher is the worse outcome.
-            import threading as _warmup_threading
-            _warmup_threading.Thread(
-                target=_preflight_warmup,
-                name='daecore-warmup',
-                daemon=True,
-            ).start()
+            if not _lock_state.snapshot().locked:
+                import threading as _warmup_threading
+                _warmup_threading.Thread(
+                    target=_preflight_warmup,
+                    name='daecore-warmup',
+                    daemon=True,
+                ).start()
 
             # Idle-shutdown watcher — wakes every 60s, calls `os._exit(0)` when
             # `(now - last_request_at) > idle_timeout` AND no in-flight requests.
@@ -653,13 +1050,14 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             last_seen_path = _default_last_seen_path()
             last_seen_path.parent.mkdir(parents=True, exist_ok=True)
             _start_heartbeat(last_seen_path)
-            try:
-                _start_scheduler(config=_daemon_cfg or _load_config(args))
-            except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
-                term.step(
-                    'warn', 'scheduler startup skipped', detail=str(exc),
-                    stream=sys.stderr,
-                )
+            if not _lock_state.snapshot().locked:
+                try:
+                    _start_scheduler(config=_daemon_cfg or _load_config(args))
+                except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
+                    term.step(
+                        'warn', 'scheduler startup skipped', detail=str(exc),
+                        stream=sys.stderr,
+                    )
 
             # Reconciler loop — dispatches every registered reconciler
             # at the cadence resolved from env or default. The chain
@@ -668,33 +1066,35 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # recall path reads the sentinel on every request, so the
             # writer side must run in production for the breach gate to
             # carry meaning. Startup failure must not block serve.
-            try:
-                from daecore.paths import home as _resolve_daecore_home
-                _reconciler_home = (
-                    _resolve_doctor_home(_daemon_cfg or _load_config(args))
-                    or _resolve_daecore_home()
-                )
-                _start_reconciler_loop(
-                    home=_reconciler_home,
-                    master_key=_master_key,
-                )
-            except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
-                term.step(
-                    'warn', 'reconciler loop startup skipped', detail=str(exc),
-                    stream=sys.stderr,
-                )
+            if not _lock_state.snapshot().locked:
+                try:
+                    from daecore.paths import home as _resolve_daecore_home
+                    _reconciler_home = (
+                        _resolve_doctor_home(_daemon_cfg or _load_config(args))
+                        or _resolve_daecore_home()
+                    )
+                    _start_reconciler_loop(
+                        home=_reconciler_home,
+                        master_key=_master_key,
+                    )
+                except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
+                    term.step(
+                        'warn', 'reconciler loop startup skipped', detail=str(exc),
+                        stream=sys.stderr,
+                    )
 
             # Auto-reconcile executor — converges drift the boot pass detected
             # (schema/embedder/classifier), daemon-side and serialized under
             # `reconcile.lock`. Always-on (a core lifecycle guarantee, not a
             # maintenance opt-in); best-effort startup like the loops above.
-            try:
-                _start_convergence_executor(args, _daemon_cfg or _load_config(args))
-            except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
-                term.step(
-                    'warn', 'convergence executor startup skipped', detail=str(exc),
-                    stream=sys.stderr,
-                )
+            if not _lock_state.snapshot().locked:
+                try:
+                    _start_convergence_executor(args, _daemon_cfg or _load_config(args))
+                except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
+                    term.step(
+                        'warn', 'convergence executor startup skipped', detail=str(exc),
+                        stream=sys.stderr,
+                    )
 
             # Pidfile is written inside a startup thread that polls until the port is
             # actually bound. This ensures the launcher never reads a pidfile pointing
