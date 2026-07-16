@@ -15,16 +15,17 @@ from __future__ import annotations
 from . import term_width, use_color, use_unicode
 
 
-def console_for(stream):
+def console_for(stream, *, width: int | None = None):
     """A Rich Console bound to ``stream``, obeying the detected capability verdicts."""
     from rich.console import Console
 
     color = use_color(stream)
+    console_width = term_width(stream) if width is None else max(1, int(width))
     return Console(
         file=stream,
         force_terminal=color,
         no_color=not color,
-        width=term_width(stream),
+        width=console_width,
         highlight=False,   # data safety: never auto-colorize numbers/paths
         markup=False,      # '[...]' in labels/paths must never be eaten
         emoji=False,

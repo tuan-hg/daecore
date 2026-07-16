@@ -226,6 +226,30 @@ def _render_live_row(rp) -> str:
     return cap.get()
 
 
+class LifecycleRowWidthTests(unittest.TestCase):
+    def test_long_update_stage_stays_one_row_with_right_edge_slack(self):
+        label = 'Install runtime daecore-0.1.0+srcf65cf46f'
+        detail = 'side-by-side install + atomic current-pointer flip'
+
+        for width in (60, 80, 90, 100):
+            with self.subTest(width=width), mock.patch.dict(
+                os.environ,
+                {'COLUMNS': str(width), 'FORCE_COLOR': '1', 'NO_COLOR': ''},
+                clear=False,
+            ):
+                stream = _ColorTTY()
+                with term.lifecycle('daecore update', stream=stream) as flow:
+                    flow.stage('apply', label, detail=detail)
+                    self.assertIsNotNone(flow._rich)
+                    rich_progress, _ = flow._rich
+                    rendered = term._ANSI_RE.sub('', _render_live_row(rich_progress))
+                    rows = rendered.splitlines()
+
+                    self.assertEqual(len(rows), 1)
+                    self.assertLessEqual(len(rows[0]), width - 1)
+                    flow.finish('complete')
+
+
 class ProgressNoteTests(unittest.TestCase):
     """A transient note (e.g. a RAM-throttle notice) must ride the SAME bar line,
     never break it onto a new one — the bug this channel exists to fix."""

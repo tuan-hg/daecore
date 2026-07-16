@@ -1078,7 +1078,7 @@ def _start_state_line(stream, *, prefix: str = ''):
 
     class _Desc(ProgressColumn):
         def render(self, task):  # plain Text: labels may contain '[' (paths)
-            return Text(str(task.description))
+            return Text(str(task.description), overflow='ellipsis', no_wrap=True)
 
     class _StateElapsed(ProgressColumn):
         def render(self, task):
@@ -1097,9 +1097,13 @@ def _start_state_line(stream, *, prefix: str = ''):
         _Desc(),
         _StateElapsed(),
     ))
+    # Keep the state region to one physical row and leave the terminal's final
+    # cell unused. Filling that cell can trigger an implicit Windows auto-wrap,
+    # which turns every cursor repaint into another visible row.
+    live_width = max(1, term_width(stream) - 1)
     rp = _RichProgress(
         *columns,
-        console=console_for(stream),
+        console=console_for(stream, width=live_width),
         transient=True,
         refresh_per_second=10,
         redirect_stdout=False,
