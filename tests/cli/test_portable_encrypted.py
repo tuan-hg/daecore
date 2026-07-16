@@ -252,7 +252,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
         self._home = self._tmp / 'home'
         self._home.mkdir(parents=True, exist_ok=True)
         self._config = _config_for(self._home)
-        self._project_id = 'proj_gamma_test'
+        self._project_id = 'default'
         self._project_dir = self._home / 'projects' / self._project_id
         self._counts = _seed_project_store(
             self._project_dir, self.MASTER_KEY, self._project_id,
@@ -602,8 +602,181 @@ class PortableEncryptedExportTests(unittest.TestCase):
 
     # ---- Import path -------------------------------------------------------
 
+    def test_import_refuses_retired_project_partitioned_memory_archive(self) -> None:
+        from daecore.cli import portable_commands
+        from daecore.memory.portable import PortableImportError
+
+        staging = self._tmp / 'partitioned-archive'
+        (staging / 'projects' / 'legacy-project').mkdir(parents=True)
+        with self.assertRaises(PortableImportError, msg='memory must remain global'):
+            portable_commands._restore_projects(
+                staging=staging,
+                daecore_home=self._tmp / 'dest-partitioned',
+                dest_master=self.MASTER_KEY,
+                manifest={'projects': ['legacy-project']},
+                force=False,
+            )
+
+    def test_import_refuses_manifest_project_missing_from_archive(self) -> None:
+        from daecore.cli import portable_commands
+        from daecore.memory.portable import PortableImportError
+
+        staging = self._tmp / 'missing-declared-project'
+        staging.mkdir(parents=True)
+        with self.assertRaises(PortableImportError, msg='manifest must bind archive members'):
+            portable_commands._restore_projects(
+                staging=staging,
+                daecore_home=self._tmp / 'dest-missing-project',
+                dest_master=self.MASTER_KEY,
+                manifest={'projects': ['default']},
+                force=False,
+            )
+
+    def test_import_empty_archive_atomically_clears_forced_destination(self) -> None:
+        from daecore.cli import portable_commands
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.security.keys import derive_memory_key
+
+        staging = self._tmp / 'empty-archive'
+        staging.mkdir(parents=True)
+        dest_home = self._tmp / 'dest-empty-import'
+        dest_dir = dest_home / 'projects' / 'default'
+        _seed_project_store(dest_dir, self.MASTER_KEY, 'default', n_records=2)
+
+        restored, flagged, unavailable = portable_commands._restore_projects(
+            staging=staging,
+            daecore_home=dest_home,
+            dest_master=self.MASTER_KEY,
+            manifest={'projects': []},
+            force=True,
+        )
+
+        self.assertEqual((restored, flagged, unavailable), (0, 0, 0))
+        backend = SqlcipherBackend(dest_dir, derive_memory_key(self.MASTER_KEY))
+        try:
+            self.assertEqual(backend.read_records(), {})
+            self.assertEqual(backend.read_events(), [])
+            self.assertEqual(backend.read_edges(), {})
+            self.assertEqual(backend.read_bindings(), [])
+            self.assertEqual(backend.read_conversations(), [])
+        finally:
+            backend.close()
+
+    def test_import_keyboard_interrupt_restores_destination_snapshot(self) -> None:
+        from daecore.cli import portable_commands
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.security.keys import derive_memory_key
+
+        dest_home = self._tmp / 'dest-interrupted-import'
+        dest_dir = dest_home / 'projects' / 'default'
+        _seed_project_store(dest_dir, self.MASTER_KEY, 'default', n_records=2)
+        archive = self._tmp / 'interrupt.tar.gz'
+        with tarfile.open(archive, 'w:gz'):
+            pass
+
+        def _clear_then_interrupt(**_kwargs):
+            backend = SqlcipherBackend(dest_dir, derive_memory_key(self.MASTER_KEY))
+            try:
+                backend.commit_portable_import(
+                    records={}, events=[], edges={}, bindings=[], conversations=[],
+                )
+            finally:
+                backend.close()
+            raise KeyboardInterrupt
+
+        flow = SimpleNamespace(stage=lambda *_args, **_kwargs: None)
+        with (
+            patch.object(portable_commands, '_safe_extract', return_value=None),
+            patch.object(
+                portable_commands,
+                '_read_archive_manifest',
+                return_value={'schema_version': 1, 'projects': []},
+            ),
+            patch.object(portable_commands, '_verify_checksums', return_value=None),
+            patch.object(portable_commands, '_restore_projects', _clear_then_interrupt),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                portable_commands._apply_encrypted_import(
+                    args=SimpleNamespace(allow_unscanned=False),
+                    config=_config_for(dest_home),
+                    flow=flow,
+                    archive_path=archive,
+                    daecore_home=dest_home,
+                    force=True,
+                    dest_master=self.MASTER_KEY,
+                )
+
+        backend = SqlcipherBackend(dest_dir, derive_memory_key(self.MASTER_KEY))
+        try:
+            self.assertEqual(len(backend.read_records()), 2)
+        finally:
+            backend.close()
+
+    def test_import_preserves_snapshot_when_automatic_rollback_fails(self) -> None:
+        from daecore.cli import portable_commands
+        from daecore.memory.portable import PortableImportError
+
+        dest_home = self._tmp / 'dest-failed-import-rollback'
+        dest_dir = dest_home / 'projects' / 'default'
+        _seed_project_store(dest_dir, self.MASTER_KEY, 'default', n_records=2)
+        archive = self._tmp / 'failed-rollback.tar.gz'
+        with tarfile.open(archive, 'w:gz'):
+            pass
+
+        captured: dict[str, object] = {}
+        original_snapshot = portable_commands._snapshot_import_targets
+
+        def _capture_snapshot(home: Path):
+            snapshot = original_snapshot(home)
+            captured.update(snapshot)
+            return snapshot
+
+        flow = SimpleNamespace(stage=lambda *_args, **_kwargs: None)
+        with (
+            patch.object(
+                portable_commands,
+                '_snapshot_import_targets',
+                _capture_snapshot,
+            ),
+            patch.object(portable_commands, '_safe_extract', return_value=None),
+            patch.object(
+                portable_commands,
+                '_read_archive_manifest',
+                return_value={'schema_version': 1, 'projects': []},
+            ),
+            patch.object(portable_commands, '_verify_checksums', return_value=None),
+            patch.object(
+                portable_commands,
+                '_restore_projects',
+                side_effect=OSError('import publish failed'),
+            ),
+            patch.object(
+                portable_commands,
+                '_restore_import_targets',
+                side_effect=OSError('automatic rollback failed'),
+            ),
+        ):
+            with self.assertRaisesRegex(
+                PortableImportError,
+                r'rollback also failed.*recovery snapshot preserved',
+            ) as raised:
+                portable_commands._apply_encrypted_import(
+                    args=SimpleNamespace(allow_unscanned=False),
+                    config=_config_for(dest_home),
+                    flow=flow,
+                    archive_path=archive,
+                    daecore_home=dest_home,
+                    force=True,
+                    dest_master=self.MASTER_KEY,
+                )
+
+        snapshot_root = Path(captured['root'])
+        self.addCleanup(shutil.rmtree, snapshot_root, ignore_errors=True)
+        self.assertIn(str(snapshot_root), str(raised.exception))
+        self.assertTrue(snapshot_root.is_dir())
+
     def test_import_refuses_non_empty_without_force(self) -> None:
-        """Destination with existing project store.enc → refuse; with force → proceed."""
+        """Destination with existing global store.enc → refuse; force proceeds."""
         from daecore.cli import portable_commands
         # First, build a valid archive from the source home.
         args = self._build_args()
@@ -614,8 +787,8 @@ class PortableEncryptedExportTests(unittest.TestCase):
         # Set up a destination home that already has data.
         dest_home = self._tmp / 'dest_home'
         dest_config = _config_for(dest_home)
-        dest_project_dir = dest_home / 'projects' / 'existing_proj'
-        _seed_project_store(dest_project_dir, self.MASTER_KEY, 'existing_proj')
+        dest_project_dir = dest_home / 'projects' / 'default'
+        _seed_project_store(dest_project_dir, self.MASTER_KEY, 'default')
 
         import_args = SimpleNamespace(
             config=None,
@@ -645,8 +818,8 @@ class PortableEncryptedExportTests(unittest.TestCase):
         finally:
             portable_commands._load_config = original_load
 
-    def test_import_force_replaces_stale_projects_absent_from_archive(self) -> None:
-        """--force means replacement, not merge with stale project stores."""
+    def test_import_force_replaces_only_global_memory_store(self) -> None:
+        """--force cannot delete an unrelated project-scoped audit store."""
         from daecore.cli import portable_commands
 
         args = self._build_args()
@@ -679,9 +852,9 @@ class PortableEncryptedExportTests(unittest.TestCase):
             portable_commands.cmd_refresh = original_refresh
 
         self.assertEqual(rc_imp, 0)
-        self.assertFalse(
+        self.assertTrue(
             (stale_project / 'store.enc').exists(),
-            'forced import must remove encrypted projects absent from archive',
+            'forced memory import must not delete unrelated project stores',
         )
         self.assertTrue(
             (
@@ -853,7 +1026,7 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
         self._src_home = self._tmp / 'src_home'
         self._src_home.mkdir(parents=True, exist_ok=True)
         self._src_config = _config_for(self._src_home)
-        self._project_id = 'proj_gamma_import_test'
+        self._project_id = 'default'
         self._project_dir = self._src_home / 'projects' / self._project_id
         _seed_project_store(
             self._project_dir, self.MASTER_KEY, self._project_id,
@@ -912,18 +1085,35 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
         portable_commands._load_config = lambda _a: dest_config
         portable_commands.cmd_refresh = lambda _a: 0
         try:
-            with _patched_resolve(self.MASTER_KEY, call_log=resolve_calls):
-                with _patched_stdio(
-                    stdin_text=stdin_text,
-                    stdout_isatty=stdin_isatty,
-                    stdin_isatty=stdin_isatty,
-                ):
-                    return portable_commands.cmd_import(args)
+            with patch.dict(os.environ, {'DAECORE_HOME': str(dest_config.memory_root.parent)}):
+                with _patched_resolve(self.MASTER_KEY, call_log=resolve_calls):
+                    with _patched_stdio(
+                        stdin_text=stdin_text,
+                        stdout_isatty=stdin_isatty,
+                        stdin_isatty=stdin_isatty,
+                    ):
+                        return portable_commands.cmd_import(args)
         finally:
             portable_commands._load_config = orig_load
             portable_commands.cmd_refresh = orig_refresh
 
     # ---- Import sovereignty gate tests ------------------------------------
+
+    def test_import_refuses_while_daemon_owns_the_installation(self) -> None:
+        from daecore.daemon.lock import acquire_exclusive
+
+        dest_home, dest_config = self._fresh_dest()
+        args = self._import_args(
+            dest_home,
+            non_interactive=True,
+            confirm_decrypt_import=True,
+        )
+        with patch.dict(os.environ, {'DAECORE_HOME': str(dest_home)}):
+            with acquire_exclusive(dest_home / 'daemon.lock'):
+                rc = self._run_import(args, dest_config)
+
+        self.assertEqual(rc, 1)
+        self.assertFalse((dest_home / 'projects' / 'default' / 'store.enc').exists())
 
     def test_import_refuses_non_tty_without_flag(self) -> None:
         """isatty()=False + no --non-interactive flag → exits 1 with --confirm-decrypt-import hint."""
@@ -1075,6 +1265,123 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
             'non-interactive import must write store.enc without a sentence prompt',
         )
 
+    # ---- Installation-wide access lease -----------------------------------
+
+    def test_import_holds_access_lease_before_snapshotting_targets(self) -> None:
+        """The access lease must already be held when the rollback snapshot
+        is taken, not just around the final write.
+
+        Wraps ``_snapshot_import_targets`` so that, at the exact moment it
+        runs inside the import, the test opens a SECOND, independent handle
+        on the same lease file and tries to lock it directly -- bypassing
+        the process-reentrant registry in ``daecore.memory.access_lock``
+        (going through that registry would let a same-process nested
+        acquisition succeed and prove nothing). Windows byte-range locks
+        conflict across handles even within one process (see
+        ``access_lock``'s own module docstring), so this probe can only
+        fail to acquire if the import's own ``store_access`` call already
+        holds the lease at that point -- which a fix that wraps only the
+        final write would NOT yet have done when the snapshot runs.
+        """
+        from daecore.cli import portable_commands
+        from daecore.memory import access_lock
+
+        dest_home, dest_config = self._fresh_dest()
+        args = self._import_args(
+            dest_home, non_interactive=True, confirm_decrypt_import=True,
+        )
+
+        probe: dict[str, bool] = {}
+        original_snapshot = portable_commands._snapshot_import_targets
+
+        def _probing_snapshot(home: Path):
+            lock_path = access_lock.store_access_lock_path(home)
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = lock_path.open('a+b')
+            try:
+                if handle.tell() == 0:
+                    handle.write(b'\0')
+                    handle.flush()
+                acquired = access_lock._try_lock(handle)
+                probe['acquired_during_snapshot'] = acquired
+                if acquired:
+                    access_lock._unlock(handle)
+            finally:
+                handle.close()
+            return original_snapshot(home)
+
+        with patch.object(
+            portable_commands, '_snapshot_import_targets', _probing_snapshot,
+        ):
+            rc = self._run_import(
+                args, dest_config, stdin_text='', stdin_isatty=False,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertIn('acquired_during_snapshot', probe)
+        self.assertFalse(
+            probe['acquired_during_snapshot'],
+            'the access lease must already be held when the rollback '
+            'snapshot runs; acquiring it only around the final write '
+            'leaves the snapshot -> replace window open',
+        )
+
+    def test_import_refuses_cleanly_when_access_lease_already_held(self) -> None:
+        """A concurrent holder of the access lease refuses the import as a
+        rendered failure, never an unhandled ``StoreAccessBusyError``
+        traceback.
+
+        Holds a raw, unregistered handle on the lease file (bypassing
+        ``store_access`` entirely) to stand in for a separate process
+        already replacing the store, then shortens the retry timeout so
+        the test does not wait out the real default.
+        """
+        from daecore.cli import exit_codes
+        from daecore.memory import access_lock
+
+        dest_home, dest_config = self._fresh_dest()
+        args = self._import_args(
+            dest_home, non_interactive=True, confirm_decrypt_import=True,
+        )
+
+        lock_path = access_lock.store_access_lock_path(dest_home)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        foreign_handle = lock_path.open('a+b')
+        if foreign_handle.tell() == 0:
+            foreign_handle.write(b'\0')
+            foreign_handle.flush()
+        self.assertTrue(
+            access_lock._try_lock(foreign_handle),
+            'setup: foreign lease handle must acquire cleanly',
+        )
+
+        original_store_access = access_lock.store_access
+
+        def _fast_store_access(home, *, operation, timeout_seconds=None):
+            return original_store_access(
+                home, operation=operation, timeout_seconds=0.2,
+            )
+
+        stderr_buf = io.StringIO()
+        try:
+            with patch.object(access_lock, 'store_access', _fast_store_access):
+                import contextlib
+                with contextlib.redirect_stderr(stderr_buf):
+                    rc = self._run_import(
+                        args, dest_config, stdin_text='', stdin_isatty=False,
+                    )
+        finally:
+            access_lock._unlock(foreign_handle)
+            foreign_handle.close()
+
+        self.assertEqual(rc, exit_codes.FAILED)
+        self.assertIn('encrypted import refused', stderr_buf.getvalue())
+        self.assertFalse(
+            (dest_home / 'projects' / self._project_id / 'store.enc').is_file(),
+            'import must not write the destination while another process '
+            'holds the access lease',
+        )
+
 
 class SafeExtractSecurityTests(unittest.TestCase):
     """Unit tests for _safe_extract path-traversal defences."""
@@ -1151,7 +1458,7 @@ class PortableEncryptedScannerMediationTests(unittest.TestCase):
         self._src_home = self._tmp / 'src_home'
         self._src_home.mkdir(parents=True, exist_ok=True)
         self._src_config = _config_for(self._src_home)
-        self._project_id = 'proj_scanner_test'
+        self._project_id = 'default'
         self._project_dir = self._src_home / 'projects' / self._project_id
 
     def _cleanup(self) -> None:

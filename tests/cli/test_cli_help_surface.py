@@ -128,6 +128,23 @@ def test_store_encrypt_help_limits_virtualized_fs_override() -> None:
     assert result.returncode == 0
     assert 'name-based' in result.stdout
     assert 'does not override network' in result.stdout.lower()
+    assert '--project' not in result.stdout
+    assert '--all' not in result.stdout
+
+
+def test_retired_store_attribute_is_not_registered() -> None:
+    help_result = _run_cli(
+        'store', '--help', env={'DAECORE_SHOW_DEV': '1'},
+    )
+
+    assert help_result.returncode == 0
+    assert 'attribute' not in _screen_commands(help_result.stdout)
+
+    command_result = _run_cli(
+        'store', 'attribute', '--help', env={'DAECORE_SHOW_DEV': '1'},
+    )
+    assert command_result.returncode != 0
+    assert "unknown command 'attribute'" in command_result.stderr
 
 
 def test_hidden_memory_subcommands_still_work_by_name() -> None:

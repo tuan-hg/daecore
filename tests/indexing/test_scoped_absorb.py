@@ -379,9 +379,10 @@ class TestManifestWritten:
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
                 build_global_index(cfg_anchor, registry)
-        assert global_validate.call_count == 4, (
-            'each discovery workspace must be checked when metadata is written '
-            'and again immediately before the generation pointer flip'
+        assert global_validate.call_count == 2, (
+            'each discovery workspace is revalidated once, immediately before '
+            'the generation pointer flip; pure drift publishes with a note '
+            'instead of discarding, so the former mid-build re-check is gone'
         )
 
         assert index_exists(index_path)
@@ -429,9 +430,9 @@ class TestManifestWritten:
                 with mock.patch.dict(os.environ):
                     os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
                     build_workspace_index(cfg_anchor, registry, "ws-toml-less")
-        assert scoped_validate.call_count == 2, (
-            'scoped publication must revalidate once inside the candidate '
-            'generation and once immediately before its pointer flip'
+        assert scoped_validate.call_count == 1, (
+            'scoped publication revalidates once, immediately before its '
+            'pointer flip'
         )
 
         # The toml-less workspace should have written a manifest meta key

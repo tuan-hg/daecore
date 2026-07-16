@@ -7,12 +7,13 @@ workspaces onto ONE record. Three writers fold such collisions:
   * the near-duplicate suppress-and-reinforce path (same method), and
   * the one-time content-rekey migration (content_rekey.content_rekey).
 
-All three must record every contributing origin on the SINGLE key both
-workspace readers consult -- metadata['corroboration_origins']
-(search._workspace_matches and forget._workspace_matches read ONLY that key
-beyond record.workspace_id). This file proves a folded memory is reachable by
-workspace-selected recall AND forget under the loser origin for the near-dup
-path and the migration path. (The exact-dup path is covered in
+All three must record every contributing origin on the SINGLE key the
+workspace-scoped forget selector consults -- metadata['corroboration_origins']
+(forget._workspace_matches reads ONLY that key beyond record.workspace_id;
+recall needs no origin help since generated memory is installation-global on
+the read side). This file proves a folded memory answers a workspace-selected
+forget under the loser origin for the near-dup path and the migration path.
+(The exact-dup path is covered in
 test_content_rekey.py::CrossWorkspaceReinforceTests.)
 
 Fixture stores only -- never the live store. A FAKE near-dup probe is injected
@@ -92,9 +93,9 @@ class NearDupCrossWorkspaceTests(unittest.TestCase):
         self.assertIn(
             'ws-b', result.metadata.get('corroboration_origins', []),
         )
-        # Reachable by workspace-selected recall under the loser origin (query
-        # with words from the stored content so there is token overlap).
-        hits = search_memory(self.store, 'retry budget provider', workspace_id='ws-b')
+        # Recall is installation-global; corroboration origins remain useful
+        # attribution for the operator-only forget selector.
+        hits = search_memory(self.store, 'retry budget provider')
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].record.id, survivor.id)
         # And by workspace forget selection under the loser origin.
@@ -125,8 +126,7 @@ def _seed_record(content, *, rid, workspace_id, idx):
 
 class ContentRekeyCrossWorkspaceRecallForgetTests(unittest.TestCase):
     """The migration writer must fold loser origins onto the canonical key so
-    workspace-selected recall + forget reach the survivor under either origin
-    workspace after the one-time collapse."""
+    global recall + attributed forget reach the survivor after collapse."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -158,8 +158,8 @@ class ContentRekeyCrossWorkspaceRecallForgetTests(unittest.TestCase):
             'ws-b', survivor.metadata.get('corroboration_origins', []),
         )
         self.assertNotIn('migration_alternate_scopes', survivor.metadata)
-        # Workspace-selected recall under the loser origin reaches the survivor.
-        hits = search_memory(self.store, 'ledger posting net zero', workspace_id='ws-b')
+        # Global recall reaches the survivor regardless of its origin.
+        hits = search_memory(self.store, 'ledger posting net zero')
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].record.id, survivor.id)
         # Workspace forget selection under either origin targets it.

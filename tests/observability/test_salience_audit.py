@@ -114,6 +114,21 @@ class SalienceAuditTests:
         # assert the limit holds and entries are valid decisions.
         assert all(e['decision'] in {'fire', 'nudge', 'skip'} for e in entries)
 
+    def test_corpus_workspace_unresolved_recorded_when_true(self, tmp_path, monkeypatch) -> None:
+        log = self._log(tmp_path, monkeypatch)
+        salience_audit.append_decision(decision='fire', corpus_workspace_unresolved=True)
+        row = _read(log)[0]
+        assert row['corpus_workspace_unresolved'] is True
+
+    def test_corpus_workspace_unresolved_omitted_when_false(self, tmp_path, monkeypatch) -> None:
+        # Matches the existing optional-field convention (fired_facets, session,
+        # zone, ...): absent rather than an explicit False, so a reader can grep
+        # for the token instead of checking a boolean on every row.
+        log = self._log(tmp_path, monkeypatch)
+        salience_audit.append_decision(decision='fire')
+        row = _read(log)[0]
+        assert 'corpus_workspace_unresolved' not in row
+
     def test_log_path_honors_override(self, tmp_path, monkeypatch) -> None:
         custom = tmp_path / 'nested' / 'sal.jsonl'
         monkeypatch.setenv('DAECORE_SALIENCE_LOG', '1')

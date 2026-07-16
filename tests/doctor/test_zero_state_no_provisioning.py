@@ -1,15 +1,11 @@
 """Doctor must diagnose, not provision: zero-state homes stay untouched.
 
 Constructing ``MemoryStore`` on a home with no store lazily creates the
-encrypted store and seals key material (``.keystore/``), and the scope check
-used to persist ``scope_state.json`` unconditionally — so a plain
-``daecore doctor`` against a fresh home left it populated. These tests pin
-the guard: with no store on disk, the stats read and the scope latch write
-nothing; once a store exists, both behave as before.
+encrypted store and seals key material (``.keystore/``). These tests pin the
+guard: with no store on disk, diagnostic reads provision nothing.
 """
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
 
 from daecore.doctor.checks._common import _store_on_disk
@@ -17,12 +13,11 @@ from daecore.doctor.checks.memory_store import (
     _check_memory_store_from_stats,
     _memory_stats,
 )
-from daecore.doctor.checks.scope import _check_scope_default, _scope_state_path
 from daecore.paths import home
 
 
 def _config(**kw):
-    base = {'scope': SimpleNamespace(mode='relaxed', _auto_detected=False)}
+    base = {}
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -53,11 +48,6 @@ class TestZeroStateStaysEmpty:
         assert finding.status == 'OK'
         assert 'no store yet' in finding.message
         assert 'daecore remember' in finding.message
-
-    def test_scope_check_skips_and_writes_nothing_without_a_store(self):
-        finding = _check_scope_default(_config())
-        assert finding.status == 'SKIP'
-        assert not _scope_state_path().exists()
 
     def test_keystore_probe_skips_and_mints_no_key_without_encrypted_store(self):
         # Resolving the keystore chain on first use CREATES and seals a
@@ -97,18 +87,6 @@ class TestProbeErrorIsNotAbsence:
         assert stats['status'] == 'FAIL'
         assert any('could not be determined' in issue for issue in stats['issues'])
 
-    def test_scope_check_skips_naming_the_probe_error(self, monkeypatch):
-        import daecore.doctor.checks.scope as scope_mod
-        monkeypatch.setattr(
-            scope_mod, '_store_presence',
-            lambda c: ('error', 'PermissionError: denied'),
-        )
-        finding = _check_scope_default(_config())
-        assert finding.status == 'SKIP'
-        assert 'could not be determined' in finding.message
-        assert 'memory-store' in finding.message  # points at the owning FAIL
-        assert not _scope_state_path().exists()   # still writes nothing
-
     def test_rekey_checks_skip_naming_the_probe_error(self, monkeypatch):
         import daecore.doctor.checks.encryption as enc
         monkeypatch.setattr(
@@ -123,42 +101,6 @@ class TestProbeErrorIsNotAbsence:
         assert 'could not be determined' in integrity.message
 
 
-class TestLatchingStartsWithTheStore:
-    def _create_store_marker(self):
-        # The shared truth-set (paths.memory_store_dirs) recognizes
-        # projects/<id>/store.enc by pure path probing — content irrelevant.
-        store_dir = home() / 'projects' / 'default'
-        store_dir.mkdir(parents=True)
-        (store_dir / 'store.enc').write_bytes(b'')
-
-    def test_scope_latch_persists_once_a_store_exists(self):
-        self._create_store_marker()
-        finding = _check_scope_default(_config())
-        assert finding.status == 'OK'
-        assert _scope_state_path().exists()  # baseline recorded from now on
-
-    def test_scope_latch_does_not_rewrite_an_unchanged_baseline(self):
-        self._create_store_marker()
-        _check_scope_default(_config())
-        path = _scope_state_path()
-        old_ns = 1_600_000_000_000_000_000
-        os.utime(path, ns=(old_ns, old_ns))
-
-        finding = _check_scope_default(_config())
-
-        assert finding.status == 'OK'
-        assert path.stat().st_mtime_ns == old_ns
-
-    def test_transition_info_still_fires_after_baseline(self):
-        self._create_store_marker()
-        _check_scope_default(_config())  # records the relaxed baseline
-        strict = _config(
-            scope=SimpleNamespace(mode='strict', _auto_detected=True))
-        finding = _check_scope_default(strict)
-        assert finding.status == 'INFO'
-        assert 'strict' in finding.message
-
-
 class TestDriftDetectionProvisionsNothing:
     """Boot-time drift detection diagnoses, never provisions. On a fresh /
     uninstalled home there is nothing installed to have drifted, so a
@@ -169,7 +111,6 @@ class TestDriftDetectionProvisionsNothing:
         return SimpleNamespace(
             index_path=tmp_path / 'index.db',
             memory_root=None,
-            scope=SimpleNamespace(mode='relaxed', _auto_detected=False),
         )
 
     def test_cli_preamble_capture_writes_nothing_on_fresh_home(self, tmp_path, monkeypatch):

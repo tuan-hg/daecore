@@ -4995,84 +4995,6 @@
         }
       }
     },
-    "store attribute": {
-      "handler": "daecore.cli.attribute_commands.cmd_store_attribute",
-      "output_variants": {
-        "default-apply": {
-          "mode": "human_chrome",
-          "grammar": "lifecycle",
-          "predicate": {
-            "argv": [
-              "store",
-              "attribute",
-              "--apply"
-            ],
-            "required_state": "store attribute: every legacy scope value resolves to a registered workspace or is explicitly unattributed, so the apply carries an approved mapping",
-            "assertion": "one connected lifecycle rail and one timed final verdict"
-          },
-          "handler_tests": [
-            "tests/memory/test_scope_attribution.py::ScopeAttributionCliDispatchTests::test_dispatch_dry_run_then_apply"
-          ],
-          "tty_tests": [
-            "tests/cli/test_cli_leaf_output_modes.py::test_lifecycle_real_handler_tty"
-          ],
-          "captured_tests": [
-            "tests/cli/test_cli_leaf_output_modes.py::test_lifecycle_real_handler_captured"
-          ]
-        }
-      },
-      "dimensions": {
-        "zero_state": {
-          "expectation": "The default invocation is a dry-run census of the proposed mapping and mutates nothing.",
-          "tests": [
-            "tests/memory/test_scope_attribution.py::ScopeAttributionCensusTests::test_dry_run_does_not_mutate_the_store"
-          ]
-        },
-        "partial_state": {
-          "expectation": "Apply stamps the mapped workspace, never overwrites an existing machine-derived attribution, and strips the retired field store-wide including on already-attributed records.",
-          "tests": [
-            "tests/memory/test_scope_attribution.py::ScopeAttributionApplyTests::test_apply_never_overwrites_an_existing_workspace_id",
-            "tests/memory/test_scope_attribution.py::ScopeAttributionApplyTests::test_apply_strips_scope_store_wide"
-          ]
-        },
-        "drift": {
-          "expectation": "A completed backfill is idempotent on both backends: the encrypted meta marker short-circuits a rerun, and a backend without one re-censuses to no remaining work.",
-          "tests": [
-            "tests/memory/test_scope_attribution.py::ScopeAttributionApplyTests::test_rerun_after_apply_does_no_work",
-            "tests/memory/test_scope_attribution_sqlcipher.py::ScopeAttributionEncryptedBackendTests::test_marker_makes_a_rerun_a_reported_noop"
-          ]
-        },
-        "locked_busy": {
-          "expectation": "Attribution has no separate CLI busy verdict; the store lock and the backend transaction carry the mutation contract.",
-          "not_applicable": "No attribution-specific lock-contention test or response exists."
-        },
-        "concurrency": {
-          "expectation": "The store lock serializes the rewrite itself, but two simultaneous attribute commands have no explicit winner or busy response.",
-          "not_applicable": "Lock-held serialization of one rewrite does not prove concurrent-invocation arbitration, and no attribute overlap contract exists."
-        },
-        "dependency_chain": {
-          "expectation": "Attribution depends on the workspace registry: an unknown --map target and a remote matching no registered workspace both refuse rather than guess an owner.",
-          "tests": [
-            "tests/memory/test_scope_attribution.py::ScopeAttributionCliDispatchTests::test_dispatch_rejects_an_unknown_workspace_in_map",
-            "tests/memory/test_scope_attribution.py::ScopeAttributionCensusTests::test_unregistered_remote_scope_is_unmapped_not_guessed"
-          ]
-        },
-        "external_failure": {
-          "expectation": "An apply that cannot resolve every scope value refuses and leaves the store untouched rather than inventing an attribution.",
-          "tests": [
-            "tests/memory/test_scope_attribution.py::ScopeAttributionApplyTests::test_apply_refuses_while_unmapped_values_remain",
-            "tests/memory/test_scope_attribution_sqlcipher.py::ScopeAttributionEncryptedBackendTests::test_apply_refuses_while_unmapped_values_remain"
-          ]
-        },
-        "interrupt": {
-          "expectation": "Ctrl-C exits 130; the rewrite commits atomically, so a partial attribution never lands and the next invocation is the authoritative repair path.",
-          "tests": [
-            "tests/cli/test_dispatch_boundary.py::test_each_parser_leaf_keyboard_interrupt_exits_130[store__attribute]",
-            "tests/memory/test_scope_attribution.py::ScopeAttributionApplyTests::test_rerun_after_apply_does_no_work"
-          ]
-        }
-      }
-    },
     "store encrypt": {
       "handler": "daecore.cli.migrate_commands.cmd_migrate_to_encrypted",
       "output_variants": {
@@ -5167,6 +5089,108 @@
           "expectation": "Ctrl-C exits 130; plaintext is intentionally retained and the migration must be rerun to determine whether encrypted publication completed.",
           "tests": [
             "tests/cli/test_dispatch_boundary.py::test_each_parser_leaf_keyboard_interrupt_exits_130[store__encrypt]"
+          ]
+        }
+      }
+    },
+    "store encrypt-index": {
+      "handler": "daecore.cli.index_migrate_commands.cmd_encrypt_index",
+      "output_variants": {
+        "default-preview": {
+          "mode": "human_chrome",
+          "grammar": "flat",
+          "predicate": {
+            "argv": [
+              "store",
+              "encrypt-index"
+            ],
+            "required_state": "store encrypt-index: migration inventory and preconditions resolve while the default read-only preview remains selected",
+            "assertion": "one flat inventory report ending in a non-mutating verdict"
+          },
+          "handler_tests": [
+            "tests/cli/test_encrypt_index_migration.py::test_dry_run_never_mutates"
+          ],
+          "tty_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_flat_real_handler_tty"
+          ],
+          "captured_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_flat_real_handler_captured"
+          ]
+        },
+        "default-apply": {
+          "mode": "human_chrome",
+          "grammar": "flat",
+          "predicate": {
+            "argv": [
+              "store",
+              "encrypt-index",
+              "--no-dry-run"
+            ],
+            "required_state": "store encrypt-index: the installation maintenance boundary is owned and every migration precondition passes",
+            "assertion": "one flat apply report ending in one whole-at-rest migration verdict"
+          },
+          "handler_tests": [
+            "tests/cli/test_encrypt_index_migration.py::test_apply_runs_complete_cutover_and_emits_flat_verdict"
+          ],
+          "tty_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_flat_real_handler_tty"
+          ],
+          "captured_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_flat_real_handler_captured"
+          ]
+        }
+      },
+      "dimensions": {
+        "zero_state": {
+          "expectation": "The default invocation inventories the transition and does not mutate any index, store, marker, queue, or snapshot.",
+          "tests": [
+            "tests/cli/test_encrypt_index_migration.py::test_dry_run_never_mutates"
+          ]
+        },
+        "partial_state": {
+          "expectation": "Apply absorbs legacy obligations, encrypts remaining snapshots, rebuilds or verifies the encrypted projection, and closes with no plaintext gap.",
+          "tests": [
+            "tests/cli/test_encrypt_index_migration.py::test_apply_runs_complete_cutover_and_emits_flat_verdict",
+            "tests/cli/test_encrypt_index_migration.py::test_real_encrypted_projection_verification"
+          ]
+        },
+        "drift": {
+          "expectation": "Cutover removes verified plaintext index backups and uses the daemon-global configuration rather than cwd-local routing.",
+          "tests": [
+            "tests/cli/test_encrypt_index_migration.py::test_plaintext_index_backup_is_removed_after_verified_cutover",
+            "tests/cli/test_encrypt_index_migration.py::test_default_cutover_uses_daemon_global_config"
+          ]
+        },
+        "locked_busy": {
+          "expectation": "The command owns the external maintenance lease and installation daemon lock, including when the content store is relocated.",
+          "tests": [
+            "tests/cli/test_encrypt_index_migration.py::test_cutover_uses_installation_daemon_lock_when_store_is_relocated"
+          ]
+        },
+        "concurrency": {
+          "expectation": "A running daemon is refused and new daemon startup remains blocked for the full cutover extent.",
+          "tests": [
+            "tests/daemon/test_lifecycle_gate.py::test_exclusive_maintenance_refuses_a_running_daemon_and_releases_lease",
+            "tests/daemon/test_lifecycle_gate.py::test_exclusive_maintenance_blocks_new_startup_for_its_full_extent"
+          ]
+        },
+        "dependency_chain": {
+          "expectation": "The migration converts plaintext forget recovery state and passes an explicit domain-separated key into the encrypted rebuild.",
+          "tests": [
+            "tests/cli/test_encrypt_index_migration.py::test_plaintext_forget_snapshot_is_converted_not_supported_forever",
+            "tests/cli/test_encrypt_index_migration.py::test_cutover_rebuild_passes_an_explicit_index_key"
+          ]
+        },
+        "external_failure": {
+          "expectation": "A corrupt complete legacy WAL record is refused rather than skipped or silently projected.",
+          "tests": [
+            "tests/cli/test_encrypt_index_migration.py::test_legacy_wal_reader_refuses_a_corrupt_complete_line"
+          ]
+        },
+        "interrupt": {
+          "expectation": "Ctrl-C exits 130; rerunning the one-time migration resumes from durable canonical state and verification gates.",
+          "tests": [
+            "tests/cli/test_dispatch_boundary.py::test_each_parser_leaf_keyboard_interrupt_exits_130[store__encrypt-index]"
           ]
         }
       }
@@ -5394,19 +5418,24 @@
           ]
         },
         "drift": {
-          "expectation": "Force import removes stale project stores absent from the archive and re-encrypts imported data under destination keys.",
+          "expectation": "Force import replaces only the installation-global memory authority, preserves unrelated project audit stores, and re-encrypts imported data under destination keys.",
           "tests": [
-            "tests/cli/test_portable_encrypted.py::PortableEncryptedExportTests::test_import_force_replaces_stale_projects_absent_from_archive",
+            "tests/cli/test_portable_encrypted.py::PortableEncryptedExportTests::test_import_force_replaces_only_global_memory_store",
             "tests/cli/test_portable_encrypted.py::PortableEncryptedExportTests::test_import_reencrypts_under_destination_keys"
           ]
         },
         "locked_busy": {
-          "expectation": "Import has no command-wide lock-held or busy response; unsafe destination refusal is a separate filesystem precondition.",
-          "not_applicable": "No import operation lock or explicit lock-contention verdict exists."
+          "expectation": "Import refuses while a daemon owns the installation and keeps the destination unchanged.",
+          "tests": [
+            "tests/cli/test_portable_encrypted.py::PortableEncryptedImportSovereigntyTests::test_import_refuses_while_daemon_owns_the_installation"
+          ]
         },
         "concurrency": {
-          "expectation": "Import has no command-wide operation lock for two simultaneous archive restorations.",
-          "not_applicable": "No deterministic overlapping-import contract exists, so concurrent mutation safety is not claimed."
+          "expectation": "The external maintenance lease and daemon lock exclude concurrent import/startup while the five memory table families replace in one SQLCipher transaction.",
+          "tests": [
+            "tests/daemon/test_lifecycle_gate.py::test_exclusive_maintenance_blocks_new_startup_for_its_full_extent",
+            "tests/cli/test_portable_encrypted.py::PortableEncryptedExportTests::test_import_empty_archive_atomically_clears_forced_destination"
+          ]
         },
         "dependency_chain": {
           "expectation": "A non-empty destination requires force, and unattended import requires the exact sovereignty confirmation.",
@@ -5423,9 +5452,10 @@
           ]
         },
         "interrupt": {
-          "expectation": "Ctrl-C exits 130; destination replacement may have begun, so the store marker and restored projects must be inspected before retry.",
+          "expectation": "Ctrl-C exits 130 only after the exact destination snapshot has been restored.",
           "tests": [
-            "tests/cli/test_dispatch_boundary.py::test_each_parser_leaf_keyboard_interrupt_exits_130[store__import]"
+            "tests/cli/test_dispatch_boundary.py::test_each_parser_leaf_keyboard_interrupt_exits_130[store__import]",
+            "tests/cli/test_portable_encrypted.py::PortableEncryptedExportTests::test_import_keyboard_interrupt_restores_destination_snapshot"
           ]
         }
       }
@@ -5818,9 +5848,9 @@
           ]
         },
         "partial_state": {
-          "expectation": "A valid snapshot restores index, memory, and App-WAL; encrypted partial files are integrity-verified before publication.",
+          "expectation": "A valid snapshot restores the index and canonical memory store; encrypted partial files are integrity-verified before publication.",
           "tests": [
-            "tests/storage/test_backup_restore.py::test_restore_round_trips_index_memory_and_app_wal",
+            "tests/storage/test_backup_restore.py::test_restore_round_trips_index_and_canonical_memory",
             "tests/cli/test_cli_backup.py::test_encrypted_restore_verifies_partial_in_recovery_ro"
           ]
         },
@@ -5831,12 +5861,18 @@
           ]
         },
         "locked_busy": {
-          "expectation": "Restore has no command-wide lock-held or busy response; non-empty destination refusal is a force precondition.",
-          "not_applicable": "No restore operation lock or explicit lock-contention verdict exists."
+          "expectation": "Restore refuses a live daemon before taking a rollback snapshot or mutating the destination; a non-empty destination still requires force.",
+          "tests": [
+            "tests/storage/test_backup_restore.py::test_restore_refuses_a_live_daemon_before_mutating_destination",
+            "tests/daemon/test_lifecycle_gate.py::test_exclusive_maintenance_refuses_a_running_daemon_and_releases_lease"
+          ]
         },
         "concurrency": {
-          "expectation": "Restore has no command-wide operation lock protecting two simultaneous destination replacements.",
-          "not_applicable": "No deterministic overlapping-restore contract is implemented or tested."
+          "expectation": "The installation-global maintenance lease and daemon lock remain held across preflight, rollback snapshot, replacement, verification, and rollback; competing startup or destructive maintenance cannot overlap.",
+          "tests": [
+            "tests/daemon/test_lifecycle_gate.py::test_exclusive_maintenance_blocks_new_startup_for_its_full_extent",
+            "tests/storage/test_backup_restore.py::test_restore_refuses_a_live_daemon_before_mutating_destination"
+          ]
         },
         "dependency_chain": {
           "expectation": "Restore requires a complete backup, safe destination, force for non-empty memory, and key-migration confirmation when required.",
@@ -5854,8 +5890,9 @@
           ]
         },
         "interrupt": {
-          "expectation": "Ctrl-C exits 130; rollback artifacts and destination components must be inspected because the restore is multi-stage.",
+          "expectation": "Ctrl-C restores the exact destination snapshot before crossing the CLI boundary and exiting 130.",
           "tests": [
+            "tests/storage/test_backup_restore.py::test_restore_keyboard_interrupt_rolls_destination_back",
             "tests/cli/test_dispatch_boundary.py::test_each_parser_leaf_keyboard_interrupt_exits_130[store__restore]"
           ]
         }

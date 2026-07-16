@@ -113,6 +113,7 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         from daecore.retrieval import indexer
+        from daecore.storage import index_generations as gens
         os.environ['DAECORE_ALLOW_EMPTY_REBUILD'] = '1'
         try:
             with (
@@ -124,7 +125,7 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
                     indexer, '_existing_index_is_populated',
                     return_value=True,
                 ),
-                patch('os.replace') as mock_replace,
+                patch.object(gens, 'commit_generation') as commit_generation,
                 patch.object(Path, 'exists', return_value=False),
             ):
                 # Doesn't matter if the swap actually completes — this only
@@ -134,9 +135,63 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
                     server._background_rebuild_and_swap()
                 except Exception:
                     pass  # downstream errors are out of scope
-                mock_replace.assert_called()
+                commit_generation.assert_called_once()
         finally:
             os.environ.pop('DAECORE_ALLOW_EMPTY_REBUILD', None)
+
+
+class BackgroundRebuildKeyUnavailableTests(unittest.TestCase):
+    """A key-resolution failure at install time must discard the built
+    generation on the daemon lane, matching the CLI/build-core lane
+    (`indexer.py`'s `except BaseException: _discard_generation(...); raise`
+    around every `commit_generation` call) — the two lanes must not diverge
+    on what happens to the file, only on whether the caller is told via a
+    return value (daemon) or a raised exception (CLI).
+    """
+
+    def test_key_unavailable_discards_built_generation(self):
+        import contextlib
+        import io
+        import tempfile
+
+        from daecore.retrieval import indexer
+        from daecore.storage import index_generations as gens
+        from daecore.storage.index_key import IndexKeyUnavailable
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+
+        def fake_commit(_base, _target):
+            raise IndexKeyUnavailable('keychain locked')
+
+        with tempfile.TemporaryDirectory() as td:
+            gen_file = Path(td) / 'index.db.gen-0001'
+            gen_file.write_bytes(b'')
+
+            stderr = io.StringIO()
+            with (
+                patch.object(
+                    indexer, 'build_index_into',
+                    return_value={'chunk_count': 1},
+                ),
+                patch.object(gens, 'begin_generation', return_value=gen_file),
+                patch.object(gens, 'commit_generation', side_effect=fake_commit),
+                contextlib.redirect_stderr(stderr),
+            ):
+                result = server._background_rebuild_and_swap()
+
+            self.assertFalse(result)
+            self.assertFalse(
+                gen_file.exists(),
+                'a key-unavailable install must discard the built generation '
+                '— it has no consumer: begin_generation reallocates and '
+                'clears the same generation number on the next attempt, and '
+                'nothing else ever reopens an uncommitted generation file',
+            )
+            msg = stderr.getvalue()
+            self.assertIn('key unavailable', msg)
+            # Distinct from the corruption branch's message, so an operator
+            # (or a log-scraping alert) can tell the two conditions apart.
+            self.assertNotIn('install failed', msg)
 
 
 class VerifySchemaFtsCheckTests(unittest.TestCase):

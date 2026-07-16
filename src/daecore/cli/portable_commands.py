@@ -91,7 +91,7 @@ def _ecs_active(daecore_home: Path, config) -> bool:
     Mirrors :class:`MemoryStore`'s auto-routing predicate:
 
       * marker file present (``daecore store encrypt`` ran), OR
-      * any ``<home>/projects/<id>/store.enc`` exists (an import may
+      * any ``<home>/projects/<id>/store.enc`` exists (encrypted state may
         have landed before the marker; treat as active and fail closed
         through the sovereignty path), OR
       * ``encryption_enabled(config)`` reports explicit opt-in via env
@@ -256,7 +256,7 @@ def cmd_import(args) -> int:
 
 
 def _cmd_export_encrypted(args, config, *, flow) -> int:
-    """Decrypt per-project store.enc data into a portable tar.gz archive.
+    """Decrypt the global memory store into a portable tar.gz archive.
 
     Sovereignty gate order (each step refuses on failure):
       1. TTY presence / explicit ``--non-interactive --confirm-decrypt-export``
@@ -503,11 +503,11 @@ def _write_project_jsonls(
     guard.
     """
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_project_key
+    from daecore.security.keys import derive_memory_key
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
     staging_project_dir.mkdir(parents=True, exist_ok=True)
-    project_key = derive_project_key(master_key, project_id)
+    project_key = derive_memory_key(master_key)
     # Backend constructed with a directory containing the store. The
     # backend's STORE_FILENAME constant (store.enc) is concatenated by
     # the SqlcipherBackend itself, so pass the parent directory.
@@ -629,21 +629,12 @@ def _fernet_decrypt_archon(ciphertext: bytes, master_key: bytes) -> bytes:
 
 
 def _enumerate_projects(daecore_home: Path) -> Iterable[tuple[str, Path]]:
-    """Yield (project_id, store_path) for every encrypted store under home.
+    """Yield the one installation-global encrypted memory store, if present.
 
-    The canonical layout is ``<home>/projects/<project_id>/store.enc``.
-    The bare project id
-    (directory name) is the HKDF salt :func:`derive_project_key` keys
-    every store under — migrate, doctor, and this export path all
-    converge on that convention.
-
-    The historical single-store fallback at ``<home>/memory/store.enc``
-    used to synthesise a ``'default'`` project id here, which masked
-    a salt-convention divergence in migrate: a store written under one
-    salt was advertised here as keyed by a different one, breaking
-    decrypt at export time. The fallback has been removed; migrate now
-    plants every store under ``<home>/projects/<id>/`` so this single
-    enumeration path is sufficient.
+    Project-scoped Archon stores can coexist below ``projects/`` but are not
+    generated-memory authorities and must not be exported as independent
+    memory partitions. The physical id remains ``default`` for the current
+    on-disk layout; it is not caller-selectable.
 
     Private surfaces never appear here:
       * ``<home>/sanitization_audit.db.enc`` (PSSF vault)
@@ -652,14 +643,11 @@ def _enumerate_projects(daecore_home: Path) -> Iterable[tuple[str, Path]]:
     Both fall outside the projects/ subtree by construction; they are never
     enumerated, and explicit asserts in the tests cover the omission.
     """
-    projects_root = daecore_home / 'projects'
-    if projects_root.is_dir():
-        for project_dir in sorted(projects_root.iterdir()):
-            if not project_dir.is_dir():
-                continue
-            store_path = project_dir / 'store.enc'
-            if store_path.is_file():
-                yield project_dir.name, store_path
+    from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
+
+    store_path = daecore_home / 'projects' / GLOBAL_MEMORY_STORE_ID / 'store.enc'
+    if store_path.is_file():
+        yield GLOBAL_MEMORY_STORE_ID, store_path
 
 
 def _daecore_home_dir(config) -> Path:
@@ -836,10 +824,10 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
         return exit_codes.FAILED
 
     daecore_home = _daecore_home_dir(config)
-    if _has_existing_projects(daecore_home) and not force:
+    if _global_memory_store_exists(daecore_home) and not force:
         _render_failure(
             'encrypted import refused',
-            'destination already has project data; --force is required',
+            'destination already has global memory data; --force is required',
             fix='daecore store import --force --help',
         )
         return exit_codes.FAILED
@@ -922,18 +910,74 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
         ),
     )
 
+    from daecore.daemon.lifecycle_gate import (
+        MaintenanceBusyError,
+        acquire_exclusive_maintenance,
+    )
+    try:
+        with acquire_exclusive_maintenance(operation='store import'):
+            return _apply_encrypted_import(
+                args=args,
+                config=config,
+                flow=flow,
+                archive_path=archive_path,
+                daecore_home=daecore_home,
+                force=force,
+                dest_master=dest_master,
+            )
+    except MaintenanceBusyError as exc:
+        _render_failure(
+            'encrypted import refused',
+            str(exc),
+            fix='stop the daemon and retry the import',
+        )
+        return exit_codes.FAILED
+
+
+def _apply_encrypted_import(
+    *,
+    args,
+    config,
+    flow,
+    archive_path: Path,
+    daecore_home: Path,
+    force: bool,
+    dest_master: bytes | None,
+) -> int:
+    """Apply an approved import while both installation gates are held.
+
+    The rollback snapshot, the destination replacement, and any automatic
+    rollback all run under the installation-wide access lease (see
+    ``daecore.memory.access_lock``) so no other process can commit against
+    the destination store between the snapshot and the replacement.
+    """
     flow.stage(
         'apply',
         'Extract, verify, and re-encrypt',
-        detail='rollback-protected destination update',
+        detail='transactional destination replacement',
     )
+
+    # Repeat the destination check after acquiring ownership. The pre-approval
+    # check cannot authorize replacing a store that appeared while an operator
+    # was reading or typing the confirmation.
+    if _global_memory_store_exists(daecore_home) and not force:
+        _render_failure(
+            'encrypted import refused',
+            'destination gained global memory data; --force is required',
+            fix='daecore store import --force --help',
+        )
+        return exit_codes.FAILED
+
+    from daecore.security.keys import encrypted_artifacts_present
+
+    existing_now = encrypted_artifacts_present(daecore_home)
     if dest_master is None:
         try:
             verdict = resolve_key(
                 config=config,
                 encryption_required=True,
-                create=True,
-                existing_store=False,
+                create=not existing_now,
+                existing_store=existing_now,
             )
         except KeystoreUnavailableError as exc:
             _render_failure(
@@ -952,59 +996,94 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
         dest_master = bytes(verdict.key)
 
     staging = Path(tempfile.mkdtemp(prefix='daecore-import-stage-'))
-    snapshot = _snapshot_import_targets(daecore_home)
+    cleanup_snapshot = False
+    snapshot: dict[str, Any] | None = None
+    from daecore.memory.access_lock import StoreAccessBusyError, store_access
+
     try:
-        # Extract, checksum-verify, and re-encrypt every project under the
-        # destination key — minutes on a large archive, one indeterminate
-        # blocking op, so a live spinner. A raise inside renders the ✗ result
-        # line before the rollback handlers below print the ERROR diagnostic.
-        with term.task('extract · verify · re-encrypt', stream=sys.stdout) as t:
-            with tarfile.open(archive_path, 'r:gz') as tar:
-                _safe_extract(tar, staging)
-            manifest = _read_archive_manifest(staging)
-            _verify_checksums(staging)
-            record_count, scanner_flagged, scanner_unavailable = _restore_projects(
-                staging=staging,
-                daecore_home=daecore_home,
-                dest_master=dest_master,
-                manifest=manifest,
-                force=force,
-                allow_unscanned=bool(getattr(args, 'allow_unscanned', False)),
-            )
-            # Commit the ECS marker so subsequent bare MemoryStore(config) calls
-            # auto-route to the SQLCipher backend just populated. Without this
-            # the imported store.enc files exist but are invisible. Keep this
-            # inside the rollback-protected import transaction.
-            from daecore.cli.migrate_commands import _write_marker
-            _write_marker(daecore_home)
-            t.stop(detail=f'{record_count} record(s)')
-    except PortableImportError as exc:
-        _restore_import_targets(daecore_home, snapshot)
+        # The lease spans snapshot -> replace -> rollback as one unit. Acquiring
+        # it only around the final write would still leave the same window
+        # open: a separate process could commit and acknowledge a record after
+        # the rollback snapshot is taken and before the store is replaced, and
+        # that record then survives in neither the replaced data nor the
+        # snapshot meant to recover it. A live daemon is already excluded (the
+        # maintenance lease above refuses while daemon.lock is held), so the
+        # writer this closes over is a standalone process.
+        with store_access(daecore_home, operation='store import'):
+            snapshot = _snapshot_import_targets(daecore_home)
+            try:
+                # Extract, checksum-verify, and re-encrypt every project under
+                # the destination key — minutes on a large archive, one
+                # indeterminate blocking op, so a live spinner. A raise inside
+                # renders the ✗ result line before the rollback handlers below
+                # print the ERROR diagnostic.
+                with term.task('extract · verify · re-encrypt', stream=sys.stdout) as t:
+                    with tarfile.open(archive_path, 'r:gz') as tar:
+                        _safe_extract(tar, staging)
+                    manifest = _read_archive_manifest(staging)
+                    _verify_checksums(staging)
+                    record_count, scanner_flagged, scanner_unavailable = _restore_projects(
+                        staging=staging,
+                        daecore_home=daecore_home,
+                        dest_master=dest_master,
+                        manifest=manifest,
+                        force=force,
+                        allow_unscanned=bool(getattr(args, 'allow_unscanned', False)),
+                    )
+                    # Commit the ECS marker so subsequent bare MemoryStore(config)
+                    # calls auto-route to the SQLCipher backend just populated.
+                    # Without this the imported store.enc files exist but are
+                    # invisible. Keep this inside the rollback-protected import
+                    # transaction.
+                    from daecore.cli.migrate_commands import _write_marker
+                    _write_marker(daecore_home)
+                    t.stop(detail=f'{record_count} record(s)')
+                cleanup_snapshot = True
+            except PortableImportError as exc:
+                _restore_import_targets_or_preserve(daecore_home, snapshot, failure=exc)
+                cleanup_snapshot = True
+                _render_failure(
+                    'encrypted import failed; destination restored',
+                    str(exc),
+                    fix='daecore store import --help',
+                )
+                return exit_codes.FAILED
+            except OSError as exc:
+                _restore_import_targets_or_preserve(daecore_home, snapshot, failure=exc)
+                cleanup_snapshot = True
+                _render_failure(
+                    'encrypted import commit failed; destination restored',
+                    str(exc),
+                    fix='daecore doctor',
+                )
+                return exit_codes.FAILED
+            except Exception as exc:
+                _restore_import_targets_or_preserve(daecore_home, snapshot, failure=exc)
+                cleanup_snapshot = True
+                _render_failure(
+                    'encrypted import failed; destination restored',
+                    str(exc),
+                    fix='daecore doctor',
+                )
+                return exit_codes.FAILED
+            except BaseException as exc:
+                # KeyboardInterrupt/SystemExit still cross the CLI boundary, but
+                # only after restoring the exact destination snapshot. The
+                # finally block must not discard the sole rollback copy first.
+                _restore_import_targets_or_preserve(daecore_home, snapshot, failure=exc)
+                cleanup_snapshot = True
+                raise
+    except StoreAccessBusyError as exc:
         _render_failure(
-            'encrypted import failed; destination restored',
+            'encrypted import refused',
             str(exc),
-            fix='daecore store import --help',
-        )
-        return exit_codes.FAILED
-    except OSError as exc:
-        _restore_import_targets(daecore_home, snapshot)
-        _render_failure(
-            'encrypted import commit failed; destination restored',
-            str(exc),
-            fix='daecore doctor',
-        )
-        return exit_codes.FAILED
-    except Exception as exc:
-        _restore_import_targets(daecore_home, snapshot)
-        _render_failure(
-            'encrypted import failed; destination restored',
-            str(exc),
-            fix='daecore doctor',
+            fix='stop other daecore processes and retry the import',
         )
         return exit_codes.FAILED
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-        _cleanup_import_snapshot(snapshot)
+        if cleanup_snapshot:
+            _cleanup_import_snapshot(snapshot)
 
     flow.stage(
         'verify',
@@ -1030,13 +1109,7 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
 
 
 def _has_existing_projects(daecore_home: Path) -> bool:
-    """Detect whether any encrypted project store already lives under home.
-
-    Mirrors :func:`_enumerate_projects` — only the canonical
-    ``<home>/projects/<project_id>/store.enc`` layout is consulted; the
-    historical ``<home>/memory/store.enc`` single-store fallback was a
-    salt-convention masker and has been removed.
-    """
+    """Detect any encrypted store artifact under the installation home."""
     projects_root = daecore_home / 'projects'
     if not projects_root.is_dir():
         return False
@@ -1044,6 +1117,15 @@ def _has_existing_projects(daecore_home: Path) -> bool:
         if (project_dir / 'store.enc').is_file():
             return True
     return False
+
+
+def _global_memory_store_exists(daecore_home: Path) -> bool:
+    """Return whether the fixed installation-global memory store exists."""
+    from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
+
+    return (
+        daecore_home / 'projects' / GLOBAL_MEMORY_STORE_ID / 'store.enc'
+    ).is_file()
 
 
 def _snapshot_import_targets(daecore_home: Path) -> dict[str, Any]:
@@ -1080,6 +1162,23 @@ def _restore_import_targets(daecore_home: Path, snapshot: dict[str, Any]) -> Non
         shutil.copy2(marker_snapshot, marker)
     else:
         marker.unlink(missing_ok=True)
+
+
+def _restore_import_targets_or_preserve(
+    daecore_home: Path,
+    snapshot: dict[str, Any],
+    *,
+    failure: BaseException,
+) -> None:
+    """Roll back or preserve the sole recovery snapshot with a usable path."""
+    from daecore.storage.recovery import rollback_preserved_message
+
+    try:
+        _restore_import_targets(daecore_home, snapshot)
+    except BaseException as rollback_exc:
+        raise PortableImportError(rollback_preserved_message(
+            'import', failure, rollback_exc, Path(snapshot['root']),
+        )) from rollback_exc
 
 
 def _cleanup_import_snapshot(snapshot: dict[str, Any]) -> None:
@@ -1233,29 +1332,51 @@ def _restore_projects(
     from daecore.memory.portable import _refuse_unscanned
     from daecore.memory.schema import MemoryEdge, MemoryEvent, MemoryRecord
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_project_key
+    from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
+    from daecore.security.keys import derive_memory_key
 
     total_records = 0
     total_scanner_flagged = 0
     total_scanner_unavailable = 0
     projects_src = staging / 'projects'
-    if not projects_src.is_dir():
-        return 0, 0, 0
-    declared_projects = set(manifest.get('projects') or [])
+    raw_declared_projects = manifest.get('projects')
+    if not isinstance(raw_declared_projects, list) or any(
+        not isinstance(project_id, str) or not project_id
+        for project_id in raw_declared_projects
+    ):
+        raise PortableImportError(
+            'archive manifest projects must be a list of non-empty project ids'
+        )
+    declared_projects = set(raw_declared_projects)
+    if len(declared_projects) != len(raw_declared_projects):
+        raise PortableImportError('archive manifest projects contains duplicates')
+    if declared_projects - {GLOBAL_MEMORY_STORE_ID}:
+        raise PortableImportError(
+            'portable archive contains retired project-partitioned memory; '
+            'only the installation-global default memory store is accepted'
+        )
 
     # Phase 1 — read + scan every project into memory. No destination byte
     # is touched in this phase, so a manifest mismatch, parse failure, or
     # the fail-closed unscanned refusal all abort with the store pristine.
     bundles: list[tuple[str, dict, list, dict, list, list]] = []
-    for project_dir in sorted(projects_src.iterdir()):
+    project_dirs = sorted(projects_src.iterdir()) if projects_src.is_dir() else []
+    seen_projects: set[str] = set()
+    for project_dir in project_dirs:
         if not project_dir.is_dir():
             continue
         project_id = project_dir.name
-        if declared_projects and project_id not in declared_projects:
+        if project_id != GLOBAL_MEMORY_STORE_ID:
+            raise PortableImportError(
+                'portable archive contains retired project-partitioned memory; '
+                'only projects/default is accepted'
+            )
+        if project_id not in declared_projects:
             raise PortableImportError(
                 f'project {project_id!r} present on disk but missing '
                 f'from manifest.json projects list'
             )
+        seen_projects.add(project_id)
         records_map = {
             r.id: r for r in _iter_jsonl(
                 project_dir / 'records.jsonl', MemoryRecord.from_dict,
@@ -1282,38 +1403,39 @@ def _restore_projects(
         bundles.append(
             (project_id, records_map, events, edges_map, bindings, conversations)
         )
+    missing_projects = sorted(declared_projects - seen_projects)
+    if missing_projects:
+        raise PortableImportError(
+            'manifest-declared project(s) missing from archive: '
+            + ', '.join(missing_projects)
+        )
     if total_scanner_unavailable and not allow_unscanned:
         _refuse_unscanned(total_scanner_unavailable)
 
     # Phase 2 — write. Only reached with every project scanned (or the
-    # override recorded); the caller's snapshot/rollback wrapper covers
-    # failures from here on.
-    if force:
-        _clear_existing_project_stores(daecore_home)
-    for project_id, records_map, events, edges_map, bindings, conversations in bundles:
-        dest_dir = daecore_home / 'projects' / project_id
-        project_key = derive_project_key(dest_master, project_id)
-        backend = SqlcipherBackend(dest_dir, project_key)
+    # override recorded). Each archive currently has one installation-global
+    # bundle, and every table family lands in one SQLCipher transaction.
+    if not bundles:
+        # A valid archive from an empty source home has no projects/ members.
+        # It still represents an empty replacement, not a no-op over existing
+        # destination data.
+        bundles.append((GLOBAL_MEMORY_STORE_ID, {}, [], {}, [], []))
+    for _project_id, records_map, events, edges_map, bindings, conversations in bundles:
+        dest_dir = daecore_home / 'projects' / GLOBAL_MEMORY_STORE_ID
+        memory_key = derive_memory_key(dest_master)
+        backend = SqlcipherBackend(dest_dir, memory_key)
         try:
-            backend.write_records(records_map)
-            backend.write_events(events)
-            backend.write_edges(edges_map)
-            backend.write_bindings(bindings)
-            backend.write_conversations(conversations)
+            backend.commit_portable_import(
+                records=records_map,
+                events=events,
+                edges=edges_map,
+                bindings=bindings,
+                conversations=conversations,
+            )
         finally:
             backend.close()
         total_records += len(records_map)
     return total_records, total_scanner_flagged, total_scanner_unavailable
-
-
-def _clear_existing_project_stores(daecore_home: Path) -> None:
-    """Remove destination encrypted project stores before a force import."""
-    projects_root = daecore_home / 'projects'
-    if not projects_root.is_dir():
-        return
-    for project_dir in projects_root.iterdir():
-        if project_dir.is_dir() and (project_dir / 'store.enc').is_file():
-            shutil.rmtree(project_dir)
 
 
 def _iter_jsonl(path: Path, build):

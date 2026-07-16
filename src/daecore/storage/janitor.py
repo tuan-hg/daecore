@@ -167,10 +167,6 @@ _NEVER_TOUCH_NAMES = frozenset({
     'archon.jsonl',
     'forget_operations.jsonl',
     'adoption-ledger.jsonl',
-    # Write-ahead log family (store/write_queue.py).
-    'write_queue.wal.jsonl',
-    'write_queue.wal.tombstone',
-    'write_queue.wal.deadletter',
     # Quarantine tombstone ledger (security/scanner.py) -- never a
     # quarantine_body candidate anyway (that policy only matches *.md),
     # named here as a belt-and-suspenders safety net.

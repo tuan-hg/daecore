@@ -12,7 +12,8 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -35,6 +36,10 @@ class LifecycleGateError(RuntimeError):
 
 class UnsafeControlPathError(LifecycleGateError):
     """The external control path resolves inside a removable Daecore home."""
+
+
+class MaintenanceBusyError(LifecycleGateError):
+    """Destructive maintenance could not obtain exclusive installation ownership."""
 
 
 @dataclass(frozen=True)
@@ -434,6 +439,47 @@ def acquire_lifecycle_lease(
         time.sleep(max(0.001, poll_sec))
 
 
+@contextmanager
+def acquire_exclusive_maintenance(*, operation: str) -> Iterator[None]:
+    """Own both gates required for destructive installation maintenance.
+
+    The external lifecycle lease is acquired first. It prevents a new daemon
+    startup from entering while the operation is preparing or mutating state.
+    The installation-global ``daemon.lock`` is acquired second; because a
+    running daemon holds that lock for its full lifetime, contention refuses
+    maintenance instead of racing acknowledged writes. Both authorities remain
+    held through the caller's entire context and release on every exit path.
+    """
+    attempt = acquire_lifecycle_lease(
+        LifecycleMode.MAINTENANCE,
+        operation=operation,
+    )
+    if attempt.lease is None:
+        owner = attempt.decision.operation or 'another lifecycle operation'
+        raise MaintenanceBusyError(
+            f'{operation} is blocked by {owner}; retry after it completes'
+        )
+
+    lease = attempt.lease
+    try:
+        from daecore.daemon.lock import LockHeldError, acquire_exclusive
+        from daecore.paths import home as system_home
+
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(
+                    acquire_exclusive(system_home() / 'daemon.lock')
+                )
+            except LockHeldError as exc:
+                raise MaintenanceBusyError(
+                    f'{operation} refused because the daemon is running; '
+                    'stop the daemon and retry'
+                ) from exc
+            yield
+    finally:
+        lease.release()
+
+
 def acquire_host_config_lease(
     *,
     operation: str,
@@ -476,9 +522,11 @@ __all__ = [
     'LifecycleGateError',
     'LifecycleLease',
     'LifecycleMode',
+    'MaintenanceBusyError',
     'MaintenanceDecision',
     'UnsafeControlPathError',
     'acquire_host_config_lease',
+    'acquire_exclusive_maintenance',
     'acquire_lifecycle_lease',
     'host_config_lock_path',
     'lifecycle_control_dir',

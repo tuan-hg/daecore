@@ -14,6 +14,7 @@ import os
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -23,7 +24,12 @@ import pytest
 
 import daecore.server as server
 from daecore.cli import cmd_use
-from daecore.config import ConfigError, CrossWorkspaceConfig, load_config
+from daecore.config import (
+    ConfigError,
+    CrossWorkspaceConfig,
+    SecurityConfig,
+    load_config,
+)
 from daecore.config.loader import _parse_cross_workspace
 from daecore.retrieval import indexer
 from daecore.retrieval.searcher import SemanticSearcher
@@ -211,12 +217,10 @@ class TestResolveActiveWorkspace:
 # ---------------------------------------------------------------------------
 
 class TestCrossWorkspaceConfig:
-    def test_default_is_global(self):
-        # Shipped default flipped to 'global' (relevance-first): a bare recall
-        # spans every workspace with the active workspace as a RANKING PRIOR
-        # (local boost + foreign dense-floor), not a hard filter. 'active' is now
-        # the explicit hard-isolation posture.
-        assert CrossWorkspaceConfig().default == "global"
+    def test_default_is_active(self):
+        # Bare corpus recall is strict by default.  Generated and imported
+        # memories are global and are tested independently of this corpus axis.
+        assert CrossWorkspaceConfig().default == "active"
 
     def test_parse_all(self):
         assert _parse_cross_workspace({"default": "all"}).default == "all"
@@ -228,7 +232,7 @@ class TestCrossWorkspaceConfig:
         assert _parse_cross_workspace({"default": "global"}).default == "global"
 
     def test_parse_empty_uses_default(self):
-        assert _parse_cross_workspace({}).default == "global"
+        assert _parse_cross_workspace({}).default == "active"
 
     def test_parse_rejects_bogus(self):
         with pytest.raises(ConfigError):
@@ -254,28 +258,33 @@ class TestResolveWorkspaceIds:
         with pytest.raises(ValueError, match="no workspaces are registered"):
             server._resolve_workspace_ids(cfg, "ws-a")
 
-    def test_posture_all_unspecified_returns_none(self, tmp_path):
+    def test_posture_all_unspecified_is_explicitly_merged(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        assert server._resolve_workspace_ids(_fake_global_config("all"), None) is None
+        out = server._resolve_workspace_ids(_fake_global_config("all"), None)
+        assert (out.state, out.workspace_ids) == ("merged", ())
 
     def test_posture_active_unspecified_returns_active(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         write_active_workspace("ws-a")
         out = server._resolve_workspace_ids(_fake_global_config("active"), None)
-        assert out == ("ws-a",)
+        assert (out.state, out.workspace_ids) == ("pinned", ("ws-a",))
 
-    def test_posture_active_but_unset_returns_none(self, tmp_path):
+    def test_posture_active_but_unset_returns_empty_scope(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        assert server._resolve_workspace_ids(_fake_global_config("active"), None) is None
+        out = server._resolve_workspace_ids(_fake_global_config("active"), None)
+        assert (out.state, out.workspace_ids) == ("unresolved", ())
 
-    def test_shipped_default_posture_omitted_does_not_hard_scope(self, tmp_path):
-        # The shipped default posture flipped to "global": a bare recall NO LONGER
-        # hard-narrows to the active workspace. _resolve_workspace_ids (the HARD
-        # resolver) returns None under the global posture; the active workspace is
-        # applied as a SOFT boost via _resolve_scoping (see TestResolveScoping).
+    @pytest.mark.parametrize("selector", ["", "   ", ",", " , , "])
+    def test_explicit_blank_selector_fails_loud(self, tmp_path, selector):
+        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        with pytest.raises(ValueError, match="blank"):
+            server._resolve_workspace_ids(_fake_global_config(), selector)
+
+    def test_explicit_global_posture_is_merged(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         write_active_workspace("ws-a")
-        assert server._resolve_workspace_ids(_fake_global_config("global"), None) is None
+        out = server._resolve_workspace_ids(_fake_global_config("global"), None)
+        assert (out.state, out.workspace_ids) == ("merged", ())
 
     def test_omitted_posture_defaults_active_when_cross_workspace_attr_missing(self, tmp_path):
         # Defensive fallback: a Config without a cross_workspace attr (hand-built
@@ -283,26 +292,31 @@ class TestResolveWorkspaceIds:
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         write_active_workspace("ws-a")
         cfg = SimpleNamespace(is_global=True, embedder_model="m")  # no cross_workspace
-        assert server._resolve_workspace_ids(cfg, None) == ("ws-a",)
+        out = server._resolve_workspace_ids(cfg, None)
+        assert (out.state, out.workspace_ids) == ("pinned", ("ws-a",))
 
-    def test_explicit_all_returns_none(self, tmp_path):
+    def test_explicit_all_returns_merged(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        assert server._resolve_workspace_ids(_fake_global_config("active"), "all") is None
+        out = server._resolve_workspace_ids(_fake_global_config("active"), "all")
+        assert (out.state, out.workspace_ids) == ("merged", ())
 
     def test_explicit_active_returns_active(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         write_active_workspace("ws-a")
-        assert server._resolve_workspace_ids(_fake_global_config(), "active") == ("ws-a",)
+        out = server._resolve_workspace_ids(_fake_global_config(), "active")
+        assert (out.state, out.workspace_ids) == ("pinned", ("ws-a",))
 
     def test_explicit_id_list(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
         out = server._resolve_workspace_ids(_fake_global_config(), "ws-a,ws-b")
-        assert set(out) == {"ws-a", "ws-b"}
+        assert out.state == "pinned"
+        assert set(out.workspace_ids) == {"ws-a", "ws-b"}
 
     def test_display_name_resolves_to_id(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        assert server._resolve_workspace_ids(_fake_global_config(), "repo-a") == ("ws-a",)
+        out = server._resolve_workspace_ids(_fake_global_config(), "repo-a")
+        assert (out.state, out.workspace_ids) == ("pinned", ("ws-a",))
 
     def test_unknown_token_fails_loud(self, tmp_path):
         # An EXPLICIT selector that does not resolve must FAIL LOUD, never
@@ -352,6 +366,10 @@ def _build_two_workspace_index(tmp_path):
     register_workspace(_entry("ws-a", a, "repo-a"))
     register_workspace(_entry("ws-b", b, "repo-b"))
     cfg = load_config(a / "daecore.toml", repo_root=a)
+    # These tests intentionally inspect the index with raw sqlite3; encryption
+    # behavior has its own SQLCipher suite. Keep this fixture plaintext rather
+    # than creating test-only keychain entries or conflating two contracts.
+    cfg = replace(cfg, security=SecurityConfig(encrypt_at_rest=False))
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
@@ -406,10 +424,10 @@ class TestRowidsForWorkspace:
         finally:
             searcher.close()
 
-    def test_null_workspace_rows_are_exempt(self, tmp_path):
-        # Memory rows + legacy/single-repo corpus carry NULL workspace_id and must
-        # survive a scoped corpus filter. Null out ws-b's rows to stand in for
-        # such rows and assert they re-enter an ws-a-scoped result.
+    def test_null_workspace_corpus_rows_are_excluded(self, tmp_path):
+        # Strict corpus selection is fail-closed: an unstamped corpus row cannot
+        # prove membership in the selected workspace.  Non-corpus memory rows
+        # remain global through the separate memory_class exemption below.
         cfg = _build_two_workspace_index(tmp_path)
         rows_b = _rowids_for(cfg.index_path, "ws-b")
 
@@ -423,7 +441,7 @@ class TestRowidsForWorkspace:
         searcher = _open_searcher(cfg)
         try:
             scoped = searcher._rowids_for_workspace(("ws-a",))
-            assert rows_b <= scoped, "NULL-workspace rows must be exempt (always visible)"
+            assert not (rows_b & scoped), "NULL-workspace corpus rows must fail closed"
         finally:
             searcher.close()
 
@@ -480,8 +498,8 @@ class TestResolveScoping:
         # hard filter, foreign floor on.
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         write_active_workspace("ws-a")
-        hard, local, floor = server._resolve_scoping(_fake_global_config("global"), None)
-        assert hard is None, "global posture must NOT hard-filter"
+        selection, local, floor = server._resolve_scoping(_fake_global_config("global"), None)
+        assert selection.state == "merged", "global posture must NOT hard-filter"
         assert local == ("ws-a",), "active workspace is the soft boost set"
         assert floor is not None, "foreign floor is on when boosting"
 
@@ -490,23 +508,23 @@ class TestResolveScoping:
         # filter, NO soft boost, and CRITICALLY no foreign floor (else a bare
         # recall would silently floor every row).
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        hard, local, floor = server._resolve_scoping(_fake_global_config("global"), None)
-        assert hard is None
+        selection, local, floor = server._resolve_scoping(_fake_global_config("global"), None)
+        assert selection.state == "merged"
         assert local is None
         assert floor is None, "no active workspace => floor OFF (pure relevance)"
 
     def test_posture_all_no_boost(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         write_active_workspace("ws-a")
-        hard, local, floor = server._resolve_scoping(_fake_global_config("all"), None)
-        assert (hard, local, floor) == (None, None, None)
+        selection, local, floor = server._resolve_scoping(_fake_global_config("all"), None)
+        assert (selection.state, local, floor) == ("merged", None, None)
 
     def test_posture_active_is_hard_isolation(self, tmp_path):
         # The 'active' posture stays HARD isolation: hard_ws populated, soft off.
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         write_active_workspace("ws-a")
-        hard, local, floor = server._resolve_scoping(_fake_global_config("active"), None)
-        assert hard == ("ws-a",)
+        selection, local, floor = server._resolve_scoping(_fake_global_config("active"), None)
+        assert (selection.state, selection.workspace_ids) == ("pinned", ("ws-a",))
         assert local is None
         assert floor is None
 
@@ -516,8 +534,8 @@ class TestResolveScoping:
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
         write_active_workspace("ws-a")
-        hard, local, floor = server._resolve_scoping(_fake_global_config("global"), "ws-b")
-        assert hard == ("ws-b",)
+        selection, local, floor = server._resolve_scoping(_fake_global_config("global"), "ws-b")
+        assert (selection.state, selection.workspace_ids) == ("pinned", ("ws-b",))
         assert local is None and floor is None
 
     def test_explicit_unresolvable_still_fails_loud(self, tmp_path):
@@ -526,11 +544,13 @@ class TestResolveScoping:
         with pytest.raises(ValueError, match="unknown workspace"):
             server._resolve_scoping(_fake_global_config("global"), "bogus")
 
-    def test_empty_registry_omitted_selector_is_all_merged(self, tmp_path):
-        # No absorbed workspaces + omitted selector + 'global' posture -> pure relevance
-        # (no hard filter, no soft boost, no floor). A bare recall never errors.
-        hard, local, floor = server._resolve_scoping(_fake_global_config("global"), None)
-        assert (hard, local, floor) == (None, None, None)
+    def test_empty_registry_default_active_is_unresolved_not_merged(self, tmp_path):
+        # The default posture must never widen an unresolved workspace to the
+        # merged corpus.  An empty hard set means "return no corpus rows".
+        selection, local, floor = server._resolve_scoping(_fake_global_config("active"), None)
+        assert (selection.state, selection.workspace_ids, local, floor) == (
+            "unresolved", (), None, None,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -563,8 +583,12 @@ class _ScopeStubSearcher(SemanticSearcher):
         }
 
 
-def _row(rowid, wsid):
-    return {'rowid': rowid, 'workspace_id': wsid}
+def _row(rowid, wsid, memory_class='corpus'):
+    return {
+        'rowid': rowid,
+        'workspace_id': wsid,
+        'memory_class': memory_class,
+    }
 
 
 class TestScopeReorder:
@@ -673,6 +697,23 @@ class TestScopeReorder:
             local_workspace_ids=("ws-a",), foreign_floor=-1.0,
         )
         assert 2 not in out and 4 in out and 1 in out
+
+    def test_workspace_prior_does_not_reorder_or_floor_store_memory(self, monkeypatch):
+        monkeypatch.setenv("DAECORE_RECALL_LOCAL_BOOST", "0.9")
+        rows = {
+            5: _row(5, "ws-a", "written"),
+            6: _row(6, "ws-b", "imported"),
+        }
+        s = _ScopeStubSearcher(rows)
+
+        out = s._scope_reorder(
+            [6, 5],
+            {5: 0.05, 6: 0.05},
+            local_workspace_ids=("ws-a",),
+            foreign_floor=0.5,
+        )
+
+        assert out == [6, 5]
 
 
 class TestBuildResultsScoping:
@@ -891,11 +932,7 @@ class TestExpansionScoping:
 
 
 class TestMemoryAxisScoping:
-    def test_hybrid_memory_hits_forwards_scoping(self):
-        # The memory axis applies the SAME local-boost + foreign-floor: assert
-        # hybrid_memory_hits threads local_workspace_ids + foreign_floor into
-        # the searcher's hybrid_search (the _scope_reorder classification of
-        # local/null/foreign memory rows is unit-tested in TestScopeReorder).
+    def test_hybrid_memory_hits_rejects_corpus_scoping_inputs(self):
         from daecore.memory.index_projection import hybrid_memory_hits
 
         seen = {}
@@ -908,16 +945,13 @@ class TestMemoryAxisScoping:
                 seen.update(k)
                 return []  # no rows -> empty hits, fine for the forwarding check
 
-        out = hybrid_memory_hits(
-            _Spy(), object(), "q", [0.0], limit=5,
-            local_workspace_ids=("ws-a",), foreign_floor=0.3,
-        )
-        assert out == []
-        assert seen.get("local_workspace_ids") == ("ws-a",)
-        assert seen.get("foreign_floor") == 0.3
+        with pytest.raises(TypeError):
+            hybrid_memory_hits(
+                _Spy(), object(), "q", [0.0], limit=5,
+                local_workspace_ids=("ws-a",), foreign_floor=0.3,
+            )
 
-    def test_hybrid_memory_hits_defaults_no_scoping(self):
-        # Default call (salience / eval paths) forwards None -> no-op scoping.
+    def test_hybrid_memory_hits_never_forwards_corpus_scoping(self):
         from daecore.memory.index_projection import hybrid_memory_hits
 
         seen = {}
@@ -931,8 +965,8 @@ class TestMemoryAxisScoping:
                 return []
 
         hybrid_memory_hits(_Spy(), object(), "q", [0.0], limit=5)
-        assert seen.get("local_workspace_ids") is None
-        assert seen.get("foreign_floor") is None
+        assert "local_workspace_ids" not in seen
+        assert "foreign_floor" not in seen
 
     def test_hybrid_memory_hits_recovers_stranded_records_on_stale_index(self):
         # A served generation can lag the store (e.g. a content-rekey landed but
@@ -1012,14 +1046,11 @@ class TestMemoryAxisScoping:
 
 
 # ---------------------------------------------------------------------------
-# C7a — memory span-all coherence in global mode
+# Retired memory-scope configuration
 # ---------------------------------------------------------------------------
 
 class TestMemoryScopeCoherence:
-    def test_global_respects_operator_strict_override(self, tmp_path):
-        # An explicit [scope] mode = "strict" is a deliberate operator choice
-        # (the deferred multi-client isolation posture) and must NOT be clobbered
-        # to 'all'. This is the branch most likely to regress silently.
+    def test_retired_scope_table_fails_loud(self, tmp_path):
         a = tmp_path / "a"
         a.mkdir(parents=True, exist_ok=True)
         (a / "daecore.toml").write_text(
@@ -1030,43 +1061,15 @@ class TestMemoryScopeCoherence:
         )
         (a / "docs").mkdir(exist_ok=True)
         (a / "docs" / "a.md").write_text("# A\n\nAlpha body content.\n", encoding="utf-8")
-        register_workspace(_entry("ws-a", a, "repo-a"))
-        register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
-        cfg = load_config(a / "daecore.toml", repo_root=a)
-        assert cfg.is_global is True
-        assert cfg.scope.mode == "strict"
-        assert cfg.scope._auto_detected is False
+        with pytest.raises(ConfigError, match=r"\[scope\] is retired"):
+            load_config(a / "daecore.toml", repo_root=a)
 
-    def test_no_registry_scope_not_forced_all(self, tmp_path):
-        # No absorbed workspaces -> zero-workspace global install; the loader
-        # must NOT force scope.mode to 'all' (auto-detect counts REGISTERED
-        # workspaces, so <2 registered -> relaxed, not all).
+    def test_config_has_no_memory_scope_axis(self, tmp_path):
         a = tmp_path / "solo"
         _make_workspace(a, doc_name="x.md", body="# X\n\nSolo content body here.\n")
         cfg = load_config(a / "daecore.toml", repo_root=a)
         assert cfg.is_global is True
-        assert cfg.scope.mode in ("relaxed", "strict")
-
-    def test_auto_detect_multi_workspace_yields_all(self, tmp_path):
-        # The registry-based auto-detect: >=2 registered workspaces default the
-        # install-wide [scope] mode to 'all' (memory is federated across
-        # workspaces; silently narrowing recall to one would hide the others'
-        # records). This is the replacement contract for the retired free-text
-        # scope-value count auto-detect.
-        from daecore.config.scope import auto_detect_scope_mode
-
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
-        assert auto_detect_scope_mode() == "all"
-
-    def test_auto_detect_single_workspace_yields_relaxed(self, tmp_path):
-        # <2 registered workspaces -> 'relaxed'. Auto-detect can NEVER return
-        # 'strict' now (strict is an explicit operator opt-in only), so a single
-        # registered workspace lands on the relaxed default, not strict.
-        from daecore.config.scope import auto_detect_scope_mode
-
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        assert auto_detect_scope_mode() == "relaxed"
+        assert not hasattr(cfg, "scope")
 
 
 class TestLegacyRegistryGuard:

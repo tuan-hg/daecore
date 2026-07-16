@@ -252,8 +252,11 @@ def _apply_native_memory_event(abs_path: Path, source) -> None:
     t0 = time.perf_counter()
     try:
         from daecore.memory.native_import import import_native_memory_sources
+        from daecore.server import _get_memory_store
         with _state._rebuild_lock:
-            report = import_native_memory_sources(config, [source])
+            report = import_native_memory_sources(
+                config, [source], store=_get_memory_store(),
+            )
     except Exception as e:  # noqa: BLE001 - watcher must never crash
         print(
             f"daecore native-memory-sync: failed for {abs_path} ({e})",
@@ -540,8 +543,11 @@ def _sync_native_memory_on_startup(config: Config, *, startup: bool = True) -> N
     t0 = time.perf_counter()
     try:
         from daecore.memory.native_import import import_native_memory_sources
+        from daecore.server import _get_memory_store
         with _state._rebuild_lock:
-            report = import_native_memory_sources(config, sources)
+            report = import_native_memory_sources(
+                config, sources, store=_get_memory_store(),
+            )
     except Exception as e:  # noqa: BLE001
         print(f"daecore: native memory startup sync skipped ({e})", file=sys.stderr)
         _append_reindex_event({

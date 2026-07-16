@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+from types import SimpleNamespace
 
 # ---------------------------------------------------------------------------
 # State C: ImportError at check time → WARN, not SKIP
@@ -145,6 +146,38 @@ class CountUnavailableMetadataTests:
 
         from daecore.setup.install import _count_unavailable_records
         assert _count_unavailable_records() == 0
+
+
+def test_scanner_counts_read_the_encrypted_canonical_store(tmp_path, monkeypatch):
+    from daecore.memory import MemoryStore
+    from daecore.security.sqlcipher_keystore import KeystoreBackend, KeystoreVerdict
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    (home / '.daecore_ecs_enabled').touch()
+    config = SimpleNamespace(
+        repo_root=tmp_path / 'repo',
+        memory_root=home / 'memory',
+        security=SimpleNamespace(encrypt_at_rest=True),
+    )
+    monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    monkeypatch.setattr('daecore.config.load_config', lambda: config)
+    monkeypatch.setattr(
+        'daecore.security.sqlcipher_keystore.resolve_key',
+        lambda **_kwargs: KeystoreVerdict(
+            backend=KeystoreBackend.OS_KEYCHAIN,
+            key=b's' * 32,
+        ),
+    )
+    store = MemoryStore(config)
+    store.remember('flagged encrypted memory', scanner_flagged=True)
+    store.remember('unscanned encrypted memory', scanner_unavailable=True)
+
+    from daecore.setup.install import _count_flagged_records, _count_unavailable_records
+
+    assert _count_flagged_records() == 1
+    assert _count_unavailable_records() == 1
 
 
 # ---------------------------------------------------------------------------

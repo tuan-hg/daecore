@@ -3,7 +3,6 @@ import json
 import tempfile
 import types
 import unittest
-from dataclasses import replace
 from pathlib import Path
 
 from tests._server_test_helpers import (  # noqa: E402
@@ -145,17 +144,7 @@ class RecallMemoryTests(unittest.TestCase):
     def test_recall_memory_zero_result_routing_nudge(self):
         from unittest.mock import patch
 
-        from daecore.config.schema import ScopeConfig
-
         server, _ = _load_server_with_config(_BASIC_TOML)
-        # This pins the UNFILTERED zero-result body (no [scope].mode
-        # containment) — set mode='all' explicitly since the schema default
-        # is 'relaxed', which routes through a different (containment-aware)
-        # zero-result message.
-        server._state._config = replace(
-            server._state._config,
-            scope=ScopeConfig(mode='all', _auto_detected=False),
-        )
         empty_context = {'items': [], 'filtered_total': 0,
                          'filtered_reasons': {}}
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
@@ -170,98 +159,94 @@ class RecallMemoryTests(unittest.TestCase):
         self.assertIn('recall_risks', body)
         self.assertNotIn('recall_<source>', body)
 
-    def test_recall_memory_renders_pending_memtable_content(self):
+    def test_recall_memory_renders_pending_outbox_content(self):
         from unittest.mock import patch
+
+        from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+
         server, _ = _load_server_with_config(_BASIC_TOML)
-        empty_context = {'items': [], 'filtered_total': 0,
-                         'filtered_reasons': {}}
+        pending = MemoryRecord(
+            id='mem-pending',
+            content='pending outbox content about topic10',
+            tier=MemoryTier.SHORT,
+            state=MemoryState.CANDIDATE,
+        )
 
-        class FakeWriteQueue:
-            def scan(self, query, limit=20):
-                return [
-                    {
-                        'chunk_id': 'mem-pending',
-                        'content': 'pending memtable content about topic10',
-                        'workspace_id': None,
-                        'score': 0.5,
-                    },
-                ]
+        class FakeStore:
+            def list_records(self, *, include_inactive=False):
+                return [pending]
 
-        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=empty_context), \
-             patch('daecore.memory.MemoryStore', autospec=True), \
-             patch.object(server, '_get_write_queue', return_value=FakeWriteQueue()):
+            def activate(self, *_args, **_kwargs):
+                return pending
+
+        with patch('daecore.memory.MemoryStore', return_value=FakeStore()), \
+             patch.object(server, '_get_searcher', side_effect=RuntimeError('no index')), \
+             patch.object(server, '_embed', side_effect=RuntimeError('no model')):
             body = server.recall_memory('topic10')
 
         self.assertIn('memory:mem-pending', body)
-        self.assertIn('pending memtable content about topic10', body)
+        self.assertIn('pending outbox content about topic10', body)
 
-    def test_recall_memory_as_of_skips_pending_memtable_overlay(self):
-        # The memtable holds CURRENT, unflushed writes; a time-travel read must
-        # not consult it, or a pending row would surface as the belief at a past
-        # T (apply_as_of can't time-bound an overlay row it cannot load).
+    def test_recall_memory_as_of_skips_pending_outbox_overlay(self):
+        # The outbox exposes CURRENT canonical records whose derived projection
+        # is pending; a historical read must not overlay current state.
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         empty_context = {'items': [], 'filtered_total': 0,
                          'filtered_reasons': {}}
 
-        scan_calls = []
+        pending_calls = []
 
-        class FakeWriteQueue:
-            def scan(self, query, limit=20):
-                scan_calls.append(query)
-                return [
-                    {
-                        'chunk_id': 'mem-pending',
-                        'content': 'pending memtable content about topic10',
-                        'workspace_id': None,
-                        'score': 0.5,
-                    },
-                ]
+        class FakeStore:
+            def pending_projection_records(self, *, limit=20):
+                pending_calls.append(limit)
+                return []
 
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_context), \
-             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch('daecore.memory.MemoryStore', return_value=FakeStore()), \
              patch('daecore.memory.search.search_memory', return_value=[]), \
-             patch.object(server, '_get_write_queue', return_value=FakeWriteQueue()):
+             patch.object(server, '_get_searcher', side_effect=RuntimeError('no index')), \
+             patch.object(server, '_embed', side_effect=RuntimeError('no model')):
             body = server.recall_memory(
                 'topic10', as_of='2020-01-01')
 
-        self.assertEqual(scan_calls, [])  # overlay gated off on a time-travel read
+        self.assertEqual(pending_calls, [])
         self.assertNotIn('mem-pending', body)
-        self.assertNotIn('pending memtable content about topic10', body)
+        self.assertNotIn('pending outbox content about topic10', body)
 
-    def test_recall_memory_withholds_scanner_flagged_pending_write(self):
-        # A scanner-flagged pending write must be withheld from recall exactly like
-        # its durable counterpart; the WAL overlay skips any row carrying
-        # `scanner_flagged` (server/tools/memory.py). A clean pending row still renders.
+    def test_recall_memory_withholds_scanner_flagged_pending_projection(self):
+        # Outbox records are canonical and use the same scanner policy as
+        # projected records. A clean pending row still renders.
         from unittest.mock import patch
+
+        from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+
         server, _ = _load_server_with_config(_BASIC_TOML)
-        empty_context = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
+        flagged = MemoryRecord(
+            id='mem-flagged',
+            content='flagged pending injection body about topic11',
+            tier=MemoryTier.SHORT,
+            state=MemoryState.CANDIDATE,
+            metadata={'scanner_flagged': True},
+        )
+        clean = MemoryRecord(
+            id='mem-clean',
+            content='clean pending content about topic11',
+            tier=MemoryTier.SHORT,
+            state=MemoryState.CANDIDATE,
+        )
 
-        class FakeWriteQueue:
-            def scan(self, query, limit=20):
-                return [
-                    {
-                        'chunk_id': 'mem-flagged',
-                        'content': 'flagged pending injection body about topic11',
-                        'workspace_id': None,
-                        'score': 0.9,
-                        'scanner_flagged': True,
-                    },
-                    {
-                        'chunk_id': 'mem-clean',
-                        'content': 'clean pending content about topic11',
-                        'workspace_id': None,
-                        'score': 0.5,
-                        'scanner_flagged': False,
-                    },
-                ]
+        class FakeStore:
+            def list_records(self, *, include_inactive=False):
+                return [flagged, clean]
 
-        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=empty_context), \
-             patch('daecore.memory.MemoryStore', autospec=True), \
-             patch.object(server, '_get_write_queue', return_value=FakeWriteQueue()):
+            def activate(self, record_id, *_args, **_kwargs):
+                return clean if record_id == clean.id else flagged
+
+        with patch('daecore.memory.MemoryStore', return_value=FakeStore()), \
+             patch.object(server, '_get_searcher', side_effect=RuntimeError('no index')), \
+             patch.object(server, '_embed', side_effect=RuntimeError('no model')):
             body = server.recall_memory('topic11')
 
         self.assertNotIn('mem-flagged', body)  # flagged pending write withheld
@@ -269,28 +254,24 @@ class RecallMemoryTests(unittest.TestCase):
         self.assertIn('memory:mem-clean', body)  # clean pending write still surfaces
         self.assertIn('clean pending content about topic11', body)
 
-    def test_recall_memory_applies_strict_scope_by_default(self):
+    def test_recall_memory_has_no_workspace_membership_or_ranking_inputs(self):
         from unittest.mock import patch
 
-        from daecore.config.schema import ScopeConfig
-
         server, _ = _load_server_with_config(_BASIC_TOML)
-        server._state._config = replace(
-            server._state._config,
-            scope=ScopeConfig(mode='strict', _auto_detected=False),
-        )
         empty_context = {'items': [], 'filtered_total': 0,
                          'filtered_reasons': {}}
 
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_context) as fake_retrieve, \
-             patch('daecore.memory.MemoryStore', autospec=True), \
-             patch.object(server, '_resolve_active_workspace', return_value='ws-a'):
+              patch('daecore.memory.MemoryStore', autospec=True), \
+              patch.object(server, '_resolve_active_workspace') as resolve_workspace:
             server.recall_memory('q')
 
-        self.assertEqual(
-            fake_retrieve.call_args.kwargs['workspace_filter'], frozenset({'ws-a'}),
-        )
+        kwargs = fake_retrieve.call_args.kwargs
+        self.assertNotIn('workspace_filter', kwargs)
+        self.assertNotIn('local_workspace_ids', kwargs)
+        self.assertNotIn('foreign_floor', kwargs)
+        resolve_workspace.assert_not_called()
 
     def test_recall_memory_logs_max_results_to_query_log(self):
         from unittest.mock import patch
@@ -398,15 +379,18 @@ class BriefBudgetTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._cache_clear()
         empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
-        # 1st MemoryStore(config) is the retrieve-block arg (succeeds); 2nd is the
-        # as_of block (raises) — the bi-temporal read must degrade with a VISIBLE
-        # note, not silently pass the current-state bundle off as historical.
+        # The first canonical-store lookup feeds retrieval; the second serves
+        # the as_of resolver and fails. The bi-temporal read must degrade with a
+        # VISIBLE note, not silently pass current state off as historical.
         with patch.object(server, '_search_corpus', return_value=[]), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
-             patch('daecore.memory.MemoryStore',
-                   side_effect=[MagicMock(), OSError('store locked')]):
+             patch.object(
+                 server,
+                 '_get_memory_store',
+                 side_effect=[MagicMock(), OSError('store locked')],
+             ):
             body = server.brief('q', as_of='2020-01-01')
         self.assertIn('could not be applied', body)
         self.assertIn('showing current state', body)
@@ -511,16 +495,10 @@ class BriefBudgetTests(unittest.TestCase):
 
         self.assertEqual(fake_retrieve.call_count, 2)
 
-    def test_brief_applies_strict_scope_by_default(self):
+    def test_brief_memory_channel_has_no_workspace_membership_input(self):
         from unittest.mock import patch
 
-        from daecore.config.schema import ScopeConfig
-
         server, _ = _load_server_with_config(_BASIC_TOML)
-        server._state._config = replace(
-            server._state._config,
-            scope=ScopeConfig(mode='strict', _auto_detected=False),
-        )
         server._cache_clear()
         empty_memory = {'items': [], 'filtered_total': 0,
                         'filtered_reasons': {}}
@@ -529,13 +507,13 @@ class BriefBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory) as fake_retrieve, \
-             patch('daecore.memory.MemoryStore', autospec=True), \
-             patch.object(server, '_resolve_active_workspace', return_value='ws-a'):
+              patch('daecore.memory.MemoryStore', autospec=True):
             server.brief('q')
 
-        self.assertEqual(
-            fake_retrieve.call_args.kwargs['workspace_filter'], frozenset({'ws-a'}),
-        )
+        kwargs = fake_retrieve.call_args.kwargs
+        self.assertNotIn('workspace_filter', kwargs)
+        self.assertNotIn('local_workspace_ids', kwargs)
+        self.assertNotIn('foreign_floor', kwargs)
 
     def test_brief_uses_single_global_corpus_search(self):
         from unittest.mock import patch
@@ -636,6 +614,79 @@ class BriefBudgetTests(unittest.TestCase):
         self.assertIn('# Agent context for: q', body)
         self.assertIn('memory_store_unavailable', body)
         self.assertNotIn('Error executing tool', body)
+
+
+class BriefCorpusWorkspaceUnresolvedTests(unittest.TestCase):
+    """`brief` calls `_search_corpus` / `_search_corpus_for_profile`, which
+    resolve workspace scoping internally and stay silent about it. `brief`
+    independently re-derives the same scoping decision via `_resolve_scoping`
+    and surfaces the `corpus_workspace_unresolved` notice exactly like the
+    fixed recall tools (`server/tools/recall.py`) already do.
+    """
+
+    # Pasted verbatim from server/tools/recall.py — a typed, greppable
+    # contract string that must stay byte-identical across every surface.
+    _NOTICE = (
+        "\n\ncorpus_workspace_unresolved: no request workspace or "
+        "active workspace could be resolved; the corpus channel "
+        "was empty and the global memory channel remained enabled."
+    )
+
+    def setUp(self):
+        import os
+
+        self._server, self._toml = _load_server_with_config(_BASIC_TOML)
+        self.addCleanup(lambda: os.unlink(self._toml))
+        self._empty_memory = {
+            'items': [], 'filtered_total': 0, 'filtered_reasons': {},
+        }
+
+    def test_unresolved_workspace_markdown_surfaces_notice(self):
+        from unittest.mock import patch
+        with patch.object(self._server, '_search_corpus', return_value=[]), \
+             patch.object(self._server, '_embed', return_value=[0.0] * 8), \
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=self._empty_memory), \
+             patch('daecore.memory.MemoryStore', autospec=True):
+            body = self._server.brief('q')
+        self.assertIn(self._NOTICE, body)
+
+    def test_unresolved_workspace_json_sets_bundle_key(self):
+        from unittest.mock import patch
+        with patch.object(self._server, '_search_corpus', return_value=[]), \
+             patch.object(self._server, '_embed', return_value=[0.0] * 8), \
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=self._empty_memory), \
+             patch('daecore.memory.MemoryStore', autospec=True):
+            body = self._server.brief('q', format='json')
+        payload = json.loads(body)
+        self.assertIs(payload['corpus_workspace_unresolved'], True)
+
+    def test_resolved_workspace_omits_notice_and_key(self):
+        from unittest.mock import patch
+
+        from daecore.workspace.registry import (
+            WorkspaceEntry,
+            register_workspace,
+            write_active_workspace,
+        )
+        register_workspace(WorkspaceEntry(
+            workspace_id='ws-a', display_name='repo-a',
+            root_path=str(self._server._get_config().repo_root),
+            sources_origin='toml', added_at='2026-06-14T00:00:00Z',
+        ))
+        write_active_workspace('ws-a')
+
+        with patch.object(self._server, '_search_corpus', return_value=[]), \
+             patch.object(self._server, '_embed', return_value=[0.0] * 8), \
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=self._empty_memory), \
+             patch('daecore.memory.MemoryStore', autospec=True):
+            markdown_body = self._server.brief('q')
+            json_body = self._server.brief('q', format='json')
+
+        self.assertNotIn('corpus_workspace_unresolved', markdown_body)
+        self.assertNotIn('corpus_workspace_unresolved', json.loads(json_body))
 
 
 class Phase1AttributionExtractionTests(unittest.TestCase):
@@ -744,217 +795,152 @@ class Phase25McpRememberTests(unittest.TestCase):
         sess.client_params = params
         return types.SimpleNamespace(session=sess)
 
-    def _stop_queue(self, server):
-        if server._state._write_queue is not None:
-            server._state._write_queue.stop()
-            server._state._write_queue = None
+    def _reset_store(self, server):
+        drainer = server._state._outbox_drainer
+        if drainer is not None:
+            drainer.stop()
+        server._state._outbox_drainer = None
+        server._state._memory_store = None
 
     def test_remember_registered_as_mcp_tool(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         self.assertIn('remember', set(server.mcp._tools))
 
-    def _flush_queue(self, server, td):
-        """Force a synchronous drainer flush into the temp-dir MemoryStore.
-
-        Delta 1 routes `remember` through WriteQueue (WAL-first). Tests that
-        verify durable store state must force a drain before reading the store,
-        because the background drainer thread has not yet run.
-        """
-        from daecore.memory import MemoryStore
-
-        store = MemoryStore(self._temp_store_config(td))
-        # Swap the write_queue singleton's memory_store to the test store,
-        # then drain. Reset the singleton so subsequent calls get a fresh one.
-        wq = server._get_write_queue()
-        wq._memory_store = store
-        wq._drain_once()
-        self._stop_queue(server)  # reset so next call gets a fresh singleton
-
-    def test_write_queue_wal_tracks_active_memory_store(self):
+    def test_memory_store_singleton_tracks_active_config(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = self._temp_store_config(td)
-            server._state._write_queue = None
-
-            wq = server._get_write_queue()
-
-            try:
-                self.assertEqual(
-                    wq._wal_path,
-                    Path(td) / '.daecore' / 'write_queue.wal.jsonl',
-                )
-            finally:
-                self._stop_queue(server)
+            self._reset_store(server)
+            store = server._get_memory_store()
+            self.assertEqual(
+                store.backend.memory_dir,
+                Path(td) / '.daecore' / 'memory',
+            )
+            self.assertIs(store, server._get_memory_store())
 
     def test_remember_writes_record_in_candidate_state(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = self._temp_store_config(td)
-            server._state._write_queue = None  # ensure fresh queue uses this config
-            ctx = self._ctx_with_client('claude-code')
-            body = server.remember(
-                content="trap: cosine threshold mis-tuned for BGE",
-                ctx=ctx,
-            )
-            self.assertIn('Stored `mem_', body)
-            self.assertIn('status: candidate', body)  # Decision 3: freeform -> candidate
-            self._flush_queue(server, td)
-            from daecore.memory import MemoryStore
-            store = MemoryStore(self._temp_store_config(td))
-            records = list(store.list_records())
-            self.assertEqual(len(records), 1)
-            self.assertEqual(records[0].state.value, 'candidate')
+            self._reset_store(server)
+            try:
+                ctx = self._ctx_with_client('claude-code')
+                body = server.remember(
+                    content="trap: cosine threshold mis-tuned for BGE",
+                    ctx=ctx,
+                )
+                self.assertIn('Stored `mem_', body)
+                self.assertIn('status: candidate', body)  # Decision 3: freeform -> candidate
+                store = server._get_memory_store()
+                records = list(store.list_records())
+                self.assertEqual(len(records), 1)
+                self.assertEqual(records[0].state.value, 'candidate')
+            finally:
+                # Stop the live-projection drainer before the tempdir is
+                # removed — it projects into the index under td.
+                self._reset_store(server)
 
     def test_remember_success_output_is_compact_and_actionable(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = self._temp_store_config(td)
-            server._state._write_queue = None
-            ctx = self._ctx_with_client('Codex CLI')
-            body = server.remember(
-                content="pattern: compact MCP output keeps the useful fields",
-                ctx=ctx,
-            )
+            self._reset_store(server)
+            try:
+                ctx = self._ctx_with_client('Codex CLI')
+                body = server.remember(
+                    content="pattern: compact MCP output keeps the useful fields",
+                    ctx=ctx,
+                )
 
-            self.assertIn('Stored `mem_', body)
-            self.assertIn('status: candidate | facets: classified at flush (async)', body)
-            self.assertIn('durability: WAL acknowledged; background flush pending', body)
-            self.assertIn('source: codex-cli', body)
-            self.assertIn('workspace:', body)
-            self.assertNotIn('WAL-acked, drainer pending', body)
-            self.assertNotIn('persistence:', body)
+                self.assertIn('Stored `mem_', body)
+                self.assertIn('status: candidate | facets:', body)
+                self.assertIn(
+                    'durability: canonical store committed '
+                    '(live projection queued in-process)',
+                    body,
+                )
+                self.assertIn('source: codex-cli', body)
+                self.assertIn('workspace:', body)
+                self.assertNotIn('async', body)
+                self.assertNotIn('WAL', body)
+            finally:
+                self._reset_store(server)
 
     def test_remember_stamps_source_from_clientinfo(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = self._temp_store_config(td)
-            server._state._write_queue = None
-            ctx = self._ctx_with_client('Codex CLI')
-            server.remember(content="observation a", ctx=ctx)
-            self._flush_queue(server, td)
-            from daecore.memory import MemoryStore
-            store = MemoryStore(self._temp_store_config(td))
-            r = list(store.list_records())[0]
-            # `Codex CLI` normalises to `codex-cli` per `_extract_agent_attribution`.
-            self.assertEqual(r.source, 'codex-cli')
-            self.assertEqual(r.source_origin, 'stamped')
+            self._reset_store(server)
+            try:
+                ctx = self._ctx_with_client('Codex CLI')
+                server.remember(content="observation a", ctx=ctx)
+                store = server._get_memory_store()
+                r = list(store.list_records())[0]
+                # `Codex CLI` normalises to `codex-cli` per `_extract_agent_attribution`.
+                self.assertEqual(r.source, 'codex-cli')
+                self.assertEqual(r.source_origin, 'stamped')
+            finally:
+                self._reset_store(server)
 
     def test_remember_stamps_agent_authored_epistemic_class(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = self._temp_store_config(td)
-            server._state._write_queue = None
-            ctx = self._ctx_with_client('claude-code')
-            server.remember(content="observation for epistemic stamping", ctx=ctx)
-            self._flush_queue(server, td)
-            from daecore.memory import MemoryStore
-            store = MemoryStore(self._temp_store_config(td))
-            r = list(store.list_records())[0]
-            # daecore_remember writes are agent-authored, not the imported
-            # catch-all default. Guards write-path -> flush -> store stamping.
-            self.assertEqual(r.epistemic_class, 'agent_authored')
+            self._reset_store(server)
+            try:
+                ctx = self._ctx_with_client('claude-code')
+                server.remember(content="observation for epistemic stamping", ctx=ctx)
+                store = server._get_memory_store()
+                r = list(store.list_records())[0]
+                # daecore_remember writes are agent-authored, not the imported
+                # catch-all default. Guards write-path -> flush -> store stamping.
+                self.assertEqual(r.epistemic_class, 'agent_authored')
+            finally:
+                self._reset_store(server)
 
     def test_remember_reports_unpersisted_write_failure(self):
-        # Delta 1: remember now routes through WriteQueue.write (WAL-first).
-        # Simulate a WAL write failure by patching WriteQueue.write directly.
         server, _ = _load_server_with_config(_BASIC_TOML)
         import unittest.mock
         with tempfile.TemporaryDirectory() as td:
             server._state._config = self._temp_store_config(td)
-            server._state._write_queue = None
+            self._reset_store(server)
             ctx = self._ctx_with_client('claude-code')
-            with unittest.mock.patch(
-                'daecore.store.write_queue.WriteQueue.write',
-                side_effect=OSError('timed out waiting for memory store lock'),
+            fake_store = types.SimpleNamespace(
+                remember=unittest.mock.Mock(
+                    side_effect=OSError('timed out waiting for memory store lock')
+                )
+            )
+            with unittest.mock.patch.object(
+                server, '_get_memory_store', return_value=fake_store,
             ):
                 body = server.remember(
                     content="write should not claim success",
                     ctx=ctx,
                 )
-
-            try:
-                self.assertIn('ERROR', body)
-                self.assertIn('timed out waiting for memory store lock', body)
-                # Branch pin: the not-persisted prefix proves the
-                # MemoryStoreWriteError/OSError branch fired — not the
-                # MemTableFullError drain-guidance branch and not a bare
-                # `ERROR: {e}` fallback.
-                self.assertIn('memory write was not persisted', body)
-                self.assertNotIn('write queue full', body)
-            finally:
-                self._stop_queue(server)
+            self.assertIn('ERROR', body)
+            self.assertIn('timed out waiting for memory store lock', body)
+            self.assertIn('memory write was not persisted', body)
 
     def test_remember_reports_unpersisted_write_os_errors(self):
-        # Delta 1: patch WriteQueue.write to simulate a disk failure.
         server, _ = _load_server_with_config(_BASIC_TOML)
         import unittest.mock
         with tempfile.TemporaryDirectory() as td:
             server._state._config = self._temp_store_config(td)
-            server._state._write_queue = None
+            self._reset_store(server)
             ctx = self._ctx_with_client('claude-code')
-            with unittest.mock.patch(
-                'daecore.store.write_queue.WriteQueue.write',
-                side_effect=OSError('disk write failed'),
+            fake_store = types.SimpleNamespace(
+                remember=unittest.mock.Mock(side_effect=OSError('disk write failed'))
+            )
+            with unittest.mock.patch.object(
+                server, '_get_memory_store', return_value=fake_store,
             ):
                 body = server.remember(
                     content="write should not claim success",
                     ctx=ctx,
                 )
-
-            try:
-                self.assertIn('ERROR', body)
-                self.assertIn('disk write failed', body)
-                # Branch pin: OSError routes to the not-persisted branch, kept
-                # distinguishable from the write-queue-full drain guidance.
-                self.assertIn('memory write was not persisted', body)
-                self.assertNotIn('write queue full', body)
-            finally:
-                self._stop_queue(server)
-
-    def test_remember_reports_memtable_full_with_distinct_drain_guidance(self):
-        # Defect killed: memory.py's `remember` has two adjacent except
-        # branches on the WriteQueue.write() call --
-        # `except MemTableFullError` (backpressure; return a drain-guidance
-        # message) and `except (MemoryStoreWriteError, OSError)` (a generic
-        # "not persisted" message, covered by the two OSError tests above).
-        # If the branches were collapsed/reordered, or the MemTableFullError
-        # f-string were copy-pasted from the OSError one, this test is the
-        # only one that would catch it -- the sibling OSError tests never
-        # raise MemTableFullError, so they can't tell the branches apart.
-        from daecore.store.write_queue import MemTableFullError
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        import unittest.mock
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            server._state._write_queue = None
-            ctx = self._ctx_with_client('claude-code')
-            with unittest.mock.patch(
-                'daecore.store.write_queue.WriteQueue.write',
-                side_effect=MemTableFullError(
-                    'MemTable at capacity: 1000 entries / 10485760 bytes. '
-                    'Drain pending writes first.'
-                ),
-            ):
-                body = server.remember(
-                    content="write should surface drain guidance",
-                    ctx=ctx,
-                )
-
-            try:
-                # Exact match on the full return value: the branch returns
-                # bare (no success banner), so this pins the precise
-                # drain-guidance wording AND -- because it is the *whole*
-                # string -- rules out the generic OSError-branch message
-                # having fired instead.
-                self.assertEqual(
-                    body,
-                    'ERROR: write queue full — drain pending writes first: '
-                    'MemTable at capacity: 1000 entries / 10485760 bytes. '
-                    'Drain pending writes first.',
-                )
-                self.assertNotIn('memory write was not persisted', body)
-            finally:
-                self._stop_queue(server)
+            self.assertIn('ERROR', body)
+            self.assertIn('disk write failed', body)
+            self.assertIn('memory write was not persisted', body)
 
 
 class Phase3AutoHealRoundTripTests(unittest.TestCase):

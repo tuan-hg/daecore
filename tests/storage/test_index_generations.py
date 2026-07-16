@@ -8,7 +8,15 @@ unpinned by any test.
 
 Fault models covered:
   - prune_generations must never evict the pointer's live generation, keeps
-    exactly `keep` newest, and is a no-op before a pointer is born.
+    exactly `keep` newest, and is a no-op before a pointer is born. Within a
+    victim it deletes sidecars before the bare file (a held sidecar aborts the
+    victim; the bare name anchors rediscovery), sweeps sidecars already
+    orphaned from their generation, and in the activated-but-corrupt-pointer
+    fail-closed state reclaims everything but the newest generation instead of
+    raising.
+  - The corrupt-pointer recovery branch of begin_generation reclaims prior
+    failed attempts (no per-retry accretion) while never reusing their
+    numbers.
   - Once a pointer exists, the legacy bare ``index.db`` is retired. This is the
     load-bearing fact behind the daemon serving-path fixes: after the first
     generational build the bare path is gone, so any raw ``index.db`` access
@@ -24,6 +32,10 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
 
 from daecore.storage import index_generations as ig
 from daecore.storage.index_generations import (
@@ -156,3 +168,231 @@ def test_commit_generation_retries_pointer_replace_on_transient_permission_error
     assert calls['n'] >= 2, 'pointer replace must retry after a transient PermissionError'
     assert ptr.generation == 1
     assert read_pointer(base).generation == 1
+
+
+def test_generation_lease_covers_entire_local_lifecycle(tmp_path):
+    base = tmp_path / 'index.db'
+
+    with ig.generation_lease(base):
+        with pytest.raises(ig.GenerationLeaseHeldError):
+            with ig.generation_lease(base):
+                pass
+
+    with ig.generation_lease(base):
+        assert ig.generation_lease_path(base).exists()
+
+
+def test_full_rebuild_can_heal_marker_before_pointer_crash(tmp_path):
+    base = tmp_path / 'index.db'
+    orphan = generation_path(base, 1)
+    _valid_db(orphan)
+    ig.generation_activation_marker(base).write_text('{}', encoding='utf-8')
+
+    with pytest.raises(ig.GenerationActivationError):
+        resolve_index_path(base)
+
+    with ig.generation_lease(base):
+        target = ig.begin_generation(base)
+        assert target == generation_path(base, 2)
+        _valid_db(target)
+        commit_generation(base, target)
+
+    assert resolve_index_path(base) == target
+
+
+def test_full_rebuild_can_heal_corrupt_activated_pointer(tmp_path):
+    base = tmp_path / 'index.db'
+    _valid_db(generation_path(base, 4))
+    ig.generation_activation_marker(base).write_text('{}', encoding='utf-8')
+    pointer_path(base).write_text('{not-json}', encoding='utf-8')
+
+    with ig.generation_lease(base):
+        target = ig.begin_generation(base)
+
+    assert target == generation_path(base, 5)
+
+
+def test_corrupt_pointer_recovery_reclaims_prior_orphans(tmp_path):
+    """While the pointer stays corrupt, reads fail closed — no extant
+    generation can ever be served again, so each recovery `begin_generation`
+    reclaims the prior attempts instead of accreting one full-size copy per
+    retry (which would starve the recovery build itself of disk). Allocation
+    still advances past the highest number ever seen, reclaimed or not: a
+    straggler-held file can never collide with a new build and numbering
+    stays monotonic.
+    """
+    base = tmp_path / 'index.db'
+    orphan = generation_path(base, 4)
+    _valid_db(orphan)
+    ig.generation_activation_marker(base).write_text('{}', encoding='utf-8')
+    pointer_path(base).write_text('{not-json}', encoding='utf-8')
+
+    with ig.generation_lease(base):
+        first_retry = ig.begin_generation(base)
+    assert first_retry == generation_path(base, 5)
+    assert not orphan.exists(), 'recovery reclaims the unreadable predecessor'
+    _valid_db(first_retry)  # simulate a second failed attempt that also built a file
+
+    with ig.generation_lease(base):
+        second_retry = ig.begin_generation(base)
+    assert second_retry == generation_path(base, 6), 'reclaimed numbers are never reused'
+    assert not first_retry.exists(), 'each retry reclaims its failed predecessor'
+
+
+def test_prune_reclaims_all_but_newest_while_pointer_is_corrupt(tmp_path):
+    """Activated-but-corrupt is fail-closed: nothing can serve any extant
+    generation until a verified rebuild heals the pointer, so prune reclaims
+    them (and the forbidden legacy file) instead of raising. The newest alone
+    survives — a recovery build may be writing it, and prune is not
+    guaranteed the generation lease.
+    """
+    base = tmp_path / 'index.db'
+    _valid_db(base)  # legacy bare file — forbidden once activated
+    _touch_generations(base, [3, 4])
+    in_flight = _valid_db(generation_path(base, 5))
+    ig.generation_activation_marker(base).write_text('{}', encoding='utf-8')
+    pointer_path(base).write_text('{not-json}', encoding='utf-8')
+
+    removed = prune_generations(base)
+
+    assert removed >= 3
+    assert _surviving_generations(base) == {5}
+    assert in_flight.exists()
+    assert not base.exists()
+
+
+def test_prune_unlinks_sidecars_before_the_database_file(tmp_path, monkeypatch):
+    """Deletion order within a victim: -wal, -shm, then the bare file, and a
+    held sidecar aborts the victim. Rediscovery keys on bare generation
+    filenames, so the old bare-file-first order turned a held or crashed
+    sidecar unlink into a PERMANENT orphan; with the bare name deleted last
+    the whole set is simply retried by the next prune.
+    """
+    base = tmp_path / 'index.db'
+    doomed = generation_path(base, 1)
+    _valid_db(doomed)
+    doomed_wal = doomed.with_name(doomed.name + '-wal')
+    doomed_wal.write_bytes(b'w')
+    doomed.with_name(doomed.name + '-shm').write_bytes(b's')
+    _valid_db(generation_path(base, 2))
+    _valid_db(generation_path(base, 3))
+    commit_generation(base, generation_path(base, 3))
+
+    real_unlink = Path.unlink
+    attempts = []
+
+    def holding_unlink(self, *args, **kwargs):
+        if self.name.startswith(doomed.name):
+            attempts.append(self.name)
+            if self.name.endswith('-wal'):
+                raise PermissionError(13, 'held open')
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'unlink', holding_unlink)
+    prune_generations(base, keep=1)
+
+    assert attempts == [doomed_wal.name], 'a held sidecar aborts its victim'
+    assert doomed.exists(), 'the bare file (the rediscovery anchor) outlives its sidecars'
+
+    monkeypatch.setattr(Path, 'unlink', real_unlink)
+    prune_generations(base, keep=1)
+    assert not doomed.exists()
+    assert not doomed_wal.exists()
+
+
+def test_prune_sweeps_sidecars_orphaned_from_their_generation(tmp_path):
+    """Crash debris between a victim's unlinks leaves `gen-NNNN-wal`/`-shm`
+    with no bare file; rediscovery keys on bare filenames, so only a
+    dedicated sweep ever revisits them. Sidecars of live generations are
+    untouched.
+    """
+    base = tmp_path / 'index.db'
+    _valid_db(generation_path(base, 3))
+    commit_generation(base, generation_path(base, 3))
+    orphan_wal = base.with_name(base.name + '.gen-0001-wal')
+    orphan_shm = base.with_name(base.name + '.gen-0001-shm')
+    orphan_wal.write_bytes(b'w')
+    orphan_shm.write_bytes(b's')
+    live_wal = base.with_name(base.name + '.gen-0003-wal')
+    live_wal.write_bytes(b'w')
+
+    removed = prune_generations(base, keep=2)
+
+    assert removed >= 2
+    assert not orphan_wal.exists()
+    assert not orphan_shm.exists()
+    assert live_wal.exists(), 'sidecars of a live generation are untouched'
+
+
+def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch):
+    from daecore.config import SecurityConfig, load_config
+    from daecore.retrieval import indexer
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    config = load_config(repo_root=tmp_path)
+    config = replace(
+        config,
+        index_path=tmp_path / 'index.db',
+        # This test isolates publication ordering.  Keep it out of the host
+        # keychain; encrypted first-build behavior has dedicated coverage.
+        security=SecurityConfig(encrypt_at_rest=False),
+    )
+    registry = type('Registry', (), {'workspaces': []})()
+
+    def fake_core(_config, _registry, db_path, **_kwargs):
+        _valid_db(db_path)
+        return {'chunk_count': 0}
+
+    monkeypatch.setattr(indexer, '_build_global_index_core', fake_core)
+
+    with pytest.raises(RuntimeError, match='semantic proof failed'):
+        indexer._build_global_index_leased(
+            config,
+            registry,
+            precommit_validator=lambda _path: (_ for _ in ()).throw(
+                RuntimeError('semantic proof failed')
+            ),
+        )
+
+    assert not pointer_path(config.index_path).exists()
+    assert not list(tmp_path.glob('index.db.gen-*'))
+
+
+def test_global_build_discards_generation_on_key_unavailable(tmp_path, monkeypatch):
+    """The CLI/build-core lane discards on ANY publish-time failure,
+    including key-resolution errors — pins that posture against the
+    daemon lane, which discards on the identical error for the identical
+    reason (see `server/lifecycle.py`'s `_background_rebuild_and_swap_leased`).
+    """
+    from daecore.config import SecurityConfig, load_config
+    from daecore.retrieval import indexer
+    from daecore.storage.index_key import IndexKeyUnavailable
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    config = load_config(repo_root=tmp_path)
+    config = replace(
+        config,
+        index_path=tmp_path / 'index.db',
+        security=SecurityConfig(encrypt_at_rest=False),
+    )
+    registry = type('Registry', (), {'workspaces': []})()
+
+    def fake_core(_config, _registry, db_path, **_kwargs):
+        _valid_db(db_path)
+        return {'chunk_count': 0}
+
+    def fake_commit(_base, _target):
+        raise IndexKeyUnavailable('keychain locked')
+
+    monkeypatch.setattr(indexer, '_build_global_index_core', fake_core)
+    monkeypatch.setattr(ig, 'commit_generation', fake_commit)
+
+    with pytest.raises(IndexKeyUnavailable):
+        indexer._build_global_index_leased(config, registry)
+
+    assert not pointer_path(config.index_path).exists()
+    assert not list(tmp_path.glob('index.db.gen-*')), (
+        'a key-resolution failure must discard the built generation, same as '
+        'any other publish-time error — the artifact is intact but has no '
+        'consumer once the build lease exits without committing it'
+    )

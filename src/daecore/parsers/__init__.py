@@ -102,7 +102,7 @@ def _ensure_within_repo(p: Path, repo_root: Path) -> Path:
 
     Without this fence, a `daecore.toml` with `path = "~/.ssh"` or
     `path = "/etc"` would be expanded as-is, indexed, and exposed via
-    the MCP `recall_<source>` tools.
+    the fixed MCP recall tools.
 
     Escape hatch for power users: `DAECORE_ALLOW_OUTSIDE_REPO=1` disables
     the check — NOT recommended; whatever you index becomes recallable.

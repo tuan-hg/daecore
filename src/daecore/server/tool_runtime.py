@@ -37,6 +37,8 @@ _T = TypeVar('_T')
 MCP_TOOL_TIMEOUT_ERROR_CODE = -32030
 MCP_TOOL_BUSY_ERROR_CODE = -32031
 MCP_TOOL_CONFIG_ERROR_CODE = -32032
+MCP_TOOL_STORE_LOCKED_ERROR_CODE = -32033
+MCP_TOOL_MIGRATION_REQUIRED_ERROR_CODE = -32034
 MCP_TOOL_TIMEOUT_HARD_EXIT_CODE = 124
 _DEFAULT_TIMEOUT_SEC = 30.0
 _DEFAULT_TIMEOUT_HARD_EXIT_SEC = 5.0
@@ -66,6 +68,7 @@ def mcp_tool_guard(
         @functools.wraps(fn)
         def _wrapped(*args: Any, **kwargs: Any) -> _T:
             ctx = _extract_ctx(args, kwargs)
+            _assert_tool_store_unlocked(tool_name)
             if breach_check:
                 _assert_recall_breach_gate(tool_name)
             return run_mcp_tool(tool_name, ctx, lambda: fn(*args, **kwargs))
@@ -73,6 +76,25 @@ def mcp_tool_guard(
         return _wrapped
 
     return _decorate
+
+
+def _assert_tool_store_unlocked(tool_name: str) -> None:
+    """Keep health available and refuse all content before any other probe."""
+    if tool_name == 'health':
+        return
+    from daecore.security.lock_state import StoreLockedError, assert_unlocked
+
+    try:
+        assert_unlocked()
+    except StoreLockedError as exc:
+        raise McpError(ErrorData(
+            code=MCP_TOOL_STORE_LOCKED_ERROR_CODE,
+            message=str(exc),
+            data={
+                'store_locked': True,
+                'recovery': 'check the OS keychain, then run `daecore doctor`',
+            },
+        )) from exc
 
 
 def _assert_recall_breach_gate(tool_name: str) -> None:
@@ -148,11 +170,17 @@ def _dispatch_autonomous_forget_sweep() -> None:
 
         def _run() -> None:
             try:
+                # Sweep on the daemon's own store so deletions enqueue their
+                # projection obligations where the drainer reads them. Passed
+                # as a factory: this fires on every tool call, and the store
+                # must not be opened unless a forget is actually due.
                 maybe_sweep_due(
                     config,
                     trigger='autonomous',
                     throttle_seconds=ENTRY_SWEEP_THROTTLE_SECONDS,
+                    store_factory=_server._get_memory_store,
                 )
+                _server._notify_projection_drainer()
             except Exception:  # noqa: BLE001 — best-effort background sweep
                 pass
 
@@ -165,14 +193,64 @@ def _dispatch_autonomous_forget_sweep() -> None:
         pass
 
 
+_legacy_backlog_clean_homes: set[str] = set()
+
+
+def _pending_legacy_entries_cached(home) -> list:
+    """Legacy-backlog gate probe with a sticky clean verdict per home.
+
+    The retired write-queue files can only disappear (the one-time
+    migration removes them; nothing recreates them), so a home proven
+    clean once stays clean for this process — no re-read/re-parse on every
+    ``remember``. A home WITH a backlog is never cached: the gate must
+    observe the migration clearing it.
+    """
+    from daecore.store.legacy import pending_legacy_entries
+
+    key = str(home)
+    if key in _legacy_backlog_clean_homes:
+        return []
+    pending = pending_legacy_entries(home)
+    if not pending:
+        _legacy_backlog_clean_homes.add(key)
+    return pending
+
+
 def run_mcp_tool(tool_name: str, ctx: Any | None, fn: Callable[[], _T]) -> _T:
     """Run ``fn`` under the configured native MCP tool deadline."""
     def _run_guarded() -> _T:
         if tool_name != 'health':
+            _assert_tool_store_unlocked(tool_name)
             import daecore.server as _server
             from daecore.storage.fs_safety import ensure_active_config_filesystems
 
-            ensure_active_config_filesystems(_server._get_config())
+            config = _server._get_config()
+            ensure_active_config_filesystems(config)
+            if tool_name == 'remember':
+                from pathlib import Path
+
+                memory_root = getattr(config, 'memory_root', None)
+                if memory_root is not None:
+                    pending = _pending_legacy_entries_cached(
+                        Path(memory_root).parent,
+                    )
+                    if pending:
+                        raise McpError(ErrorData(
+                            code=MCP_TOOL_MIGRATION_REQUIRED_ERROR_CODE,
+                            message=(
+                                'remember refused: retired acknowledged writes '
+                                'must be absorbed before new writes are accepted'
+                            ),
+                            data={
+                                'migration_required': True,
+                                'pending_legacy_writes': len(pending),
+                                'action_hint': (
+                                    'Stop the daemon, run `daecore store '
+                                    'encrypt-index` to review, then apply with '
+                                    '`--no-dry-run`.'
+                                ),
+                            },
+                        ))
             _dispatch_autonomous_forget_sweep()
         return fn()
 

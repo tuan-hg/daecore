@@ -60,6 +60,7 @@ from daecore.doctor.checks.encryption import (  # noqa: F401
     _check_page_checksum_mismatch,
     _check_plaintext_at_rest,
     _check_project_key_decrypt_fail,
+    _check_projection_outbox_lag,
     _check_tpm_unavailable_after_opt_in,
 )
 from daecore.doctor.checks.index import (  # noqa: F401
@@ -113,11 +114,7 @@ from daecore.doctor.checks.salience import (  # noqa: F401
 )
 from daecore.doctor.checks.scope import (  # noqa: F401
     _check_read_audit_rate,
-    _check_scope_default,
     _check_workspace_registry,
-    _load_scope_state,
-    _save_scope_state,
-    _scope_state_path,
 )
 from daecore.doctor.checks.setup_drift import (  # noqa: F401
     _check_bi_temporal_skew,
@@ -160,6 +157,7 @@ for _n in (
     '_check_content_rekey_integrity',
     '_check_content_rekey_pending',
     '_check_plaintext_at_rest',
+    '_check_projection_outbox_lag',
     '_check_workspace_registry',
     '_check_discovery_cascade_notice',
     '_check_embed_geometry',
@@ -188,7 +186,6 @@ for _n in (
     '_check_sample_query',
     '_check_scanner_flagged',
     '_check_schema',
-    '_check_scope_default',
     '_check_setup_ledger_writer',
     '_check_setup_schema_version',
     '_check_setup_sentinel_orphans',
@@ -204,14 +201,11 @@ for _n in (
     '_format_count_map',
     '_is_current_actionable_event',
     '_jsonl_summary',
-    '_load_scope_state',
     '_memory_stats',
     '_model_cache_candidates',
     '_parse_event_datetime',
     '_path_mtime_utc',
     '_salience_relay_installed',
-    '_save_scope_state',
-    '_scope_state_path',
     '_sqlcipher_memory_stats',
     '_virtual_table_summary',
 ):
@@ -1597,7 +1591,6 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('bi_temporal_skew_detected', _check_bi_temporal_skew, ARG_CONFIG),
     ('daecore-on-path', _check_daecore_on_path, ARG_NONE),
     ('event-log-errors', _check_event_log_errors, ARG_NONE),
-    ('scope-default', _check_scope_default, ARG_CONFIG),
     ('workspace-registry', _check_workspace_registry, ARG_CONFIG),
     ('scanner-flagged', _check_scanner_flagged, ARG_NONE),
     ('env-vars', _check_unknown_env_vars, ARG_NONE),
@@ -1620,6 +1613,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('content-rekey-pending', _check_content_rekey_pending, ARG_CONFIG),
     ('content-rekey-integrity', _check_content_rekey_integrity, ARG_CONFIG),
     ('plaintext-at-rest', _check_plaintext_at_rest, ARG_CONFIG),
+    ('projection-outbox-lag', _check_projection_outbox_lag, ARG_CONFIG),
     # Slotted before read-audit-rate so the registry order pin keeps holding.
     ('setup-template-drift', _check_setup_template_drift, ARG_PROJECT_ROOT),
     ('update-available', _check_update_available, ARG_CONFIG),

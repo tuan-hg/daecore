@@ -1,6 +1,6 @@
 """Lifecycle engine: state transitions, scoring, confidence, and edge maintenance.
 
-The Engine operates on a MemoryStore owner for locking and a JsonlBackend
+The Engine operates on a MemoryStore owner for locking and a backend adapter
 for file I/O. All locking is acquired via ``store._locked()`` so that tests
 can patch ``store._locked`` or ``store._acquire_file_lock_nonblocking``
 and have the intercept fire correctly.
@@ -149,10 +149,10 @@ DEFAULT_OVERLOAD_WINDOW_HOURS = 1.0
 # but doesn't need infinite history to satisfy the threshold of 2.
 _PRODUCER_HISTORY_CAP = 32
 _DISTINCT_QUERIES_CAP = 32
-# Distinct corroboration origins tracked per record (workspace_id, or scope
-# when no workspace is active). Capped FIFO so a record reinforced from many
-# repos can't bloat; once full, a never-seen origin still bumps
-# corroboration_count but its tag may be evicted (count is the durable signal,
+# Distinct corroboration origins tracked per record (workspace_id, or an
+# unattributed producer origin when no workspace resolves). Capped FIFO so a
+# record reinforced from many workspaces cannot bloat; once full, a never-seen
+# origin still bumps corroboration_count but its tag may be evicted (count is the durable signal,
 # the origin list is a bounded sample).
 _CORROBORATION_ORIGINS_CAP = 64
 
@@ -332,6 +332,27 @@ class Engine:
         edge_type: MemoryEdgeType = MemoryEdgeType.COACTIVATED,
         weight_delta: float = 1.0,
     ) -> list[MemoryEdge]:
+        edges, changed = self._prepare_reinforced_edges_locked(
+            records,
+            record_ids,
+            now=now,
+            edge_type=edge_type,
+            weight_delta=weight_delta,
+        )
+        if changed:
+            self._b._write_edges(edges)
+        return changed
+
+    def _prepare_reinforced_edges_locked(
+        self,
+        records: dict[str, MemoryRecord],
+        record_ids: list[str],
+        *,
+        now=None,
+        edge_type: MemoryEdgeType = MemoryEdgeType.COACTIVATED,
+        weight_delta: float = 1.0,
+    ) -> tuple[dict[str, MemoryEdge], list[MemoryEdge]]:
+        """Calculate edge replacements without committing them."""
         at = now or utc_now()
         active_ids = sorted({
             record_id for record_id in record_ids
@@ -339,7 +360,7 @@ class Engine:
             and record.state in ACTIVATABLE_STATES
         })
         if len(active_ids) < 2:
-            return []
+            return self._b._read_edges(), []
         edges = self._b._read_edges()
         changed: list[MemoryEdge] = []
         for source_id, target_id in combinations(active_ids, 2):
@@ -364,8 +385,7 @@ class Engine:
                 edge.last_activated_at = at
             edges[edge.id] = edge
             changed.append(edge)
-        self._b._write_edges(edges)
-        return changed
+        return edges, changed
 
     # ------------------------------------------------------------------
     # Writes
@@ -497,8 +517,8 @@ class Engine:
                     phrasings = phrasings[-_ALTERNATE_PHRASINGS_CAP:]
                 target.metadata['alternate_phrasings'] = phrasings
         records[target.id] = target
-        self._b._write_records(records)
-        return self.activate(
+        return self._activate_locked(
+            records,
             target.id,
             MemoryEventType.RECALLED,
             now=created_at,
@@ -800,11 +820,9 @@ class Engine:
                 resolved_zone = _derive_zone(anchors)
             # Stamp the origin workspace at creation. NULL in single-repo /
             # no-active-workspace modes. Memory stays all-visible across
-            # workspaces; this only tags the origin. A WAL-threaded value
-            # (resolved per-request from the relay cwd) is honored verbatim --
-            # including an explicit None -- so the async drainer cannot re-resolve
-            # against a since-changed pointer; only a truly-unset call (direct
-            # callers) falls back to the live pointer.
+            # workspaces; this only tags the origin. A request-threaded value is
+            # honored verbatim, including explicit None; only a truly-unset call
+            # (direct callers) falls back to the live pointer.
             if workspace_id is _WORKSPACE_UNSET:
                 from daecore.workspace.registry import resolve_active_workspace
                 origin_workspace_id = resolve_active_workspace()
@@ -848,8 +866,7 @@ class Engine:
             )
             _validate_record(record)
             records[record.id] = record
-            self._b._write_records(records)
-            self._b._append_event_unlocked(MemoryEvent(
+            created_event = MemoryEvent(
                 record_id=record.id,
                 event_type=MemoryEventType.CREATED,
                 created_at=created_at,
@@ -860,12 +877,39 @@ class Engine:
                     **({'overload': overload} if overload['overloaded'] else {}),
                     **({'bi_temporal_skew_detected': True} if skew_detected else {}),
                 },
-            ))
-            if facet_posteriors and classifier_version:
-                self._append_stamp_ledger(record, created_at)
+            )
+            stamp_entry = (
+                self._stamp_ledger_entry(record, created_at)
+                if facet_posteriors and classifier_version
+                else None
+            )
+            commit_remember = getattr(self._b, 'commit_remember', None)
+            if callable(commit_remember):
+                commit_remember(
+                    record,
+                    created_event,
+                    stamp_entry=stamp_entry,
+                )
+            else:
+                self._b._write_records(records)
+                self._b._append_event_unlocked(created_event)
+                if stamp_entry is not None:
+                    self._append_stamp_ledger_entry(stamp_entry)
             return record
 
-    def _append_stamp_ledger(self, record: MemoryRecord, created_at) -> None:
+    @staticmethod
+    def _stamp_ledger_entry(record: MemoryRecord, created_at) -> dict[str, Any]:
+        return {
+            'ts': created_at.isoformat(),
+            'record_id': record.id,
+            'classifier_version': record.classifier_version,
+            'tau_version': record.tau_version,
+            'posteriors': record.facet_posteriors,
+            'content_types': list(record.types),
+            'content': record.content,
+        }
+
+    def _append_stamp_ledger_entry(self, entry: dict[str, Any]) -> None:
         """Append one classifier-stamp sample to the sealed-banking ledger.
 
         Every classifier stamp over live traffic is banked — text plus the
@@ -876,18 +920,13 @@ class Engine:
         must never block a write.
         """
         try:
+            encrypted_append = getattr(self._b, 'append_stamp_ledger', None)
+            if callable(encrypted_append):
+                encrypted_append(entry)
+                return
             import json as _json
             from pathlib import Path as _Path
             ledger = _Path(self._store.memory_dir) / 'stamp_ledger.jsonl'
-            entry = {
-                'ts': created_at.isoformat(),
-                'record_id': record.id,
-                'classifier_version': record.classifier_version,
-                'tau_version': record.tau_version,
-                'posteriors': record.facet_posteriors,
-                'content_types': list(record.types),
-                'content': record.content,
-            }
             with open(ledger, 'a', encoding='utf-8') as f:
                 f.write(_json.dumps(entry, ensure_ascii=False) + '\n')
         except Exception:  # noqa: BLE001 — banking must never block a write
@@ -905,93 +944,143 @@ class Engine:
         query: str | None = None,
     ) -> MemoryRecord:
         event_type = MemoryEventType(event_type)
-        at = now or utc_now()
         with self._store._locked():
             records = self._b._read_records()
-            record = records[record_id]
-            if record.state not in ACTIVATABLE_STATES or record.state in TERMINAL_STATES:
-                self._b._append_event_unlocked(MemoryEvent(
-                    record_id=record.id,
-                    event_type=MemoryEventType.BLOCKED,
-                    created_at=at,
-                    reason=reason or f'activation blocked for {record.state.value} memory',
-                    metadata={
-                        'requested_event_type': event_type.value,
-                        'state': record.state.value,
-                        **dict(metadata or {}),
-                    },
-                ))
-                return record
-            delta, multiplier = ACTIVATION_PROFILES.get(event_type, (0.0, 1.0))
-            record.strength = current_strength(record, now=at)
-            record.strength = max(0.0, min(1.0, record.strength + delta))
-            record.base_half_life_hours = clamp_half_life(
-                record.tier,
-                record.base_half_life_hours * multiplier,
+            return self._activate_locked(
+                records,
+                record_id,
+                event_type,
+                now=now,
+                reason=reason,
+                coactivated_ids=coactivated_ids,
+                metadata=metadata,
+                query=query,
             )
-            record.updated_at = at
-            record.last_activated_at = at
-            record.activation_count += 1
-            if event_type in _QUERY_BEARING_EVENT_TYPES:
-                record.recall_count += 1
-                if query is not None:
-                    normalised = normalize_query(query)
-                    if normalised and normalised not in record.distinct_recall_queries:
-                        record.distinct_recall_queries.append(normalised)
-                        if len(record.distinct_recall_queries) > _DISTINCT_QUERIES_CAP:
-                            record.distinct_recall_queries = (
-                                record.distinct_recall_queries[-_DISTINCT_QUERIES_CAP:]
-                            )
-            if event_type in {
-                MemoryEventType.USED,
-                MemoryEventType.VALIDATED,
-                MemoryEventType.SYNTHESIZED,
-            }:
-                record.successful_use_count += 1
-            if event_type == MemoryEventType.VALIDATED:
-                record.validated_use_count += 1
-                record.confidence = min(1.0, max(record.confidence, record.confidence + 0.05))
-            if event_type == MemoryEventType.CONTRADICTED:
-                record.conflict_count += 1
-            if coactivated_ids:
-                record.linked_memory_ids = sorted(set(record.linked_memory_ids).union(coactivated_ids))
-            if metadata:
-                record.metadata.update(metadata)
 
-            promotion_metadata: dict[str, Any] | None = None
-            if (
-                event_type in _QUERY_BEARING_EVENT_TYPES
-                and record.state == MemoryState.CANDIDATE
-                and len(record.distinct_recall_queries) >= _PROMOTION_DISTINCT_QUERIES_THRESHOLD
-            ):
-                record.state = MemoryState.ACTIVE
-                promotion_metadata = {
-                    'state_transition': 'candidate->active',
-                    'gate': 'distinct_queries',
-                    'distinct_query_count': len(record.distinct_recall_queries),
-                }
-            records[record_id] = record
-            self._b._write_records(records)
-            event_metadata = dict(metadata or {})
-            if promotion_metadata:
-                event_metadata.update(promotion_metadata)
+    def _activate_locked(
+        self,
+        records: dict[str, MemoryRecord],
+        record_id: str,
+        event_type: MemoryEventType,
+        *,
+        now=None,
+        reason: str | None = None,
+        coactivated_ids: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        query: str | None = None,
+    ) -> MemoryRecord:
+        """Apply one activation while the owner already holds the store lock."""
+        at = now or utc_now()
+        record = records[record_id]
+        if record.state not in ACTIVATABLE_STATES or record.state in TERMINAL_STATES:
             self._b._append_event_unlocked(MemoryEvent(
                 record_id=record.id,
-                event_type=event_type,
+                event_type=MemoryEventType.BLOCKED,
                 created_at=at,
-                reason=reason,
-                delta_strength=delta,
-                half_life_multiplier=multiplier,
-                coactivated_ids=list(coactivated_ids or []),
-                metadata=event_metadata,
+                reason=reason or f'activation blocked for {record.state.value} memory',
+                metadata={
+                    'requested_event_type': event_type.value,
+                    'state': record.state.value,
+                    **dict(metadata or {}),
+                },
             ))
-            if coactivated_ids and event_type in {
-                MemoryEventType.BRIEF,
-                MemoryEventType.USED,
-                MemoryEventType.VALIDATED,
-            }:
-                self._reinforce_edges_locked(records, [record.id, *coactivated_ids], now=at)
             return record
+
+        delta, multiplier = ACTIVATION_PROFILES.get(event_type, (0.0, 1.0))
+        record.strength = current_strength(record, now=at)
+        record.strength = max(0.0, min(1.0, record.strength + delta))
+        record.base_half_life_hours = clamp_half_life(
+            record.tier,
+            record.base_half_life_hours * multiplier,
+        )
+        record.updated_at = at
+        record.last_activated_at = at
+        record.activation_count += 1
+        if event_type in _QUERY_BEARING_EVENT_TYPES:
+            record.recall_count += 1
+            if query is not None:
+                normalised = normalize_query(query)
+                if normalised and normalised not in record.distinct_recall_queries:
+                    record.distinct_recall_queries.append(normalised)
+                    if len(record.distinct_recall_queries) > _DISTINCT_QUERIES_CAP:
+                        record.distinct_recall_queries = (
+                            record.distinct_recall_queries[-_DISTINCT_QUERIES_CAP:]
+                        )
+        if event_type in {
+            MemoryEventType.USED,
+            MemoryEventType.VALIDATED,
+            MemoryEventType.SYNTHESIZED,
+        }:
+            record.successful_use_count += 1
+        if event_type == MemoryEventType.VALIDATED:
+            record.validated_use_count += 1
+            record.confidence = min(
+                1.0,
+                max(record.confidence, record.confidence + 0.05),
+            )
+        if event_type == MemoryEventType.CONTRADICTED:
+            record.conflict_count += 1
+        if coactivated_ids:
+            record.linked_memory_ids = sorted(
+                set(record.linked_memory_ids).union(coactivated_ids)
+            )
+        if metadata:
+            record.metadata.update(metadata)
+
+        promotion_metadata: dict[str, Any] | None = None
+        if (
+            event_type in _QUERY_BEARING_EVENT_TYPES
+            and record.state == MemoryState.CANDIDATE
+            and len(record.distinct_recall_queries)
+            >= _PROMOTION_DISTINCT_QUERIES_THRESHOLD
+        ):
+            record.state = MemoryState.ACTIVE
+            promotion_metadata = {
+                'state_transition': 'candidate->active',
+                'gate': 'distinct_queries',
+                'distinct_query_count': len(record.distinct_recall_queries),
+            }
+        records[record_id] = record
+        event_metadata = dict(metadata or {})
+        if promotion_metadata:
+            event_metadata.update(promotion_metadata)
+        event = MemoryEvent(
+            record_id=record.id,
+            event_type=event_type,
+            created_at=at,
+            reason=reason,
+            delta_strength=delta,
+            half_life_multiplier=multiplier,
+            coactivated_ids=list(coactivated_ids or []),
+            metadata=event_metadata,
+        )
+
+        edges: dict[str, MemoryEdge] | None = None
+        if coactivated_ids and event_type in {
+            MemoryEventType.BRIEF,
+            MemoryEventType.USED,
+            MemoryEventType.VALIDATED,
+        }:
+            edges, changed = self._prepare_reinforced_edges_locked(
+                records,
+                [record.id, *coactivated_ids],
+                now=at,
+            )
+            if not changed:
+                # No edge was created or reinforced (e.g. every coactivated id
+                # was stale or non-activatable); a non-None edges dict would
+                # trigger a byte-identical full edges rewrite downstream.
+                edges = None
+
+        commit_activation = getattr(self._b, 'commit_activation', None)
+        if callable(commit_activation):
+            commit_activation(record, event, edges=edges)
+        else:
+            self._b._write_records(records)
+            self._b._append_event_unlocked(event)
+            if edges is not None:
+                self._b._write_edges(edges)
+        return record
 
     def activate_many(
         self,

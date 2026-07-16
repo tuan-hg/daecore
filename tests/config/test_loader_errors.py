@@ -127,7 +127,7 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
                 'schema_version=1\n[mcp]\ntool_timeout_sec=-1\n'
                 '[[sources]]\nname="a"\npath="x"\n'
             ),
-            'scope_mode_invalid': (
+            'retired_scope_table': (
                 'schema_version=1\n[scope]\nmode="halfway"\n'
                 '[[sources]]\nname="a"\npath="x"\n'
             ),

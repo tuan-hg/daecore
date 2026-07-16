@@ -17,7 +17,7 @@
 // Behavior
 //
 // On every Agent tool dispatch, emit ~4 lines of stderr nudging the
-// subagent toward brief / recall_<source> for reads
+// subagent toward brief / the intent-matched recall tool for reads
 // and remember for writes. Stderr from PreToolUse hooks lands
 // in the subagent's prompt context.
 //

@@ -976,6 +976,18 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     'automated path. Review the artifacts only through an '
                     'encrypted channel.',
     ),
+    'projection-outbox-lag': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description=(
+            'Inspect the reported index/key condition, then restart the daemon '
+            'to resume canonical projection-outbox draining. An obligation at '
+            'the retry cap points at its own record: inspect last_error, then '
+            'supersede or forget the record whose content cannot project — a '
+            'restart does not clear a content-specific failure. --fix cannot '
+            'safely discard or replay durable obligations.'
+        ),
+    ),
     'reconciler-readback': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
@@ -997,11 +1009,6 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     'journal remains; re-run `daecore store rekey --apply` to finish '
                     'repairing record-reference integrity from the journal; --fix has no safe '
                     'automated path here.',
-    ),
-    'scope-default': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Scope mode is operator-configured via [scope] in daecore.toml.',
     ),
     'workspace-registry': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,

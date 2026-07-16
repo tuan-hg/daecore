@@ -81,12 +81,9 @@ def _memory_stats(config) -> dict:
         from daecore.memory.store import MemoryStore, StoreNotProvisionedError
         store = MemoryStore(config, create=False)
     except StoreNotProvisionedError:
-        # The presence guard above is home-scoped, but MemoryStore routes
-        # PROJECT-scoped (DAECORE_PROJECT_ID). A home that has SOME
-        # provisioned project can still route to a DIFFERENT, unprovisioned
-        # one; create=False raises here rather than provisioning that ghost
-        # project just to answer a health check. Read it exactly like the
-        # home-wide absent case.
+        # A project-scoped audit store can satisfy the broad encrypted-artifact
+        # probe while the installation-global memory store is still absent.
+        # The read-only constructor must not provision it for a health check.
         return stats
     except Exception as exc:  # noqa: BLE001 — doctor should report, not crash.
         stats['status'] = 'FAIL'

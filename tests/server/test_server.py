@@ -5,6 +5,8 @@ import types
 import unittest
 from pathlib import Path
 
+import pytest
+
 from tests._server_test_helpers import (  # noqa: E402
     _BASIC_TOML,
     _load_server_with_config,
@@ -12,6 +14,21 @@ from tests._server_test_helpers import (  # noqa: E402
 )
 
 _stub_deps()
+
+
+def test_get_model_warm_path_never_reenters_model_staging(monkeypatch):
+    from daecore.inference import model_registry
+    from daecore.server import lifecycle
+
+    warm = object()
+    monkeypatch.setattr(lifecycle._state, '_model', warm)
+    monkeypatch.setattr(
+        model_registry,
+        'register_embed_model',
+        lambda *_args, **_kwargs: pytest.fail('warm model path re-entered staging'),
+    )
+
+    assert lifecycle._get_model() is warm
 
 class AutoToolRegistrationTests(unittest.TestCase):
     def test_fixed_recall_surface_registered(self):

@@ -77,12 +77,11 @@ def _index_fingerprints(config) -> tuple[dict[str, str | None], str | None, bool
 def _store_classifier_version(config) -> str | None:
     """Read the classifier anchor from the memory store, get-only.
 
-    ``create=False`` (open-existing): the presence probe is home-scoped, but
-    MemoryStore routes PROJECT-scoped (DAECORE_PROJECT_ID). If the routed
-    project is not the one that satisfied the probe and has no store yet,
-    open-existing raises rather than provisioning a fresh encrypted store +
-    sealing a key inside what must stay a read-only probe. A store that is
-    absent, unprovisioned, or on an unsafe filesystem reads as no anchor.
+    ``create=False`` (open-existing): a broad home probe may find a
+    project-scoped audit store while the installation-global memory store is
+    absent. Open-existing raises rather than provisioning a fresh encrypted
+    authority inside what must stay a read-only probe. An absent,
+    unprovisioned, or unsafe store reads as no anchor.
     """
     from daecore.memory import MemoryStore
     from daecore.memory.migrations.content_migration import read_store_meta

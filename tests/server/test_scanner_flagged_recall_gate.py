@@ -103,7 +103,7 @@ def test_flagged_excluded_from_timeline_and_history():
         flagged = _write("timeline marker flagged body", flagged=True)
         clean = _write("timeline marker clean body", flagged=False)
 
-        with patch.object(_s, "_get_config", return_value=cfg):
+        with patch.object(_s, "_get_memory_store", return_value=store):
             timeline = _memory_timeline_items(
                 "marker", since=None, until=None, max_results=20
             )
@@ -182,23 +182,6 @@ def test_flagged_predecessor_not_resurrected_by_as_of():
     assert "flagged historical body" not in texts  # flagged predecessor withheld
     assert dropped == 1  # only the flagged version was current at `at` → dropped
     assert substituted == 0
-
-
-def test_wal_overlay_carries_scanner_flag_off_pending_write():
-    """recall_memory's WAL overlay skips a flagged pending write by keying on the
-    `scanner_flagged` field _to_searcher_row carries off the memtable row. Pin that
-    carry — the load-bearing half the overlay's row.get('scanner_flagged') skip
-    depends on (the overlay consumer itself is covered in test_server_memory_tools)."""
-    from daecore.store.write_queue import _to_searcher_row
-
-    flagged = _to_searcher_row(
-        {"chunk_id": "m_flagged", "content": "injection body",
-         "_daecore_scanner_flagged": True}
-    )
-    clean = _to_searcher_row({"chunk_id": "m_clean", "content": "ordinary body"})
-
-    assert flagged["scanner_flagged"] is True
-    assert clean["scanner_flagged"] is False
 
 
 def test_search_memory_excludes_scanner_flagged():

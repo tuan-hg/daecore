@@ -59,7 +59,6 @@ LIFECYCLE_ONLY_LEAVES = {
     "memory sync-native",
     "refresh",
     "restart",
-    "store attribute",
     "store backup",
     "store export",
     "store import",

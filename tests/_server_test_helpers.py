@@ -58,6 +58,35 @@ def _restore_daecore_config_at_exit() -> None:
 atexit.register(_restore_daecore_config_at_exit)
 
 
+class _TestEmbeddingModel:
+    """Deterministic no-I/O embedder for server-surface unit tests."""
+
+    def embed(self, texts, **_kwargs):
+        for _text in texts:
+            yield [0.0] * 768
+
+
+class _TestEmptySearcher:
+    """No-I/O empty index for tests that are not about index lifecycle."""
+
+    chunk_count = 0
+
+    def _rowids_for_facets(self, *_args, **_kwargs):
+        return set()
+
+    def hybrid_search(self, *_args, **_kwargs):
+        return []
+
+    def search(self, *_args, **_kwargs):
+        return []
+
+    def invalidate_caches(self):
+        return None
+
+    def close(self):
+        return None
+
+
 # ---------------------------------------------------------------------------
 # _stub_deps — must be called before any daecore.server import in a process
 # ---------------------------------------------------------------------------
@@ -183,7 +212,11 @@ def _load_server_with_config(toml_text: str):
                 _st._config = None
                 _st._searcher = None
                 _st._model = None
-                _st._write_queue = None
+                _drainer = getattr(_st, '_outbox_drainer', None)
+                if _drainer is not None:
+                    _drainer.stop()
+                _st._outbox_drainer = None
+                _st._memory_store = None
                 _st._stale_check_done = False
                 _st._background_rebuild_in_progress = False
 
@@ -227,7 +260,11 @@ def _load_server_with_config(toml_text: str):
             server._state._config = None
             server._state._searcher = None
             server._state._model = None
-            server._state._write_queue = None
+            _drainer = getattr(server._state, '_outbox_drainer', None)
+            if _drainer is not None:
+                _drainer.stop()
+            server._state._outbox_drainer = None
+            server._state._memory_store = None
             server._state._stale_check_done = False
             server._state._background_rebuild_in_progress = False
     except AttributeError:
@@ -268,6 +305,13 @@ def _load_server_with_config(toml_text: str):
         from daecore.config import load_config as _load_config
         with server._state._singleton_lock:
             server._state._config = _load_config()
+            # Server-surface tests exercise dispatch/rendering, not model
+            # staging. Keep accidental `_embed()` calls deterministic and
+            # offline; model-loading tests use lifecycle directly or replace
+            # `_get_model` explicitly.
+            server._state._model = _TestEmbeddingModel()
+            server._state._searcher = _TestEmptySearcher()
+            server._state._searcher_generation_token = None
     except Exception:  # noqa: BLE001
         # Config load failures surface as test failures, not helper failures;
         # re-raise so the caller sees it immediately, not a confusing downstream
@@ -305,6 +349,8 @@ def _cancel_debounce(server_mod) -> None:
 
 _BASIC_TOML = (
     'schema_version = 1\n'
+    '[security]\n'
+    'encrypt_at_rest = false\n'
     '[[sources]]\n'
     'name = "lessons"\n'
     'path = "docs/lessons.md"\n'

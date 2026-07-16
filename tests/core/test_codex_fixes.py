@@ -1,11 +1,4 @@
-"""Regressions guarding async-memory-path invariants.
-
-Locks in: returned memory ids are durable; per-source recalls never carry
-MemTable rows under another source's authority; MemTable rows preserve
-workspace_id so the workspace filter can act; scanner verdict survives
-WriteQueue drain into durable metadata; embedder warmup never blocks the
-launcher's bind+pidfile readiness path.
-"""
+"""Regressions guarding canonical-write and projection-path invariants."""
 from __future__ import annotations
 
 import sys
@@ -31,7 +24,7 @@ _stub_sqlite_vec()
 
 class StableIdTests:
     def test_server_record_id_matches_memory_id_helper(self):
-        """The id the server stamps on the WAL is the same id MemoryStore computes."""
+        """The public id helper is the same identity MemoryStore computes."""
         from daecore.memory.schema import (
             MemoryTier,
             memory_id,
@@ -60,13 +53,8 @@ class StableIdTests:
             'get() succeed after the drainer runs'
         )
 
-    def test_remember_id_round_trips_through_drain(self, tmp_path):
-        """End-to-end: server-computed id resolves to the same durable record post-drain.
-
-        Guards against drift in MemoryStore's id-computation: if the
-        helper-to-helper comparison drifts apart from production behavior,
-        supersede_memory/get against the returned id would silently break.
-        """
+    def test_remember_id_round_trips_through_canonical_commit(self, tmp_path):
+        """The acknowledged id resolves immediately from the canonical store."""
         from daecore.memory.schema import (
             memory_id,
             tier_for_types,
@@ -76,7 +64,6 @@ class StableIdTests:
             MemoryStore,
             _constrain_content,
         )
-        from daecore.store.write_queue import WriteQueue
 
         content = 'durable observation for round-trip test'
         types_in = ['observation']
@@ -86,23 +73,10 @@ class StableIdTests:
         server_id = memory_id(constrained)
 
         store = MemoryStore(tmp_path)
-        wq = WriteQueue(
-            wal_path=tmp_path / 'wal.jsonl',
-            memory_store=store,
-            _start_drainer=False,
-        )
-        wq.write({
-            'id': server_id,
-            'content': content,
-            'types': types_in,
-            'tier': None,
-            'tags': None,
-            'confidence': 0.70,
-            '_stamped_source': None,
-        })
-        wq._drain_once()
+        stored = store.remember(content, types=types_in)
 
         record = store.get(server_id)
+        assert stored.id == server_id
         assert record is not None, (
             'durable get(returned_id) must succeed after drain; otherwise '
             'supersede_memory/get against the returned id would fail in prod'
@@ -125,87 +99,39 @@ class StableIdTests:
         assert a == b
 
 
-class PerSourceMemTableLeakTests:
-    def test_search_source_body_does_not_reference_union_memtable(self):
-        """`_search_source` body must not call `_union_memtable`.
-
-        Memory records carry their own authority and would otherwise appear
-        under recall_<source> as if they came from that corpus.
-        """
+class PerSourceProjectionLeakTests:
+    def test_search_source_body_does_not_add_pending_memory(self):
+        """Corpus source recall must not union pending memory obligations."""
         src = (ROOT / 'src' / 'daecore' / 'server' / 'search.py').read_text(encoding='utf-8')
         start = src.find('def _search_source(')
         assert start >= 0
         end = src.find('def _search_corpus(', start)
         assert end > start
         body = src[start:end]
-        assert '_union_memtable(' not in body
+        assert 'pending_projection' not in body
 
 
 class WorkspaceIdOnRowTests:
-    def test_to_searcher_row_includes_workspace_id(self):
-        from daecore.store.write_queue import _to_searcher_row
-        record = {
-            'id': 'mem_abc',
-            'content': 'hello',
-            'workspace_id': 'ws-repo-a',
-            'types': ['observation'],
-            'confidence': 0.7,
-        }
-        row = _to_searcher_row(record)
+    def test_to_searcher_row_includes_workspace_id(self, tmp_path):
+        from daecore.memory.index_projection import record_to_chunk
+        from daecore.memory.store import MemoryStore
+
+        record = MemoryStore(tmp_path).remember(
+            'hello from a workspace', workspace_id='ws-repo-a',
+        )
+        row = record_to_chunk(record)
         assert row.get('workspace_id') == 'ws-repo-a'
 
-    def test_to_searcher_row_workspace_id_none_passes_through(self):
-        from daecore.store.write_queue import _to_searcher_row
-        record = {'id': 'mem_def', 'content': 'no workspace'}
-        row = _to_searcher_row(record)
+    def test_to_searcher_row_workspace_id_none_passes_through(self, tmp_path):
+        from daecore.memory.index_projection import record_to_chunk
+        from daecore.memory.store import MemoryStore
+
+        record = MemoryStore(tmp_path).remember('no workspace')
+        row = record_to_chunk(record)
         assert 'workspace_id' in row
         assert row['workspace_id'] is None
 
-
 class ScannerFlagPersistenceTests:
-    def test_flush_one_forwards_scanner_flagged_kwarg(self, tmp_path):
-        """WAL `_daecore_scanner_flagged` → MemoryStore.remember(scanner_flagged=True)."""
-        from daecore.store.write_queue import WriteQueue
-
-        calls = []
-
-        class _FakeStore:
-            def remember(self, content, **kwargs):
-                calls.append(kwargs)
-                from types import SimpleNamespace
-                return SimpleNamespace(
-                    id='mem_fake',
-                    types=['observation'],
-                    tier=SimpleNamespace(value='short'),
-                    state=SimpleNamespace(value='candidate'),
-                    workspace_id=None,
-                    source='agent',
-                    source_origin='unknown',
-                )
-
-        wq = WriteQueue(
-            wal_path=tmp_path / 'wal.jsonl',
-            memory_store=_FakeStore(),
-            _start_drainer=False,
-        )
-
-        record = {
-            'id': 'mem_flag1',
-            'content': 'flagged content',
-            'types': ['observation'],
-            'tier': None,
-            'scope': None,
-            'tags': None,
-            'confidence': 0.70,
-            '_stamped_source': None,
-            '_daecore_scanner_flagged': True,
-        }
-        wq.write(record)
-        wq._drain_once()
-
-        assert len(calls) == 1
-        assert calls[0].get('scanner_flagged') is True
-
     def test_memory_store_persists_scanner_flagged_to_metadata(self, tmp_path):
         """MemoryStore.remember(scanner_flagged=True) sets metadata.scanner_flagged=True."""
         from daecore.memory.store import MemoryStore

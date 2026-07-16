@@ -197,3 +197,87 @@ def test_health_tool_remains_available_without_active_store_preflight(
     wrapped = tool_runtime.mcp_tool_guard('health')(lambda ctx=None: 'healthy')
 
     assert wrapped() == 'healthy'
+
+
+def test_locked_store_refuses_every_content_tool_structurally(monkeypatch):
+    from daecore.security import lock_state
+
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
+    lock_state.set_locked('test keychain unavailable')
+    try:
+        wrapped = tool_runtime.mcp_tool_guard('recall_memory')(
+            lambda ctx=None: pytest.fail('locked content handler must not run')
+        )
+        with pytest.raises(tool_runtime.McpError) as exc_info:
+            wrapped()
+    finally:
+        lock_state.clear_locked()
+
+    err = exc_info.value.error
+    assert err.code == tool_runtime.MCP_TOOL_STORE_LOCKED_ERROR_CODE
+    assert err.data['store_locked'] is True
+    assert 'OS keychain' in err.message
+
+
+def test_locked_store_keeps_health_tool_available(monkeypatch):
+    from daecore.security import lock_state
+
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
+    lock_state.set_locked('test keychain unavailable')
+    try:
+        wrapped = tool_runtime.mcp_tool_guard('health')(
+            lambda ctx=None: 'locked health available'
+        )
+        assert wrapped() == 'locked health available'
+    finally:
+        lock_state.clear_locked()
+
+
+def test_locked_store_precedes_recall_breach_probe(monkeypatch):
+    """Locked mode is content-blind, so it cannot inspect breach state first."""
+    from daecore.security import lock_state
+    from daecore.server import tool_runtime
+
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
+    monkeypatch.setattr(
+        tool_runtime,
+        '_assert_recall_breach_gate',
+        lambda _name: pytest.fail('breach state must not be read while locked'),
+    )
+    wrapped = tool_runtime.mcp_tool_guard(
+        'recall_memory', breach_check=True,
+    )(lambda ctx=None: 'must not run')
+    lock_state.set_locked('test keychain unavailable')
+    try:
+        with pytest.raises(tool_runtime.McpError) as raised:
+            wrapped()
+    finally:
+        lock_state.clear_locked()
+    assert raised.value.error.data['store_locked'] is True
+
+
+def test_pending_retired_wal_refuses_remember_but_not_reads(monkeypatch, tmp_path):
+    from mcp.shared.exceptions import McpError
+
+    from daecore.server import tool_runtime
+
+    config = type('Config', (), {'memory_root': tmp_path / 'memory'})()
+    monkeypatch.setattr('daecore.server._get_config', lambda: config)
+    monkeypatch.setattr(
+        'daecore.storage.fs_safety.ensure_active_config_filesystems',
+        lambda _config: None,
+    )
+    monkeypatch.setattr(
+        'daecore.store.legacy.pending_legacy_entries',
+        lambda _home: [(tmp_path / 'write_queue.wal.jsonl', {'id': 'mem-old'})],
+    )
+    monkeypatch.setattr(tool_runtime, '_dispatch_autonomous_forget_sweep', lambda: None)
+    monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 0)
+
+    with pytest.raises(McpError) as captured:
+        tool_runtime.run_mcp_tool(
+            'remember', None, lambda: pytest.fail('write handler must not run'),
+        )
+
+    assert captured.value.error.data['migration_required'] is True
+    assert tool_runtime.run_mcp_tool('recall_memory', None, lambda: 'read-ok') == 'read-ok'

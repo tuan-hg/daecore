@@ -113,15 +113,15 @@ class CorpusMigration13To131Tests(unittest.TestCase):
 
         stub = SimpleNamespace(conn=self.conn, _workspace_rowids_cache={})
         scoped = SemanticSearcher._rowids_for_workspace(stub, ["ws-aaa111"])
-        # the scoped corpus row AND the NULL workspace-agnostic row are visible
+        # Strict corpus selection admits only rows that prove membership.
         self.assertIn(self.r1, scoped)
-        self.assertIn(self.r2, scoped)
+        self.assertNotIn(self.r2, scoped)
 
         other = SemanticSearcher._rowids_for_workspace(
             SimpleNamespace(conn=self.conn, _workspace_rowids_cache={}), ["ws-zzz999"])
-        # a different workspace sees only the NULL row, never c1's migrated value
+        # A different workspace sees neither the migrated row nor unowned NULL.
         self.assertNotIn(self.r1, other)
-        self.assertIn(self.r2, other)
+        self.assertNotIn(self.r2, other)
 
     def test_idempotent_when_already_current(self):
         migrate_corpus_schema(self.conn, target="13.1")
@@ -137,8 +137,8 @@ class CorpusMigration13To131Tests(unittest.TestCase):
 
     def test_v12_adds_nullable_workspace_column_without_reembed(self):
         # A v12 index predates the scope column entirely: 12 -> 13.1 is a pure
-        # nullable ADD COLUMN, so embeddings are preserved and recall still works
-        # (every row scoped NULL = workspace-agnostic, correct for single-repo).
+        # nullable ADD COLUMN, so embeddings are preserved. Rows remain hidden
+        # under strict selection until the one-time rebuild attributes them.
         tmp2 = tempfile.mkdtemp()
         try:
             path = Path(tmp2) / "v12.db"
@@ -169,11 +169,11 @@ class CorpusMigration13To131Tests(unittest.TestCase):
             self.assertEqual(storage.get_meta(conn, "schema_version"), "13.1")
             # embeddings preserved
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM vec_chunks").fetchone()["n"], 1)
-            # read-side: the NULL-scoped row is visible under any workspace filter
+            # Read-side: NULL corpus membership fails closed under a strict pin.
             from daecore.retrieval.searcher import SemanticSearcher
             scoped = SemanticSearcher._rowids_for_workspace(
                 SimpleNamespace(conn=conn, _workspace_rowids_cache={}), ["ws-anything"])
-            self.assertIn(r1, scoped)
+            self.assertNotIn(r1, scoped)
             conn.close()
         finally:
             shutil.rmtree(tmp2, ignore_errors=True)

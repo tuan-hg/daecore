@@ -6,8 +6,9 @@ Covers IDR-001 semantics:
   - scan clean   -> neither marker set
   - other Exception -> _daecore_scanner_flagged=True (fail-closed)
 
-The write-queue is intercepted at the _get_write_queue boundary so tests
-never touch disk and do not need a live drainer thread.
+The canonical store is intercepted at the ``_get_memory_store`` boundary so
+tests can inspect the exact scanner verdict committed by the synchronous write
+path without touching the operator's store.
 """
 from __future__ import annotations
 
@@ -38,40 +39,52 @@ _MISSING = object()
 
 
 # ---------------------------------------------------------------------------
-# Shared fake write-queue
+# Shared fake canonical store
 # ---------------------------------------------------------------------------
 
-class _CapturingWriteQueue:
-    """Minimal stand-in for WriteQueue; captures the dict passed to write()."""
+class _CapturingStore:
+    """Minimal stand-in for MemoryStore; capture remember keyword arguments."""
 
     def __init__(self):
-        self.written: list[dict] = []
+        self.calls: list[dict] = []
+        self.backend_kind = 'sqlcipher'
 
-    def write(self, record: dict) -> None:
-        self.written.append(dict(record))
+    def remember(self, content: str, **kwargs):
+        self.calls.append({'content': content, **kwargs})
+        metadata = {}
+        if kwargs.get('scanner_flagged'):
+            metadata['scanner_flagged'] = True
+        if kwargs.get('scanner_unavailable'):
+            metadata['scanner_unavailable'] = True
+        return types.SimpleNamespace(
+            id='mem_scanner_test',
+            state=types.SimpleNamespace(value='candidate'),
+            types=['observation'],
+            metadata=metadata,
+        )
 
 
-def _install_fake_wq(server):
-    """Replace server._get_write_queue with one returning a capturing stub.
+def _install_fake_store(server):
+    """Replace server._get_memory_store with one returning a capturing stub.
 
-    Returns (fake_wq, original_fn). Caller must call _restore_get_wq() in
+    Returns (fake_store, original_fn). Caller must call ``_restore_store`` in
     a finally block to avoid leaking the patch across tests.
     """
-    fake_wq = _CapturingWriteQueue()
-    server._state._write_queue = None
+    fake_store = _CapturingStore()
+    server._state._memory_store = None
 
-    original_get = server._get_write_queue
+    original_get = server._get_memory_store
 
     def _fake_get():
-        return fake_wq
+        return fake_store
 
-    server._get_write_queue = _fake_get
-    return fake_wq, original_get
+    server._get_memory_store = _fake_get
+    return fake_store, original_get
 
 
-def _restore_get_wq(server, original):
-    server._get_write_queue = original
-    server._state._write_queue = None
+def _restore_store(server, original):
+    server._get_memory_store = original
+    server._state._memory_store = None
 
 
 # ---------------------------------------------------------------------------
@@ -111,11 +124,11 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
         """ImportError on scanner import sets _daecore_scanner_unavailable=True.
 
         This was the bug: previously ImportError silently passed, leaving the
-        WAL record with no marker.  Operators could not distinguish unscanned
+        canonical record with no marker. Operators could not distinguish unscanned
         records from scanned-clean records after the fact.
         """
         key, prev = _block_scanner_import()
-        fake_wq, orig = _install_fake_wq(self.server)
+        fake_store, orig = _install_fake_store(self.server)
         try:
             result = self.server.remember(
                 content="observation that bypasses scanner",
@@ -123,23 +136,17 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
             )
         finally:
             _unblock_scanner_import(key, prev)
-            _restore_get_wq(self.server, orig)
+            _restore_store(self.server, orig)
 
         self.assertIn("Stored `mem_", result, "remember() must return success")
-        self.assertEqual(len(fake_wq.written), 1)
-        record = fake_wq.written[0]
+        self.assertEqual(len(fake_store.calls), 1)
+        record = fake_store.calls[0]
 
         self.assertTrue(
-            record.get("_daecore_scanner_unavailable"),
-            "_daecore_scanner_unavailable must be True when scanner ImportError",
+            record.get("scanner_unavailable"),
+            "scanner_unavailable must be True when scanner ImportError",
         )
-        self.assertNotIn(
-            "_daecore_scanner_flagged",
-            record,
-            "_daecore_scanner_flagged must NOT be set on ImportError "
-            "(distinct semantics: flagged=scanner ran+matched; "
-            "unavailable=scanner did not run)",
-        )
+        self.assertFalse(record["scanner_flagged"])
 
     # ------------------------------------------------------------------
     # 2. Scanner present, content clean -> neither marker set
@@ -159,7 +166,7 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
         stub_mod.scan_content = lambda _content: clean_result
         sys.modules[key] = stub_mod
 
-        fake_wq, orig = _install_fake_wq(self.server)
+        fake_store, orig = _install_fake_store(self.server)
         try:
             result = self.server.remember(
                 content="safe benign observation",
@@ -167,22 +174,14 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
             )
         finally:
             _unblock_scanner_import(key, prev)
-            _restore_get_wq(self.server, orig)
+            _restore_store(self.server, orig)
 
         self.assertIn("Stored `mem_", result)
-        self.assertEqual(len(fake_wq.written), 1)
-        record = fake_wq.written[0]
+        self.assertEqual(len(fake_store.calls), 1)
+        record = fake_store.calls[0]
 
-        self.assertNotIn(
-            "_daecore_scanner_flagged",
-            record,
-            "Clean scan must NOT set _daecore_scanner_flagged",
-        )
-        self.assertNotIn(
-            "_daecore_scanner_unavailable",
-            record,
-            "Clean scan must NOT set _daecore_scanner_unavailable",
-        )
+        self.assertFalse(record["scanner_flagged"])
+        self.assertFalse(record["scanner_unavailable"])
 
     # ------------------------------------------------------------------
     # 3. Scanner present, content flagged -> _daecore_scanner_flagged=True
@@ -198,7 +197,7 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
         stub_mod.scan_content = lambda _content: flagged_result
         sys.modules[key] = stub_mod
 
-        fake_wq, orig = _install_fake_wq(self.server)
+        fake_store, orig = _install_fake_store(self.server)
         try:
             result = self.server.remember(
                 content="suspicious content with a pattern hit",
@@ -206,21 +205,17 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
             )
         finally:
             _unblock_scanner_import(key, prev)
-            _restore_get_wq(self.server, orig)
+            _restore_store(self.server, orig)
 
         self.assertIn("Stored `mem_", result)
-        self.assertEqual(len(fake_wq.written), 1)
-        record = fake_wq.written[0]
+        self.assertEqual(len(fake_store.calls), 1)
+        record = fake_store.calls[0]
 
         self.assertTrue(
-            record.get("_daecore_scanner_flagged"),
-            "_daecore_scanner_flagged must be True when scanner matched",
+            record.get("scanner_flagged"),
+            "scanner_flagged must be True when scanner matched",
         )
-        self.assertNotIn(
-            "_daecore_scanner_unavailable",
-            record,
-            "_daecore_scanner_unavailable must NOT be set when scanner ran",
-        )
+        self.assertFalse(record["scanner_unavailable"])
 
     # ------------------------------------------------------------------
     # 4. Unexpected Exception -> _daecore_scanner_flagged=True (fail-closed)
@@ -243,7 +238,7 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
         stub_mod.scan_content = _raise
         sys.modules[key] = stub_mod
 
-        fake_wq, orig = _install_fake_wq(self.server)
+        fake_store, orig = _install_fake_store(self.server)
         try:
             result = self.server.remember(
                 content="content where scanner crashes",
@@ -251,21 +246,17 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
             )
         finally:
             _unblock_scanner_import(key, prev)
-            _restore_get_wq(self.server, orig)
+            _restore_store(self.server, orig)
 
         self.assertIn("Stored `mem_", result)
-        self.assertEqual(len(fake_wq.written), 1)
-        record = fake_wq.written[0]
+        self.assertEqual(len(fake_store.calls), 1)
+        record = fake_store.calls[0]
 
         self.assertTrue(
-            record.get("_daecore_scanner_flagged"),
-            "_daecore_scanner_flagged must be True on unexpected scan exception",
+            record.get("scanner_flagged"),
+            "scanner_flagged must be True on unexpected scan exception",
         )
-        self.assertNotIn(
-            "_daecore_scanner_unavailable",
-            record,
-            "_daecore_scanner_unavailable must NOT be set for non-ImportError",
-        )
+        self.assertFalse(record["scanner_unavailable"])
 
     # ------------------------------------------------------------------
     # 5. Markers are mutually exclusive across all outcomes
@@ -292,7 +283,7 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
                 prev = sys.modules.get(key, _MISSING)
                 sys.modules[key] = stub  # type: ignore[assignment]
 
-                fake_wq, orig = _install_fake_wq(self.server)
+                fake_store, orig = _install_fake_store(self.server)
                 try:
                     self.server.remember(
                         content=f"content for {desc} scenario",
@@ -300,13 +291,13 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
                     )
                 finally:
                     _unblock_scanner_import(key, prev)
-                    _restore_get_wq(self.server, orig)
+                    _restore_store(self.server, orig)
 
-                self.assertEqual(len(fake_wq.written), 1)
-                record = fake_wq.written[0]
+                self.assertEqual(len(fake_store.calls), 1)
+                record = fake_store.calls[0]
                 both = (
-                    bool(record.get("_daecore_scanner_flagged"))
-                    and bool(record.get("_daecore_scanner_unavailable"))
+                    bool(record.get("scanner_flagged"))
+                    and bool(record.get("scanner_unavailable"))
                 )
                 self.assertFalse(
                     both,

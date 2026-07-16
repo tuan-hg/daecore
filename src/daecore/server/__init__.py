@@ -1,4 +1,4 @@
-"""daecore MCP server — auto-registers `recall_<name>` per source declared in daecore.toml.
+"""Daecore MCP server with a fixed, hand-built recall surface.
 
 Loaded by the `daecore-mcp` console-script entry. Reads daecore.toml from the
 current directory (or `$DAECORE_CONFIG`), iterates `[[sources]]`, and registers
@@ -69,10 +69,11 @@ from daecore.server.lifecycle import (
     _background_rebuild_and_swap,
     _embed,
     _get_config,
+    _get_memory_store,
     _get_model,
     _get_salience_engine,
     _get_searcher,
-    _get_write_queue,
+    _notify_projection_drainer,
     _profile,
     _profile_recall,
     _profile_state,
@@ -115,9 +116,6 @@ from daecore.server.search import (
     _search_history_merged,
     _search_source,
     _search_timeline_merged,
-    _union_memtable,
-    _workspace_containment_filter,
-    _workspace_filter_memtable_entries,
     _workspace_rowids_for,
 )
 
@@ -126,7 +124,7 @@ from daecore.server.search import (
 # acquiring ``server._singleton_lock`` and ``_state._singleton_lock`` is
 # semantically identical.
 #
-# The reassignable singletons (_config, _model, _searcher, _write_queue,
+# The reassignable singletons (_config, _model, _searcher, _memory_store,
 # _stale_check_done) are NOT re-exported. Python module-level rebinding
 # does not propagate across modules: once ``_state._config = X`` runs,
 # a snapshot ``_config = _state._config`` taken at import time still
@@ -428,6 +426,9 @@ register_agentic_prompts(mcp)
 @mcp.resource("daecore://sources")
 def resource_sources() -> str:
     """Read-only inventory of configured Daecore sources."""
+    from daecore.security.lock_state import assert_unlocked
+
+    assert_unlocked()
     config = _get_config()
     payload = {
         'schema_version': 1,
@@ -454,8 +455,10 @@ def resource_sources() -> str:
 @mcp.resource("daecore://index/stats")
 def resource_index_stats() -> str:
     """Read-only SQLite index statistics for agent inventory checks."""
+    from daecore.security.lock_state import assert_unlocked
     from daecore.storage.index_generations import index_exists
 
+    assert_unlocked()
     config = _get_config()
     payload = {
         'schema_version': 1,
@@ -497,7 +500,9 @@ def resource_index_stats() -> str:
 @mcp.resource("daecore://memory/stats")
 def resource_memory_stats() -> str:
     """Read-only generated-memory store statistics."""
-    config = _get_config()
+    from daecore.security.lock_state import assert_unlocked
+
+    assert_unlocked()
     payload = {
         'schema_version': 1,
         'path': None,
@@ -510,7 +515,7 @@ def resource_memory_stats() -> str:
         'error': None,
     }
     try:
-        store = MemoryStore(config)
+        store = _get_memory_store()
         records = store.list_records(include_inactive=True)
         states = _count_attr(records, 'state')
         tiers = _count_attr(records, 'tier')
@@ -539,6 +544,9 @@ def resource_memory_stats() -> str:
 @mcp.resource("daecore://eval/candidates")
 def resource_eval_candidates() -> str:
     """Read-only summary of auto-mined weak-recall eval candidates."""
+    from daecore.security.lock_state import assert_unlocked
+
+    assert_unlocked()
     candidates, total = query_log.read_eval_candidates(limit=50)
     by_state: dict[str, int] = {}
     by_reason: dict[str, int] = {}

@@ -222,6 +222,54 @@ def test_execute_due_forgets_creates_snapshot_removes_records_and_recover_restor
     assert len(MemoryStore(config).list_edges()) == 1
 
 
+def test_encrypted_store_forget_snapshot_is_ciphertext_and_recovers(
+    tmp_path, monkeypatch,
+):
+    from daecore.security.sqlcipher_keystore import (
+        KeystoreBackend,
+        KeystoreVerdict,
+    )
+
+    config = _config(tmp_path)
+    home = config.memory_root.parent
+    home.mkdir(parents=True, exist_ok=True)
+    (home / '.daecore_ecs_enabled').touch()
+    monkeypatch.setattr(
+        'daecore.security.sqlcipher_keystore.resolve_key',
+        lambda **_kwargs: KeystoreVerdict(
+            backend=KeystoreBackend.OS_KEYCHAIN,
+            key=b'f' * 32,
+        ),
+    )
+    store = MemoryStore(config)
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    target = _remember(store, 'encrypted recovery body', now=now)
+    schedule_forget(
+        config,
+        ForgetSelector(before=now + timedelta(minutes=1)),
+        confirmation=required_confirmation_phrase(1),
+        now=now,
+        delay_hours=1,
+    )
+
+    executed = execute_due_forgets(config, now=now + timedelta(hours=2))[0]
+    snapshot = executed.snapshot_path
+    assert snapshot is not None
+    manifest = json.loads((snapshot / 'manifest.json').read_text(encoding='utf-8'))
+    snapshot_store = snapshot / 'memory' / 'store.enc'
+    assert manifest['snapshot_backend'] == 'sqlcipher'
+    assert manifest['files'] == {'store': 'memory/store.enc'}
+    assert snapshot_store.is_file()
+    assert b'encrypted recovery body' not in snapshot_store.read_bytes()
+    assert not (snapshot / 'memory' / 'records.jsonl').exists()
+
+    recovered = recover_forget_snapshot(
+        config, snapshot, now=now + timedelta(days=1),
+    )
+    assert recovered.records_recovered == 1
+    assert MemoryStore(config).get(target.id).content == 'encrypted recovery body'
+
+
 def _forget_snapshot_with_scope_value(tmp_path, scope_value):
     """Run a real forget, then forge the retired `scope` key onto the
     snapshot's record rows — reproducing a snapshot written before workspace
@@ -384,3 +432,30 @@ def test_recover_refuses_expired_snapshot(tmp_path):
             executed.snapshot_path,
             now=now + timedelta(days=32),
         )
+
+
+def test_recover_refuses_snapshot_member_outside_snapshot_directory(tmp_path):
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    _remember(store, 'path-confined recovery', now=now)
+    schedule_forget(
+        config,
+        ForgetSelector(before='2026-06-01'),
+        confirmation=required_confirmation_phrase(1),
+        now=now,
+        delay_hours=1,
+    )
+    executed = execute_due_forgets(config, now=now + timedelta(hours=2))[0]
+    snapshot = executed.snapshot_path
+    assert snapshot is not None
+
+    outside = snapshot.parent / 'outside-records.jsonl'
+    outside.write_text('{}\n', encoding='utf-8')
+    manifest_path = snapshot / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    manifest['files']['records'] = '../outside-records.jsonl'
+    manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+
+    with pytest.raises(ForgetError, match='must stay within the snapshot directory'):
+        recover_forget_snapshot(config, snapshot, now=now + timedelta(days=1))

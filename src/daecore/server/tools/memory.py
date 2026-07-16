@@ -43,21 +43,29 @@ def _workspace_attribution_label(workspace_id: str | None) -> str:
 
 def _format_remember_success_body(
     record_id: str,
-    wal_record: dict[str, object],
+    stored_record,
     *,
     workspace_label: str,
     agent_runtime: str | None,
+    durable_outbox: bool,
 ) -> str:
+    durability = (
+        'canonical store + projection outbox committed (FULL)'
+        if durable_outbox
+        else 'canonical store committed (live projection queued in-process)'
+    )
     lines = [
         f"Stored `{record_id}`",
-        'status: candidate | facets: classified at flush (async)',
-        'durability: WAL acknowledged; background flush pending',
+        f"status: {stored_record.state.value} | facets: "
+        f"{', '.join(stored_record.types) or 'observation'}",
+        f'durability: {durability}',
         f"workspace: {workspace_label}",
         f"source: {agent_runtime or 'unknown'}",
     ]
-    if wal_record.get('_daecore_scanner_flagged'):
+    metadata = getattr(stored_record, 'metadata', None) or {}
+    if metadata.get('scanner_flagged'):
         lines.append('scan: flagged for review')
-    elif wal_record.get('_daecore_scanner_unavailable'):
+    elif metadata.get('scanner_unavailable'):
         lines.append('scan: unavailable; stored with review marker')
     return '\n'.join(lines)
 
@@ -92,7 +100,7 @@ def recall_memory(
 ) -> str:
     """Hybrid search over generated adaptive memory (peer source to canonical recalls).
 
-    **Intent it answers:** what has this workspace remembered about <topic>?
+    **Intent it answers:** what has this Daecore installation remembered about <topic>?
     Returns lifecycle-gated memory items with their tier / state / authority
     surfaced, so the calling agent can weigh them against canonical evidence.
 
@@ -121,21 +129,17 @@ def recall_memory(
     promoted memories). Overload-flagged memories are always
     suppressed regardless.
 
-    **Workspace posture:** generated memory is federated across workspaces —
-    there is no per-call workspace selector. Under the default `global`
-    posture, memory attributed to the active workspace gets a soft relevance
-    boost; foreign-origin memory must clear the foreign dense floor;
-    unattributed memory is admitted unboosted. The sole containment policy is
-    the install-wide `[scope] mode` (`strict` restricts to the active
-    workspace's attributed records, `relaxed` adds unattributed ones,
-    `all` — the multi-workspace default — spans everything).
+    **Workspace posture:** store-owned memory is installation-global. There is
+    no per-call or configuration-level workspace membership selector, and
+    workspace attribution is provenance rather than ranking evidence. Corpus
+    workspace pins do not change memory candidates, scores, or order.
 
     Each call activates the returned memories (recall_count++) — recall is
     itself a lifecycle event. Caching is bypassed for the same reason.
 
     Args:
         query: a natural-language question. Same shape constraints as
-            `recall_<source>` tools; dense retrieval works best on
+            the facet recall tools; dense retrieval works best on
             question-passage shapes.
         max_results: cap on returned memories (default 20).
         include_superseded: opt-in heavy read. When True, a returned winner (a
@@ -149,7 +153,6 @@ def recall_memory(
             current state.
     """
     import daecore.server as _s
-    from daecore.memory import MemoryStore
     from daecore.observability import query_log
     from daecore.retrieval.context_composer import retrieve_memory_context
 
@@ -169,23 +172,7 @@ def recall_memory(
         except ValueError as e:
             return f"ERROR: {e}"
 
-    config = _s._get_config()
-    scope_config = getattr(config, 'scope', None)
-    scope_mode = getattr(scope_config, 'mode', 'all')
-    _request_cwd = _s._extract_request_cwd(ctx)
-    _active_ws = _s._resolve_active_workspace(cwd=_request_cwd)
-    # Install-wide containment policy ([scope].mode) as a workspace-attribution
-    # admit-set — the shared builder every memory read surface uses. The
-    # active workspace and mode stay as locals because the pending-write
-    # overlay and the zero-result message render them.
-    _workspace_filter = _s._workspace_containment_filter(config, cwd=_request_cwd)
-    # Global-posture soft scoping for the memory axis: recall_memory under the
-    # `global` default boosts active-workspace-origin memory and floor-gates
-    # foreign-origin memory, mirroring the corpus axis.
-    _, _local_workspace_ids, _foreign_floor = _s._resolve_scoping(
-        config, None, cwd=_request_cwd
-    )
-    store = MemoryStore(config)
+    store = _s._get_memory_store()
     # Hybrid memory recall: the searcher + query embedding route retrieval
     # through the shared index's written/imported rows; the lexical scorer
     # is the in-function fallback when the index has no memory rows.
@@ -199,57 +186,12 @@ def recall_memory(
         include_candidates=include_candidates,
         include_superseded=include_superseded,
         searcher=_searcher, query_embedding=_q_emb,
-        local_workspace_ids=_local_workspace_ids,
-        foreign_floor=_foreign_floor,
-        workspace_filter=_workspace_filter,
         # An as_of query is a read-only historical view ("what was believed at
         # T?"); it must NOT reinforce or promote today's active head. Suppress
         # activation on the time-travel path; normal recall still activates.
         record_activation=(as_of_dt is None),
     )
     items = memory_context.get('items', [])
-
-    # The WriteQueue memtable holds CURRENT, unflushed writes: they have no
-    # historical interval and cannot be the belief at a past T. Skip the overlay
-    # on a time-travel read so a pending write can't contaminate the historical
-    # view — apply_as_of can't time-bound a row it cannot load from the durable
-    # store, so an appended pending row would otherwise pass through unchanged.
-    if as_of_dt is None:
-        try:
-            wq = _s._get_write_queue()
-            raw_memtable = wq.scan(query, limit=max_results)
-            filtered = _s._workspace_filter_memtable_entries(
-                raw_memtable,
-                scope_mode,
-                _active_ws,
-            )
-            seen_ids = {it.get('memory_id') for it in items}
-            for row in filtered:
-                rid = row.get('chunk_id')
-                if not rid or rid in seen_ids:
-                    continue
-                if row.get('scanner_flagged'):
-                    # A scanner-flagged pending write is withheld from recall like
-                    # its durable counterpart; it surfaces only via the operator
-                    # review path.
-                    continue
-                seen_ids.add(rid)
-                items.append({
-                    'authority': 'generated_memory',
-                    'memory_id': rid,
-                    'text': row.get('text') or row.get('content', ''),
-                    'content': row.get('content', ''),
-                    'tier': None,
-                    'state': 'pending',
-                    'linked_memory_ids': [],
-                    'composite_score': float(row.get('score', 0.5)),
-                })
-            items = items[:max_results]
-        except Exception as _wal_exc:  # noqa: BLE001
-            logger.debug(
-                'recall_memory: WAL scan failed — memtable results unavailable',
-                exc_info=_wal_exc,
-            )
 
     as_of_note = ''
     if as_of_dt is not None:
@@ -263,10 +205,6 @@ def recall_memory(
         from daecore.memory.as_of import resolve_history
         items, _sub, _drop, _exp = resolve_history(
             items, query, as_of_dt, store, limit=max_results,
-            # The predecessor scan is store-wide; re-apply the same
-            # containment the live read used or a historical query would
-            # re-admit foreign-workspace predecessors.
-            workspace_filter=_workspace_filter,
         )
         as_of_note = (
             f"\n\n_as_of {as_of}: substituted {_sub}, dropped {_drop}, "
@@ -278,28 +216,6 @@ def recall_memory(
     parts = _format_memory_results('Generated Memory', items)
     if parts:
         body = '\n'.join(parts)
-    elif _workspace_filter is not None:
-        if _active_ws is not None:
-            contained = f"attributed to the active workspace (`{_active_ws}`)"
-            if scope_mode == 'relaxed':
-                contained += " or unattributed to any workspace"
-        elif scope_mode == 'relaxed':
-            contained = (
-                "unattributed to any workspace (no active workspace resolved; "
-                "relaxed mode still admits unattributed records)"
-            )
-        else:
-            contained = (
-                "attributed to an active workspace (none resolved — strict mode "
-                "admits nothing from an unregistered directory)"
-            )
-        body = (
-            f"No matching generated memory {contained} above lifecycle "
-            f"gates. `[scope].mode = \"{scope_mode}\"` contains recall to "
-            "workspace-attributed records; set `[scope].mode = \"all\"` to "
-            "span all generated memory, or use `brief(task)` / a targeted "
-            "recall tool for canonical evidence."
-        )
     else:
         body = (
             'No matching generated memory found above lifecycle gates. '
@@ -414,7 +330,6 @@ def remember(
     """
     import daecore.server as _s
     from daecore.memory import MemoryStoreWriteError
-    from daecore.store.write_queue import MemTableFullError, WriteQueue
 
     _s._check_mcp_rate_limit('remember', ctx)
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
@@ -429,37 +344,10 @@ def remember(
     _request_cwd = _s._extract_request_cwd(ctx)
     resolved_workspace_id = _s._resolve_active_workspace(cwd=_request_cwd)
 
-    from daecore.memory.schema import (
-        MemoryTier as _MemoryTier,
-    )
-    from daecore.memory.schema import (
-        memory_id as _memory_id,
-    )
-    from daecore.memory.store import (
-        TIER_CONTENT_BYTE_LIMITS as _MEM_LIMITS,
-    )
-    from daecore.memory.store import (
-        _constrain_content as _mem_constrain,
-    )
+    from daecore.memory.schema import MemoryState
 
-    # The id is content-addressed, tier-free, and workspace-free; constrain at
-    # the widest (LONG) byte budget for the id computation. If the classified
-    # tier lands narrower and truncates, the stored id can differ for oversized
-    # content — the success body labels the id accordingly.
-    constrained_content_for_id, _ = _mem_constrain(
-        content, _MEM_LIMITS[_MemoryTier.LONG],
-    )
-    record_id = _memory_id(constrained_content_for_id)
-
-    wal_record = {
-        "id": record_id,
-        "content": content,
-        "types": None,
-        "tier": None,
-        "workspace_id": resolved_workspace_id,
-        "_stamped_source": agent_runtime,
-        "epistemic_class": EpistemicClass.AGENT_AUTHORED.value,
-    }
+    scanner_flagged = False
+    scanner_unavailable = False
 
     # Fail-open w.r.t. blocking WRITES; two provenance markers let
     # the scanner surface results without preventing the write:
@@ -469,27 +357,35 @@ def remember(
         from daecore.security.scanner import scan_content as _scan_content
         _scan_result = _scan_content(content)
         if _scan_result.flagged:
-            wal_record['_daecore_scanner_flagged'] = True
+            scanner_flagged = True
     except ImportError:
-        wal_record['_daecore_scanner_unavailable'] = True
+        scanner_unavailable = True
     except Exception:  # noqa: BLE001 — unexpected scan failure; flag and continue
-        wal_record['_daecore_scanner_flagged'] = True
+        scanner_flagged = True
 
     try:
-        wq: WriteQueue = _s._get_write_queue()
-        wq.write(wal_record)
-    except MemTableFullError as e:
-        return f"ERROR: write queue full — drain pending writes first: {e}"
+        store = _s._get_memory_store()
+        stored = store.remember(
+            content,
+            state=MemoryState.CANDIDATE,
+            workspace_id=resolved_workspace_id,
+            _stamped_source=agent_runtime,
+            epistemic_class=EpistemicClass.AGENT_AUTHORED.value,
+            scanner_flagged=scanner_flagged,
+            scanner_unavailable=scanner_unavailable,
+        )
+        _s._notify_projection_drainer()
     except (MemoryStoreWriteError, OSError) as e:
         return f"ERROR: memory write was not persisted: {e}"
     except (TypeError, ValueError) as e:
         return f"ERROR: {e}"
 
     body = _format_remember_success_body(
-        record_id,
-        wal_record,
+        stored.id,
+        stored,
         workspace_label=_workspace_attribution_label(resolved_workspace_id),
         agent_runtime=agent_runtime,
+        durable_outbox=(store.backend_kind == 'sqlcipher'),
     )
     return _s._wrap_with_banner(
         'remember',
@@ -549,7 +445,7 @@ def brief(
         format: 'markdown' (default) or 'json' for the rendered bundle.
     """
     import daecore.server as _s
-    from daecore.memory import MemoryStore, MemoryStoreWriteError
+    from daecore.memory import MemoryStoreWriteError
     from daecore.observability import query_log
     from daecore.retrieval.context_composer import (
         compose_context_bundle,
@@ -585,6 +481,9 @@ def brief(
 
     q = _s._embed(query)
     _request_cwd = _s._extract_request_cwd(ctx)
+    corpus_selection, _local_ws, _foreign_floor = _s._resolve_scoping(
+        config, None, cwd=_request_cwd,
+    )
     if source_profile is None:
         corpus_results = _s._search_corpus(
             query,
@@ -603,18 +502,11 @@ def brief(
             dense_threshold=0.20,
             cwd=_request_cwd,
         )
-    # Install-wide [scope].mode containment, resolved from the REQUEST cwd
-    # (the shared active pointer must never decide another session's
-    # containment). Resolved OUTSIDE the degradation try: the historical
-    # resolve_history merge reuses it, and a failed memory read must not
-    # leave it unbound.
-    _ws_filter = _s._workspace_containment_filter(config, cwd=_request_cwd)
     try:
         memory_context = retrieve_memory_context(
-            MemoryStore(config),
+            _s._get_memory_store(),
             query,
             limit=max_memory,
-            workspace_filter=_ws_filter,
             searcher=_s._get_searcher(),
             query_embedding=q,
             # as_of is a read-only historical view — do not activate / promote
@@ -634,17 +526,13 @@ def brief(
     if as_of_dt is not None:
         try:
             from daecore.memory.as_of import apply_as_of, resolve_history
-            _as_of_store = MemoryStore(config)
+            _as_of_store = _s._get_memory_store()
             corpus_results, _sub_c, _drop_c, _exp_c = apply_as_of(
                 corpus_results, as_of_dt, _as_of_store
             )
             _hist_items, _sub_m, _drop_m, _exp_m = resolve_history(
                 memory_context.get('items', []), query, as_of_dt, _as_of_store,
                 limit=max_memory,
-                # The predecessor scan is store-wide; re-apply the same
-                # containment the live read used or a historical query would
-                # re-admit foreign-workspace predecessors.
-                workspace_filter=_ws_filter,
             )
             memory_context['items'] = _hist_items
             as_of_status = {
@@ -680,6 +568,9 @@ def brief(
         max_corpus=max_corpus,
         max_memory=max_memory,
     )
+    if corpus_selection.state == 'unresolved':
+        # json honesty, mirroring the as_of bundle-key note below.
+        bundle['corpus_workspace_unresolved'] = True
     if as_of_status is not None:
         # Surface as_of status in the bundle so format='json' is honest: an
         # applied snapshot must be distinguishable from a degraded one, and the
@@ -690,6 +581,12 @@ def brief(
         body = _json.dumps(bundle, indent=2, sort_keys=True)
     else:
         body = render_context_bundle(bundle)
+        if corpus_selection.state == 'unresolved':
+            body += (
+                "\n\ncorpus_workspace_unresolved: no request workspace or "
+                "active workspace could be resolved; the corpus channel "
+                "was empty and the global memory channel remained enabled."
+            )
         if as_of_note:
             body = body + as_of_note
     all_results = [*corpus_results, *memory_context['items']]

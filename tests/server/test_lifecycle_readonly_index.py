@@ -15,7 +15,8 @@ def reset_lifecycle_state():
         lifecycle._state._config = None
         lifecycle._state._searcher = None
         lifecycle._state._model = None
-        lifecycle._state._write_queue = None
+        lifecycle._state._memory_store = None
+        lifecycle._state._outbox_drainer = None
         lifecycle._state._stale_check_done = False
         lifecycle._state._background_rebuild_in_progress = False
     yield
@@ -23,7 +24,8 @@ def reset_lifecycle_state():
         lifecycle._state._config = None
         lifecycle._state._searcher = None
         lifecycle._state._model = None
-        lifecycle._state._write_queue = None
+        lifecycle._state._memory_store = None
+        lifecycle._state._outbox_drainer = None
         lifecycle._state._stale_check_done = False
         lifecycle._state._background_rebuild_in_progress = False
 
@@ -67,7 +69,7 @@ def test_get_searcher_serves_stale_index_without_rebuild_by_default(monkeypatch,
     assert lifecycle._state._stale_check_done is True
 
 
-def test_get_searcher_restores_populated_backup_when_active_index_is_empty(monkeypatch, tmp_path):
+def test_get_searcher_does_not_restore_retired_in_place_backup(monkeypatch, tmp_path):
     index_path = tmp_path / "index.db"
     backup_path = index_path.with_suffix(index_path.suffix + ".bak")
     _sqlite_index(index_path, rows=0)
@@ -86,7 +88,10 @@ def test_get_searcher_restores_populated_backup_when_active_index_is_empty(monke
         restored_count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     finally:
         conn.close()
-    assert restored_count == 2
+    # Runtime compatibility for the retired in-place rebuild is deliberately
+    # gone. The one-time encrypt-index migration inventories and removes this
+    # plaintext artifact; normal serving must not revive it.
+    assert restored_count == 0
 
 
 def test_get_searcher_preserves_embedder_mismatch_without_rebuild(monkeypatch, tmp_path):

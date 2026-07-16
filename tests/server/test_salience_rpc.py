@@ -127,6 +127,40 @@ def test_audit_row_records_fired_ids_and_duration(monkeypatch):
     assert isinstance(row['duration_ms'], int) and row['duration_ms'] >= 0
 
 
+def test_audit_row_records_corpus_workspace_unresolved(monkeypatch):
+    # The engine's audit signal must reach the salience_decisions.jsonl row —
+    # proves transport forwards SalienceResult.corpus_workspace_unresolved,
+    # not just that the engine populates it (that's test_engine.py's job).
+    monkeypatch.setattr(server, '_get_config', lambda: _cfg(enabled=True))
+    monkeypatch.setattr(server, '_recall_path_is_warm', lambda: True)
+    monkeypatch.setattr(server, '_start_salience_warm', lambda: None)
+    result = SalienceResult(
+        system_reminder='<system-reminder>\n- [canonical] x\n</system-reminder>',
+        fired_record_ids=('m1',), token_cost=12, reasons=(), decision='fire',
+        corpus_workspace_unresolved=True,
+    )
+    monkeypatch.setattr(server, '_get_salience_engine', lambda: _FakeEngine(result))
+    server_daemon._salience_evaluate_sync({'prompt': 'verify decimal', 'session_id': 's1'})
+    from daecore.observability import salience_audit
+    row = salience_audit.read_entries(limit=1)[0]
+    assert row['corpus_workspace_unresolved'] is True
+
+
+def test_audit_row_omits_corpus_workspace_unresolved_when_resolved(monkeypatch):
+    monkeypatch.setattr(server, '_get_config', lambda: _cfg(enabled=True))
+    monkeypatch.setattr(server, '_recall_path_is_warm', lambda: True)
+    monkeypatch.setattr(server, '_start_salience_warm', lambda: None)
+    result = SalienceResult(
+        system_reminder='<system-reminder>\n- [canonical] x\n</system-reminder>',
+        fired_record_ids=('m1',), token_cost=12, reasons=(), decision='fire',
+    )
+    monkeypatch.setattr(server, '_get_salience_engine', lambda: _FakeEngine(result))
+    server_daemon._salience_evaluate_sync({'prompt': 'verify decimal', 'session_id': 's1'})
+    from daecore.observability import salience_audit
+    row = salience_audit.read_entries(limit=1)[0]
+    assert 'corpus_workspace_unresolved' not in row
+
+
 def test_audit_row_omits_fired_record_ids_on_skip(monkeypatch):
     # duration_ms is measured for every real outcome (fire/nudge/skip alike);
     # fired_record_ids is only meaningful on a fire and is omitted otherwise.
@@ -191,6 +225,26 @@ def test_reset_clears_session_when_engine_present(monkeypatch):
     monkeypatch.setattr(server._state, '_salience_engine', fake, raising=False)
     out = server_daemon._salience_reset_sync('s9')
     assert fake.reset_calls == ['s9'] and out['session_id'] == 's9'
+
+
+def test_locked_reset_is_inert(monkeypatch):
+    from daecore.security import lock_state
+
+    fake = _FakeEngine(SalienceResult())
+    monkeypatch.setattr(server._state, '_salience_engine', fake, raising=False)
+    lock_state.set_locked('test key unavailable')
+    try:
+        out = server_daemon._salience_reset_sync('s9')
+    finally:
+        lock_state.clear_locked()
+
+    assert out == {
+        'ok': False,
+        'session_id': 's9',
+        'skipped': True,
+        'skip_reason': 'store_locked',
+    }
+    assert fake.reset_calls == []
 
 
 class _SyncThread:

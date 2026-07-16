@@ -41,8 +41,8 @@ class SetAutoUpdateTests:
             '[sources]\n'
             'doc_glob = "docs/**/*.md"  # inline comment\n'
             '\n'
-            '[scope]\n'
-            'mode = "strict"\n',
+            '[recall.cross_workspace]\n'
+            'default = "all"\n',
             encoding='utf-8',
         )
         set_auto_update(project_root=tmp_path, enabled=False)
@@ -51,8 +51,8 @@ class SetAutoUpdateTests:
         assert '[sources]' in text
         assert 'doc_glob' in text
         assert '# inline comment' in text
-        assert '[scope]' in text
-        assert 'mode = "strict"' in text
+        assert '[recall.cross_workspace]' in text
+        assert 'default = "all"' in text
         assert '[update]' in text
         assert 'auto = false' in text
 

@@ -1,4 +1,4 @@
-"""Canonical-table DDL for the per-project encrypted store (``store.enc``).
+"""Canonical-table DDL for encrypted ``store.enc`` authorities.
 
 Schema mirrors the JSONL artifacts the SqlcipherBackend replaces:
 
@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from typing import Any
 
-ENCRYPTED_SCHEMA_VERSION = 2
+ENCRYPTED_SCHEMA_VERSION = 3
 """Schema-version stamp written to ``daecore_meta`` on first init.
 
 Bump when columns are added or removed. Future clusters use this to
@@ -36,6 +36,8 @@ Version history:
   1 — initial multi-axis schema (records, events, edges, bindings,
       conversations, archon_per_project).
   2 — adds procedural_rule_stats for salience firing counters.
+  3 — adds the projection outbox and encrypted classifier stamp ledger;
+      retires the free-text records.scope column.
 """
 
 # Records table — mirrors MemoryRecord (schema_version 2 multi-axis).
@@ -49,7 +51,6 @@ CREATE TABLE IF NOT EXISTS records (
     state                    TEXT NOT NULL,
     source                   TEXT,
     source_origin            TEXT,
-    scope                    TEXT,
     confidence               REAL,
     strength                 REAL,
     base_half_life_hours     REAL,
@@ -159,6 +160,27 @@ CREATE TABLE IF NOT EXISTS daecore_meta (
 )
 """
 
+PROJECTION_OUTBOX_DDL = """
+CREATE TABLE IF NOT EXISTS projection_outbox (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    record_id    TEXT NOT NULL UNIQUE,
+    op           TEXT NOT NULL CHECK(op IN ('upsert', 'delete')),
+    enqueued_at  TEXT NOT NULL,
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    last_error   TEXT
+)
+"""
+
+STAMP_LEDGER_DDL = """
+CREATE TABLE IF NOT EXISTS stamp_ledger (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts         TEXT NOT NULL,
+    record_id  TEXT NOT NULL,
+    payload    TEXT NOT NULL
+)
+"""
+
+
 # Indexes for the access patterns the engine + forget protocol use:
 #   - records: PK is id; also scan by lifecycle_state for active-set queries
 #   - events: record_id is the chain anchor; created_at for time-ordered scan
@@ -177,6 +199,10 @@ INDEX_DDL = [
     'CREATE INDEX IF NOT EXISTS idx_bindings_record_id ON memory_source_bindings(record_id)',
     'CREATE INDEX IF NOT EXISTS idx_bindings_source_path ON memory_source_bindings(source_path)',
     'CREATE INDEX IF NOT EXISTS idx_archon_per_project_timestamp ON archon_per_project(timestamp)',
+    'CREATE INDEX IF NOT EXISTS idx_projection_outbox_enqueued '
+    'ON projection_outbox(enqueued_at, seq)',
+    'CREATE INDEX IF NOT EXISTS idx_stamp_ledger_record_id '
+    'ON stamp_ledger(record_id)',
     # Partial UNIQUE expression index on the JSON-extracted decision_id
     # enforces per-project audit idempotency at the storage layer —
     # matches the archon_global.decision_id UNIQUE column. Partial form
@@ -204,6 +230,8 @@ def init_encrypted_schema(conn: Any) -> None:
     cur.execute(CONVERSATIONS_DDL)
     cur.execute(ARCHON_PER_PROJECT_DDL)
     cur.execute(META_DDL)
+    cur.execute(PROJECTION_OUTBOX_DDL)
+    cur.execute(STAMP_LEDGER_DDL)
     for stmt in INDEX_DDL:
         cur.execute(stmt)
     # Schema version stamp — advance to the current version on update (the
@@ -240,6 +268,8 @@ __all__ = [
     'EVENTS_DDL',
     'INDEX_DDL',
     'META_DDL',
+    'PROJECTION_OUTBOX_DDL',
     'RECORDS_DDL',
+    'STAMP_LEDGER_DDL',
     'init_encrypted_schema',
 ]

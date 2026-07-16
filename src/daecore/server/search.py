@@ -21,8 +21,6 @@ from daecore.retrieval.reconstitution import (
 from daecore.server.scoping import (
     _resolve_scoping,
     _resolve_workspace_ids,  # noqa: F401 — re-exported via daecore.server
-    _workspace_containment_filter,  # noqa: F401 — re-exported via daecore.server
-    _workspace_filter_memtable_entries,
     _workspace_rowids_for,
 )
 
@@ -196,47 +194,6 @@ def _query_variant_pairs(query_text: str, query_embedding) -> list[tuple[str, ob
     return query_variant_pairs(_s._get_model(), query_text, query_embedding)
 
 
-def _union_memtable(
-    results: list[dict],
-    query_text: str,
-    top_k: int,
-) -> list[dict]:
-    """Union *results* with MemTable entries from the WriteQueue.
-
-    Fresh writes that have not yet been flushed to SQLite are surfaced
-    via ``WriteQueue.scan()`` (lexical token-overlap). The install-wide
-    ``[scope].mode`` workspace containment is applied over each entry's
-    origin-workspace attribution. Results are
-    deduplicated by ``chunk_id`` (index results) or ``id`` (MemTable).
-    MemTable entries are appended after index results and the combined
-    list is capped at ``top_k``.
-    """
-    import daecore.server as _s
-
-    try:
-        wq = _s._get_write_queue()
-    except Exception:
-        return results
-
-    config = _s._get_config()
-    scope_mode = config.scope.mode
-    active_ws = _s._resolve_active_workspace()
-
-    raw_memtable = wq.scan(query_text, limit=top_k)
-    filtered = _workspace_filter_memtable_entries(raw_memtable, scope_mode, active_ws)
-
-    seen_ids: set = {r.get("chunk_id") or r.get("id") for r in results}
-    extra: list[dict] = []
-    for entry in filtered:
-        eid = entry.get("chunk_id") or entry.get("id")
-        if eid and eid not in seen_ids:
-            seen_ids.add(eid)
-            extra.append(entry)
-
-    combined = results + extra
-    return combined[:top_k]
-
-
 def _search_source(
     query_text: str,
     query_embedding,
@@ -272,9 +229,9 @@ def _search_source(
     )
     if reconstitute:
         raw = _reconstitute_errors_entries(raw)
-    # Per-source recalls query specific corpora; MemTable entries are
-    # memory-source records and must not appear under another source's
-    # authority. Pending memory writes surface via `recall_memory` only.
+    # Per-source recalls query specific corpora; generated memory is composed
+    # through its own canonical-store channel and must not appear under another
+    # source's authority.
     return attach_evidence(raw[:top_k], config, pipeline='hybrid_rerank')
 
 
@@ -287,8 +244,6 @@ def _search_corpus_by_facets(
     tool_name=None,
     lifecycle=None,
     authority=None,
-    memory_classes=None,
-    include_derived=False,
     reconstitute=False,
     top_k: int,
     top_n: int,
@@ -297,24 +252,18 @@ def _search_corpus_by_facets(
     local_workspace_ids=None,
     foreign_floor=None,
 ) -> list[dict]:
-    """Rank a candidate pool with a content-type facet as a SOFT weight.
-
-    Two modes (membership-monotone, and
-    posterior-not-stamp):
+    """Rank a corpus-only candidate pool with a facet as a SOFT weight.
 
     - **Operation default** (`content_types` is None): rank the FULL corpus
       pool — the same corpus-class membership `_search_corpus` (brief) uses —
       with `profile_facet` applied only as a soft OCI re-rank weight. No
       content_types membership gate, so a relevant chunk that is not stamped
       with the facet still surfaces.
-    - **Explicit filter** (`content_types` given): the agent-sanctioned hard
-      content_type filter narrows membership via set-membership over the
-      stored multi-label column; returns [] when that set is empty.
+    - **Internal diagnostic filter** (`content_types` given): narrows corpus
+      membership via set-membership over the stored multi-label column.
 
     `profile_facet` is the operation's own facet — the soft OCI weight — and
-    falls back to a single requested `content_types` so direct callers keep the
-    legacy facet coordinate. `lifecycle`/`authority`/`memory_classes`/
-    `include_derived` narrow within the pool in either mode.
+    falls back to a single requested `content_types` for internal callers.
 
     reconstitute (resolved-error entries): merge a multi-chunk error entry
     back into ONE result — an entry split across chunks otherwise returns as
@@ -324,21 +273,18 @@ def _search_corpus_by_facets(
     import daecore.server as _s
 
     config = _s._get_config()
-    if content_types:
-        # Explicit, agent-sanctioned hard filter: membership narrows to the
-        # requested content_type(s).
-        facet_rowids = _s._get_searcher()._rowids_for_facets(
-            content_types, lifecycle=lifecycle, authority=authority,
-            memory_classes=memory_classes, include_derived=include_derived,
-        )
-    else:
-        # Operation default: the full corpus-class pool (identical to brief's
-        # corpus channel); the facet only re-orders, never gates membership.
-        facet_rowids = _s._get_searcher()._rowids_for_facets(
-            None, lifecycle=lifecycle, authority=authority,
-            memory_classes=memory_classes or ['corpus'],
-            include_derived=include_derived,
-        )
+    # `memory_classes=['corpus']` is unconditional, not a default: channel
+    # ownership is what keeps projected memory out of the corpus-formatted
+    # channel, where it would duplicate the separately loaded store record and
+    # carry the wrong authority. A caller-supplied class list would reopen that,
+    # so this takes no such parameter.
+    facet_rowids = _s._get_searcher()._rowids_for_facets(
+        content_types,
+        lifecycle=lifecycle,
+        authority=authority,
+        memory_classes=['corpus'],
+        include_derived=False,
+    )
     if not facet_rowids:
         return []
     from daecore.retrieval.oci_ranker import OPERATION_COEFFICIENTS, QueryContext
@@ -413,6 +359,7 @@ def _search_corpus_timeline(
     order: str = 'desc',
     max_results: int,
     dense_threshold: float,
+    cwd: str | None = None,
 ) -> list[dict]:
     """Corpus hits for `query_text`, ordered by per-document `corpus_date`.
 
@@ -432,6 +379,7 @@ def _search_corpus_timeline(
         top_k=inner_k,
         top_n=max(inner_k, 20),
         dense_threshold=dense_threshold,
+        cwd=cwd,
     )
     return _order_timeline_hits(
         results,
@@ -477,35 +425,19 @@ def _memory_timeline_items(
     scores on) keeps "matches topic" consistent across the two tools without
     re-running lifecycle scoring.
 
-    The install-wide `[scope].mode` workspace containment is applied BEFORE
-    token matching, with the same policy as generated-memory recall so a
-    strict-mode install never leaks another workspace's records onto its
-    timeline: `all` (the multi-workspace default) spans everything; `strict`
-    admits only records attributed to the active workspace (fail closed with
-    none resolvable); `relaxed` adds unattributed records. There is no
-    per-call selector — generated memory is federated.
+    Store-owned memory is installation-global. Workspace attribution remains
+    provenance and does not change timeline membership.
 
     Each item is stamped with a `corpus_date` string so the one shared
     `_order_timeline_hits` windows and sorts corpus and memory items together,
     and carries a `generated_memory` provenance marker + `memory_id` so the
-    merged stream stays distinguishable. WriteQueue (unflushed) writes are
-    intentionally excluded: they carry no bi-temporal dates, so they cannot be
-    placed on the axis.
+    merged stream stays distinguishable. Pending projection records need no
+    overlay here: their canonical store timestamps are already available.
     """
     import daecore.server as _s
-    from daecore.memory import MemoryStore
-    from daecore.memory.search import _tokens, _workspace_matches
+    from daecore.memory.search import _tokens
 
-    config = _s._get_config()
-    store = MemoryStore(config)
-
-    scope_mode = getattr(getattr(config, 'scope', None), 'mode', 'all')
-    span_all = scope_mode == 'all'
-    allow_unattributed = scope_mode not in ('all', 'strict')  # relaxed/unknown
-    # Request-cwd precedence: the daemon serves concurrent sessions from
-    # different repos, so containment must track THIS request's workspace,
-    # never the shared active pointer another session may have set.
-    active_ws = None if span_all else _s._resolve_active_workspace(cwd=request_cwd)
+    store = _s._get_memory_store()
 
     q_terms = _tokens(query_text)
     items: list[dict] = []
@@ -515,11 +447,6 @@ def _memory_timeline_items(
             # like every other recall surface (see memory.policy.is_scanner_flagged);
             # it surfaces only through the operator review path.
             continue
-        if not span_all:
-            unattributed = record.workspace_id is None
-            attributed_match = active_ws is not None and _workspace_matches(record, active_ws)
-            if not ((allow_unattributed and unattributed) or attributed_match):
-                continue
         corpus_date = _memory_timeline_date(record)
         if corpus_date is None:
             continue
@@ -591,6 +518,7 @@ def _search_timeline_merged(
         top_k=inner_k,
         top_n=max(inner_k, 20),
         dense_threshold=dense_threshold,
+        cwd=request_cwd,
     )
     try:
         memory_items = _memory_timeline_items(
@@ -635,26 +563,11 @@ def _recent_memory_items(
     records (no recall_count bump — this is a non-mutating recency browse).
     """
     import daecore.server as _s
-    from daecore.memory import MemoryStore
     from daecore.memory.index_projection import memory_class_for_record
-    from daecore.memory.search import _workspace_matches
-    config = _s._get_config()
     try:
-        records = MemoryStore(config).list_records(include_inactive=False)
+        records = _s._get_memory_store().list_records(include_inactive=False)
     except Exception:  # noqa: BLE001 — memory best-effort; degrade to corpus-only
         return []
-
-    # Install-wide [scope].mode containment. Mirrors `_memory_timeline_items`
-    # EXACTLY so a strict-mode install never leaks another workspace's records
-    # onto its recency browse: `all` (the multi-workspace default) spans
-    # everything; `strict` admits only records attributed to the active
-    # workspace (fail closed); `relaxed` adds unattributed records.
-    scope_mode = getattr(getattr(config, 'scope', None), 'mode', 'all')
-    span_all = scope_mode == 'all'
-    allow_unattributed = scope_mode not in ('all', 'strict')  # relaxed/unknown
-    # Request-cwd precedence: containment tracks THIS request's workspace,
-    # never the shared active pointer another session may have set.
-    active_ws = None if span_all else _s._resolve_active_workspace(cwd=request_cwd)
 
     rows = []
     for rec in records:
@@ -662,11 +575,6 @@ def _recent_memory_items(
             # Content-safety: withhold a scanner-flagged body from the recency
             # browse (see memory.policy.is_scanner_flagged).
             continue
-        if not span_all:
-            unattributed = rec.workspace_id is None
-            attributed_match = active_ws is not None and _workspace_matches(rec, active_ws)
-            if not ((allow_unattributed and unattributed) or attributed_match):
-                continue
         klass = memory_class_for_record(rec)
         if klass == 'derived':
             continue
@@ -690,25 +598,41 @@ def _recent_memory_items(
     return items
 
 
-def _recent_corpus_items(max_results: int) -> list[dict]:
+def _recent_corpus_items(
+    max_results: int, *, request_cwd: str | None = None,
+) -> list[dict]:
     """Most-recently-dated corpus documents, one row per source_path.
 
-    corpus_date is the recency signal; NULL-dated docs are omitted. Spans all
-    absorbed workspaces — recall_history shows ANY/ALL recent activity, not
-    just the active workspace.
+    corpus_date is the recency signal; NULL-dated docs are omitted. The normal
+    strict corpus selection applies; store-owned memory remains global in the
+    sibling channel.
     """
     import daecore.server as _s
     searcher = _s._get_searcher()
     conn = getattr(searcher, 'conn', None)
     if conn is None:
         return []
+    config = _s._get_config()
+    selection, _local, _floor = _resolve_scoping(
+        config, None, cwd=request_cwd,
+    )
+    allowed = _workspace_rowids_for(selection, config)
+    if allowed == set():
+        return []
+    predicate = "memory_class = 'corpus' AND corpus_date IS NOT NULL"
+    params: list[object] = []
+    if allowed is not None:
+        placeholders = ','.join('?' for _ in allowed)
+        predicate += f" AND rowid IN ({placeholders})"
+        params.extend(sorted(allowed))
+    params.append(max_results)
     try:
         rows = conn.execute(
             "SELECT source, source_path, content, MAX(corpus_date) AS corpus_date "
             "FROM chunks "
-            "WHERE memory_class = 'corpus' AND corpus_date IS NOT NULL "
+            f"WHERE {predicate} "
             "GROUP BY source_path ORDER BY corpus_date DESC LIMIT ?",
-            (max_results,),
+            params,
         ).fetchall()
     except Exception:  # noqa: BLE001 — corpus recency best-effort
         return []
@@ -745,7 +669,7 @@ def _search_history_merged(
     items = [
         it for it in (
             _recent_memory_items(max_results, request_cwd=request_cwd)
-            + _recent_corpus_items(max_results)
+            + _recent_corpus_items(max_results, request_cwd=request_cwd)
         )
         if it.get('last_modified')
     ]

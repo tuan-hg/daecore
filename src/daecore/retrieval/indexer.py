@@ -12,6 +12,7 @@ import logging
 import re
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from daecore import envconf, storage
@@ -69,6 +70,18 @@ _DISCOVERY_INVENTORY_SCHEMA = 2
 
 class DiscoveryInputsChangedError(RuntimeError):
     """Discovery inputs changed after admission and before publication."""
+
+
+class DiscoveryInputsDriftedError(DiscoveryInputsChangedError):
+    """Admitted inputs drifted on disk while the build ran.
+
+    Pure drift, distinct from an integrity failure: the built artifact was
+    parsed exclusively from the frozen admission snapshot, so it contains only
+    vetted content and is safe to publish — the changed files are merely
+    absent from it. Publication-time callers may treat this as a note rather
+    than a discard; a snapshot that is unavailable, incomplete, or
+    unrevalidatable stays the base class and remains fail-closed.
+    """
 
 
 def _ws_discovery_inventory_key(workspace_id: str) -> str:
@@ -134,10 +147,49 @@ def _validated_discovery_inventory(config: Config) -> dict:
 
     current = capture_discovery_inventory(Path(config.repo_root))
     if current != frozen:
-        raise DiscoveryInputsChangedError(
+        raise DiscoveryInputsDriftedError(
             'workspace discovery inputs changed after admission; retry the build'
         )
     return _discovery_inventory_payload(frozen)
+
+
+def _publication_drift_notes(
+    config: Config,
+    *,
+    inventory: bool = True,
+) -> list[str]:
+    """Publication-time census revalidation that treats pure drift as a note.
+
+    The built generation was parsed only from the frozen admission snapshot,
+    so drifted disk state never taints it; discarding here would keep serving
+    a generation even further behind disk, and on a long build over active
+    workspaces some file always changes. Drift therefore publishes with a
+    note — the changed files belong to the next sync. Integrity failures
+    (snapshot unavailable, incomplete, or unrevalidatable) still raise, and
+    the caller discards the candidate generation.
+    """
+    notes: list[str] = []
+    try:
+        _validated_build_source_plan(config)
+    except DiscoveryInputsDriftedError as exc:
+        notes.append(str(exc))
+    if inventory:
+        try:
+            _validated_discovery_inventory(config)
+        except DiscoveryInputsDriftedError as exc:
+            notes.append(str(exc))
+    return notes
+
+
+def _report_publication_drift(notes: list[str]) -> None:
+    if not notes:
+        return
+    print(
+        f'daecore: {len(notes)} workspace census change(s) detected while the '
+        'build ran; publishing the admitted snapshot — changed files are '
+        'picked up by the next sync.',
+        file=sys.stderr,
+    )
 
 
 def group_logical_sections(chunks: list[dict]) -> list[list[dict]]:
@@ -806,7 +858,7 @@ def _validated_build_source_plan(config: Config) -> None:
             'workspace source plan could not be revalidated; retry the build'
         ) from exc
     if current != snapshot_store.source_inventory:
-        raise DiscoveryInputsChangedError(
+        raise DiscoveryInputsDriftedError(
             'workspace source membership or content changed after resolution; '
             'retry the build'
         )
@@ -1593,7 +1645,7 @@ def _current_source_file_map(config: Config) -> dict[str, Path]:
 def _corpus_source_paths_in_index(config: Config) -> set[str]:
     """Corpus (doc-derived) source paths in the index, EXCLUDING memory rows.
 
-    Memory projections carry their own non-file scope and must not look like a
+    Memory projections carry non-file provenance and must not look like a
     deleted source when compared against the current on-disk source set."""
     conn = storage.open_db(str(config.index_path))
     try:
@@ -2595,19 +2647,16 @@ def reembed_index(config: Config) -> dict:
 
     effective_embedder = config.embedder_model
     effective_dim = storage.infer_embed_dim(effective_embedder)
-    target = gens.begin_generation(base_path)
-    snap = storage.open_db(db_path)
-    try:
-        snap.execute('VACUUM INTO ?', (str(target),))
-    finally:
-        snap.close()
-    try:
-        result = _reembed_core(config, str(target), effective_embedder, effective_dim)
-        gens.commit_generation(base_path, target)  # quick_check + atomic pointer flip
-    except BaseException:
-        _discard_generation(target)
-        raise
-    gens.prune_generations(base_path)
+    with gens.generation_lease(base_path):
+        target = gens.begin_generation(base_path)
+        storage.snapshot_index_copy(db_path, target)
+        try:
+            result = _reembed_core(config, str(target), effective_embedder, effective_dim)
+            gens.commit_generation(base_path, target)  # quick_check + atomic pointer flip
+        except BaseException:
+            _discard_generation(target)
+            raise
+        gens.prune_generations(base_path)
 
     duration_ms = (time.perf_counter() - started) * 1000
     result[LAST_INDEX_DURATION_MS_META] = duration_ms
@@ -2709,6 +2758,7 @@ def _build_global_index_core(
         dict[str, tuple[tuple[Path, str], ...]] | None
     ) = None,
     resolved_workspace_configs: dict[str, Config] | None = None,
+    target_encryption_key: bytes | None = None,
 ) -> dict:
     """Build the shared multi-workspace index at `db_path` (NO snapshot/swap).
 
@@ -2784,7 +2834,16 @@ def _build_global_index_core(
 
     # The per-source data-loss guard shares the whole-index guard's operator override.
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
-    conn = storage.open_db(db_path)
+    # Freshness watermark captured BEFORE any source is read. Staleness is
+    # "source mtime > indexed_at", so stamping at build END would date the
+    # index after files this build never saw: an edit landing mid-build has an
+    # mtime below that stamp and would read fresh forever. Publication tolerates
+    # census drift (see _publication_drift_notes), which makes that window
+    # reachable by design — a start-dated watermark is what keeps the existing
+    # staleness probes honest about it, so the next refresh re-reads the file.
+    build_started_epoch = int(time.time())
+    build_started_micro = time.time()
+    conn = storage.open_db(db_path, encryption_key=target_encryption_key)
     try:
         storage.init_schema(conn, embed_dim=effective_dim)
         if not out_of_place:
@@ -3045,7 +3104,7 @@ def _build_global_index_core(
             for plan in facet_plans:
                 _stamp_chunks_from_plan(plan)
 
-            now_epoch = int(time.time())
+            now_epoch = build_started_epoch
             from uuid import uuid4 as _uuid4
 
             from daecore.config.schema import _effective_embedder_max_seq
@@ -3073,7 +3132,7 @@ def _build_global_index_core(
                     str(_effective_embedder_max_seq(effective_embedder)),
                 )
                 storage.set_meta(conn, 'indexed_at', str(now_epoch))
-                storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+                storage.set_meta(conn, 'indexed_at_micro', repr(build_started_micro))
                 storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
                 storage.set_meta(conn, 'config_hash', config.registry_signature or '')
                 _record_ingest_perf(
@@ -3130,11 +3189,9 @@ def _build_global_index_core(
             )
             if embedder is not None:
                 del embedder
-        # Last core-level check: graph extraction and memory projection may run
-        # after metadata is written. A changed input discards this candidate
-        # generation instead of allowing a stale receipt to escape.
-        for _wsid in discovery_inventory_required:
-            _validated_discovery_inventory(cfg_by_wsid[_wsid])
+        # Census revalidation happens once, at the caller's pre-flip boundary:
+        # pure drift publishes with a note (the artifact holds only admitted
+        # snapshot content), while integrity failures still discard there.
         n = storage.get_chunk_count(conn)
         return {
             'chunk_count': n,
@@ -3161,6 +3218,40 @@ def _discard_generation(target: Path) -> None:
             pass
 
 
+def _target_encryption_key_for_build(
+    config: Config,
+    *,
+    serving_path: str | Path,
+    explicit_key: bytes | None,
+) -> bytes | None:
+    """Choose the target key without turning refresh into a migration verb.
+
+    A fresh encrypted-by-default installation has no index marker yet, so its
+    first generation needs an explicit key. An existing plaintext index is a
+    different state: only ``daecore store encrypt-index`` may cross that
+    boundary because it first reconciles retired write artifacts and owns the
+    daemon lifecycle lock. Existing encrypted indexes self-key from their
+    irreversible marker, and explicit migration callers always win.
+    """
+    if explicit_key is not None:
+        return explicit_key
+    if Path(serving_path).exists():
+        return None
+
+    from daecore.security.sqlcipher_keystore import encryption_enabled
+
+    if not encryption_enabled(config=config):
+        return None
+    from daecore.security.keys import bootstrap_master_key, derive_index_key
+
+    master_key = bootstrap_master_key(config)
+    if master_key is None:
+        raise RuntimeError(
+            'encrypted index build requested but no master key was resolved'
+        )
+    return derive_index_key(master_key)
+
+
 def build_global_index(
     config: Config,
     registry,
@@ -3169,6 +3260,33 @@ def build_global_index(
     workspace_source_preimages: (
         dict[str, tuple[tuple[Path, str], ...]] | None
     ) = None,
+    precommit_validator: Callable[[Path], None] | None = None,
+    target_encryption_key: bytes | None = None,
+) -> dict:
+    """Build and publish one global generation under the lifecycle lease."""
+    from daecore.storage import index_generations as gens
+
+    with gens.generation_lease(config.index_path):
+        return _build_global_index_leased(
+            config,
+            registry,
+            workspace_config_overrides=workspace_config_overrides,
+            workspace_source_preimages=workspace_source_preimages,
+            precommit_validator=precommit_validator,
+            target_encryption_key=target_encryption_key,
+        )
+
+
+def _build_global_index_leased(
+    config: Config,
+    registry,
+    *,
+    workspace_config_overrides: dict[str, Config] | None = None,
+    workspace_source_preimages: (
+        dict[str, tuple[tuple[Path, str], ...]] | None
+    ) = None,
+    precommit_validator: Callable[[Path], None] | None = None,
+    target_encryption_key: bytes | None = None,
 ) -> dict:
     """Atomic global rebuild from the registry. Used by `daecore absorb` /
     `daecore refresh`.
@@ -3192,6 +3310,11 @@ def build_global_index(
 
     src_path = Path(config.index_path)
     serving = gens.resolve_index_path(src_path)
+    target_encryption_key = _target_encryption_key_for_build(
+        config,
+        serving_path=serving,
+        explicit_key=target_encryption_key,
+    )
     target = gens.begin_generation(src_path)
 
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
@@ -3209,6 +3332,7 @@ def build_global_index(
                 workspace_config_overrides=workspace_config_overrides,
                 workspace_source_preimages=workspace_source_preimages,
                 resolved_workspace_configs=resolved_workspace_configs,
+                target_encryption_key=target_encryption_key,
             )
         except BaseException:
             # The serving generation was never touched; clear the partial target so
@@ -3234,15 +3358,20 @@ def build_global_index(
             if workspace_source_preimages is not None:
                 for preimages in workspace_source_preimages.values():
                     _validate_source_preimages(preimages)
+            drift_notes: list[str] = []
             for entry in registry.workspaces:
                 pcfg = resolved_workspace_configs.get(entry.workspace_id)
                 if pcfg is not None:
-                    _validated_build_source_plan(pcfg)
-                    if (
-                        pcfg.discovery.cascade
-                        or not (Path(entry.root_path) / 'daecore.toml').exists()
-                    ):
-                        _validated_discovery_inventory(pcfg)
+                    drift_notes += _publication_drift_notes(
+                        pcfg,
+                        inventory=(
+                            pcfg.discovery.cascade
+                            or not (Path(entry.root_path) / 'daecore.toml').exists()
+                        ),
+                    )
+            _report_publication_drift(drift_notes)
+            if precommit_validator is not None:
+                precommit_validator(target)
             gens.commit_generation(src_path, target)  # quick_check + atomic pointer flip
         except BaseException:
             _discard_generation(target)
@@ -3339,46 +3468,49 @@ def build_workspace_index(
     # Same opt-out the global core reads (~2582): lets an operator force a
     # populated→empty scoped wipe past the fail-closed empty-result guard below.
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
-    try:
-        _validate_source_preimages(expected_source_preimages)
-        # ScannerUnavailableError propagates fail-closed, as in the full build.
-        raw = _collect_chunks(pcfg)
-        raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
-        for c in raw:
-            c['workspace_id'] = workspace_id
-
-        # Copy the serving generation to the next one and mutate the COPY.
-        # VACUUM INTO reads a consistent WAL snapshot, so it is correct even
-        # while the daemon writes the serving file.
-        target = gens.begin_generation(src_path)
-        snap = storage.open_db(str(serving))
+    # Watermark before the sources are read — see the global core.
+    build_started_epoch = int(time.time())
+    build_started_micro = time.time()
+    with gens.generation_lease(src_path):
         try:
-            snap.execute('VACUUM INTO ?', (str(target),))
-        finally:
-            snap.close()
-    except BaseException:
-        pcfg = _release_discovery_content_snapshot(pcfg)
-        raise
+            _validate_source_preimages(expected_source_preimages)
+            # ScannerUnavailableError propagates fail-closed, as in the full build.
+            raw = _collect_chunks(pcfg)
+            raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
+            for c in raw:
+                c['workspace_id'] = workspace_id
 
-    try:
-        result = _build_workspace_rows_into(
-            config, target, pcfg, raw,
-            workspace_id=workspace_id, entry=entry,
-            effective_embedder=effective_embedder, effective_dim=effective_dim,
-            discovered_names=discovered_names, allow_empty=allow_empty,
-        )
-        _validate_source_preimages(expected_source_preimages)
-        _validated_build_source_plan(pcfg)
-        if pcfg.discovery.cascade or not (Path(entry.root_path) / 'daecore.toml').exists():
-            _validated_discovery_inventory(pcfg)
-        gens.commit_generation(src_path, target)  # quick_check + atomic pointer flip
-    except BaseException:
-        _discard_generation(target)
-        raise
-    finally:
-        pcfg = _release_discovery_content_snapshot(pcfg)
-    gens.prune_generations(src_path)
-    return result
+            target = gens.begin_generation(src_path)
+            storage.snapshot_index_copy(serving, target)
+        except BaseException:
+            pcfg = _release_discovery_content_snapshot(pcfg)
+            raise
+
+        try:
+            result = _build_workspace_rows_into(
+                config, target, pcfg, raw,
+                workspace_id=workspace_id, entry=entry,
+                effective_embedder=effective_embedder, effective_dim=effective_dim,
+                discovered_names=discovered_names, allow_empty=allow_empty,
+                started_epoch=build_started_epoch,
+                started_micro=build_started_micro,
+            )
+            _validate_source_preimages(expected_source_preimages)
+            _report_publication_drift(_publication_drift_notes(
+                pcfg,
+                inventory=(
+                    pcfg.discovery.cascade
+                    or not (Path(entry.root_path) / 'daecore.toml').exists()
+                ),
+            ))
+            gens.commit_generation(src_path, target)  # quick_check + atomic pointer flip
+        except BaseException:
+            _discard_generation(target)
+            raise
+        finally:
+            pcfg = _release_discovery_content_snapshot(pcfg)
+        gens.prune_generations(src_path)
+        return result
 
 
 def _workspace_refresh_requires_global(config: Config, registry, workspace_id: str) -> bool:
@@ -3412,8 +3544,13 @@ def _build_workspace_rows_into(
     config: Config, target: Path, pcfg, raw: list[dict], *,
     workspace_id: str, entry, effective_embedder: str, effective_dim: int,
     discovered_names, allow_empty: bool,
+    started_epoch: int | None = None, started_micro: float | None = None,
 ) -> dict:
-    """The scoped delete+insert body, run against an uninstalled generation."""
+    """The scoped delete+insert body, run against an uninstalled generation.
+
+    ``started_*`` carry the caller's pre-source-read watermark; see the global
+    core for why the stamp must predate the read rather than the commit.
+    """
     conn = storage.open_db(str(target))
     try:
         storage.init_schema(conn, embed_dim=effective_dim)
@@ -3511,7 +3648,12 @@ def _build_workspace_rows_into(
             for p in plans:
                 _stamp_chunks_from_plan(p)
 
-            now_epoch = int(time.time())
+            now_epoch = (
+                int(time.time()) if started_epoch is None else started_epoch
+            )
+            watermark_micro = (
+                time.time() if started_micro is None else started_micro
+            )
             from uuid import uuid4 as _uuid4
 
             from daecore.config.schema import _effective_embedder_max_seq
@@ -3588,7 +3730,7 @@ def _build_workspace_rows_into(
                     str(_effective_embedder_max_seq(effective_embedder)),
                 )
                 storage.set_meta(conn, 'indexed_at', str(now_epoch))
-                storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+                storage.set_meta(conn, 'indexed_at_micro', repr(watermark_micro))
                 storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
                 storage.set_meta(conn, 'config_hash', config.registry_signature or '')
                 _record_ingest_perf(
@@ -3640,11 +3782,9 @@ def _build_workspace_rows_into(
                     n_refs = _populate_references_locked(
                         conn, ded_chunks, ded_ids, pcfg,
                     )
-                _validated_build_source_plan(pcfg)
-                if pcfg.discovery.cascade or not (
-                    Path(entry.root_path) / 'daecore.toml'
-                ).exists():
-                    _validated_discovery_inventory(pcfg)
+                # Census revalidation runs once, at the caller's pre-flip
+                # boundary: the target generation is invisible until the
+                # pointer flip, so committing this tx first is harmless.
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -3702,6 +3842,11 @@ def build_index_into(config: Config, dest_path: str) -> dict:
     # silently skips the cache — every rebuild would cold re-embed the corpus.
     from daecore.storage.index_generations import resolve_index_path
     cache_source = str(resolve_index_path(Path(config.index_path)))
+    target_encryption_key = _target_encryption_key_for_build(
+        config,
+        serving_path=cache_source,
+        explicit_key=None,
+    )
     resolved_workspace_configs: dict[str, Config] = {}
     try:
         result = _build_global_index_core(
@@ -3710,17 +3855,21 @@ def build_index_into(config: Config, dest_path: str) -> dict:
             cache_source_path=cache_source,
             allow_scanner_fallback=False,
             resolved_workspace_configs=resolved_workspace_configs,
+            target_encryption_key=target_encryption_key,
         )
+        drift_notes: list[str] = []
         for entry in registry.workspaces:
             pcfg = resolved_workspace_configs.get(entry.workspace_id)
             if pcfg is None:
                 continue
-            _validated_build_source_plan(pcfg)
-            if (
-                pcfg.discovery.cascade
-                or not (Path(entry.root_path) / 'daecore.toml').exists()
-            ):
-                _validated_discovery_inventory(pcfg)
+            drift_notes += _publication_drift_notes(
+                pcfg,
+                inventory=(
+                    pcfg.discovery.cascade
+                    or not (Path(entry.root_path) / 'daecore.toml').exists()
+                ),
+            )
+        _report_publication_drift(drift_notes)
         duration_ms = (time.perf_counter() - started) * 1000
         result[LAST_INDEX_DURATION_MS_META] = duration_ms
         _record_last_index_duration(dest_path, duration_ms)
@@ -3756,14 +3905,12 @@ def _existing_index_is_populated(db_path: str) -> bool:
     Treats corrupt/unreadable as "not populated" to avoid wedging a
     legitimate rebuild on a broken file.
     """
-    import sqlite3 as _sqlite3
     p = Path(db_path)
-    if not p.exists():
+    from daecore.storage.index_generations import index_exists
+    if not index_exists(p):
         return False
     try:
-        ro_conn = _sqlite3.connect(
-            f'file:{db_path}?mode=ro', uri=True, check_same_thread=False,
-        )
+        ro_conn = storage.open_db_readonly(db_path)
         try:
             row = ro_conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"
@@ -3774,5 +3921,5 @@ def _existing_index_is_populated(db_path: str) -> bool:
             return count > 0
         finally:
             ro_conn.close()
-    except _sqlite3.Error:
+    except Exception:  # noqa: BLE001 — unreadable/corrupt is intentionally not populated
         return False

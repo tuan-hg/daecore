@@ -1,8 +1,10 @@
 """daecore.server regression tests."""
 import importlib
 import os
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from tests._server_test_helpers import (  # noqa: E402
     _BASIC_TOML,
@@ -145,6 +147,13 @@ class ResultCacheTests(unittest.TestCase):
     def setUp(self):
         _stub_deps()
         self.server = importlib.import_module('daecore.server')
+        self._index_tmp = tempfile.TemporaryDirectory()
+        self._index_path = Path(self._index_tmp.name) / 'index.db'
+        with self.server._state._singleton_lock:
+            self._previous_config = self.server._state._config
+            self.server._state._config = SimpleNamespace(
+                index_path=self._index_path,
+            )
         # Each test starts with a clean cache.
         self.server._cache_clear()
         # Pin the mtime watermark above any real file's mtime so the
@@ -162,6 +171,9 @@ class ResultCacheTests(unittest.TestCase):
         else:
             os.environ['DAECORE_RESULT_CACHE'] = self._saved
         self.server._cache_clear()
+        with self.server._state._singleton_lock:
+            self.server._state._config = self._previous_config
+        self._index_tmp.cleanup()
 
     def test_miss_then_hit(self):
         key = ('recall_risks', 'a query', 0.35, 20)
@@ -200,27 +212,20 @@ class ResultCacheTests(unittest.TestCase):
     def test_mtime_invalidation(self):
         # Pin the watermark to a known finite value so the test controls the
         # whole test flow (setUp's `inf` would mask the bump).
-        from unittest.mock import patch
-
+        self._index_path.touch()
+        os.utime(self._index_path, (1000.0, 1000.0))
         self.server.server_cache.set_index_mtime(1000.0)
 
         key = ('t', 'q', 0.0, 1)
         self.server._cache_put(key, 'OLD', 1)
 
-        # First get with a stat that doesn't exceed the watermark — hit.
-        class _SameStat:
-            st_mtime = 1000.0
-
-        with patch.object(Path, 'stat', return_value=_SameStat()):
-            # 3-tuple shape mirrors the (body, hits, results) write path.
-            self.assertEqual(self.server._cache_get(key), ('OLD', 1, None))
+        # First get at the watermark is a hit. The 3-tuple mirrors the
+        # (body, hits, results) write path.
+        self.assertEqual(self.server._cache_get(key), ('OLD', 1, None))
 
         # Bump mtime past the watermark — next get must invalidate.
-        class _NewerStat:
-            st_mtime = 2000.0
-
-        with patch.object(Path, 'stat', return_value=_NewerStat()):
-            self.assertIsNone(self.server._cache_get(key))
+        os.utime(self._index_path, (2000.0, 2000.0))
+        self.assertIsNone(self.server._cache_get(key))
 
 
 class MetadataPropagationTests(unittest.TestCase):
@@ -249,4 +254,3 @@ class MetadataPropagationTests(unittest.TestCase):
         # Post-2026-05-06 routing redesign: instructions must enumerate
         # source intents so agents pick by intent rather than reflex.
         self.assertIn('INTENT-TO-TOOL TABLE', text)
-

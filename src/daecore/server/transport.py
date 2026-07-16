@@ -19,7 +19,6 @@ from here.
 from __future__ import annotations
 
 import os
-import sqlite3
 import sys
 import threading
 import time
@@ -85,6 +84,15 @@ def _common_boot() -> None:
     sequence. Warmup runs in a daemon thread because cold ONNX load
     can exceed the MCP `initialize` deadline.
     """
+    from daecore.security.lock_state import snapshot as _lock_snapshot
+
+    # Locked startup is a content-blind diagnostic plane. Do not warm models,
+    # inspect or prune query text, execute forgets, capture store drift, or
+    # start the file watcher. The HTTP health/admin routes are registered by
+    # the caller without any of these content-plane hooks.
+    if _lock_snapshot().locked:
+        return
+
     from daecore.observability import query_log
     from daecore.server.lifecycle import _profile
 
@@ -110,10 +118,15 @@ def _common_boot() -> None:
     # next activity. No throttle on startup — every boot is a real check.
     try:
         from daecore.memory.forget import maybe_sweep_due
-        from daecore.server import _get_config
+        from daecore.server import _get_config, _get_memory_store
 
         t = time.perf_counter()
-        swept = maybe_sweep_due(_get_config(), trigger='autonomous')
+        # Sweep on the daemon's store so the deletions project live rather
+        # than waiting for a manual refresh. Factory, not an instance: boot
+        # must not pay for opening the store when no forget is due.
+        swept = maybe_sweep_due(
+            _get_config(), trigger='autonomous', store_factory=_get_memory_store,
+        )
         _profile('forget_startup_sweep', (time.perf_counter() - t) * 1000)
         if swept:
             print(
@@ -517,6 +530,9 @@ def _build_health_snapshot() -> dict:
     # bound to the right port but the wrong DAECORE_HOME, this field makes
     # the mismatch detectable without admin-route access.
     from daecore.paths import home as _daecore_home_path
+    from daecore.security.lock_state import snapshot as _lock_snapshot
+
+    _locked = _lock_snapshot()
 
     # --- fail-soft visibility fields ---
     # Each wrapped independently so /health stays JSON-serializable even
@@ -563,25 +579,33 @@ def _build_health_snapshot() -> dict:
         'models_warm': models_warm,
         'accelerator': accelerator_info,
         'idle_timeout_sec': idle_timeout_sec,
+        'locked': {
+            'active': _locked.locked,
+            'reason': _locked.reason,
+            'recovery': (
+                'check the OS keychain, then run `daecore doctor`'
+                if _locked.locked else None
+            ),
+        },
     }
 
 
 def _read_last_index_duration_ms() -> float | None:
     """Read the most recent full-index duration without mutating SQLite state."""
+    from daecore.security.lock_state import snapshot as _lock_snapshot
+
+    if _lock_snapshot().locked:
+        return None
     try:
         mod = _server_mod()
         config = mod._get_config()
-        from daecore.storage.index_generations import resolve_index_path
-        index_path = resolve_index_path(Path(config.index_path))
-        if not index_path.exists():
+        from daecore import storage
+        from daecore.storage.index_generations import index_exists
+        if not index_exists(Path(config.index_path)):
             return None
         from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
 
-        conn = sqlite3.connect(
-            f'{index_path.resolve().as_uri()}?mode=ro',
-            uri=True,
-            timeout=0.1,
-        )
+        conn = storage.open_db_readonly(config.index_path)
         try:
             row = conn.execute(
                 'SELECT value FROM daecore_meta WHERE key = ?',
@@ -619,6 +643,17 @@ def _salience_evaluate_sync(payload: dict) -> dict:
     return a skip envelope (empty reminder + ``skip_reason``) so the host falls
     back to the legacy reflex without needing to distinguish them.
     """
+    from daecore.security.lock_state import snapshot as _lock_snapshot
+
+    if _lock_snapshot().locked:
+        return {
+            **_SALIENCE_EMPTY,
+            'skip_reason': 'store_locked',
+            'reasons': [
+                'master key unavailable; check the OS keychain, then run '
+                '`daecore doctor`'
+            ],
+        }
     mod = _server_mod()
     config = mod._get_config()
     if not config.salience.enabled:
@@ -664,6 +699,7 @@ def _salience_evaluate_sync(payload: dict) -> dict:
             session_id=situation.session_id,
             zone=situation.zone,
             channel=channel_of(situation),
+            corpus_workspace_unresolved=result.corpus_workspace_unresolved,
         )
     except Exception:  # noqa: BLE001 — audit logging is best-effort, never fatal.
         pass
@@ -684,6 +720,16 @@ def _salience_reset_sync(session_id: str | None) -> dict:
 
     Reads the engine singleton directly so a reset for a process that never
     fired does not construct the store/backend just to clear nothing."""
+    from daecore.security.lock_state import snapshot as _lock_snapshot
+
+    if _lock_snapshot().locked:
+        return {
+            'ok': False,
+            'session_id': session_id,
+            'skipped': True,
+            'skip_reason': 'store_locked',
+        }
+
     from daecore.server import _state as _sal_state
     engine = _sal_state._salience_engine
     if engine is not None:

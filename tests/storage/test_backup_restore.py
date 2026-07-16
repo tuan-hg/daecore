@@ -11,6 +11,12 @@ from daecore.backup import BackupRestoreError, create_full_backup, restore_full_
 from daecore.memory import MemoryStore
 
 
+@pytest.fixture(autouse=True)
+def _isolate_installation_lock(tmp_path, monkeypatch):
+    """Restore tests must never contend with or create the operator's live lock."""
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+
+
 def _config(root):
     return SimpleNamespace(
         repo_root=root / 'project',
@@ -49,26 +55,11 @@ def _open_live_wal_index(path):
     return conn
 
 
-def test_backup_captures_sqlite_wal_memory_and_app_wal(tmp_path):
+def test_backup_captures_sqlite_wal_and_canonical_memory(tmp_path):
     config = _config(tmp_path)
     conn = _open_live_wal_index(config.index_path)
     try:
         record = MemoryStore(config).remember('durable memory record')
-        home = config.memory_root.parent
-        home.mkdir(parents=True, exist_ok=True)
-        (home / 'write_queue.wal.jsonl').write_text(
-            json.dumps({
-                'id': 'pending-1',
-                'content': 'acked pending memory',
-                'types': ['observation'],
-            }) + '\n',
-            encoding='utf-8',
-        )
-        (home / 'write_queue.wal.tombstone').write_text(
-            'flushed-record\n',
-            encoding='utf-8',
-        )
-
         result = create_full_backup(config, tmp_path / 'backup')
     finally:
         conn.close()
@@ -79,7 +70,7 @@ def test_backup_captures_sqlite_wal_memory_and_app_wal(tmp_path):
     assert manifest['kind'] == 'daecore_full_backup'
     assert manifest['sqlite_index']['included'] is True
     assert manifest['memory_store']['included'] is True
-    assert manifest['app_wal']['included'] is True
+    assert 'app_wal' not in manifest
 
     with sqlite3.connect(backup_dir / 'index.db') as backup_conn:
         rows = backup_conn.execute('SELECT id, content FROM chunks').fetchall()
@@ -88,12 +79,23 @@ def test_backup_captures_sqlite_wal_memory_and_app_wal(tmp_path):
     records_text = (backup_dir / 'memory' / 'records.jsonl').read_text(encoding='utf-8')
     assert record.id in records_text
     assert 'durable memory record' in records_text
-    assert 'acked pending memory' in (
-        backup_dir / 'write_queue.wal.jsonl'
-    ).read_text(encoding='utf-8')
-    assert (backup_dir / 'write_queue.wal.tombstone').read_text(
-        encoding='utf-8',
-    ) == 'flushed-record\n'
+
+
+def test_restore_refuses_a_live_daemon_before_mutating_destination(tmp_path):
+    from daecore.daemon.lock import acquire_exclusive
+
+    source = _config(tmp_path / 'source')
+    MemoryStore(source).remember('backup source record')
+    backup = create_full_backup(source, tmp_path / 'backup').path
+
+    dest = _config(tmp_path / 'dest')
+    existing = MemoryStore(dest).remember('destination must survive refusal')
+    lock_path = tmp_path / 'home' / 'daemon.lock'
+    with acquire_exclusive(lock_path):
+        with pytest.raises(BackupRestoreError, match='daemon is running'):
+            restore_full_backup(dest, backup, force=True)
+
+    assert MemoryStore(dest).get(existing.id) is not None
 
 
 def test_backup_force_refuses_to_replace_non_backup_directory(tmp_path):
@@ -141,26 +143,32 @@ def test_failed_forced_backup_keeps_previous_backup(monkeypatch, tmp_path):
     )
 
 
-def test_restore_round_trips_index_memory_and_app_wal(tmp_path):
+def test_restore_refuses_retired_backup_schema_instead_of_dropping_legacy_wal(
+    tmp_path,
+):
+    from daecore.backup import core as backup_mod
+
+    backup = tmp_path / 'old-backup'
+    backup.mkdir()
+    (backup / 'manifest.json').write_text(
+        json.dumps({
+            'schema_version': 1,
+            'kind': 'daecore_full_backup',
+            'app_wal': {'included': True},
+        }),
+        encoding='utf-8',
+    )
+
+    with pytest.raises(BackupRestoreError, match='schema_version 1'):
+        backup_mod._load_manifest(backup)
+
+
+def test_restore_round_trips_index_and_canonical_memory(tmp_path):
     source = _config(tmp_path / 'source')
     dest = _config(tmp_path / 'dest')
     conn = _open_live_wal_index(source.index_path)
     try:
         source_record = MemoryStore(source).remember('source memory')
-        source_home = source.memory_root.parent
-        source_home.mkdir(parents=True, exist_ok=True)
-        (source_home / 'write_queue.wal.jsonl').write_text(
-            json.dumps({
-                'id': 'pending-2',
-                'content': 'pending restore memory',
-                'types': ['observation'],
-            }) + '\n',
-            encoding='utf-8',
-        )
-        (source_home / 'write_queue.wal.tombstone').write_text(
-            'flushed-2\n',
-            encoding='utf-8',
-        )
         backup = create_full_backup(source, tmp_path / 'backup').path
     finally:
         conn.close()
@@ -168,61 +176,83 @@ def test_restore_round_trips_index_memory_and_app_wal(tmp_path):
     result = restore_full_backup(dest, backup)
 
     assert result.path == backup
-    with sqlite3.connect(dest.index_path) as dest_conn:
+    from daecore.storage.index_generations import resolve_index_path
+
+    with sqlite3.connect(resolve_index_path(dest.index_path)) as dest_conn:
         rows = dest_conn.execute('SELECT id, content FROM chunks').fetchall()
     assert rows == [('chunk-1', 'from wal index')]
 
     records = MemoryStore(dest).list_records(include_inactive=True)
     assert [record.id for record in records] == [source_record.id]
     assert [record.content for record in records] == ['source memory']
-    assert 'pending restore memory' in (
-        dest.memory_root.parent / 'write_queue.wal.jsonl'
-    ).read_text(encoding='utf-8')
-    assert (dest.memory_root.parent / 'write_queue.wal.tombstone').read_text(
-        encoding='utf-8',
-    ) == 'flushed-2\n'
 
 
-def test_backup_and_restore_cover_the_projects_level_app_wal(tmp_path):
-    """An encrypted installation's daemon derives its write queue from the
-    active store's memory_dir parent — `<home>/projects/` — so a backup that
-    only snapshots the home-level WAL silently drops acknowledged pending
-    writes on exactly the installations that route through `projects/`.
-    Both queue roots must round-trip."""
+def test_restore_keyboard_interrupt_rolls_destination_back(monkeypatch, tmp_path):
+    """Ctrl-C is not allowed to discard the rollback snapshot."""
+    from daecore.backup import core as backup_mod
+
     source = _config(tmp_path / 'source')
-    dest = _config(tmp_path / 'dest')
     MemoryStore(source).remember('source memory')
-    source_home = source.memory_root.parent
-    projects = source_home / 'projects'
-    projects.mkdir(parents=True, exist_ok=True)
-    (projects / 'write_queue.wal.jsonl').write_text(
-        json.dumps({
-            'id': 'pending-ecs-1',
-            'content': 'pending encrypted-route memory',
-            'types': ['observation'],
-        }) + '\n',
-        encoding='utf-8',
-    )
-    (projects / 'write_queue.wal.tombstone').write_text(
-        'flushed-ecs-1\n', encoding='utf-8',
-    )
-
     backup = create_full_backup(source, tmp_path / 'backup').path
 
-    manifest = json.loads((backup / 'manifest.json').read_text(encoding='utf-8'))
-    assert manifest['app_wal']['included'] is True
-    assert 'projects/write_queue.wal.jsonl' in manifest['app_wal']['files']
-    assert (backup / 'projects' / 'write_queue.wal.jsonl').exists()
+    dest = _config(tmp_path / 'dest')
+    existing = MemoryStore(dest).remember('destination memory')
 
-    restore_full_backup(dest, backup)
+    def _mutate_then_interrupt(config, _backup_dir, *, force):
+        _ = force
+        store = MemoryStore(config)
+        store._backend._write_records({})
+        raise KeyboardInterrupt
 
-    dest_projects = dest.memory_root.parent / 'projects'
-    assert 'pending encrypted-route memory' in (
-        dest_projects / 'write_queue.wal.jsonl'
-    ).read_text(encoding='utf-8')
-    assert (dest_projects / 'write_queue.wal.tombstone').read_text(
-        encoding='utf-8',
-    ) == 'flushed-ecs-1\n'
+    monkeypatch.setattr(backup_mod, '_restore_memory_store', _mutate_then_interrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        restore_full_backup(dest, backup, force=True)
+
+    restored = MemoryStore(dest).get(existing.id)
+    assert restored is not None
+    assert restored.content == 'destination memory'
+
+
+def test_restore_preserves_snapshot_when_automatic_rollback_fails(
+    monkeypatch,
+    tmp_path,
+):
+    """A failed rollback must not delete the operator's only recovery copy."""
+    from daecore.backup import core as backup_mod
+
+    source = _config(tmp_path / 'source')
+    MemoryStore(source).remember('source memory')
+    backup = create_full_backup(source, tmp_path / 'backup').path
+
+    dest = _config(tmp_path / 'dest')
+    MemoryStore(dest).remember('destination memory')
+    recovery = tmp_path / 'preserved-restore-rollback'
+
+    def _fixed_recovery_dir(_config):
+        recovery.mkdir()
+        return recovery
+
+    monkeypatch.setattr(backup_mod, '_restore_rollback_dir', _fixed_recovery_dir)
+    monkeypatch.setattr(
+        backup_mod,
+        '_restore_sqlite_index',
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError('publish failed')),
+    )
+    monkeypatch.setattr(
+        backup_mod,
+        '_restore_rollback',
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError('rollback failed')),
+    )
+
+    with pytest.raises(
+        BackupRestoreError,
+        match=r'rollback also failed.*recovery snapshot preserved',
+    ) as raised:
+        restore_full_backup(dest, backup, force=True)
+
+    assert str(recovery) in str(raised.value)
+    assert (recovery / 'manifest.json').is_file()
 
 
 def test_restore_refuses_unsafe_destination_before_creating_rollback(
@@ -250,7 +280,7 @@ def test_restore_refuses_unsafe_destination_before_creating_rollback(
         restore_full_backup(dest, backup)
 
     assert calls
-    assert not system_home.exists()
+    assert sorted(path.name for path in system_home.iterdir()) == ['daemon.lock']
     assert not dest.memory_root.parent.exists()
     assert not (dest.memory_root.parent / 'restore').exists()
 
@@ -332,11 +362,6 @@ def test_force_restore_replaces_existing_memory_and_clears_stale_sidecars(tmp_pa
     dest_shm = dest.index_path.with_name(dest.index_path.name + '-shm')
     dest_wal.write_text('stale wal', encoding='utf-8')
     dest_shm.write_text('stale shm', encoding='utf-8')
-    dest_home = dest.memory_root.parent
-    dest_home.mkdir(parents=True, exist_ok=True)
-    (dest_home / 'write_queue.wal.jsonl').write_text('stale app wal\n', encoding='utf-8')
-    (dest_home / 'write_queue.wal.tombstone').write_text('stale tombstone\n', encoding='utf-8')
-
     result = restore_full_backup(dest, backup, force=True)
 
     assert result.replaced_existing is True
@@ -345,8 +370,6 @@ def test_force_restore_replaces_existing_memory_and_clears_stale_sidecars(tmp_pa
     ]
     assert not dest_wal.exists()
     assert not dest_shm.exists()
-    assert not (dest_home / 'write_queue.wal.jsonl').exists()
-    assert not (dest_home / 'write_queue.wal.tombstone').exists()
 
 
 def test_restore_missing_index_does_not_replace_memory(tmp_path):
@@ -370,8 +393,6 @@ def test_restore_missing_index_does_not_replace_memory(tmp_path):
 
 
 def test_restore_rolls_back_memory_when_index_copy_fails(monkeypatch, tmp_path):
-    from daecore.backup import core as backup_mod
-
     source = _config(tmp_path / 'source')
     dest = _config(tmp_path / 'dest')
     conn = _open_live_wal_index(source.index_path)
@@ -381,14 +402,12 @@ def test_restore_rolls_back_memory_when_index_copy_fails(monkeypatch, tmp_path):
     finally:
         conn.close()
     existing = MemoryStore(dest).remember('existing destination memory')
-    original_copy2 = backup_mod.shutil.copy2
-
-    def _fail_index_copy(source_path, dest_path, *args, **kwargs):
-        if source_path == backup / 'index.db' and dest_path == dest.index_path:
-            raise OSError('simulated index copy failure')
-        return original_copy2(source_path, dest_path, *args, **kwargs)
-
-    monkeypatch.setattr(backup_mod.shutil, 'copy2', _fail_index_copy)
+    monkeypatch.setattr(
+        'daecore.storage.snapshot_index_copy',
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            OSError('simulated index copy failure')
+        ),
+    )
 
     with pytest.raises(BackupRestoreError, match='simulated index copy failure'):
         restore_full_backup(dest, backup, force=True)
@@ -422,6 +441,58 @@ def test_encrypted_full_backup_round_trips_project_store(monkeypatch, tmp_path):
     records = MemoryStore(dest).list_records(include_inactive=True)
     assert [record.id for record in records] == [source_record.id]
     assert [record.content for record in records] == ['encrypted source memory']
+
+
+def test_encrypted_full_backup_restores_index_with_irreversible_marker(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.security.keys import derive_index_key
+    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index_key import (
+        index_activation_marker,
+        mark_index_encrypted,
+        plain_sqlite_can_read,
+    )
+
+    master_key = b'\x47' * 32
+    _patch_encrypted_key(monkeypatch, master_key)
+    monkeypatch.setattr('daecore.paths.home', lambda: tmp_path / 'system-home')
+    source = _encrypted_config(tmp_path / 'source')
+    dest = _encrypted_config(tmp_path / 'dest')
+
+    index_key = derive_index_key(master_key)
+    conn = open_encrypted_db(source.index_path, index_key, durability='full')
+    try:
+        conn.execute('CREATE TABLE chunks (id TEXT PRIMARY KEY, content TEXT)')
+        conn.execute('INSERT INTO chunks VALUES (?, ?)', ('c1', 'encrypted chunk'))
+        conn.commit()
+    finally:
+        conn.close()
+    mark_index_encrypted(source.index_path)
+
+    backup = create_full_backup(source, tmp_path / 'encrypted-index-backup').path
+    manifest = json.loads((backup / 'manifest.json').read_text(encoding='utf-8'))
+    assert manifest['sqlite_index']['encrypted'] is True
+    assert not plain_sqlite_can_read(backup / 'index.db')
+
+    result = restore_full_backup(dest, backup)
+
+    assert result.index_restored is True
+    assert index_activation_marker(dest.index_path).is_file()
+    restored_path = resolve_index_path(dest.index_path)
+    assert not plain_sqlite_can_read(restored_path)
+    restored = open_encrypted_db(restored_path, index_key, mode='recovery-ro')
+    try:
+        assert [
+            tuple(row)
+            for row in restored.execute('SELECT id, content FROM chunks').fetchall()
+        ] == [
+            ('c1', 'encrypted chunk'),
+        ]
+    finally:
+        restored.close()
 
 
 def test_encrypted_restore_refuses_non_empty_project_without_force(

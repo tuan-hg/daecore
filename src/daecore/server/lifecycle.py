@@ -10,7 +10,6 @@ Locking order (always acquire in this sequence to avoid deadlock):
 """
 from __future__ import annotations
 
-import shutil
 import sqlite3
 import sys
 import threading
@@ -134,82 +133,6 @@ def _is_readonly_refresh_error(exc: BaseException) -> bool:
     return False
 
 
-def _sqlite_chunk_count(path: Path) -> int | None:
-    """Best-effort chunk count for index salvage checks.
-
-    Returns None when the file is not a readable Daecore SQLite index. The
-    caller must treat None as "unknown, do not mutate" rather than as zero.
-    """
-    if not path.exists():
-        return None
-    conn = None
-    try:
-        conn = sqlite3.connect(str(path))
-        row = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()
-        if row is None:
-            return None
-        return int(row[0])
-    except (OSError, sqlite3.Error, TypeError, ValueError):
-        return None
-    finally:
-        if conn is not None:
-            conn.close()
-
-
-def _remove_sqlite_sidecars(path: Path) -> None:
-    """Remove WAL/SHM sidecars before replacing a SQLite database file."""
-    for suffix in ("-wal", "-shm"):
-        try:
-            Path(str(path) + suffix).unlink()
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            print(
-                f"daecore: WARNING — could not remove SQLite sidecar "
-                f"{path}{suffix}: {exc}",
-                file=sys.stderr,
-            )
-
-
-def _restore_populated_backup_if_active_empty(config: Config) -> bool:
-    """Restore ``index.db.bak`` when the active DB is empty but backup is usable.
-
-    This is the recovery path for a process kill during a legacy in-place
-    rebuild: the active database can be left as a valid 0-chunk file while the
-    previous populated snapshot remains in ``index.db.bak``. Restoring the
-    backup is safe because a 0-chunk active DB cannot serve useful recall, and
-    the backup must prove it has rows before it is copied back.
-    """
-    from daecore.storage import index_generations as gens
-
-    base_path = Path(config.index_path)
-    active_path = gens.resolve_index_path(base_path)
-    # Legacy artifact: only the pre-generation in-place rebuild produced a
-    # ``.bak`` sibling of the base file; generational builds never do.
-    backup_path = base_path.with_suffix(base_path.suffix + ".bak")
-    active_count = _sqlite_chunk_count(active_path)
-    if active_count != 0:
-        return False
-    backup_count = _sqlite_chunk_count(backup_path)
-    if backup_count is None or backup_count <= 0:
-        return False
-
-    with _state._singleton_lock:
-        if _state._searcher is not None:
-            _state._searcher.close()
-            _state._searcher = None
-            _state._searcher_generation_token = None
-
-    _remove_sqlite_sidecars(active_path)
-    shutil.copy2(backup_path, active_path)
-    print(
-        f"daecore: restored populated index backup "
-        f"({backup_count} chunks) over empty active index.",
-        file=sys.stderr,
-    )
-    return True
-
-
 def _get_config() -> Config:
     with _state._singleton_lock:
         if _state._config is None:
@@ -225,17 +148,14 @@ def _get_config() -> Config:
         return _state._config
 
 
-def _get_write_queue():
-    """Lazy singleton WriteQueue for the remember handler.
+def _get_memory_store():
+    """Lazy canonical store and encrypted projection-outbox drainer."""
+    from daecore.security.lock_state import assert_unlocked
 
-    Shares the MemoryStore that the ``remember`` handler would otherwise
-    construct per-call.  The drainer runs in the background and flushes
-    WAL entries to the durable JSONL store after ``write()`` returns.
-    """
+    assert_unlocked()
     with _state._singleton_lock:
-        if _state._write_queue is None:
+        if _state._memory_store is None:
             from daecore.memory import MemoryStore
-            from daecore.store.write_queue import WriteQueue
             cfg = _get_config()
             ms = MemoryStore(cfg)
             # Write-time near-duplicate gate. DEFAULT-ON: arm the engine's
@@ -245,15 +165,46 @@ def _get_write_queue():
             # embedder so the suppress/reinforce decision is in-process.
             mem_cfg = getattr(cfg, 'memory', None)
             if mem_cfg is not None and getattr(mem_cfg, 'near_dup_dedup', False):
-                ms._engine._near_dup_enabled = True
-                ms._engine._near_dup_threshold = float(mem_cfg.near_dup_threshold)
-                ms._engine._near_dup_probe = _make_near_dup_probe()
-            wal_path = Path(ms.memory_dir).parent / 'write_queue.wal.jsonl'
-            _state._write_queue = WriteQueue(
-                wal_path=wal_path, memory_store=ms,
-                on_record_flushed=_project_record_into_index,
-            )
-        return _state._write_queue
+                configure_probe = getattr(ms, 'configure_near_duplicate_probe', None)
+                if callable(configure_probe):
+                    configure_probe(
+                        threshold=float(mem_cfg.near_dup_threshold),
+                        probe=_make_near_dup_probe(),
+                    )
+            _state._memory_store = ms
+            # Live projection is a per-backend obligation, not an encryption
+            # feature: remember() must become recallable without a manual
+            # refresh on every backend that exposes the outbox protocol.
+            from daecore.store.outbox import OutboxDrainer
+            backend = getattr(ms, 'backend', None)
+            if getattr(ms, 'backend_kind', None) == 'sqlcipher':
+                # The encrypted store and the projector must never share one
+                # SQLite connection; the worker gets its own. Polling resumes
+                # durable obligations left over from a previous process.
+                _state._outbox_drainer = OutboxDrainer(
+                    backend.projection_worker_backend(),
+                    project=_sync_record_index,
+                    remove=_remove_record_from_index,
+                )
+            elif callable(getattr(backend, 'pending_projection', None)):
+                # The JSONL backend's queue is in-memory on the live instance,
+                # so the drainer reads the same object. It still polls: only
+                # `remember` and the correction verbs notify, while every other
+                # write on this store (recall-driven activation, decay) enqueues
+                # silently — those would strand forever on a notify-only worker.
+                _state._outbox_drainer = OutboxDrainer(
+                    backend,
+                    project=_sync_record_index,
+                    remove=_remove_record_from_index,
+                )
+        return _state._memory_store
+
+
+def _notify_projection_drainer() -> None:
+    with _state._singleton_lock:
+        drainer = _state._outbox_drainer
+    if drainer is not None:
+        drainer.notify()
 
 
 def _make_near_dup_probe():
@@ -335,12 +286,18 @@ def _project_record_into_index(record) -> None:
 
     cfg = _get_config()
     db_path = str(cfg.index_path)
-    if not gens.index_exists(cfg.index_path):
-        return  # no index yet — the first full build projects all records
+    from daecore.store.outbox import ProjectionDeferred
+
+    # Check under the same publication lease used by full builds. If no index
+    # exists yet, leave the obligation pending: a first build may already have
+    # passed its memory snapshot, so acknowledging here could lose the record
+    # when that build publishes.
+    with gens.generation_lease(cfg.index_path):
+        if not gens.index_exists(cfg.index_path):
+            raise ProjectionDeferred('no serving index exists yet')
     # index_exists resolves the pointer: the generational layout retires the
     # bare index.db, so a raw Path(db_path).exists() gate would always be False
-    # once a build has gone generational, and every live remember would be
-    # dropped from the serving generation until the next full rebuild.
+    # once a build has gone generational.
     # A scanner-flagged record is withheld from the index entirely (project_record
     # enforces the same gate); skip before embedding so flagged content is neither
     # embedded nor projected on the incremental write path.
@@ -354,15 +311,18 @@ def _project_record_into_index(record) -> None:
     embedding = _get_model().embed([record.content], batch_size=1, parallel=None)
     vec = next(iter(embedding))
     vec = vec.tolist() if hasattr(vec, 'tolist') else list(vec)
-    conn = storage.open_db(db_path)
-    try:
-        index_projection.project_record(conn, record, vec)
-        conn.commit()
-    finally:
+    with gens.generation_lease(cfg.index_path):
+        if not gens.index_exists(cfg.index_path):
+            raise ProjectionDeferred('serving index disappeared before projection')
+        conn = storage.open_db(db_path)
         try:
-            conn.close()
-        except Exception:
-            pass
+            index_projection.project_record(conn, record, vec)
+            conn.commit()
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
     # Snapshot under the singleton lock so a concurrent background swap can't
     # hand over a half-replaced reference; invalidate outside the lock.
     with _state._singleton_lock:
@@ -382,19 +342,20 @@ def _remove_record_from_index(memory_id: str) -> None:
 
     cfg = _get_config()
     db_path = str(cfg.index_path)
-    if not gens.index_exists(cfg.index_path):
-        return  # resolve the pointer — see _project_record_into_index; a raw
-        # gate here would leave forgotten/superseded records surfacing in
-        # recall (violating forget determinism) until the next full rebuild.
-    conn = storage.open_db(db_path)
-    try:
-        index_projection.remove_record(conn, memory_id)
-        conn.commit()
-    finally:
+    from daecore.store.outbox import ProjectionDeferred
+
+    with gens.generation_lease(cfg.index_path):
+        if not gens.index_exists(cfg.index_path):
+            raise ProjectionDeferred('no serving index exists yet')
+        conn = storage.open_db(db_path)
         try:
-            conn.close()
-        except Exception:
-            pass
+            index_projection.remove_record(conn, memory_id)
+            conn.commit()
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
     # Same locked snapshot as _project_record_into_index — see note there.
     with _state._singleton_lock:
         searcher = _state._searcher
@@ -410,7 +371,10 @@ def _sync_record_index(record) -> None:
     and cycles the winner back (reaped)."""
     from daecore.memory.policy import TERMINAL_STATES
 
-    if record.state in TERMINAL_STATES:
+    if (
+        record.state in TERMINAL_STATES
+        or (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True
+    ):
         _remove_record_from_index(record.id)
     else:
         _project_record_into_index(record)
@@ -429,6 +393,13 @@ def _sync_record_index_safe(record) -> None:
 
 
 def _get_model():
+    # Warm path must be genuinely local. Model staging may consult the Hugging
+    # Face cache/network, so doing it before this singleton check turns every
+    # query into a potential I/O operation even when the model is already live.
+    with _state._singleton_lock:
+        if _state._model is not None:
+            return _state._model
+
     cfg = _get_config()
     # Stage the model (first-run ~150MB download/copy for non-native ONNX
     # encoders) OUTSIDE the singleton lock. Staging is idempotent and slow;
@@ -466,7 +437,10 @@ def _get_searcher() -> SemanticSearcher:
     (double-checked locking) so the wait-then-skip path is cheap when
     another thread already finished the build.
     """
+    from daecore.security.lock_state import assert_unlocked
     from daecore.storage import index_generations as gens
+
+    assert_unlocked()
 
     config = _get_config()
     db_path = str(gens.resolve_index_path(config.index_path))
@@ -489,15 +463,6 @@ def _get_searcher() -> SemanticSearcher:
             _state._searcher_generation_token = None
             _state._stale_check_done = True  # freshly installed, not stale
             db_path = str(gens.resolve_index_path(config.index_path))
-
-    if gens.index_exists(config.index_path):
-        with _state._rebuild_lock:
-            if _restore_populated_backup_if_active_empty(config):
-                # The restored backup may still be stale, but it is a usable
-                # snapshot. Let the normal stale branch schedule an atomic
-                # rebuild while this call serves the restored index.
-                with _state._singleton_lock:
-                    _state._stale_check_done = False
 
     # Build path: serialise concurrent index replacement via ``_rebuild_lock``.
     # Existing-index reads never run an in-place rebuild. A stale snapshot is
@@ -641,22 +606,25 @@ def _get_salience_engine():
     """Lazily build the daemon's singleton ``SalienceEngine``.
 
     Wires the live in-process retrieval (corpus + generated memory) through one
-    shared ``MemoryStore``, the project scope for fail-closed isolation, the
+    shared installation-global ``MemoryStore``, the corpus-only workspace
+    posture for fail-closed isolation, the
     gate config mapped from ``[salience]`` (including the generic adoption-nudge
     cooldown), and the OCI coefficients. ``on_fire`` is left None here; the
     daemon route wires the fire/nudge/skip audit sink so the firing modules stay
     I/O-free. Inference is the sole firing model — no explicit-rule registry.
     """
+    from daecore.security.lock_state import assert_unlocked
+
+    assert_unlocked()
     with _state._singleton_lock:
         if _state._salience_engine is None:
-            from daecore.memory import MemoryStore
             from daecore.salience.engine import SalienceEngine
             from daecore.salience.gate import GateConfig
             from daecore.salience.infer import DaemonRetrievalBackend
 
             config = _get_config()
             sal = config.salience
-            store = MemoryStore(config)
+            store = _get_memory_store()
             backend = DaemonRetrievalBackend(config, store=store)
 
             _state._salience_engine = SalienceEngine(
@@ -966,6 +934,19 @@ def _background_first_build() -> None:
 
 
 def _background_rebuild_and_swap() -> bool:
+    """Gate every automatic build on the cross-process generation lease."""
+    from daecore.storage import index_generations as gens
+
+    config = _get_config()
+    try:
+        with gens.generation_lease(config.index_path):
+            return _background_rebuild_and_swap_leased()
+    except gens.GenerationLeaseHeldError as exc:
+        print(f'daecore: background rebuild skipped ({exc})', file=sys.stderr)
+        return False
+
+
+def _background_rebuild_and_swap_leased() -> bool:
     """Rebuild into a temp file, then atomic-swap into place. Returns True only
     when the populated index was swapped in (False on any abort/failure).
 
@@ -1059,8 +1040,37 @@ def _background_rebuild_and_swap() -> bool:
         # against the new generation. No file is ever renamed over the one
         # the searcher (or any other process) holds open.
         with _state._singleton_lock:
+            from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+            from daecore.storage.index_key import IndexKeyUnavailable
             try:
                 gens.commit_generation(src_path, temp_path)
+            except (IndexKeyUnavailable, KeystoreUnavailableError) as e:
+                # The built generation is intact; only key resolution failed
+                # during the verification open — an environmental condition,
+                # not evidence of corruption, so the message still says so
+                # distinctly. The file is discarded anyway: nothing ever
+                # reopens an uncommitted generation (readers resolve the
+                # served pointer; the warm-cache reads the serving
+                # generation), and on the normal path the next
+                # begin_generation recomputes this exact generation number
+                # and unlinks it regardless — keeping it bought nothing but
+                # disk space. In the rarer activated-but-corrupt-pointer
+                # recovery state, where allocation is max(extant)+1 instead
+                # of ptr.generation+1, a kept file is never revisited by a
+                # later allocation, so repeated failures there would accrete
+                # one orphan per attempt instead of each being cleaned up in
+                # place.
+                print(
+                    f"daecore: index install deferred — index key unavailable "
+                    f"({e}); existing index unchanged",
+                    file=sys.stderr,
+                )
+                if temp_path.exists():
+                    try:
+                        temp_path.unlink()
+                    except OSError:
+                        pass
+                return False
             except (gens.IndexIntegrityError, OSError, ValueError) as e:
                 print(
                     f"daecore: index install failed ({e}); "

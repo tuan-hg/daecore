@@ -118,9 +118,8 @@ class CrossWorkspaceReinforceTests(unittest.TestCase):
         self.assertEqual(again.corroboration_count, 1)
 
     def test_exact_dup_cross_workspace_records_corroboration_origin(self):
-        # The exact-id-dup reinforce path must record the incoming origin on the
-        # canonical 'corroboration_origins' key so workspace-selected recall AND
-        # forget both reach the folded memory under EITHER origin workspace.
+        # The exact-id-dup reinforce path records the incoming origin on the
+        # canonical key for attribution and operator-side forget selection.
         from daecore.memory.forget import _matches_selector
         from daecore.memory.search import search_memory
         c = 'exact-dup cross-workspace insight body'
@@ -130,8 +129,8 @@ class CrossWorkspaceReinforceTests(unittest.TestCase):
         self.assertEqual(len(recs), 1)
         self.assertEqual(survivor.workspace_id, 'ws-a')  # first write owns attribution
         self.assertIn('ws-b', survivor.metadata.get('corroboration_origins', []))
-        # Workspace-selected recall under the LOSER origin surfaces it.
-        hits = search_memory(self.store, c, workspace_id='ws-b')
+        # Recall is installation-global, independent of attribution.
+        hits = search_memory(self.store, c)
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].record.id, survivor.id)
         # Workspace forget selector under the LOSER origin targets it.

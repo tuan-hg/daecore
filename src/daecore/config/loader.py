@@ -25,7 +25,7 @@ Schema (all sections optional unless marked required):
     alpha = 0.6                                 # only when mode = "tm2c2"
 
     [[sources]]                                 # one or more
-    name = "decisions"                          # required; may mint `recall_<name>` MCP tool
+    name = "decisions"                          # required ingestion/provenance identifier
     path = "docs/decisions/*.md"                # required (or `path_glob`)
     reconstitute = false                        # optional; group an entry's bullets at recall
     [sources.parser_options]                    # passed verbatim to the shape extractor
@@ -83,7 +83,6 @@ from daecore.config.schema import (
     SpatialBiasConfig,
     UpdateConfig,
 )
-from daecore.config.scope import _build_scope_config
 from daecore.paths import home
 
 _COMPANION_SCHEMA_VERSION = 1
@@ -131,15 +130,14 @@ _SOURCE_NAME_RE = __import__("re").compile(r'^[a-z][a-z0-9_]{0,31}$')
 def _parse_source(d: dict, idx: int) -> SourceConfig:
     where = f"sources[{idx}]"
     name = _require(d, "name", where)
-    # `source.name` becomes the MCP tool name `recall_<name>`. Reject
-    # anything that wouldn't be a valid Python identifier / safe MCP
-    # tool name — spaces, hyphens, punctuation, and mixed case all break
-    # the auto-registration in server.py.
+    # `source.name` is a durable provenance and diagnostics identifier. Reject
+    # spaces, punctuation, and mixed case so serialized source labels remain
+    # portable and safe in logs, metadata, and derived cache keys.
     if not isinstance(name, str) or not _SOURCE_NAME_RE.match(name):
         raise ConfigError(
             f"{where}.name {name!r} must match {_SOURCE_NAME_RE.pattern} "
             f"(starts with a lowercase letter, then letters/digits/underscores; "
-            f"used to build the MCP tool name `recall_<name>`)"
+            "used in provenance, diagnostics, and cache keys)"
         )
     if "path" not in d and "path_glob" not in d:
         raise ConfigError(f"{where}: must declare either 'path' or 'path_glob'")
@@ -402,7 +400,7 @@ def _parse_salience(d: dict) -> SalienceConfig:
 def _parse_cross_workspace(d: dict) -> CrossWorkspaceConfig:
     """Parse `[recall.cross_workspace]` — the default cross-workspace recall posture.
 
-    Single key `default` in {"all", "active", "global"} (default "global").
+    Single key `default` in {"all", "active", "global"} (default "active").
     Validated at load time so a typo fails fast rather than silently flipping the
     recall default.
     """
@@ -1066,17 +1064,11 @@ def _build_config(
         ),
     )
 
-    # Scope default: toml > registry-driven auto-detect. The auto-detect keys
-    # on the workspace registry directly (multi-workspace → 'all', so memory
-    # recall spans every workspace like corpus recall does; single/zero →
-    # 'relaxed'). An explicit [scope] mode in daecore.toml always wins.
-    memory_home_env_scope = envconf.get('DAECORE_MEMORY_HOME')
-    _records_path_for_scope = (
-        Path(memory_home_env_scope).expanduser() / 'records.jsonl'
-        if memory_home_env_scope
-        else home() / 'memory' / 'records.jsonl'
-    )
-    scope_cfg = _build_scope_config(data.get("scope") or {}, _records_path_for_scope)
+    if "scope" in data:
+        raise ConfigError(
+            "[scope] is retired: workspace selection filters corpus only, and "
+            "store-owned memory is installation-global. Remove the [scope] table."
+        )
     cross_workspace_cfg = _parse_cross_workspace(
         (data.get("recall") or {}).get("cross_workspace") or {}
     )
@@ -1102,7 +1094,6 @@ def _build_config(
         update=update_cfg,
         mcp=mcp_cfg,
         security=security_cfg,
-        scope=scope_cfg,
         spatial_bias=spatial_bias,
         salience=salience,
         cross_workspace=cross_workspace_cfg,

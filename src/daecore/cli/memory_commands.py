@@ -256,10 +256,9 @@ def _corpus_reclassify_scope(
     """Corpus chunk rows in scope for `reclassify`, reconstructed into the
     ingest-time chunk-dict shape `_classify_and_stamp_facets` expects (id +
     source + source_path + section_path + content + metadata + workspace_id).
-    Mirrors the memory scope: a bare run is the cwd-resolved workspace;
-    `--all` is every workspace, including legacy NULL-`workspace_id` rows --
-    unreachable any other way, same rationale as the memory side's
-    unattributed rows.
+    A bare run is the cwd-resolved corpus workspace; `--all` is every corpus
+    workspace, including legacy NULL-`workspace_id` rows. Generated memory is
+    installation-global and is therefore not narrowed by this helper.
 
     Fail-soft: no index yet, an uninitialized index file, or any read error
     reads as zero rows -- reclassify must stay usable for a memory-only
@@ -315,7 +314,60 @@ def _corpus_reclassify_scope(
     return chunks, max(0, out_of_scope)
 
 
-def _restamp_corpus_chunks(config, corpus_rows: list[dict], *, classifier, on_progress=None) -> int:
+def _resolve_corpus_reclassify_configs(config, corpus_rows: list[dict]) -> dict[str, object]:
+    """Resolve the ingest-time config for every attributed corpus workspace.
+
+    A global restamp may share one classifier artifact, but source overrides
+    and classifier eligibility belong to each registered workspace.  Missing
+    registry/config state is therefore a hard preflight failure: silently
+    judging those rows with the invoking workspace's config would publish a
+    false global classifier anchor.
+    """
+    workspace_ids = sorted({
+        str(row['workspace_id'])
+        for row in corpus_rows
+        if row.get('workspace_id') is not None
+    })
+    if not workspace_ids:
+        return {}
+
+    from daecore.retrieval.workspace_resolution import _resolve_workspace_config
+    from daecore.workspace.registry import load_registry
+
+    registry = load_registry()
+    entries = {entry.workspace_id: entry for entry in registry.workspaces}
+    missing = [workspace_id for workspace_id in workspace_ids if workspace_id not in entries]
+    if missing:
+        raise ValueError(
+            'corpus rows reference unregistered workspace(s): '
+            + ', '.join(missing)
+        )
+
+    resolved: dict[str, object] = {}
+    for workspace_id in workspace_ids:
+        workspace_config = _resolve_workspace_config(
+            entries[workspace_id],
+            embedder_model=config.embedder_model,
+            manifest_index_path=config.index_path,
+            scope_label='all workspaces',
+            persistent_admission_cache=False,
+        )
+        if workspace_config is None:
+            raise ValueError(
+                f'workspace {workspace_id!r} has no resolvable classification config'
+            )
+        resolved[workspace_id] = workspace_config
+    return resolved
+
+
+def _restamp_corpus_chunks(
+    config,
+    corpus_rows: list[dict],
+    *,
+    classifier,
+    on_progress=None,
+    workspace_configs: dict[str, object] | None = None,
+) -> int:
     """Re-run the classifier over `corpus_rows` (see `_corpus_reclassify_scope`)
     and write the resolved facets back via `storage.update_chunk_facets` --
     NO re-embed (`vec_chunks`/`chunks_fts` are untouched). Reuses the SAME
@@ -331,18 +383,10 @@ def _restamp_corpus_chunks(config, corpus_rows: list[dict], *, classifier, on_pr
     the warm-cache lookup silently misses for every row.
 
     Returns the number of rows re-stamped (progress-reportable, not
-    necessarily the number whose stamps actually changed).
-
-    # TODO(reconcile): `--all` classifies every workspace's rows under ONE
-    # cwd-loaded `config` (its `[[sources]]` / `[[overrides]]` /
-    # embedding_eligible gate), not each absorbed workspace's own
-    # daecore.toml the way `_build_global_index_core` resolves a per-workspace
-    # Config at ingest. A multi-workspace absorb setup where workspaces
-    # disagree on classifier eligibility or overrides will judge every
-    # workspace's rows by the CURRENT (cwd) workspace's config here. Closing
-    # this needs the same per-workspace `_resolve_workspace_config`
-    # resolution `_build_global_index_core` does; left as a scoped, flagged
-    # gap rather than a guess on the update-reconcile critical path.
+    necessarily the number whose stamps actually changed). When
+    `workspace_configs` is supplied, every attributed group must have an
+    explicit ingest-time config; unattributed legacy rows use the invoking
+    config because no workspace policy can be inferred for them.
     """
     import time
 
@@ -359,8 +403,17 @@ def _restamp_corpus_chunks(config, corpus_rows: list[dict], *, classifier, on_pr
         now_epoch = int(time.time())
         done = 0
         for ws_id, group in by_workspace.items():
+            if workspace_configs is not None and ws_id is not None:
+                try:
+                    classification_config = workspace_configs[ws_id]
+                except KeyError as exc:
+                    raise ValueError(
+                        f'no classification config resolved for workspace {ws_id!r}'
+                    ) from exc
+            else:
+                classification_config = config
             _classify_and_stamp_facets(
-                config, group, classifier=classifier,
+                classification_config, group, classifier=classifier,
                 facet_cache=facet_cache, workspace_id=ws_id,
             )
             for row in group:
@@ -435,7 +488,7 @@ def _render_reclassify_anchor_io_failure(
     empty_state: bool,
 ) -> int:
     data_note = (
-        'data reclassification completed (empty scope)'
+        'data reclassification completed (empty populations)'
         if empty_state
         else 'data reclassification completed'
     )
@@ -531,14 +584,15 @@ def _cmd_reclassify_locked(
     re-classifies either, so this is the dedicated path for both populations
     -- and, unlike ``refresh``, it never re-embeds (facet columns only).
 
-    Scope mirrors ``refresh``: a bare run re-stamps only the records/chunks
-    attributed to the current (cwd-resolved) workspace; ``--all`` /
-    ``--global`` re-stamps every workspace, including unattributed
-    (``workspace_id=None``) records/chunks. Single-writer, backup-first (the
-    memory store; corpus facet columns are a plain idempotent UPDATE with no
-    separate backup), and idempotent in effect -- re-stamping the same
-    content with the same classifier reproduces the same stamps. ``--dry-run``
-    reports the in-scope population and exits without mutating anything.
+    Every run re-stamps every generated-memory record because that store is an
+    installation-global layer; ``workspace_id`` is provenance, not membership.
+    Corpus remains workspace-isolated: a bare run re-stamps the current
+    cwd-resolved corpus workspace, while ``--all`` / ``--global`` widens only
+    the corpus side to every workspace, including unattributed rows. The
+    command is single-writer, backup-first (the memory store; corpus facet
+    columns are a plain idempotent UPDATE with no separate backup), and
+    idempotent in effect. ``--dry-run`` reports both populations and exits
+    without mutating anything.
     """
     import time
     from datetime import datetime
@@ -561,23 +615,19 @@ def _cmd_reclassify_locked(
     store = store_override if store_override is not None else _memory_store(args, config)
     records = store.list_records(include_inactive=True)
 
-    # Scope by the record's origin workspace_id (mirrors `refresh`'s cwd
-    # workspace resolution). reclassify is store maintenance — re-stamping
-    # rows that already exist — NOT corpus intake, so it carries no `absorb`
-    # registry gate: an unattributed (workspace_id=None) row is reachable only
-    # via --all, never by a scoped run (no cwd resolves to None).
+    # Store-owned memory is installation-global. Reclassification must never
+    # interpret provenance workspace_id as a membership boundary, or a bare
+    # classifier promotion would silently strand foreign/unattributed records
+    # on the old artifact. `--all` widens only the corpus side below.
+    memory_records = list(records)
     if all_ws:
-        scope_label = 'all workspaces'
-        in_scope = list(records)
-        out_of_scope = 0
+        scope_label = 'global memory; all corpus workspaces'
         scope_workspace_id = None
     else:
         from daecore.cli.retrieval_commands import _refresh_workspace_root
         from daecore.workspace.identity import identify_workspace
         ident = identify_workspace(_refresh_workspace_root(args))
-        scope_label = ident.display_name
-        in_scope = [r for r in records if r.workspace_id == ident.workspace_id]
-        out_of_scope = len(records) - len(in_scope)
+        scope_label = f'global memory; corpus {ident.display_name}'
         scope_workspace_id = ident.workspace_id
 
     corpus_rows, corpus_out_of_scope = _corpus_reclassify_scope(
@@ -589,28 +639,22 @@ def _cmd_reclassify_locked(
             'resolved',
             'Resolve reclassification scope',
             detail=(
-                f'{len(in_scope)} memory record(s); '
+                f'{len(memory_records)} global memory record(s); '
                 f'{len(corpus_rows)} corpus chunk(s)'
             ),
         )
     else:
         term.header('daecore memory reclassify', scope_label, stream=sys.stdout)
     term.step('info', 'store', detail=str(store.memory_dir), stream=sys.stdout)
-    stale = sum(1 for r in in_scope if needs_migration(r))
+    stale = sum(1 for r in memory_records if needs_migration(r))
     term.step(
-        'info', 'scope',
-        detail=f'{len(in_scope)} record(s) in scope, {stale} posterior-less',
+        'info', 'memory',
+        detail=(
+            f'{len(memory_records)} installation-global record(s), '
+            f'{stale} posterior-less'
+        ),
         stream=sys.stdout,
     )
-    # A scoped "0 in scope" must NEVER read as a global all-clear: point the
-    # operator at --all when records exist in other/unattributed workspaces.
-    if out_of_scope:
-        term.step(
-            'info', 'out of scope',
-            detail=f'{out_of_scope} record(s) in other/unattributed workspaces '
-                   '-- use --all to reclassify the whole store',
-            stream=sys.stdout,
-        )
     term.step(
         'info', 'corpus scope',
         detail=(
@@ -627,7 +671,7 @@ def _cmd_reclassify_locked(
             stream=sys.stdout,
         )
 
-    if not in_scope and not corpus_rows:
+    if not memory_records and not corpus_rows:
         if all_ws:
             # Vacuously current: an empty store+corpus trivially matches any
             # classifier version. Anchor now so the reconcile registry does
@@ -667,7 +711,7 @@ def _cmd_reclassify_locked(
         # record-by-record dump -- the same step/summary primitives the other
         # verbs use.
         from collections import Counter
-        by_type = Counter(r.content_type or '(unstamped)' for r in in_scope)
+        by_type = Counter(r.content_type or '(unstamped)' for r in memory_records)
         if by_type:
             term.step(
                 'info', 'by type',
@@ -675,11 +719,31 @@ def _cmd_reclassify_locked(
                 stream=sys.stdout,
             )
         term.summary(
-            f'{len(in_scope)} record(s) and {len(corpus_rows)} corpus chunk(s) would be '
+            f'{len(memory_records)} record(s) and {len(corpus_rows)} corpus chunk(s) would be '
             f're-stamped ({stale} posterior-less) -- dry-run, nothing mutated',
             ok=True, stream=sys.stdout,
         )
         return exit_codes.OK
+
+    workspace_configs = None
+    if all_ws and corpus_rows:
+        if flow is not None:
+            flow.stage(
+                'preflight',
+                'Resolve per-workspace classification policies',
+                detail='reuse each corpus workspace ingest contract',
+            )
+        try:
+            workspace_configs = _resolve_corpus_reclassify_configs(config, corpus_rows)
+        except (OSError, ValueError) as exc:
+            term.step(
+                'fail',
+                'corpus workspace policy resolution failed',
+                detail=f'{exc}; no records changed',
+                stream=sys.stderr,
+            )
+            term.fix_hint('daecore refresh --all', stream=sys.stderr)
+            return exit_codes.FAILED
 
     if flow is not None:
         flow.stage(
@@ -716,7 +780,7 @@ def _cmd_reclassify_locked(
 
     stamp = datetime.now(tz=UTC).strftime('%Y%m%dT%H%M%SZ')
     backup_dir = home() / 'backups' / f'reclassify-{stamp}'
-    if in_scope:
+    if memory_records:
         if flow is not None:
             flow.stage(
                 'apply',
@@ -751,12 +815,16 @@ def _cmd_reclassify_locked(
             return exit_codes.FAILED
     else:
         # Nothing in the memory store is about to move this run (corpus-only
-        # scope) -- `backup_store` refuses to "succeed" over zero data files
+        # work) -- `backup_store` refuses to "succeed" over zero data files
         # (a migration must never believe it has a backup it does not), so
         # skip it rather than let a corpus-only reclassify fail on a store
         # that legitimately has no records yet.
         term.step('skip', 'backup store', detail='no memory records in scope', stream=sys.stdout)
-    backup_summary = str(backup_dir) if in_scope else 'skipped — no memory records in scope'
+    backup_summary = (
+        str(backup_dir)
+        if memory_records
+        else 'skipped — no installation-global memory records'
+    )
 
     t0 = time.perf_counter()
     # The ONLY writes to this stream between open and close are
@@ -767,25 +835,29 @@ def _cmd_reclassify_locked(
         flow.stage(
             'apply',
             'Re-stamp memory and corpus facets',
-            detail=f'{len(in_scope) + len(corpus_rows)} item(s)',
+            detail=f'{len(memory_records) + len(corpus_rows)} item(s)',
         )
     try:
-        if in_scope:
-            with term.Progress('reclassify', len(in_scope)) as bar:
+        if memory_records:
+            with term.Progress('reclassify', len(memory_records)) as bar:
                 # Batched: one classifier pass over all contents + one store write,
                 # not a per-record classify()+full-store-rewrite (the O(N^2) path).
                 restamp_records(
-                    store, in_scope, classifier=classifier, on_progress=bar.update,
+                    store, memory_records, classifier=classifier, on_progress=bar.update,
                 )
         if corpus_rows:
             with term.Progress('reclassify (corpus)', len(corpus_rows)) as bar:
                 _restamp_corpus_chunks(
-                    config, corpus_rows, classifier=classifier, on_progress=bar.update,
+                    config,
+                    corpus_rows,
+                    classifier=classifier,
+                    on_progress=bar.update,
+                    workspace_configs=workspace_configs,
                 )
     except KeyboardInterrupt:
         state_note = (
             f'backup retained at {backup_dir}; safe to re-run'
-            if in_scope
+            if memory_records
             else 'corpus transaction rolls back; safe to re-run'
         )
         term.aborted(state_note, stream=sys.stderr)
@@ -804,7 +876,7 @@ def _cmd_reclassify_locked(
         except KeyboardInterrupt:
             backup_note = (
                 f'backup retained at {backup_dir}'
-                if in_scope
+                if memory_records
                 else 'backup skipped because no memory records were in scope'
             )
             term.aborted(
@@ -817,7 +889,7 @@ def _cmd_reclassify_locked(
         except OSError as exc:
             backup_note = (
                 f'backup retained at {backup_dir}'
-                if in_scope
+                if memory_records
                 else 'backup skipped because no memory records were in scope'
             )
             return _render_reclassify_anchor_io_failure(
@@ -827,7 +899,7 @@ def _cmd_reclassify_locked(
             )
 
     detail = (
-        f'reclassified {len(in_scope)} record(s), {len(corpus_rows)} corpus chunk(s); '
+        f'reclassified {len(memory_records)} record(s), {len(corpus_rows)} corpus chunk(s); '
         f'backup: {backup_summary}'
     )
     if flow is not None:

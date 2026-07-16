@@ -113,16 +113,13 @@ def _make_facet_recall_tool(
     *,
     reconstitute: bool = False,
 ):
-    """Build a facet-routed recall operation over the full corpus pool.
+    """Build a semantic operation over corpus plus optional global memory.
 
-    Routes through _search_corpus_by_facets — one meaning-routed surface over
-    every memory class (corpus chunks plus indexed memory records). The default
-    ranks the WHOLE pool with the facet as a soft OCI weight (membership-
-    monotone, no stamp pre-filter), the class visible on every result.
-    lifecycle / authority / memory_class / include_derived narrow within the
-    pool; content_type is the sanctioned hard facet filter. as_of returns the
-    supersession-aware snapshot current at a past time; include_superseded
-    attaches a corrected memory's retired predecessor's content.
+    The operation name supplies the facet as a soft OCI signal. The corpus
+    channel is always class-fenced to canonical corpus rows and is strict by
+    workspace by default. Store-owned memory is a separate, installation-global
+    channel. ``as_of`` returns the supersession-aware snapshot current at a past
+    time; ``include_superseded`` attaches a corrected memory's predecessor.
     """
     label = tool_name.replace('recall_', '').replace('_', ' ').title()
     # The facet this tool declares (single content_type): the production-faithful
@@ -134,11 +131,6 @@ def _make_facet_recall_tool(
         query: str,
         threshold: float = 0.20,
         max_results: int = 20,
-        lifecycle: str | None = None,
-        authority: str | None = None,
-        memory_class: str | None = None,
-        content_type: str | None = None,
-        include_derived: bool = False,
         include_memory: bool = True,
         include_superseded: bool = False,
         as_of: str | None = None,
@@ -173,22 +165,9 @@ def _make_facet_recall_tool(
             )
         except ValueError as e:
             return f"ERROR: {e}"
-        # Generated-memory federation must not widen past the caller's explicit
-        # narrowing. Generated memory is authority='generated_memory' (a 'written'
-        # memory class) with its own lifecycle gating; an explicit authority /
-        # memory_class / lifecycle that excludes or cannot map onto it disables
-        # the memory channel, so the requested filters stay the trust boundary of
-        # the result set (corpus-only calls then keep using the result cache).
-        federate_memory = bool(
-            include_memory
-            and query_facet is not None
-            and authority in (None, 'generated_memory')
-            and memory_class in (None, 'written')
-            and lifecycle is None
-        )
+        federate_memory = bool(include_memory and query_facet is not None)
         cache_key = (
-            tool_name, query, threshold, max_results, lifecycle, authority,
-            memory_class, content_type, include_derived, workspace_ids,
+            tool_name, query, threshold, max_results, workspace_ids,
             local_workspace_ids, foreign_floor,
         )
         # Query-time memory federation reads the mutable store and activates
@@ -210,18 +189,11 @@ def _make_facet_recall_tool(
             q = _s._embed(query)
             _s._profile_recall('query_embed', (time.perf_counter() - t) * 1000)
             t = time.perf_counter()
-            # Operation default ranks the full corpus pool with the facet as a
-            # soft OCI weight (membership-monotone, no stamp pre-filter); an
-            # explicit content_type= is the sanctioned hard filter.
+            # The operation facet is a soft OCI signal over a corpus-only pool.
             results = _s._search_corpus_by_facets(
                 query, q,
-                content_types=[content_type] if content_type else None,
                 profile_facet=query_facet,
                 tool_name=tool_name,
-                lifecycle=lifecycle,
-                authority=authority,
-                memory_classes=[memory_class] if memory_class else None,
-                include_derived=include_derived,
                 reconstitute=reconstitute,
                 top_k=max_results,
                 top_n=min(max(max_results * 5, 50), _s._MCP_MAX_RESULTS),
@@ -232,26 +204,15 @@ def _make_facet_recall_tool(
             )
             _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
             memory_items = []
-            # Install-wide [scope].mode containment, resolved from the REQUEST
-            # cwd (the shared active pointer must never decide another
-            # session's containment). Resolved OUTSIDE the degradation try
-            # below: the historical resolve_history merge reuses it, and a
-            # failed memory read must not leave it unbound.
-            config = _s._get_config()
-            _ws_filter = _s._workspace_containment_filter(config, cwd=request_cwd)
             if federate_memory:
-                from daecore.memory import MemoryStore
                 from daecore.retrieval.context_composer import retrieve_memory_context
                 try:
                     memory_context = retrieve_memory_context(
-                        MemoryStore(config),
+                        _s._get_memory_store(),
                         query,
                         limit=max_results,
-                        workspace_filter=_ws_filter,
                         searcher=_s._get_searcher(),
                         query_embedding=q,
-                        local_workspace_ids=local_workspace_ids,
-                        foreign_floor=foreign_floor,
                         include_superseded=include_superseded,
                         # as_of is a read-only historical view — do not activate /
                         # promote the current heads on a time-travel query.
@@ -268,9 +229,8 @@ def _make_facet_recall_tool(
 
             as_of_note = ''
             if as_of_dt is not None:
-                from daecore.memory import MemoryStore
                 from daecore.memory.as_of import apply_as_of, resolve_history
-                _as_of_store = MemoryStore(_s._get_config())
+                _as_of_store = _s._get_memory_store()
                 # Corpus rows pass through apply_as_of (no memory_id). The memory
                 # axis additionally pulls in the query's supersession-chain
                 # predecessors (relevance-only, no facet gate), so a term that
@@ -279,22 +239,12 @@ def _make_facet_recall_tool(
                 # when memory is actually being federated.
                 results, _sub_c, _drop_c, _exp_c = apply_as_of(
                     results, as_of_dt, _as_of_store,
-                    # Corpus rows carry no memory_id and pass through
-                    # untouched, so this is inert for them. It matters because
-                    # the corpus channel can also return memory-class rows: any
-                    # that arrive get their chain walk contained rather than
-                    # resolved store-wide.
-                    workspace_filter=_ws_filter,
                 )
                 _sub_m = _drop_m = _exp_m = 0
                 if federate_memory:
                     memory_items, _sub_m, _drop_m, _exp_m = resolve_history(
                         memory_items, query, as_of_dt, _as_of_store,
                         limit=max_results,
-                        # The predecessor scan is store-wide; re-apply the
-                        # same containment the live read used or a historical
-                        # query would re-admit foreign-workspace predecessors.
-                        workspace_filter=_ws_filter,
                     )
                 as_of_note = (
                     f"\n\n_as_of {as_of}: substituted {_sub_c + _sub_m}, "
@@ -329,6 +279,12 @@ def _make_facet_recall_tool(
                     + json.dumps(metadata, sort_keys=True)
                 )
                 body = f'{no_match_msg}{metadata_block}'
+            if workspace_ids.state == 'unresolved':
+                body += (
+                    "\n\ncorpus_workspace_unresolved: no request workspace or "
+                    "active workspace could be resolved; the corpus channel "
+                    "was empty and the global memory channel remained enabled."
+                )
             if as_of_note:
                 body = body + as_of_note
             _s._profile_recall('format', (time.perf_counter() - t) * 1000)
@@ -363,10 +319,10 @@ def _make_facet_recall_tool(
         )
         try:
             from daecore.observability.event_log import append_mcp_event
-            _scope_cfg = _s._get_config().scope
             _scope_info = {
-                "mode": _scope_cfg.mode,
-                "auto_detected": _scope_cfg._auto_detected,
+                "corpus_state": workspace_ids.state,
+                "workspace_ids": list(workspace_ids.workspace_ids),
+                "memory_membership": "installation_global",
             }
             _top_scores = [
                 r.get("score") for r in (results or [])[:5]
@@ -398,32 +354,27 @@ def _make_facet_recall_tool(
     _tool.__name__ = tool_name
     _tool.__doc__ = (
         f"{intent_line}"
-        f"Recall operation for the '{query_facet}' facet: ranks the full "
-        f"hybrid-search pool over every memory class — corpus docs plus "
-        f"written/imported memory records — leaning toward the facet by a soft "
-        f"posterior weight (no hard stamp pre-filter), the class attributed on "
-        f"each result.\n\n"
+        f"Recall operation for the '{query_facet}' facet. The corpus channel "
+        f"ranks canonical rows with the operation facet as a soft posterior "
+        f"signal and is workspace-strict by default. The optional generated/"
+        f"imported memory channel is separate, relevance-ranked, and always "
+        f"installation-global; result facets remain labels, not membership "
+        f"filters.\n\n"
         f"Args:\n"
         f"    query: a natural-language question.\n"
         f"    threshold: dense-cosine floor in [0,1] (default 0.20).\n"
         f"    max_results: cap on returned hits (default 20).\n"
-        f"    lifecycle: optional lifecycle_state filter (AND-combined).\n"
-        f"    authority: optional authority filter (AND-combined).\n"
-        f"    memory_class: optional class filter "
-        f"(corpus | written | imported | derived).\n"
-        f"    content_type: optional sanctioned HARD facet filter — narrows "
-        f"membership to chunks stamped with this content_type. Default None "
-        f"ranks the full pool (the facet stays a soft weight).\n"
-        f"    include_derived: admit derived (shelf-class) memories "
-        f"(default False).\n"
-        f"    include_memory: also surface facet-matching generated memory "
-        f"from store.enc at query time (default True). Corpus-only when "
-        f"False; memory is lower-authority evidence.\n"
+        f"    include_memory: also surface global generated/imported memory "
+        f"from store.enc at query time (default True). False returns only "
+        f"the workspace-selected corpus channel.\n"
         f"    include_superseded: attach a corrected memory winner's retired "
         f"predecessor content (default False; heavier store read).\n"
         f"    as_of: ISO-8601 timestamp for bi-temporal recall — returns the "
         f"version of each memory current at that time (supersession-aware). "
-        f"Omit for current state."
+        f"Omit for current state.\n"
+        f"    workspaces: corpus-only selector. Omit for the strict active-"
+        f"workspace default; use 'all', 'active', or comma-separated "
+        f"registered ids/names. It never scopes generated/imported memory."
     )
     return _tool
 
@@ -477,7 +428,7 @@ def _make_timeline_recall_tool():
                 return f"ERROR: {e}"
 
         # No result cache: the merged stream reads the mutable memory store
-        # (records.jsonl), which never bumps the index DB mtime the result
+        # (store.enc, or explicit JSONL), which never bumps the index DB mtime the result
         # cache invalidates on — a `remember()` between two identical queries
         # would otherwise serve a stale hit that omits the new record. This
         # mirrors `recall_memory`, the other store-backed tool, which bypasses
@@ -487,6 +438,9 @@ def _make_timeline_recall_tool():
         q = _s._embed(query)
         _s._profile_recall('query_embed', (time.perf_counter() - t) * 1000)
         t = time.perf_counter()
+        corpus_selection, _local_ws, _foreign_floor = _s._resolve_scoping(
+            _s._get_config(), None, cwd=request_cwd,
+        )
         results = _s._search_timeline_merged(
             query, q,
             since=since,
@@ -503,19 +457,9 @@ def _make_timeline_recall_tool():
         _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
         as_of_note = ''
         if as_of_dt is not None:
-            from daecore.memory import MemoryStore
             from daecore.memory.as_of import apply_as_of
-            config = _s._get_config()
             results, _sub, _drop, _exp = apply_as_of(
-                results, as_of_dt, MemoryStore(config),
-                # The merged stream carries memory rows, and the chain walk
-                # loads their predecessors straight from the store — so the
-                # containment the merge already applied has to be re-applied
-                # here, resolved from THIS request's cwd, or a historical
-                # timeline discloses foreign-workspace versions.
-                workspace_filter=_s._workspace_containment_filter(
-                    config, cwd=request_cwd,
-                ),
+                results, as_of_dt, _s._get_memory_store(),
             )
             as_of_note = (
                 f"\n\n_as_of {as_of}: substituted {_sub}, dropped {_drop}, "
@@ -544,6 +488,12 @@ def _make_timeline_recall_tool():
             body = f'{no_match_msg}{metadata_block}'
         if as_of_note:
             body = body + as_of_note
+        if corpus_selection.state == 'unresolved':
+            body += (
+                "\n\ncorpus_workspace_unresolved: no request workspace or "
+                "active workspace could be resolved; the corpus channel was "
+                "empty and the global memory channel remained enabled."
+            )
         _s._profile_recall('format', (time.perf_counter() - t) * 1000)
         hits = len(results)
         cache_hit = False
@@ -570,10 +520,12 @@ def _make_timeline_recall_tool():
         )
         try:
             from daecore.observability.event_log import append_mcp_event
-            _scope_cfg = _s._get_config().scope
             _scope_info = {
-                "mode": _scope_cfg.mode,
-                "auto_detected": _scope_cfg._auto_detected,
+                "corpus_default": getattr(
+                    getattr(_s._get_config(), 'cross_workspace', None),
+                    'default', 'active',
+                ),
+                "memory_membership": "installation_global",
             }
             _top_scores = [
                 r.get("score") for r in (results or [])[:5]
@@ -605,11 +557,8 @@ def _make_timeline_recall_tool():
         "sorted by date. Memory items carry a `generated_memory` provenance "
         "marker and `memory_id`; superseded memory records are included at their "
         "`valid_at` because a timeline is historical.\n\n"
-        "Memory items honor the install-wide `[scope] mode` containment — "
-        "`all` (the multi-workspace default) spans everything, `strict` "
-        "restricts to records attributed to the active workspace, `relaxed` "
-        "adds unattributed ones. Generated memory is federated: there is no "
-        "per-call workspace selector.\n\n"
+        "Corpus is request-workspace strict by default. Store-owned memory is "
+        "installation-global and has no workspace membership selector.\n\n"
         "Args:\n"
         "    query: a natural-language question.\n"
         "    since: optional inclusive lower bound, ISO date (YYYY-MM-DD).\n"
@@ -650,7 +599,7 @@ def _make_history_recall_tool():
         agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
         request_cwd = _s._extract_request_cwd(ctx)
 
-        # No result cache: reads the mutable memory store (records.jsonl)
+        # No result cache: reads the mutable canonical memory store
         # directly. A remember() between two calls would otherwise serve a
         # stale hit. Mirrors recall_timeline and recall_memory on this point.
         _s._profile_recall('cache_miss')
@@ -674,6 +623,16 @@ def _make_history_recall_tool():
                 warmup=False,
             )
             body = f'{no_match_msg}\n\nmetadata: {json.dumps(metadata, sort_keys=True)}'
+
+        corpus_selection, _local_ws, _foreign_floor = _s._resolve_scoping(
+            _s._get_config(), None, cwd=request_cwd,
+        )
+        if corpus_selection.state == 'unresolved':
+            body += (
+                "\n\ncorpus_workspace_unresolved: no request workspace or "
+                "active workspace could be resolved; the corpus channel was "
+                "empty and the global memory channel remained enabled."
+            )
 
         _s._profile_recall('format', (time.perf_counter() - t) * 1000)
         hits = len(results)
@@ -699,10 +658,12 @@ def _make_history_recall_tool():
         )
         try:
             from daecore.observability.event_log import append_mcp_event
-            _scope_cfg = _s._get_config().scope
             _scope_info = {
-                "mode": _scope_cfg.mode,
-                "auto_detected": _scope_cfg._auto_detected,
+                "corpus_default": getattr(
+                    getattr(_s._get_config(), 'cross_workspace', None),
+                    'default', 'active',
+                ),
+                "memory_membership": "installation_global",
             }
             append_mcp_event(
                 "read_audit",

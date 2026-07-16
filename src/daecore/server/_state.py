@@ -52,8 +52,10 @@ _salience_warm_start_started: bool = False
 # from within a block that already holds _singleton_lock).
 _singleton_lock: threading.RLock = threading.RLock()
 
-# WriteQueue singleton; initialised lazily by _get_write_queue().
-_write_queue = None
+# Canonical generated-memory store + encrypted projection drainer. The store is
+# the acknowledgement boundary; the drainer only publishes a derived index.
+_memory_store = None
+_outbox_drainer = None
 
 # Serialises every index-write path. Held by _background_rebuild_and_swap for
 # the full build + swap window and by active-index backup restore.

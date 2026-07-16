@@ -281,6 +281,52 @@ class ContextComposerTests(unittest.TestCase):
         hit = MemorySearchHit(record=dead, score=0.9, reasons=["stale"])
         self.assertEqual(_memory_filter_reason(hit, include_candidates=True), "inactive_state")
 
+    def test_hybrid_recall_unions_the_full_pending_outbox_without_starvation(self):
+        """Acknowledged rows remain visible before their derived projection lands."""
+        from unittest.mock import patch
+
+        from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+
+        pending = [
+            MemoryRecord(
+                id=f'mem-pending-{idx}',
+                content=(
+                    f'unrelated backlog row {idx}'
+                    if idx < 12
+                    else 'newly acknowledged zebra protocol decision'
+                ),
+                tier=MemoryTier.LONG,
+                state=MemoryState.ACTIVE,
+            )
+            for idx in range(13)
+        ]
+
+        class FakeStore:
+            def pending_projection_records(self, *, limit=None):
+                self.requested_limit = limit
+                return pending
+
+        store = FakeStore()
+        with patch(
+            'daecore.memory.index_projection.hybrid_memory_hits',
+            return_value=[],
+        ):
+            context = retrieve_memory_context(
+                store,
+                'zebra protocol decision',
+                limit=1,
+                include_candidates=True,
+                record_activation=False,
+                searcher=object(),
+                query_embedding=[0.0],
+            )
+
+        self.assertIsNone(store.requested_limit)
+        self.assertEqual(
+            [item['memory_id'] for item in context['items']],
+            ['mem-pending-12'],
+        )
+
     def test_context_eval_scores_canonical_precedence_over_conflicting_memory(self):
         bundle = compose_context_bundle(
             "Daecore mirror parity",

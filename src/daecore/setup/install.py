@@ -463,32 +463,28 @@ def build_parser() -> argparse.ArgumentParser:
         '--check-records',
         action='store_true',
         help=(
-            'Scan ~/.daecore/memory/records.jsonl for flagged records '
-            '(_daecore_scanner_flagged=true) and unscanned records '
-            '(_daecore_scanner_unavailable=true). Exits 0 when none found, 1 if any.'
+            'Scan the canonical memory store for flagged and scanner-unavailable '
+            'records. Exits 0 when none are found, 1 if any.'
         ),
     )
     return p
 
 
-def _count_flagged_records() -> int:
-    """Count records in records.jsonl carrying a scanner-flagged verdict.
-
-    Checks both the top-level `_daecore_scanner_flagged` and the persisted
-    `metadata.scanner_flagged` field. The latter is the canonical durable
-    location after the write-queue drain path persists scanner verdicts;
-    the top-level check preserves compatibility with any records written
-    before the field moved into metadata.
-    """
+def _legacy_records_path() -> Path:
     _mem_home = envconf.get('DAECORE_MEMORY_HOME')
-    records_path = (
+    return (
         Path(_mem_home).expanduser() / 'records.jsonl'
         if _mem_home
         else home() / 'memory' / 'records.jsonl'
     )
+
+
+def _raw_jsonl_safety_counts(records_path: Path) -> tuple[int, int]:
+    """Read the pre-encryption JSONL shape during the explicit cutover window."""
     if not records_path.exists():
-        return 0
-    count = 0
+        return 0, 0
+    flagged = 0
+    unavailable = 0
     try:
         for line in records_path.read_text(encoding='utf-8').splitlines():
             line = line.strip()
@@ -496,66 +492,72 @@ def _count_flagged_records() -> int:
                 continue
             try:
                 obj = json.loads(line)
-                if obj.get('_daecore_scanner_flagged') is True:
-                    count += 1
-                    continue
                 meta = obj.get('metadata') if isinstance(obj.get('metadata'), dict) else None
-                if meta and meta.get('scanner_flagged') is True:
-                    count += 1
+                if (
+                    obj.get('_daecore_scanner_flagged') is True
+                    or (meta and meta.get('scanner_flagged') is True)
+                ):
+                    flagged += 1
+                if (
+                    obj.get('_daecore_scanner_unavailable') is True
+                    or (meta and meta.get('scanner_unavailable') is True)
+                ):
+                    unavailable += 1
             except json.JSONDecodeError:
                 pass
     except OSError:
         pass
-    return count
+    return flagged, unavailable
+
+
+def _record_safety_counts() -> tuple[int, int]:
+    """Return scanner-flagged/unavailable counts from the canonical store.
+
+    A surviving legacy JSONL file is read directly so the one-time migration
+    can still report its historical top-level markers. Otherwise the active
+    backend is opened read-only and inspected through ``MemoryStore``; this is
+    the only path that can see records inside ``store.enc``.
+    """
+    legacy_path = _legacy_records_path()
+    if legacy_path.is_file():
+        return _raw_jsonl_safety_counts(legacy_path)
+
+    store = None
+    try:
+        from daecore.config import load_config
+        from daecore.memory import MemoryStore
+
+        store = MemoryStore(load_config(), create=False)
+        records = store.list_records(include_inactive=True)
+        return (
+            sum(r.metadata.get('scanner_flagged') is True for r in records),
+            sum(r.metadata.get('scanner_unavailable') is True for r in records),
+        )
+    except Exception:  # noqa: BLE001 — install/doctor reporting stays best-effort
+        return 0, 0
+    finally:
+        if store is not None:
+            close = getattr(store.backend, 'close', None)
+            if callable(close):
+                close()
+
+
+def _count_flagged_records() -> int:
+    return _record_safety_counts()[0]
 
 
 def _count_unavailable_records() -> int:
-    """Count records in records.jsonl written while the scanner was unavailable.
-
-    Checks both the top-level `_daecore_scanner_unavailable` and the persisted
-    `metadata.scanner_unavailable` field. The top-level marker is set by
-    server.py:remember() on ImportError; the metadata field is the canonical
-    durable form written by the write-queue drain path. Both are checked for
-    compatibility with records written before the field moved into metadata.
-    """
-    _mem_home = envconf.get('DAECORE_MEMORY_HOME')
-    records_path = (
-        Path(_mem_home).expanduser() / 'records.jsonl'
-        if _mem_home
-        else home() / 'memory' / 'records.jsonl'
-    )
-    if not records_path.exists():
-        return 0
-    count = 0
-    try:
-        for line in records_path.read_text(encoding='utf-8').splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-                if obj.get('_daecore_scanner_unavailable') is True:
-                    count += 1
-                    continue
-                meta = obj.get('metadata') if isinstance(obj.get('metadata'), dict) else None
-                if meta and meta.get('scanner_unavailable') is True:
-                    count += 1
-            except json.JSONDecodeError:
-                pass
-    except OSError:
-        pass
-    return count
+    return _record_safety_counts()[1]
 
 
 def cmd_check_records(argv: list[str] | None = None) -> int:
-    """Scan records.jsonl for scanner-flagged and scanner-unavailable entries.
+    """Scan the canonical store for scanner safety markers.
 
     Exits 0 when neither flagged nor unscanned records are found, 1 if any
     are found. Unscanned records were admitted while the security extras were
     not installed; they carry `_daecore_scanner_unavailable` / `metadata.scanner_unavailable`.
     """
-    flagged = _count_flagged_records()
-    unavailable = _count_unavailable_records()
+    flagged, unavailable = _record_safety_counts()
     if flagged == 0 and unavailable == 0:
         term.step(
             'ok',
@@ -834,24 +836,6 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
             stream=sys.stderr,
         )
         return 1
-    # Scope default auto-detect — disclose chosen default + opt-out.
-    try:
-        from daecore.config import auto_detect_scope_mode, count_registered_workspaces
-
-        _ws_count = count_registered_workspaces()
-        _scope_mode = auto_detect_scope_mode()
-        term.step(
-            'info',
-            'scope default',
-            detail=(
-                f'auto-detected -> {_scope_mode!r} '
-                f'({_ws_count} registered workspace(s)); '
-                'override with [scope] mode = "strict|relaxed|all" in daecore.toml'
-            ),
-            stream=sys.stdout,
-        )
-    except Exception:
-        pass
     if detected is not None and detected.install_should_refuse:
         flow.stage('preflight', 'Memory-store compatibility', detail='refused')
         term.step(

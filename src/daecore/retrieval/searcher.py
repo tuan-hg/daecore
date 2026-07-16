@@ -1006,20 +1006,23 @@ class SemanticSearcher:
         return float(foreign_floor)
 
     def _row_is_local(self, row, local_workspace_ids):
-        """Classify a fetched chunk row against the active-workspace tuple.
+        """Classify a corpus row against the active-workspace tuple.
 
-        Returns ('local' | 'null' | 'foreign'):
+        Returns ('global_memory' | 'local' | 'null' | 'foreign'):
+          * 'global_memory' — store-owned memory; workspace provenance is
+                              ignored for both membership and ranking.
           * 'local'   — workspace_id is in the active set; floor-exempt + boosted.
-          * 'null'    — workspace_id is NULL (legacy / single-repo / unstamped
-                        memory): admitted, floor-exempt, but NOT boosted (no
-                        origin signal — degrade gracefully to no-boost, never
-                        no-admit).
+          * 'null'    — corpus workspace_id is NULL (legacy / single-repo):
+                        admitted, floor-exempt, but not boosted.
           * 'foreign' — any other workspace_id; must clear the foreign floor.
 
-        Single classification path for BOTH the corpus axis and the memory axis
-        (memory rows carry origin workspace_id when stamped, NULL otherwise), so
-        local-origin memory is boosted and unstamped memory degrades to no-boost.
+        Old indexes without ``memory_class`` contain corpus only, so a missing
+        value safely follows the corpus path. Current written/imported/derived
+        rows return ``global_memory`` before workspace_id is inspected.
         """
+        memory_class = self._row_get(row, 'memory_class')
+        if memory_class is not None and memory_class != 'corpus':
+            return 'global_memory'
         wsid = self._row_get(row, 'workspace_id')
         if wsid is None:
             return 'null'
@@ -1038,11 +1041,12 @@ class SemanticSearcher:
         from incoming position: a list of length N scores its rows
         ``(N - index) / N`` in ``(0, 1]`` (rank 0 -> 1.0, last -> 1/N). The
         configured local boost (``DAECORE_RECALL_LOCAL_BOOST``, normalized rank
-        units) is ADDED to local rows; foreign rows below the resolved foreign
-        floor are DROPPED; NULL-origin rows are admitted, floor-exempt, unboosted.
-        Rows are then stably re-sorted by the boosted pseudo-score (ties keep
-        incoming order). A local row outranks an equal-pseudo-score foreign row
-        by exactly the boost delta.
+        units) is ADDED to local corpus rows; foreign corpus rows below the
+        resolved foreign floor are DROPPED; NULL-workspace corpus rows are
+        admitted, floor-exempt, unboosted. Store-owned memory is always admitted
+        at its incoming score and never receives a workspace boost. Rows are
+        then stably re-sorted by the boosted pseudo-score (ties keep incoming
+        order).
 
         Provable no-op: with ``local_workspace_ids`` empty/None AND no foreign
         floor (foreign_floor None), every row scores its incoming pseudo-score
@@ -1077,7 +1081,8 @@ class SemanticSearcher:
                     continue
             if klass == 'local':
                 pseudo += boost
-            # 'null' and 'foreign'-admitted rows keep their plain pseudo-score.
+            # global memory, null corpus, and admitted foreign corpus keep the
+            # plain incoming pseudo-score.
             scored.append((-pseudo, index, rid))
         scored.sort()
         return [rid for _neg, _idx, rid in scored]
@@ -1094,8 +1099,9 @@ class SemanticSearcher:
         threshold drops weak candidates; the slice trims the survivors to N.
 
         ``local_workspace_ids`` (+ ``foreign_floor``) apply the global-posture
-        soft scoping BEFORE the OCI window split: `_scope_reorder` boosts active-
-        workspace rows and drops below-floor foreign rows, in fused-score space.
+        corpus-only soft scoping BEFORE the OCI window split: `_scope_reorder`
+        boosts active-workspace corpus rows and drops below-floor foreign corpus
+        rows in fused-score space. Store-owned memory is workspace-invariant.
         With both inactive (None / empty) the reorder is a provable no-op and
         the path is byte-identical to the pre-scoping behaviour.
 
@@ -1133,11 +1139,9 @@ class SemanticSearcher:
                 config=oci_config or self._oci_rank_config(),
                 context=oci_context or oci_ranker.QueryContext(),
             )
-        # Local rows (active workspace) are dense-threshold-EXEMPT under the
-        # global posture: a low-dense local row stays admitted where an equally
-        # weak foreign row is dropped. Foreign admission was already gated by the
-        # foreign floor in `_scope_reorder`; this exemption only relaxes the
-        # caller's `dense_threshold` cut for local-origin rows.
+        # Local CORPUS rows are dense-threshold-exempt under the global posture.
+        # Store-owned memory remains subject to the ordinary relevance cut and
+        # never receives a workspace-derived admission or ranking advantage.
         def _cut(row, score):
             if dense_threshold is None or score is None or score >= dense_threshold:
                 return False
@@ -1310,7 +1314,7 @@ class SemanticSearcher:
 
         Workspace scoping has two distinct, non-overlapping mechanisms:
           * ``workspace_rowids`` — HARD membership filter (explicit isolation:
-            ``scope=active`` / ``scope=<ws>``). Intersected into the allowed-rowid
+            ``workspaces='active'`` / ``workspaces='<ws>'``). Intersected into the allowed-rowid
             set exactly like `facet_rowids` / `source_filter`; a foreign row
             CANNOT appear. Fail-closed.
           * ``local_workspace_ids`` (+ ``foreign_floor``) — SOFT ranking prior
@@ -1722,18 +1726,13 @@ class SemanticSearcher:
     def _rowids_for_workspace(self, workspace_ids) -> set[int]:
         """Rowids for chunks scoped to the given workspaces.
 
-        Two exemptions keep workspace-agnostic rows visible under a scoped corpus
-        filter (the filter is composed only into the corpus channel of
-        `hybrid_search`, so it must NOT drop rows governed by a different axis):
+        Non-corpus rows are exempt because workspace selection is a corpus axis:
 
           * `memory_class != 'corpus'` — memory rows (written/imported/derived).
-            Memory is governed by its own `scope` axis and stays all-visible
-            across workspaces even when stamped with an origin workspace_id, so
-            it is exempted by class, NOT by NULL workspace_id (stamped memory
-            rows carry a non-NULL workspace_id).
-          * `workspace_id IS NULL` — legacy / single-repo corpus rows, which
-            carry NULL by design (see the storage `chunks` DDL); keeps them
-            visible rather than silently hidden under a scoped query.
+            Memory stays installation-global even when stamped with an origin
+            workspace_id, so it is exempted by class. In contrast, a corpus row
+            with ``workspace_id IS NULL`` cannot prove membership in a strict
+            pin and is excluded.
 
         Cached per sorted workspace_id tuple; invalidated alongside
         `_rowids_cache` in invalidate_caches() and close().
@@ -1765,12 +1764,12 @@ class SemanticSearcher:
         if key:
             placeholders = ','.join('?' for _ in key)
             sql = (
-                f'SELECT rowid FROM chunks WHERE workspace_id IN ({placeholders}) '
-                f"OR workspace_id IS NULL{mc}"
+                f'SELECT rowid FROM chunks WHERE workspace_id IN ({placeholders})'
+                f"{mc}"
             )
             params = list(key)
         else:
-            sql = f"SELECT rowid FROM chunks WHERE workspace_id IS NULL{mc}"
+            sql = f"SELECT rowid FROM chunks WHERE 0{mc}"
             params = []
         rows = _fetchall_or_degrade(self, sql, params)
         result = {int(r['rowid']) for r in rows}

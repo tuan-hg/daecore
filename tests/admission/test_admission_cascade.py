@@ -29,7 +29,6 @@ from __future__ import annotations
 import hashlib
 import math
 import os
-import sqlite3
 from pathlib import Path
 from unittest import mock
 
@@ -965,11 +964,10 @@ def _build_global(global_config, registry):
 
 
 def _chunks_by_workspace(index_path: Path) -> dict[str, int]:
-    # build_global_index installs generationally (index.db.gen-NNNN + pointer
-    # flip); resolve the logical base path to the served generation before a
-    # raw connect, or this silently opens/creates an empty sibling file.
-    from daecore.storage.index_generations import resolve_index_path
-    conn = sqlite3.connect(str(resolve_index_path(index_path)))
+    # Use the posture-aware evidence reader: fresh generations are SQLCipher,
+    # and a raw stdlib sqlite connection correctly refuses them.
+    from daecore import storage
+    conn = storage.open_db_readonly(index_path)
     try:
         return {
             wsid: n
@@ -1040,8 +1038,8 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path):
 
     # The junk .jsonl and the eval/ fixture must not have contributed chunks:
     # the only indexed source_path should be the guide.
-    from daecore.storage.index_generations import resolve_index_path
-    conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
+    from daecore import storage
+    conn = storage.open_db_readonly(cfg.index_path)
     try:
         paths = {
             r[0]

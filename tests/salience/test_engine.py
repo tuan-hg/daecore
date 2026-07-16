@@ -57,6 +57,16 @@ class _FakeBackend:
         return self._corpus[:limit]
 
 
+class _UnresolvedCorpusBackend(_FakeBackend):
+    """A _FakeBackend that also reports the corpus channel as unresolved —
+    models `DaemonRetrievalBackend.corpus_workspace_unresolved()` (a
+    duck-typed, DaemonRetrievalBackend-only capability, absent on the base
+    `_FakeBackend` used everywhere else in this file)."""
+
+    def corpus_workspace_unresolved(self) -> bool:
+        return True
+
+
 class _SequenceBackend(_FakeBackend):
     """Returns a fresh, distinct fireable record on each ``memory_items`` call, so
     successive evals present NEW (non-deduped) content -- isolating the rate limit
@@ -419,3 +429,73 @@ class EngineConcurrencyTests:
             t.join()
 
         assert sum(1 for r in results if r.decision == 'nudge') == 1
+
+
+class EngineCorpusChannelTests:
+    """`corpus_workspace_unresolved` — the audit signal that the corpus
+    channel `infer_candidates` retrieved from this turn was fail-closed to
+    empty (no request/active workspace resolved), distinct from "no relevant
+    hits". Must survive on every decision outcome (fire/nudge/skip), since the
+    condition is orthogonal to what the gate decides."""
+
+    def test_default_backend_reports_resolved_on_fire(self) -> None:
+        # The plain _FakeBackend used everywhere else has no
+        # corpus_workspace_unresolved method — the engine must default to
+        # False (duck-typed capability, not a required Protocol member).
+        rec = _rec('m1', 'canonical inferred guidance for the ledger')
+        backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec})
+        res = _engine(backend).evaluate(_situation())
+        assert res.decision == 'fire'
+        assert res.corpus_workspace_unresolved is False
+
+    def test_unresolved_backend_flags_a_fire(self) -> None:
+        rec = _rec('m1', 'canonical inferred guidance for the ledger')
+        backend = _UnresolvedCorpusBackend(
+            items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec},
+        )
+        res = _engine(backend).evaluate(_situation())
+        assert res.decision == 'fire'
+        assert res.corpus_workspace_unresolved is True
+
+    def test_unresolved_backend_flags_a_nudge(self) -> None:
+        # Sub-floor memory -> nothing fires, so the nudge path is live.
+        below = _rec('m1', 'generated-synth advice', epistemic_class='generated_synth',
+                     validation_status='unverified')
+        backend = _UnresolvedCorpusBackend(
+            items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': below},
+        )
+        eng = _engine(backend, gate_config=GateConfig(nudge_cooldown_seconds=3600))
+        res = eng.evaluate(_situation())
+        assert res.decision == 'nudge'
+        assert res.corpus_workspace_unresolved is True
+
+    def test_unresolved_backend_flags_a_skip(self) -> None:
+        rec = _rec('m1', 'canonical guidance')
+        backend = _UnresolvedCorpusBackend(
+            items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec},
+        )
+        sit = _situation(context_window_tokens=1000, estimated_used_tokens=900)  # context_pressure_skip
+        res = _engine(backend).evaluate(sit)
+        assert res.decision == 'skip'
+        assert res.corpus_workspace_unresolved is True
+
+    def test_unresolved_backend_flags_the_budget_exhausted_skip(self) -> None:
+        # Survivors exist but nothing fits the remaining budget — a distinct
+        # SalienceResult construction site from the other three; must also thread.
+        rec = _rec('m1', 'use decimal')
+        backend = _UnresolvedCorpusBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec})
+        res = _engine(backend, gate_config=GateConfig(advisory_token_budget=9)).evaluate(_situation())
+        assert res.decision == 'skip'
+        assert 'budget_exhausted' in res.reasons
+        assert res.corpus_workspace_unresolved is True
+
+    def test_backend_explicitly_resolved_reports_false(self) -> None:
+        class _ResolvedBackend(_FakeBackend):
+            def corpus_workspace_unresolved(self) -> bool:
+                return False
+
+        rec = _rec('m1', 'canonical inferred guidance for the ledger')
+        backend = _ResolvedBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec})
+        res = _engine(backend).evaluate(_situation())
+        assert res.decision == 'fire'
+        assert res.corpus_workspace_unresolved is False

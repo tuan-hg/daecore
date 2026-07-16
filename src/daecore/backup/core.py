@@ -5,23 +5,20 @@ import json
 import os
 import platform
 import shutil
-import sqlite3
 import sys
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 from daecore.memory.store import ECS_MARKER_FILENAME, MemoryStore
 from daecore.paths import home as default_home
 
-BACKUP_SCHEMA_VERSION = 1
+BACKUP_SCHEMA_VERSION = 2
 BACKUP_KIND = 'daecore_full_backup'
 INDEX_BACKUP_NAME = 'index.db'
 MEMORY_BACKUP_DIR = 'memory'
-APP_WAL_NAME = 'write_queue.wal.jsonl'
-APP_WAL_TOMBSTONE_NAME = 'write_queue.wal.tombstone'
 
 
 @dataclass(frozen=True)
@@ -30,7 +27,6 @@ class FullBackupResult:
     manifest: Path
     index_included: bool
     memory_included: bool
-    app_wal_included: bool
 
 
 @dataclass(frozen=True)
@@ -39,7 +35,6 @@ class FullRestoreResult:
     manifest: Path
     index_restored: bool
     memory_restored: bool
-    app_wal_restored: bool
     replaced_existing: bool
     key_migration_required: bool
 
@@ -62,6 +57,19 @@ def _daecore_home(config) -> Path:
     if memory_root is not None:
         return memory_root.parent
     return default_home()
+
+
+def _store_access_for(config, *, operation: str):
+    """Hold the installation-wide canonical-store lease for this operation.
+
+    Anchored at the home root rather than through a ``MemoryStore``: opening
+    one here would provision ``store.enc`` as a side effect and make a restore
+    onto a fresh home report an existing store, and its lock file sits inside
+    the very directory an encrypted restore replaces.
+    """
+    from daecore.memory.access_lock import store_access
+
+    return store_access(_daecore_home(config), operation=operation)
 
 
 def _source_info(config) -> dict[str, Any]:
@@ -148,6 +156,7 @@ def _has_backup_manifest(path: Path) -> bool:
 
 
 def _backup_sqlite_index(config, target: Path) -> bool:
+    from daecore.storage import snapshot_index_copy
     from daecore.storage.index_generations import resolve_index_path
 
     index_path = _config_path(config, 'index_path')
@@ -159,11 +168,7 @@ def _backup_sqlite_index(config, target: Path) -> bool:
     index_path = resolve_index_path(index_path)
     if not index_path.exists():
         return False
-    target.parent.mkdir(parents=True, exist_ok=True)
-    source_uri = f'file:{index_path.resolve().as_posix()}?mode=ro'
-    with closing(sqlite3.connect(source_uri, uri=True)) as source:
-        with closing(sqlite3.connect(target)) as dest:
-            source.backup(dest)
+    snapshot_index_copy(index_path, target)
     return True
 
 
@@ -248,54 +253,12 @@ def _snapshot_memory_store(config, target: Path) -> bool:
     return True
 
 
-def _complete_line_bytes(path: Path) -> bytes:
-    data = path.read_bytes()
-    if not data or data.endswith(b'\n'):
-        return data
-    last_newline = data.rfind(b'\n')
-    if last_newline < 0:
-        return b''
-    return data[:last_newline + 1]
-
-
-def _app_wal_relative_paths() -> tuple[str, ...]:
-    """Relative (to home) paths of every application-WAL artifact a backup
-    covers. The daemon derives its queue root from the ACTIVE store's
-    memory_dir parent: ``<home>`` for a plaintext store (``<home>/memory``),
-    ``<home>/projects`` for an encrypted one (``<home>/projects/<id>``) —
-    both roots are covered so acknowledged pending writes survive restore on
-    either backend."""
-    return (
-        APP_WAL_NAME,
-        APP_WAL_TOMBSTONE_NAME,
-        f'projects/{APP_WAL_NAME}',
-        f'projects/{APP_WAL_TOMBSTONE_NAME}',
-    )
-
-
-def _snapshot_app_wal(config, target: Path) -> list[str]:
-    """Snapshot the app-WAL artifacts from both queue roots; returns the
-    relative paths actually included (empty when none exist)."""
-    source_home = _daecore_home(config)
-    included: list[str] = []
-    for rel in _app_wal_relative_paths():
-        source = source_home / rel
-        if not source.exists():
-            continue
-        dest = target / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(_complete_line_bytes(source))
-        included.append(rel)
-    return included
-
-
 def _write_manifest(
     config,
     target: Path,
     *,
     index_included: bool,
     memory_included: bool,
-    app_wal_files: list[str],
 ) -> Path:
     memory_store = _memory_store_manifest(
         target / MEMORY_BACKUP_DIR,
@@ -309,15 +272,12 @@ def _write_manifest(
         'sqlite_index': {
             'included': index_included,
             'path': INDEX_BACKUP_NAME if index_included else None,
+            'encrypted': (
+                not _index_backup_is_plaintext(target / INDEX_BACKUP_NAME)
+                if index_included else None
+            ),
         },
         'memory_store': memory_store,
-        'app_wal': {
-            'included': bool(app_wal_files),
-            # The relative paths actually snapshotted — both queue roots are
-            # covered (home-level for a plaintext store, projects-level for
-            # an encrypted one).
-            'files': list(app_wal_files),
-        },
     }
     manifest_path = target / 'manifest.json'
     manifest_path.write_text(
@@ -326,6 +286,12 @@ def _write_manifest(
         newline='\n',
     )
     return manifest_path
+
+
+def _index_backup_is_plaintext(path: Path) -> bool:
+    from daecore.storage.index_key import is_plaintext_sqlite
+
+    return is_plaintext_sqlite(path)
 
 
 def _memory_store_manifest(memory_dir: Path, *, included: bool) -> dict[str, Any]:
@@ -361,22 +327,26 @@ def create_full_backup(
     *,
     force: bool = False,
 ) -> FullBackupResult:
-    """Create a same-host backup of SQLite index, memory JSONL, and App-WAL."""
+    """Create a same-host backup of the index and canonical memory store."""
     target = Path(path)
     _validate_backup_target(target, force=force)
     stage = _stage_backup_dir(target)
     committed = False
     try:
-        index_included = _backup_sqlite_index(config, stage / INDEX_BACKUP_NAME)
-        memory_included = _snapshot_memory_store(config, stage / MEMORY_BACKUP_DIR)
-        app_wal_files = _snapshot_app_wal(config, stage)
-        app_wal_included = bool(app_wal_files)
+        # One lease across BOTH artifacts. The index is derived from the store,
+        # so copying them independently lets a concurrent write land in the
+        # store copy after the index copy was taken and after its projection
+        # obligation was completed against the live index — the pair would then
+        # restore a record present in the store with no index row and no
+        # obligation to produce one, leaving acknowledged content unfindable.
+        with _store_access_for(config, operation='store backup'):
+            index_included = _backup_sqlite_index(config, stage / INDEX_BACKUP_NAME)
+            memory_included = _snapshot_memory_store(config, stage / MEMORY_BACKUP_DIR)
         _write_manifest(
             config,
             stage,
             index_included=index_included,
             memory_included=memory_included,
-            app_wal_files=app_wal_files,
         )
         _commit_staged_backup(stage, target)
         committed = True
@@ -388,7 +358,6 @@ def create_full_backup(
         manifest=target / 'manifest.json',
         index_included=index_included,
         memory_included=memory_included,
-        app_wal_included=app_wal_included,
     )
 
 
@@ -410,10 +379,11 @@ def _load_manifest(path: Path) -> tuple[Path, dict[str, Any]]:
             f'expected {BACKUP_KIND!r}'
         )
     schema_version = int(manifest.get('schema_version', 0))
-    if schema_version > BACKUP_SCHEMA_VERSION:
+    if schema_version != BACKUP_SCHEMA_VERSION:
         raise BackupRestoreError(
-            f'backup schema_version {schema_version} is newer than this '
-            f'runtime supports ({BACKUP_SCHEMA_VERSION})'
+            f'unsupported backup schema_version {schema_version}; this runtime '
+            f'restores only schema_version {BACKUP_SCHEMA_VERSION}. Create a '
+            'fresh backup after completing the one-time local store cutover.'
         )
     return manifest_path, manifest
 
@@ -436,9 +406,12 @@ def _preflight_restore_inputs(config, backup_dir: Path, manifest: dict[str, Any]
         memory_info.get('backend') if isinstance(memory_info, dict) else None
     ) or 'jsonl'
     memory_dir = backup_dir / MEMORY_BACKUP_DIR
-    if not memory_dir.exists():
+    memory_included = bool(
+        isinstance(memory_info, dict) and memory_info.get('included')
+    )
+    if memory_included and not memory_dir.exists():
         raise BackupRestoreError(f'backup memory directory missing: {memory_dir}')
-    if memory_backend == 'sqlcipher':
+    if memory_included and memory_backend == 'sqlcipher':
         projects = memory_info.get('projects') if isinstance(memory_info, dict) else None
         if not isinstance(projects, list) or not projects:
             raise BackupRestoreError('encrypted backup manifest has no project stores')
@@ -451,12 +424,12 @@ def _preflight_restore_inputs(config, backup_dir: Path, manifest: dict[str, Any]
             source = memory_dir / str(rel_path)
             if not source.is_file():
                 raise BackupRestoreError(f'encrypted backup store missing: {source}')
-    elif memory_backend == 'jsonl':
+    elif memory_included and memory_backend == 'jsonl':
         for filename in ('records.jsonl', 'events.jsonl', 'edges.jsonl'):
             source = memory_dir / filename
             if source.exists() and not source.is_file():
                 raise BackupRestoreError(f'backup memory path is not a file: {source}')
-    else:
+    elif memory_included:
         raise BackupRestoreError(f'unsupported memory backup backend: {memory_backend!r}')
 
     sqlite_info = manifest.get('sqlite_index') or {}
@@ -484,19 +457,38 @@ def _restore_rollback_dir(config) -> Path:
 def _snapshot_restore_targets(config, rollback_dir: Path) -> Path:
     """Snapshot destination files so a failed restore can be rolled back."""
 
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index_generations import (
+        generation_activation_marker,
+        pointer_path,
+        resolve_index_path,
+    )
+    from daecore.storage.index_key import index_activation_marker
 
-    manifest: dict[str, Any] = {'index': [], 'memory': [], 'app_wal': []}
+    manifest: dict[str, Any] = {'index': [], 'index_control': [], 'memory': []}
 
-    index_path = _config_path(config, 'index_path')
-    if index_path is not None:
+    index_base = _config_path(config, 'index_path')
+    if index_base is not None:
         # Snapshot the CURRENTLY-SERVED generation's sidecars (not the
         # unresolved base path, which may not exist under a pointer layout).
-        index_path = resolve_index_path(index_path)
+        index_path = resolve_index_path(index_base)
         for source in _index_sidecars(index_path):
             backup_name = source.name
             existed = _copy_existing(source, rollback_dir / 'index' / backup_name)
             manifest['index'].append({
+                'name': backup_name,
+                'target': str(source),
+                'existed': existed,
+            })
+        for source in (
+            pointer_path(index_base),
+            generation_activation_marker(index_base),
+            index_activation_marker(index_base),
+        ):
+            backup_name = source.name
+            existed = _copy_existing(
+                source, rollback_dir / 'index-control' / backup_name,
+            )
+            manifest['index_control'].append({
                 'name': backup_name,
                 'target': str(source),
                 'existed': existed,
@@ -530,15 +522,6 @@ def _snapshot_restore_targets(config, rollback_dir: Path) -> Path:
         'existed': marker_existed,
     }
 
-    for filename in (APP_WAL_NAME, APP_WAL_TOMBSTONE_NAME):
-        source = home / filename
-        existed = _copy_existing(source, rollback_dir / 'app_wal' / filename)
-        manifest['app_wal'].append({
-            'name': filename,
-            'target': str(source),
-            'existed': existed,
-        })
-
     manifest_path = rollback_dir / 'manifest.json'
     manifest_path.write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + '\n',
@@ -554,6 +537,15 @@ def _restore_rollback(config, rollback_dir: Path) -> None:
     for item in manifest.get('index', []):
         target = Path(item['target'])
         source = rollback_dir / 'index' / item['name']
+        if item.get('existed'):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        else:
+            target.unlink(missing_ok=True)
+
+    for item in manifest.get('index_control', []):
+        target = Path(item['target'])
+        source = rollback_dir / 'index-control' / item['name']
         if item.get('existed'):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
@@ -587,43 +579,6 @@ def _restore_rollback(config, rollback_dir: Path) -> None:
         else:
             target.unlink(missing_ok=True)
 
-    for item in manifest.get('app_wal', []):
-        target = Path(item['target'])
-        source = rollback_dir / 'app_wal' / item['name']
-        if item.get('existed'):
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-        else:
-            target.unlink(missing_ok=True)
-
-
-def _clear_stale_index_generations(base: Path) -> None:
-    """Drop any pointer + generation files left from a prior generational
-    install so they cannot shadow the legacy single file a restore just
-    wrote to ``base``.
-
-    Best-effort, mirroring `index_generations.prune_generations`: a file
-    held open (e.g. a Windows sharing violation) is skipped rather than
-    failing the restore. The restored install is the legacy single-file
-    layout; the next `daecore refresh` re-creates generations from it.
-    """
-    from daecore.storage.index_generations import pointer_path
-
-    try:
-        pointer_path(base).unlink(missing_ok=True)
-    except OSError:
-        pass
-    prefix = base.name + '.gen-'
-    for cand in base.parent.glob(base.name + '.gen-*'):
-        tail = cand.name[len(prefix):]
-        if not tail.isdigit():
-            continue
-        for victim in (cand, cand.with_name(cand.name + '-wal'), cand.with_name(cand.name + '-shm')):
-            try:
-                victim.unlink(missing_ok=True)
-            except OSError:
-                pass
-
 
 def _restore_sqlite_index(config, backup_dir: Path, manifest: dict[str, Any]) -> bool:
     sqlite_info = manifest.get('sqlite_index') or {}
@@ -636,23 +591,40 @@ def _restore_sqlite_index(config, backup_dir: Path, manifest: dict[str, Any]) ->
     dest = _config_path(config, 'index_path')
     if dest is None:
         raise BackupRestoreError('config has no index_path for restore')
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    for sidecar in _index_sidecars(dest):
-        try:
-            sidecar.unlink(missing_ok=True)
-        except OSError as exc:
-            raise BackupRestoreError(
-                f'could not remove existing SQLite sidecar {sidecar}: {exc}'
-            ) from exc
+    from daecore import storage
+    from daecore.storage.index_generations import (
+        begin_generation,
+        commit_generation,
+        generation_lease,
+        prune_generations,
+    )
+    from daecore.storage.index_key import (
+        index_encryption_expected,
+        is_plaintext_sqlite,
+    )
+
+    built: Path | None = None
     try:
-        shutil.copy2(source, dest)
-    except OSError as exc:
-        raise BackupRestoreError(f'could not restore SQLite index to {dest}: {exc}') from exc
-    # A restore always lands the legacy single-file layout at the BASE
-    # index_path (`dest`, unresolved above): clear any pointer + generation
-    # files left over from a generational install so they cannot shadow the
-    # just-restored file. The next `daecore refresh` re-creates generations.
-    _clear_stale_index_generations(dest)
+        with generation_lease(dest):
+            built = begin_generation(dest)
+            encrypted_target = (
+                not is_plaintext_sqlite(source)
+                or index_encryption_expected(dest)
+            )
+            storage.snapshot_index_copy(
+                source,
+                built,
+                encrypt_target=encrypted_target,
+            )
+            commit_generation(dest, built)
+            prune_generations(dest)
+    except Exception as exc:
+        if built is not None:
+            for residue in _index_sidecars(built):
+                residue.unlink(missing_ok=True)
+        raise BackupRestoreError(
+            f'could not restore SQLite index as a verified generation at {dest}: {exc}'
+        ) from exc
     return True
 
 
@@ -660,6 +632,10 @@ def _restore_memory_store(config, backup_dir: Path, *, force: bool) -> tuple[boo
     manifest_path, manifest = _load_manifest(backup_dir)
     _ = manifest_path
     memory_info = manifest.get('memory_store') or {}
+    if not (
+        isinstance(memory_info, dict) and memory_info.get('included')
+    ):
+        return False, False
     memory_backend = (
         memory_info.get('backend') if isinstance(memory_info, dict) else None
     ) or 'jsonl'
@@ -736,20 +712,53 @@ def _restore_encrypted_memory_store(
     return True, bool(existing)
 
 
-def _restore_app_wal(config, backup_dir: Path) -> bool:
-    dest_home = _daecore_home(config)
-    dest_home.mkdir(parents=True, exist_ok=True)
-    restored = False
-    for rel in _app_wal_relative_paths():
-        source = backup_dir / rel
-        dest = dest_home / rel
-        if source.exists():
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, dest)
-            restored = True
-        else:
-            dest.unlink(missing_ok=True)
-    return restored
+def _semantic_database_digest(conn) -> str:
+    """Hash user-table schemas and row multisets from one SQLite snapshot."""
+    digest = sha256()
+    tables = conn.execute(
+        "SELECT name, sql FROM sqlite_master "
+        "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    ).fetchall()
+    for table in tables:
+        name = str(table[0])
+        schema = str(table[1] or '')
+        for value in (name, schema):
+            payload = value.encode('utf-8')
+            digest.update(len(payload).to_bytes(8, 'big'))
+            digest.update(payload)
+        quoted = '"' + name.replace('"', '""') + '"'
+        encoded_rows: list[bytes] = []
+        for row in conn.execute(f'SELECT * FROM {quoted}').fetchall():
+            encoded = bytearray()
+            for value in tuple(row):
+                if value is None:
+                    payload = b'n'
+                elif isinstance(value, bytes):
+                    payload = b'b' + value
+                elif isinstance(value, str):
+                    payload = b's' + value.encode('utf-8')
+                elif isinstance(value, int):
+                    payload = b'i' + str(value).encode('ascii')
+                elif isinstance(value, float):
+                    payload = b'f' + value.hex().encode('ascii')
+                else:
+                    payload = b'r' + repr(value).encode('utf-8')
+                encoded.extend(len(payload).to_bytes(8, 'big'))
+                encoded.extend(payload)
+            encoded_rows.append(bytes(encoded))
+        for encoded in sorted(encoded_rows):
+            digest.update(len(encoded).to_bytes(8, 'big'))
+            digest.update(encoded)
+    return digest.hexdigest()
+
+
+def _remove_encrypted_snapshot_stage(path: Path) -> None:
+    for candidate in (
+        path,
+        Path(str(path) + '-wal'),
+        Path(str(path) + '-shm'),
+    ):
+        candidate.unlink(missing_ok=True)
 
 
 def backup_encrypted_store(
@@ -757,50 +766,18 @@ def backup_encrypted_store(
     dest_path: Path,
     key: bytes,
 ) -> Path:
-    """Produce a semantically-equivalent encrypted copy of ``source_path`` at ``dest_path``.
+    """Create a consistent SQLCipher online snapshot and publish it atomically.
 
-    The key stays in the keychain; no decryption occurs during the copy.
-    Encryption is preserved because the copy is done at the raw-bytes level
-    after a WAL checkpoint flushes all committed frames into the main file.
+    A source read transaction pins one database snapshot. SQLCipher's online
+    backup API copies that snapshot into a separately keyed destination, so a
+    writer may continue committing without a split main-file/WAL race. The
+    destination is checkpointed, cipher-verified, and compared with the pinned
+    source using a full user-table semantic digest before ``os.replace``.
+    Ciphertext bytes are not expected to match because the destination has its
+    own page encryption state.
 
-    Operator promise: the destination decrypts and yields the same committed
-    records, events, edges, bindings, and conversations as the source at the
-    moment the checkpoint completes.  Encrypted byte sequences of source and
-    destination are NOT guaranteed to be identical — see the race note below.
-
-    Why file-copy rather than ``Connection.backup()``?  SQLCipher's
-    ``Connection.backup()`` copies pages but writes a *new* random IV into page
-    1 of the destination, making the dest file byte-divergent from the source.
-    A raw OS-level copy after ``PRAGMA wal_checkpoint(TRUNCATE)`` avoids the
-    IV-rotation problem while keeping the copy path simple and auditable.
-    ``Connection.backup()`` is suitable for cross-database merges or cross-key
-    migrations but should not be used for same-host encrypted snapshots.
-
-    Race window — WAL sidecar divergence: ``wal_checkpoint(TRUNCATE)`` and
-    ``shutil.copy2`` are not atomic.  A concurrent writer may extend the WAL
-    sidecar between the moment the checkpoint completes and the moment the WAL
-    file is copied.  This means the encrypted byte sequences of source and
-    destination may differ after a concurrent write — the destination is still a
-    valid, consistent SQLCipher store (the post-backup integrity check on the
-    ``.partial`` confirms structural validity), but a byte-level comparison
-    against the source is not a meaningful correctness test.  Tests must verify
-    semantic equivalence (decrypted row sets) rather than byte identity.
-
-    WAL safety:  ``PRAGMA wal_checkpoint(TRUNCATE)`` runs on a *separate*
-    connection so the call succeeds even when another connection holds an active
-    write transaction.  If the checkpoint reports busy frames (a writer holds an
-    exclusive lock), the copy proceeds anyway -- SQLite guarantees that the main
-    DB file is always consistent without the WAL; any committed frames not yet
-    folded into the main file are captured in the WAL sidecar which is also
-    copied alongside the main file.
-
-    Atomicity:  the copy is staged to ``<dest_path>.partial`` and renamed into
-    place via ``os.replace`` so a crash between copy and rename leaves the
-    destination either fully present or absent.  Any ``<dest_path>.partial``
-    leftover on startup is a half-written artefact and safe to remove.
-
-    Raises :class:`BackupRestoreError` if the source does not exist, the
-    checkpoint or copy fails, or the destination fails post-backup integrity
+    Raises :class:`BackupRestoreError` if the source does not exist, the online
+    snapshot/checkpoint fails, or the destination fails integrity or semantic
     verification.
     """
     from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
@@ -812,44 +789,61 @@ def backup_encrypted_store(
     if not source_path.exists():
         raise BackupRestoreError(f'encrypted store not found: {source_path}')
 
-    # Step 1: checkpoint the source WAL on a dedicated short-lived connection.
-    # TRUNCATE flushes all committed frames into the main file and zeroes the WAL.
-    # If a writer holds the lock the checkpoint is partial (busy > 0) but does not
-    # fail -- the main file is always a consistent snapshot.
+    partial_path = dest_path.with_suffix(dest_path.suffix + '.partial')
+    dest_wal = Path(str(dest_path) + '-wal')
+    dest_shm = Path(str(dest_path) + '-shm')
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    _remove_encrypted_snapshot_stage(partial_path)
+
+    source_digest: str | None = None
     try:
-        conn_chk = open_encrypted_db(source_path, key)
+        source = open_encrypted_db(source_path, key, mode='recovery-ro')
         try:
-            conn_chk.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            source.execute('BEGIN')
+            source_digest = _semantic_database_digest(source)
+            destination = open_encrypted_db(
+                partial_path,
+                key,
+                durability='full',
+            )
+            try:
+                source.backup(destination)
+                checkpoint = destination.execute(
+                    'PRAGMA wal_checkpoint(TRUNCATE)'
+                ).fetchone()
+                if checkpoint is None or len(checkpoint) < 3:
+                    raise BackupRestoreError(
+                        'destination WAL checkpoint returned no completion verdict'
+                    )
+                busy, log_frames, checkpointed = (int(value) for value in checkpoint[:3])
+                if busy or (log_frames >= 0 and checkpointed < log_frames):
+                    raise BackupRestoreError(
+                        'destination WAL checkpoint did not complete: '
+                        f'busy={busy}, log={log_frames}, checkpointed={checkpointed}'
+                    )
+            finally:
+                destination.close()
         finally:
-            conn_chk.close()
+            if source.in_transaction:
+                source.rollback()
+            source.close()
     except StoreFsUnsafeError as exc:
+        _remove_encrypted_snapshot_stage(partial_path)
         raise BackupRestoreError(
             'source store filesystem is unsafe; relocate with '
             '`daecore store relocate` before backing up: '
             f'{exc}'
         ) from exc
+    except BackupRestoreError:
+        _remove_encrypted_snapshot_stage(partial_path)
+        raise
     except Exception as exc:
+        _remove_encrypted_snapshot_stage(partial_path)
         raise BackupRestoreError(
-            f'WAL checkpoint on {source_path} failed: {exc}'
+            f'online SQLCipher snapshot of {source_path} failed: {exc}'
         ) from exc
 
-    # Step 2: atomic copy via .partial staging.
-    partial_path = dest_path.with_suffix(dest_path.suffix + '.partial')
-    partial_wal = Path(str(partial_path) + '-wal')
-    dest_wal = Path(str(dest_path) + '-wal')
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        shutil.copy2(str(source_path), str(partial_path))
-        # Copy WAL sidecar if it still exists after checkpoint (partial-busy case).
-        wal_src = Path(str(source_path) + '-wal')
-        if wal_src.exists():
-            shutil.copy2(str(wal_src), str(partial_wal))
-    except OSError as exc:
-        partial_path.unlink(missing_ok=True)
-        partial_wal.unlink(missing_ok=True)
-        raise BackupRestoreError(f'copy of {source_path} to {partial_path} failed: {exc}') from exc
-
-    # Step 3: verify the partial copy is intact before committing.
+    # Verify both physical cipher integrity and logical snapshot equivalence.
     try:
         conn_verify = open_encrypted_db(partial_path, key, mode='recovery-ro')
         try:
@@ -857,29 +851,30 @@ def backup_encrypted_store(
                 raise BackupRestoreError(
                     f'cipher_integrity_check failed on backup at {partial_path}'
                 )
+            destination_digest = _semantic_database_digest(conn_verify)
+            if destination_digest != source_digest:
+                raise BackupRestoreError(
+                    'backup semantic digest differs from the pinned source snapshot'
+                )
         finally:
             conn_verify.close()
     except BackupRestoreError:
-        partial_path.unlink(missing_ok=True)
-        partial_wal.unlink(missing_ok=True)
+        _remove_encrypted_snapshot_stage(partial_path)
         raise
     except Exception as exc:
-        partial_path.unlink(missing_ok=True)
-        partial_wal.unlink(missing_ok=True)
+        _remove_encrypted_snapshot_stage(partial_path)
         raise BackupRestoreError(
             f'post-backup integrity verification failed for {partial_path}: {exc}'
         ) from exc
 
-    # Step 4: atomic rename into final position.
+    # The staged database is self-contained; no independently-copied WAL is
+    # published alongside it.
     try:
         os.replace(partial_path, dest_path)
-        if partial_wal.exists():
-            os.replace(partial_wal, dest_wal)
-        else:
-            dest_wal.unlink(missing_ok=True)
+        dest_wal.unlink(missing_ok=True)
+        dest_shm.unlink(missing_ok=True)
     except OSError as exc:
-        partial_path.unlink(missing_ok=True)
-        partial_wal.unlink(missing_ok=True)
+        _remove_encrypted_snapshot_stage(partial_path)
         raise BackupRestoreError(
             f'atomic rename of {partial_path} to {dest_path} failed: {exc}'
         ) from exc
@@ -975,7 +970,32 @@ def restore_full_backup(
     force: bool = False,
     confirm_key_migration: bool = False,
 ) -> FullRestoreResult:
-    """Restore a full same-host backup into the configured Daecore home."""
+    """Restore a full backup under exclusive installation ownership."""
+    from daecore.daemon.lifecycle_gate import (
+        MaintenanceBusyError,
+        acquire_exclusive_maintenance,
+    )
+
+    try:
+        with acquire_exclusive_maintenance(operation='store restore'):
+            return _restore_full_backup_owned(
+                config,
+                path,
+                force=force,
+                confirm_key_migration=confirm_key_migration,
+            )
+    except MaintenanceBusyError as exc:
+        raise BackupRestoreError(str(exc)) from exc
+
+
+def _restore_full_backup_owned(
+    config,
+    path: str | Path,
+    *,
+    force: bool = False,
+    confirm_key_migration: bool = False,
+) -> FullRestoreResult:
+    """Restore after the caller owns the maintenance lease and daemon lock."""
     backup_dir = Path(path)
     manifest_path, manifest = _load_manifest(backup_dir)
     key_required = _key_migration_required(manifest)
@@ -997,34 +1017,53 @@ def restore_full_backup(
             guarded_homes.append(candidate)
             ensure_active_store_fs(candidate, ack_present=ack_present)
     rollback_dir = _restore_rollback_dir(config)
+    cleanup_rollback = True
+    # The lease spans snapshot -> replace -> rollback as one unit. The daemon
+    # is already excluded (maintenance refuses while it holds daemon.lock), so
+    # the writer this closes over is a standalone process: without the lease it
+    # could commit and acknowledge a record after the rollback snapshot is
+    # taken and before the store is replaced, leaving that record in neither
+    # the restored data nor the snapshot that is supposed to recover it.
+    from daecore.memory.access_lock import StoreAccessBusyError
+
     try:
-        _snapshot_restore_targets(config, rollback_dir)
-        memory_restored, replaced_existing = _restore_memory_store(
-            config,
-            backup_dir,
-            force=force,
-        )
-        index_restored = _restore_sqlite_index(config, backup_dir, manifest)
-        app_wal_restored = _restore_app_wal(config, backup_dir)
-    except Exception as exc:
-        try:
-            if (rollback_dir / 'manifest.json').exists():
-                _restore_rollback(config, rollback_dir)
-        except Exception as rollback_exc:
-            raise BackupRestoreError(
-                f'restore failed ({exc}); rollback also failed ({rollback_exc})'
-            ) from exc
-        if isinstance(exc, BackupRestoreError):
-            raise
-        raise BackupRestoreError(f'restore failed: {exc}') from exc
+        with _store_access_for(config, operation='store restore'):
+            try:
+                _snapshot_restore_targets(config, rollback_dir)
+                memory_restored, replaced_existing = _restore_memory_store(
+                    config,
+                    backup_dir,
+                    force=force,
+                )
+                index_restored = _restore_sqlite_index(config, backup_dir, manifest)
+            except BaseException as exc:
+                try:
+                    if (rollback_dir / 'manifest.json').exists():
+                        _restore_rollback(config, rollback_dir)
+                except BaseException as rollback_exc:
+                    from daecore.storage.recovery import rollback_preserved_message
+
+                    cleanup_rollback = False
+                    raise BackupRestoreError(rollback_preserved_message(
+                        'restore', exc, rollback_exc, rollback_dir,
+                    )) from rollback_exc
+                if not isinstance(exc, Exception):
+                    raise
+                if isinstance(exc, BackupRestoreError):
+                    raise
+                raise BackupRestoreError(f'restore failed: {exc}') from exc
+    except StoreAccessBusyError as exc:
+        raise BackupRestoreError(
+            f'restore refused: {exc}. Stop other daecore processes and retry.'
+        ) from exc
     finally:
-        _remove_dir(rollback_dir)
+        if cleanup_rollback:
+            _remove_dir(rollback_dir)
     return FullRestoreResult(
         path=backup_dir,
         manifest=manifest_path,
         index_restored=index_restored,
         memory_restored=memory_restored,
-        app_wal_restored=app_wal_restored,
         replaced_existing=replaced_existing,
         key_migration_required=key_required,
     )

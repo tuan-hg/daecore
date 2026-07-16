@@ -74,7 +74,6 @@ SignalName = Literal[
     'bi_temporal_skew_detected',
     'daecore-on-path',
     'event-log-errors',
-    'scope-default',
     'workspace-registry',
     'scanner-flagged',
     'env-vars',
@@ -94,6 +93,7 @@ SignalName = Literal[
     'reconciler-readback',
     'content-rekey-pending',
     'content-rekey-integrity',
+    'projection-outbox-lag',
     'plaintext-at-rest',
 ]
 

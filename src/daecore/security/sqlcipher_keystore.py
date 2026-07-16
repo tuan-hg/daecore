@@ -13,7 +13,7 @@ Backend selection precedence:
 
   2. OS keychain (Mac Keychain / Win Credential Manager / Linux
      libsecret).  Used when TPM is unavailable.  The keychain entry is
-     scoped to the current user; daemon refuses to start under a
+     scoped to the current user; content access remains locked under a
      different user even when running as the same uid (user-binding
      principle — the user that holds the key must be the user that
      uses it).  The account itself is namespaced per Daecore SYSTEM home
@@ -85,9 +85,9 @@ class KeystoreBackend(Enum):
 class KeystoreVerdict:
     """Result of a single keystore resolution attempt.
 
-    ``key`` is None when ``backend == UNAVAILABLE``; the daemon must
-    refuse to start in encrypt-at-rest mode with that verdict
-    (fail-closed rule).
+    ``key`` is None when ``backend == UNAVAILABLE``. Content access must fail
+    closed with that verdict; an existing encrypted home may still expose the
+    keyless diagnostic plane.
     """
 
     backend: KeystoreBackend
@@ -347,25 +347,23 @@ def _machine_host_id() -> str:
 
 
 class KeystoreUnavailableError(RuntimeError):
-    """Raised when the daemon needs a key but the keystore cannot deliver one.
+    """Raised when encrypted content needs a key the keystore cannot deliver.
 
-    The intended caller is the encrypt-at-rest startup gate: when
-    ``encryption_enabled()`` returns True but :func:`resolve_key`
-    surfaces an UNAVAILABLE verdict (or a None key), refuse to proceed
-    rather than silently fall through to an unencrypted store.
+    When ``encryption_enabled()`` is true but :func:`resolve_key` surfaces an
+    unavailable verdict, callers must not fall through to plaintext. The
+    daemon maps this to locked diagnostic mode for an existing encrypted home.
     """
 
 
 def require_key(verdict: KeystoreVerdict) -> bytes:
     """Return ``verdict.key`` or raise :class:`KeystoreUnavailableError`.
 
-    Use at the daemon startup boundary when encryption is enabled —
-    callers downstream can then assume the returned bytes are real
-    keying material without a None check at every use site.
+    Callers downstream can then assume the returned bytes are real keying
+    material without a None check at every use site.
     """
     if verdict.backend == KeystoreBackend.UNAVAILABLE or verdict.key is None:
         raise KeystoreUnavailableError(
-            'daemon refuses to start in encrypt-at-rest mode without a keystore key '
+            'required encrypted content is unavailable without a keystore key '
             f'(verdict.backend={verdict.backend.value}, key={"None" if verdict.key is None else "present"})'
         )
     return verdict.key

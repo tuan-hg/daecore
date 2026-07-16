@@ -220,7 +220,8 @@ def test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failu
 
     err = capsys.readouterr().err
     assert exc.value.code == 1
-    assert 'encrypted memory store unavailable' in err
+    assert 'store locked: master key unavailable' in err
+    assert 'fix: daecore doctor' in err
     assert 'keystore is locked or absent' in err
     assert 'fix: daecore doctor' in err
     assert 'unexpected error' not in err

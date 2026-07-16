@@ -39,6 +39,21 @@ def health(ctx: Context | None = None) -> str:
     _s._check_mcp_rate_limit('health', ctx)
     t0 = time.perf_counter()
     config = _s._get_config()
+    from daecore.security.lock_state import snapshot as lock_snapshot
+
+    locked = lock_snapshot()
+    if locked.locked:
+        body = (
+            'daecore health\n'
+            '  locked:        true\n'
+            '  content_plane: unavailable\n'
+            f'  reason:        {locked.reason or "master key unavailable"}\n'
+            '  recovery:      check the OS keychain, then run `daecore doctor`'
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        return _s._wrap_with_banner(
+            'health', body, 0, elapsed_ms, count_label=('chunk', 'chunks'),
+        )
     building = _s.index_build_in_progress()
     if not index_exists(config.index_path):
         memory_block = _s._memory_health_block(config)
@@ -205,16 +220,13 @@ def set_active_workspace(workspace_id: str, ctx: Context | None = None) -> str:
     """Set the active workspace for scoped recall (accepts a workspace id OR display name).
 
     **Call when:** you are working across several absorbed workspaces and want
-    ``workspaces='active'`` recalls to narrow the CORPUS to
-    one workspace. Under the shipped ``[recall.cross_workspace] default =
-    "global"`` a BARE recall is NOT narrowed — every workspace stays visible and
-    the active one is only a soft relevance prior; pin ``workspaces='active'``
-    for a hard single-workspace filter. Reversible and
+    bare or ``workspaces='active'`` recalls to narrow the CORPUS to one
+    workspace. The default is strict; ``workspaces='all'`` is the explicit
+    merged-corpus posture. Reversible and
     idempotent: re-run any time, or pass a different id to switch.
 
-    Generated-memory recall stays federated regardless of the active workspace
-    (attribution is a soft ranking prior; the sole containment policy is the
-    install-wide ``[scope].mode``). Single-repo installs have no registry —
+    Store-owned memory stays installation-global regardless of the active
+    workspace; attribution is provenance only. Single-repo installs have no registry —
     nothing to set.
     """
     import daecore.server as _s

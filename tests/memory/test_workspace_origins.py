@@ -1,18 +1,16 @@
-"""Origin-set attribution semantics shared by every containment surface.
+"""Origin-set attribution and corroboration semantics.
 
 The content-only ``memory_id`` folds the same insight written from several
 workspaces onto ONE record, with later writers recorded in
-``metadata['corroboration_origins']``. Every surface that decides admission or
-disjointness by workspace must consult the FULL origin set
-(``MemoryRecord.origin_workspaces()``), never the primary ``workspace_id``
-alone — otherwise a record workspace B independently wrote (but A wrote first)
-is invisible to B under strict containment, and a real B-local contradiction
-against it is silently suppressed.
+``metadata['corroboration_origins']``. Conflict and operator attribution
+surfaces consult the full origin set; recall remains installation-global.
 """
 from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
+
+import pytest
 
 from daecore.memory import MemoryStore
 from daecore.memory.as_of import apply_as_of, resolve_history
@@ -98,7 +96,7 @@ def test_origin_workspaces_duck_types_over_lightweight_rows():
     assert origin_workspaces(row) == frozenset({'ws-a'})
 
 
-def test_strict_filter_admits_a_record_the_workspace_corroborated(tmp_path):
+def test_retrieve_memory_context_is_global_across_attributions(tmp_path):
     store = _store(tmp_path, [
         _record(
             'zebra shared fact', rid='m_shared',
@@ -108,25 +106,22 @@ def test_strict_filter_admits_a_record_the_workspace_corroborated(tmp_path):
     ])
     context = retrieve_memory_context(
         store, 'zebra fact',
-        workspace_filter=frozenset({'ws-b'}),
         record_activation=False,
     )
     ids = {item['memory_id'] for item in context['items']}
-    # ws-b wrote m_shared too (corroborated); m_alpha is genuinely foreign.
-    assert 'm_shared' in ids
-    assert 'm_alpha' not in ids
+    assert ids == {'m_shared', 'm_alpha'}
 
 
-def test_relaxed_filter_admits_unattributed_records_via_the_origin_set(tmp_path):
+def test_workspace_filter_argument_is_retired(tmp_path):
     store = _store(tmp_path, [
         _record('zebra unowned fact', rid='m_unowned'),
     ])
-    context = retrieve_memory_context(
-        store, 'zebra fact',
-        workspace_filter=frozenset({'ws-a', None}),
-        record_activation=False,
-    )
-    assert {item['memory_id'] for item in context['items']} == {'m_unowned'}
+    with pytest.raises(TypeError):
+        retrieve_memory_context(
+            store, 'zebra fact',
+            workspace_filter=frozenset({'ws-a', None}),
+            record_activation=False,
+        )
 
 
 _LEFT_CLAIM = 'payment retries are always safe to enable for the ledger'
@@ -158,7 +153,7 @@ def test_conflict_not_suppressed_when_origins_overlap_via_corroboration():
     assert report.signals != ()
 
 
-def test_resolve_history_reapplies_the_callers_containment(tmp_path):
+def test_resolve_history_is_global(tmp_path):
     at = datetime(2026, 6, 1, tzinfo=UTC)
     store = _store(tmp_path, [
         _record(
@@ -167,23 +162,8 @@ def test_resolve_history_reapplies_the_callers_containment(tmp_path):
         ),
     ])
 
-    # Vacuity guard: with no filter the foreign predecessor genuinely merges.
-    unfiltered, _s, _d, _e = resolve_history(
-        [], 'zebra retired', at, store, workspace_filter=None,
-    )
-    assert any(
-        item.get('memory_id') == 'm_foreign_pred' for item in unfiltered
-    )
-
-    # Strict containment for ws-a: the store-wide predecessor scan must not
-    # re-admit what the live read excluded.
-    contained, _s, _d, _e = resolve_history(
-        [], 'zebra retired', at, store,
-        workspace_filter=frozenset({'ws-a'}),
-    )
-    assert not any(
-        item.get('memory_id') == 'm_foreign_pred' for item in contained
-    )
+    items, _s, _d, _e = resolve_history([], 'zebra retired', at, store)
+    assert any(item.get('memory_id') == 'm_foreign_pred' for item in items)
 
 
 _T_OLD = datetime(2026, 1, 1, tzinfo=UTC)
@@ -228,53 +208,29 @@ def _convergent_chain(tmp_path):
     ])
 
 
-def test_as_of_chain_walk_withholds_a_predecessor_the_reader_cannot_see(tmp_path):
-    # ws-b legitimately recalls the head. Asking what was true BEFORE the
-    # supersession must not hand ws-b the ws-a-only body underneath it.
-    store = _convergent_chain(tmp_path)
-    head_item = {'memory_id': 'm_head', 'text': 'kappa converged head'}
-
-    items, _sub, dropped, _exp = apply_as_of(
-        [head_item], _T_BEFORE, store,
-        workspace_filter=frozenset({'ws-b'}),
-    )
-    assert not any(i.get('memory_id') == 'm_pred' for i in items)
-    # Dropped, NOT silently rewound to the head: the head was not the belief at
-    # that time, and saying it was would be a different lie.
-    assert dropped == 1
-    assert items == []
-
-
-def test_as_of_chain_walk_substitutes_for_a_reader_who_can_see_it(tmp_path):
-    # Vacuity guard for the test above: the substitution genuinely happens for
-    # ws-a, so the ws-b case proves containment rather than a dead code path.
+def test_as_of_chain_walk_substitutes_global_predecessor(tmp_path):
     store = _convergent_chain(tmp_path)
     head_item = {'memory_id': 'm_head', 'text': 'kappa converged head'}
 
     items, substituted, _drop, _exp = apply_as_of(
         [head_item], _T_BEFORE, store,
-        workspace_filter=frozenset({'ws-a'}),
     )
     assert [i['memory_id'] for i in items] == ['m_pred']
     assert substituted == 1
 
 
-def test_resolve_history_threads_containment_into_the_chain_walk(tmp_path):
-    # The same hole reachable through the surface the recall tools actually
-    # call: resolve_history must not lose the filter on its way to apply_as_of.
+def test_resolve_history_uses_global_chain_walk(tmp_path):
     store = _convergent_chain(tmp_path)
     items, _sub, _drop, _exp = resolve_history(
         [{'memory_id': 'm_head', 'text': 'kappa converged head'}],
         'kappa', _T_BEFORE, store,
-        workspace_filter=frozenset({'ws-b'}),
     )
-    assert not any(i.get('memory_id') == 'm_pred' for i in items)
+    assert any(i.get('memory_id') == 'm_pred' for i in items)
 
 
-def _hydrated_original(store, admit):
+def _hydrated_original(store):
     context = retrieve_memory_context(
         store, 'kappa converged',
-        workspace_filter=frozenset(admit),
         include_superseded=True,
         record_activation=False,
     )
@@ -288,19 +244,8 @@ def _hydrated_original(store, admit):
     return head['correction']['original']
 
 
-def test_superseded_hydration_redacts_a_foreign_predecessor_body(tmp_path):
-    # include_superseded attaches the retired loser's body to an admitted
-    # winner. The winner passing containment says nothing about its predecessor.
-    original = _hydrated_original(_convergent_chain(tmp_path), {'ws-b'})
-    assert original['memory_id'] == 'm_pred'
-    assert original['content'] is None
-    assert original['redacted'] == 'workspace_containment'
-
-
-def test_superseded_hydration_serves_the_body_to_a_reader_who_may_see_it(tmp_path):
-    # Vacuity guard: the body IS attached for ws-a, so the redaction above is
-    # containment doing the work rather than an absent predecessor.
-    original = _hydrated_original(_convergent_chain(tmp_path), {'ws-a'})
+def test_superseded_hydration_serves_global_predecessor_body(tmp_path):
+    original = _hydrated_original(_convergent_chain(tmp_path))
     assert original['content'] == 'kappa ws-a-only retired predecessor'
     assert 'redacted' not in original
 
@@ -316,6 +261,5 @@ def test_resolve_history_admits_a_corroborated_predecessor(tmp_path):
     ])
     items, _s, _d, _e = resolve_history(
         [], 'zebra retired', at, store,
-        workspace_filter=frozenset({'ws-a'}),
     )
     assert any(item.get('memory_id') == 'm_shared_pred' for item in items)

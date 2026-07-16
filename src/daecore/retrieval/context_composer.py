@@ -9,8 +9,7 @@ from typing import Any
 from daecore.memory import MemoryEventType, MemoryState, MemoryStore
 from daecore.memory.correction import annotation_summary, correction_summary
 from daecore.memory.policy import TERMINAL_STATES, is_scanner_flagged
-from daecore.memory.schema import admits
-from daecore.memory.search import MemorySearchHit, search_memory
+from daecore.memory.search import MemorySearchHit, score_memory, search_memory
 
 CONTEXT_SCHEMA_VERSION = 1
 GENERATED_MEMORY_AUTHORITY = 0.68
@@ -149,9 +148,6 @@ def retrieve_memory_context(
     record_activation: bool = True,
     searcher=None,
     query_embedding=None,
-    local_workspace_ids: tuple[str, ...] | None = None,
-    foreign_floor: float | None = None,
-    workspace_filter: frozenset | None = None,
     include_superseded: bool = False,
 ) -> dict[str, Any]:
     """Retrieve generated-memory candidates and apply context-injection gates.
@@ -163,14 +159,9 @@ def retrieve_memory_context(
     re-surfaced through retrieval. Default off; the cheap winner-side provenance
     (``item['correction']``: corrected id + reason) is always present.
 
-    Generated memory is federated across workspaces: there is no per-call
-    membership filter here. Workspace attribution enters as the soft
-    local-preference ranking prior (``local_workspace_ids`` +
-    ``foreign_floor``) on the hybrid path, and — ONLY under the install-wide
-    ``[scope].mode`` containment policy — as ``workspace_filter``: an
-    admit-set of origin workspace ids (a ``None`` member admits unattributed
-    records; an empty set admits nothing, the strict-mode fail-closed case).
-    ``workspace_filter=None`` (default) applies no containment.
+    Generated memory is installation-global. Workspace attribution is
+    provenance only and cannot change candidates, scores, order, predecessor
+    hydration, or graph expansion.
 
     When `searcher` + `query_embedding` are supplied, retrieval runs through
     the hybrid index over the written/imported memory rows — a semantic
@@ -187,8 +178,6 @@ def retrieve_memory_context(
             raw_hits = hybrid_memory_hits(
                 searcher, store, query, query_embedding,
                 limit=limit,
-                local_workspace_ids=local_workspace_ids,
-                foreign_floor=foreign_floor,
             )
         except Exception:  # noqa: BLE001 — recall must degrade, not break
             raw_hits = None
@@ -196,17 +185,26 @@ def retrieve_memory_context(
         raw_hits = search_memory(
             store, query, now=now, limit=max(limit * 4, limit),
         )
-    # Admit on origin-set INTERSECTION, not primary workspace_id alone: the
-    # content-only id folds the same insight written from several workspaces
-    # onto one record, so a record workspace B corroborated can carry A as its
-    # primary attribution — strict-mode B must still recall it. An
-    # unattributed record's origin set is {None}, which is exactly the member
-    # a relaxed-mode admit-set carries. This gates the initial hits only; each
-    # expansion below re-checks, because none of them inherit this decision.
-    raw_hits = [h for h in raw_hits if admits(h.record, workspace_filter)]
+    else:
+        # The encrypted store is canonical and the retrieval index is derived.
+        # Union every pending upsert obligation into every composed memory
+        # channel so an acknowledged write remains immediately visible even
+        # when hybrid retrieval returns an empty or unrelated list. No fixed
+        # oldest-first cap: a projection backlog must not starve the newest
+        # acknowledged record. Query scoring and normal governance gates below
+        # still decide whether each pending row is eligible.
+        pending_reader = getattr(store, 'pending_projection_records', None)
+        if callable(pending_reader):
+            seen_ids = {hit.record.id for hit in raw_hits}
+            for record in pending_reader(limit=None):
+                if record.id in seen_ids:
+                    continue
+                hit = score_memory(record, query, now=now)
+                if hit is not None:
+                    raw_hits.append(hit)
+                    seen_ids.add(record.id)
     filtered_reasons: Counter[str] = Counter()
     items: list[dict[str, Any]] = []
-    activated_ids: list[str] = []
     for hit in raw_hits:
         reason = _memory_filter_reason(hit, include_candidates=include_candidates)
         if reason:
@@ -219,20 +217,7 @@ def retrieve_memory_context(
             # the PK get regardless of tombstone count — never via retrieval.
             original = store.get(item['correction']['corrected_memory_id'])
             if original is not None:
-                if not admits(original, workspace_filter):
-                    # Containment: the winner is admitted, but a correction
-                    # content-addresses onto whatever record already holds its
-                    # content, so the retired predecessor can belong to a
-                    # workspace this reader may not see. Redact the body and
-                    # keep the link — the id is the winner's own metadata and
-                    # is already on the item; only the foreign body is withheld.
-                    item['correction']['original'] = {
-                        'memory_id': original.id,
-                        'content': None,
-                        'redacted': 'workspace_containment',
-                        'state': original.state.value,
-                    }
-                elif is_scanner_flagged(original):
+                if is_scanner_flagged(original):
                     # Content-safety: the retired predecessor's body is
                     # scanner-flagged. The winner passed the recall gate, but its
                     # predecessor did not — attach a redaction marker so the
@@ -250,33 +235,28 @@ def retrieve_memory_context(
                         'state': original.state.value,
                     }
         items.append(item)
-        activated_ids.append(hit.record.id)
-        if len(items) >= limit:
-            break
+    items.sort(
+        key=lambda item: (item['composite_score'], item['memory_id']),
+        reverse=True,
+    )
+    items = items[:limit]
+    activated_ids = [str(item['memory_id']) for item in items]
     if record_activation:
-        from daecore.memory.schema import LegacyScopeUnmigratedError
         for memory_id in activated_ids:
             # Threading `query=` here is what feeds the candidate→active
             # promotion gate (ADR `2026-05-08-daecore-memory-write-policy.md`
             # Decision 3 / 2026-05-09 amendment). Normalisation lives in
             # `MemoryStore.activate`; pass the original query unchanged.
-            try:
-                store.activate(memory_id, MemoryEventType.RECALLED, now=now, query=query)
-            except LegacyScopeUnmigratedError:
-                # The store is read-only until the one-time attribution
-                # backfill runs. Activation is an auxiliary signal write
-                # piggybacked on a read — recall must stay up, so skip the
-                # bump rather than fail the read. Every other surface of the
-                # write freeze still fails loud.
-                break
+            store.activate(memory_id, MemoryEventType.RECALLED, now=now, query=query)
     try:
         from daecore.retrieval.spreading_activation import spread_memory_results
         items = spread_memory_results(
-            store, items, max_results=limit, workspace_filter=workspace_filter,
+            store, items, max_results=limit,
         )
     except Exception:
         pass
     items.sort(key=lambda item: (item['composite_score'], item['memory_id']), reverse=True)
+    items = items[:limit]
     return {
         'channel': 'generated_memory',
         'items': items,
@@ -499,5 +479,3 @@ def _canonical_precedence_holds(bundle: dict[str, Any]) -> bool:
         and corpus_authority > memory_authority
         and corpus_composite > memory_composite
     )
-
-

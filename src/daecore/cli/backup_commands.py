@@ -35,10 +35,10 @@ def _render_failure(label: str, exc: Exception, *, fix: str) -> None:
 
 def cmd_backup(args) -> int:
     config = _load_config(args)
-    # The snapshot copies the SQLite index, the memory store (a per-project
-    # WAL-checkpoint + encrypted byte copy when SQLCipher is active), and the
-    # App-WAL — seconds to minutes on a large home. A live spinner keeps a slow
-    # copy from looking like a hang; the work is one indeterminate blocking op,
+    # The snapshot copies the served index generation and takes an online,
+    # semantically verified SQLCipher snapshot of each encrypted store.
+    # This can take seconds to minutes on a large home. A live spinner keeps a
+    # slow copy from looking like a hang; the work is one indeterminate blocking op,
     # so term.task (not a counted Progress bar) is the right indicator.
     from daecore.storage.fs_safety import StoreFsUnsafeError
     with term.lifecycle('daecore store backup', stream=sys.stdout) as flow:
@@ -46,10 +46,10 @@ def cmd_backup(args) -> int:
         flow.stage(
             'apply',
             'Validate and snapshot store',
-            detail='WAL checkpoint + index + memory + app_wal',
+            detail='online database snapshots + index + canonical memory',
         )
         try:
-            with term.task('snapshot index · memory · app_wal', stream=sys.stdout) as t:
+            with term.task('snapshot index · canonical memory', stream=sys.stdout) as t:
                 result = create_full_backup(
                     config,
                     Path(args.path),
@@ -74,17 +74,16 @@ def cmd_backup(args) -> int:
         flow.stage('verify', 'Verify backup receipt', detail=str(result.path))
         _component_step('index', result.index_included)
         _component_step('memory', result.memory_included)
-        _component_step('app_wal', result.app_wal_included)
         flow.finish('complete', detail=f'backup written to {result.path}')
         return exit_codes.OK
 
 
 def cmd_restore(args) -> int:
     config = _load_config(args)
-    # Restore snapshots the destination for rollback, then re-lays the index,
-    # memory store (decrypt-verify-rename per project under SQLCipher), and
-    # App-WAL — the same seconds-to-minutes blocking copy as backup. One
-    # indeterminate op → a term.task spinner.
+    # Restore snapshots the destination for rollback, then re-lays the index
+    # and memory store (decrypt-verify-rename per project under SQLCipher).
+    # It has the same seconds-to-minutes profile as backup. One indeterminate
+    # operation uses one term.task spinner.
     from daecore.storage.fs_safety import StoreFsUnsafeError
     with term.lifecycle('daecore store restore', stream=sys.stdout) as flow:
         flow.stage('resolved', 'Resolve restore source', detail=str(Path(args.path)))
@@ -94,7 +93,7 @@ def cmd_restore(args) -> int:
             detail='rollback-protected destination replacement',
         )
         try:
-            with term.task('restore index · memory · app_wal', stream=sys.stdout) as t:
+            with term.task('restore index · canonical memory', stream=sys.stdout) as t:
                 result = restore_full_backup(
                     config,
                     Path(args.path),
@@ -120,7 +119,6 @@ def cmd_restore(args) -> int:
         flow.stage('verify', 'Verify restore receipt', detail=str(result.path))
         _component_step('index', result.index_restored)
         _component_step('memory', result.memory_restored)
-        _component_step('app_wal', result.app_wal_restored)
         if result.key_migration_required:
             term.step(
                 'info',

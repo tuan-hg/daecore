@@ -345,9 +345,6 @@ def test_hard_exclusions_survive_a_full_sweep_even_when_old(tmp_path):
         'archon.jsonl',
         'forget_operations.jsonl',
         'adoption-ledger.jsonl',
-        'write_queue.wal.jsonl',
-        'write_queue.wal.tombstone',
-        'write_queue.wal.deadletter',
         'store.enc',
         'store.enc-wal',
         'store.enc-shm',
@@ -387,7 +384,7 @@ def test_hard_exclusions_survive_a_full_sweep_even_when_old(tmp_path):
 def test_is_hard_excluded_direct_assertions(tmp_path):
     """Direct unit coverage of the choke-point predicate itself."""
     assert janitor._is_hard_excluded(tmp_path / 'queries.jsonl')
-    assert janitor._is_hard_excluded(tmp_path / 'write_queue.wal.deadletter')
+    assert not janitor._is_hard_excluded(tmp_path / 'write_queue.wal.deadletter')
     assert janitor._is_hard_excluded(tmp_path / 'reindex_events.jsonl.2')
     assert janitor._is_hard_excluded(tmp_path / 'models' / 'staged' / 'bundle' / 'model.onnx')
     assert not janitor._is_hard_excluded(

@@ -112,7 +112,6 @@ EXPECTED_BUCKET: dict[str, str] = {
     # --- path / observability ---
     'daecore-on-path':      'upstream_patch_required',
     'event-log-errors':     'upstream_patch_required',
-    'scope-default':        'upstream_patch_required',
     'workspace-registry':   'internal_handling',
     'scanner-flagged':      'upstream_patch_required',
     'env-vars':             'upstream_patch_required',
@@ -156,6 +155,9 @@ EXPECTED_BUCKET: dict[str, str] = {
     # SKIP; the synthetic FAIL below exercises only the name route and falls to
     # the upstream catch-all, exactly like the content-rekey checks above.
     'plaintext-at-rest':    'upstream_patch_required',
+    # projection-outbox-lag emits ACTIVATION when durable obligations stop
+    # converging; its synthetic FAIL path uses the upstream catch-all.
+    'projection-outbox-lag': 'upstream_patch_required',
     'setup-template-drift': 'upstream_patch_required',
     # update-available emits INFO / OK / SKIP in production (never FAIL) — the
     # synthetic FAIL this contract constructs exercises only the NAME route,

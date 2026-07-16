@@ -21,7 +21,6 @@ def test_cmd_backup_creates_full_backup(monkeypatch, tmp_path, capsys):
             manifest=path_arg / 'manifest.json',
             index_included=True,
             memory_included=True,
-            app_wal_included=True,
         )
 
     monkeypatch.setattr(backup_commands, '_load_config', lambda _args: config)
@@ -113,26 +112,25 @@ def test_encrypted_backup_verifies_partial_in_recovery_ro(monkeypatch, tmp_path)
 
     source = tmp_path / 'source.enc'
     destination = tmp_path / 'backup.enc'
-    source.write_bytes(b'encrypted-store')
+    key = b'k' * 32
+    seed = encrypted.open_encrypted_db(source, key)
+    seed.execute('CREATE TABLE proof (value TEXT)')
+    seed.execute("INSERT INTO proof VALUES ('committed')")
+    seed.commit()
+    seed.close()
     opens: list[tuple[object, str]] = []
+    real_open = encrypted.open_encrypted_db
 
-    class _FakeConn:
-        def execute(self, sql):
-            assert 'wal_checkpoint' in sql
-
-        def close(self):
-            pass
-
-    def fake_open(path, _key, *, mode='active'):
+    def fake_open(path, key_arg, *, mode='active', **kwargs):
         opens.append((path, mode))
-        return _FakeConn()
+        return real_open(path, key_arg, mode=mode, **kwargs)
 
     monkeypatch.setattr(encrypted, 'open_encrypted_db', fake_open)
-    monkeypatch.setattr(encrypted, 'verify_page_integrity', lambda _conn: True)
 
-    assert core.backup_encrypted_store(source, destination, b'k' * 32) == destination
+    assert core.backup_encrypted_store(source, destination, key) == destination
     assert opens == [
-        (source, 'active'),
+        (source, 'recovery-ro'),
+        (destination.with_suffix('.enc.partial'), 'active'),
         (destination.with_suffix('.enc.partial'), 'recovery-ro'),
     ]
 
@@ -200,7 +198,6 @@ def test_cmd_restore_passes_force_and_key_migration_confirmation(
             manifest=path_arg / 'manifest.json',
             index_restored=True,
             memory_restored=True,
-            app_wal_restored=False,
             replaced_existing=True,
             key_migration_required=True,
         )

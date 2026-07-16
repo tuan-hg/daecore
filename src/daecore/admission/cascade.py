@@ -984,8 +984,8 @@ def classify_workspace(
 _NAME_SANITIZE_FALLBACK = 'docs'
 
 # The loader's source-name regex is `^[a-z][a-z0-9_]{0,31}$` (config/loader.py
-# `_SOURCE_NAME_RE`): a max-32-char identifier that becomes the MCP tool name
-# `recall_<name>`. A synthesized name that overflows this raises `ConfigError`
+# `_SOURCE_NAME_RE`): a max-32-char provenance identifier. A synthesized name
+# that overflows this raises `ConfigError`
 # in `_parse_source`, which aborts the WHOLE config build -- and the indexer's
 # broad `except` (autodetect) converts that into a silent `return None`, so a
 # registered toml-less workspace with an ordinary deep doc dir indexes ZERO
@@ -1021,7 +1021,7 @@ def _cap_source_name(name: str, *, salt: str = '') -> str:
 
 
 def _source_name_for_dir(rel_dir: str) -> str:
-    """Deterministic, valid `recall_<name>` source name from a directory path.
+    """Deterministic, valid source name from a directory path.
 
     A directory literally named `decisions` / `rules` / `design` keeps that
     name so the indexer's source-name facet tier (FACET_SOURCE_CONTENT_TYPE)

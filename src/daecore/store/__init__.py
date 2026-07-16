@@ -1,14 +1,9 @@
-"""App-level write queue and MemTable for Daecore.
+"""Durable-store projection helpers.
 
-Provides crash-safe buffering of `daecore_remember` writes ahead of the
-durable JSONL memory store. See write_queue.py for the full design.
+Generated-memory writes commit synchronously to the canonical store.  The
+encrypted outbox then carries reference-only obligations to the derived
+retrieval index.
 """
-from daecore.store.write_queue import (
-    MemTableFullError,
-    WriteQueue,
-)
+from daecore.store.outbox import OutboxDrainer
 
-__all__ = [
-    'MemTableFullError',
-    'WriteQueue',
-]
+__all__ = ['OutboxDrainer']

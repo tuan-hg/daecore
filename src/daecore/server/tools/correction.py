@@ -81,7 +81,6 @@ def supersede_memory(
     mode (retire/replace), and the replacement id when one was authored.
     """
     import daecore.server as _s
-    from daecore.memory import MemoryStore
     from daecore.memory.coordinates import EpistemicClass
     from daecore.memory.correction import (
         AUTHORS_KEY,
@@ -102,8 +101,7 @@ def supersede_memory(
     if not correction_reason or not isinstance(correction_reason, str):
         return "ERROR: correction_reason must be a non-empty string explaining the correction."
 
-    config = _s._get_config()
-    store = MemoryStore(config)
+    store = _s._get_memory_store()
     target = store.get(target_memory_id)
     if target is None:
         return f"ERROR: memory record {target_memory_id!r} not found."
@@ -239,14 +237,9 @@ def supersede_memory(
         # common already-retired-target case before any mint happens.
         return f"ERROR: {e}"
 
-    # Active reaping (fail-soft, outside the store lock): keep the index consistent
-    # with the invariant that an embedding exists IFF the record is in a retrieval
-    # state. The target is now terminal → reap its embedding; a replace winner is
-    # now ACTIVE (minted hidden, so never projected) → project it. Re-load
-    # post-commit (O(1) get) so the sync sees authoritative state.
-    _s._sync_record_index_safe(store.get(target_memory_id))
-    if result.get('winner_id'):
-        _s._sync_record_index_safe(store.get(result['winner_id']))
+    # SQLCipher commits the canonical correction and its reference-only
+    # projection obligations atomically. Projection is derived and retryable.
+    _s._notify_projection_drainer()
 
     if result['mode'] == 'replace':
         body = (
@@ -317,7 +310,6 @@ def merge_memories(
     consolidated memory id, and the merged target ids.
     """
     import daecore.server as _s
-    from daecore.memory import MemoryStore
     from daecore.memory.coordinates import EpistemicClass
     from daecore.memory.correction import (
         AUTHORS_KEY,
@@ -349,8 +341,7 @@ def merge_memories(
     if not correction_reason or not isinstance(correction_reason, str):
         return "ERROR: correction_reason must be a non-empty string explaining the merge."
 
-    config = _s._get_config()
-    store = MemoryStore(config)
+    store = _s._get_memory_store()
 
     # Pre-mint validation of EVERY target (cheap deterministic guards before any
     # mint): exists, generated, not already retired, one shared workspace
@@ -488,13 +479,7 @@ def merge_memories(
         # compensate. The pre-mint guards above already reject the common refusals.
         return f"ERROR: {e}"
 
-    # Active reaping (fail-soft, outside the store lock): each merged target is now
-    # terminal → reap its embedding; the winner is now ACTIVE (minted hidden, never
-    # projected) → project it. Re-load post-commit so the sync sees authoritative state.
-    for tid in result['target_ids']:
-        _s._sync_record_index_safe(store.get(tid))
-    if result.get('winner_id'):
-        _s._sync_record_index_safe(store.get(result['winner_id']))
+    _s._notify_projection_drainer()
 
     merged = ', '.join(f'`{t}`' for t in result['target_ids'])
     body = (
@@ -536,7 +521,6 @@ def revert_correction(
     replacement was retired.
     """
     import daecore.server as _s
-    from daecore.memory import MemoryStore
 
     # Aliased: this MCP tool is itself named `revert_correction`, so import the
     # core under a private name to keep the call unambiguous (not self-recursive).
@@ -547,8 +531,7 @@ def revert_correction(
     if not correction_id or not isinstance(correction_id, str):
         return "ERROR: correction_id must be a non-empty string."
 
-    config = _s._get_config()
-    store = MemoryStore(config)
+    store = _s._get_memory_store()
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
 
     try:
@@ -562,17 +545,8 @@ def revert_correction(
     except CorrectionError as e:
         return f"ERROR: {e}"
 
-    # Active re-embed (fail-soft): each restored target was reaped at supersede/merge
-    # → re-project it (non-terminal now); a cycled-back replacement or merge winner
-    # is now terminal → reap it. The symmetric partner to the supersede/merge reaper
-    # — together they keep the embedding ⟺ retrieval-state invariant true
-    # incrementally. A merge revert restores every merged target (`target_ids`); a
-    # single revert restores one (`target_id`).
     restored_ids = result.get('target_ids') or [result['target_id']]
-    for tid in restored_ids:
-        _s._sync_record_index_safe(store.get(tid))
-    if result['replacement_retired'] and result.get('winner_id'):
-        _s._sync_record_index_safe(store.get(result['winner_id']))
+    _s._notify_projection_drainer()
 
     if result.get('mode') == 'merge':
         body = (
@@ -636,7 +610,6 @@ def annotate_memory(
     Returns: a confirmation with the class and the record's annotation count.
     """
     import daecore.server as _s
-    from daecore.memory import MemoryStore
     from daecore.memory.correction import (
         ANNOTATION_CLASSES,
         CorrectionError,
@@ -657,8 +630,7 @@ def annotate_memory(
     if not content or not isinstance(content, str):
         return "ERROR: content must be a non-empty string explaining the signal."
 
-    config = _s._get_config()
-    store = MemoryStore(config)
+    store = _s._get_memory_store()
     target = store.get(target_memory_id)
     if target is None:
         return f"ERROR: memory record {target_memory_id!r} not found."

@@ -56,7 +56,6 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
     pid_data = _read_pidfile(home)
     last_seen = _read_last_seen(home)
     last_update = _read_last_update(home)
-    scope_state = _read_scope_state(home)
     mcp_connections = _read_mcp_connections(home)
     event_summary = _read_event_summary(home)
 
@@ -75,6 +74,7 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
     models_warm = None
     accelerator = None
     idle_countdown_sec = None
+    locked = None
 
     uptime_sec: float | None = None
     if started_at is not None:
@@ -123,6 +123,9 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
                 idle_countdown_sec = max(0, int(_idle_timeout) - int(now - float(last_request_at)))
             except (TypeError, ValueError):
                 idle_countdown_sec = None
+        _locked_raw = health.get('locked')
+        if isinstance(_locked_raw, dict):
+            locked = _locked_raw
 
     return {
         'version': version,
@@ -143,11 +146,11 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         'last_update': last_update,
         'mcp_connections': mcp_connections,
         'event_summary': event_summary,
-        'scope_state': scope_state,
         'daecore_home': str(home),
         'models_warm': models_warm,
         'accelerator': accelerator,
         'idle_countdown_sec': idle_countdown_sec,
+        'locked': locked,
     }
 
 
@@ -276,12 +279,6 @@ def _read_jsonl_tail(path: Path, *, n: int) -> list[dict]:
     return rows
 
 
-def _read_scope_state(home: Path) -> dict | None:
-    path = home / 'scope_state.json'
-    data = _read_json_dict(path)
-    return data or None
-
-
 def _read_json_dict(path: Path) -> dict:
     try:
         text = path.read_text(encoding='utf-8')
@@ -331,6 +328,12 @@ def render_snapshot(snapshot: dict) -> Any:
     rows.append(('models', 'warm' if _mw else ('cold' if _mw is not None else '-')))
     rows.append(('accelerator', _fmt_accelerator(snapshot.get('accelerator'))))
     rows.append(('idle shutdown in', _fmt_duration(snapshot.get('idle_countdown_sec'))))
+    locked = snapshot.get('locked')
+    if isinstance(locked, dict) and locked.get('active'):
+        rows.append((
+            'store',
+            '[red]locked[/red] — master key unavailable; run `daecore doctor`',
+        ))
 
     health_error = snapshot.get('health_error')
     if health_error:
@@ -341,10 +344,6 @@ def render_snapshot(snapshot: dict) -> Any:
 
     rows.append(('mcp clients', _fmt_mcp_connections(snapshot.get('mcp_connections'))))
     rows.append(('recent events', _fmt_event_summary(snapshot.get('event_summary'))))
-
-    scope_state = snapshot.get('scope_state') or {}
-    mode = scope_state.get('mode') if isinstance(scope_state, dict) else None
-    rows.append(('scope mode', _fmt_str(mode)))
 
     rows.append(('daecore_home', _fmt_str(snapshot.get('daecore_home'))))
     return term.rich_table(

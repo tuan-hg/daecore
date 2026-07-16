@@ -284,12 +284,12 @@ class TestDoctorGlobalConfigIdentity:
         opinionated = tmp_path / 'opinionated'
         opinionated.mkdir()
         (opinionated / 'daecore.toml').write_text(
-            '[scope]\nmode = "strict"\n', encoding='utf-8',
+            '[recall.cross_workspace]\ndefault = "all"\n', encoding='utf-8',
         )
         monkeypatch.chdir(opinionated)
 
         config = _doctor_global_config(SimpleNamespace(config=None, project_root=None))
-        assert getattr(getattr(config, 'scope', None), 'mode', None) != 'strict'
+        assert config.cross_workspace.default != 'all'
 
     def test_explicit_project_root_pins_that_workspaces_config(self, tmp_path):
         from daecore.cli.daemon_commands import _doctor_global_config
@@ -297,14 +297,14 @@ class TestDoctorGlobalConfigIdentity:
         root = tmp_path / 'pinned'
         root.mkdir()
         (root / 'daecore.toml').write_text(
-            '[scope]\nmode = "strict"\n\n'
+            '[recall.cross_workspace]\ndefault = "all"\n\n'
             '[[sources]]\nname = "docs"\npath = "docs"\n',
             encoding='utf-8',
         )
         config = _doctor_global_config(
             SimpleNamespace(config=None, project_root=str(root))
         )
-        assert config.scope.mode == 'strict'
+        assert config.cross_workspace.default == 'all'
 
 
 class TestPerTargetDispatch:
@@ -377,7 +377,7 @@ class TestPerTargetDispatch:
         root = tmp_path / 'ws'
         root.mkdir()
         (root / 'daecore.toml').write_text(
-            '[scope]\nmode = "strict"\n\n'
+            '[recall.cross_workspace]\ndefault = "all"\n\n'
             '[[sources]]\nname = "docs"\npath = "docs"\n',
             encoding='utf-8',
         )
@@ -395,7 +395,7 @@ class TestPerTargetDispatch:
         run_all_checks(global_config, [WorkspaceTarget(root=root, label='ws')])
 
         assert seen['config'] is not global_config
-        assert seen['config'].scope.mode == 'strict'
+        assert seen['config'].cross_workspace.default == 'all'
 
     def test_broken_workspace_toml_fails_that_workspace_not_the_report(
         self, monkeypatch, tmp_path,

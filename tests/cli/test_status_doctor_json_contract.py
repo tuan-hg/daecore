@@ -84,6 +84,7 @@ def test_status_json_daemon_running_envelope_and_exit_zero():
     assert obj['daemon'] == {
         'alive': True, 'host': '127.0.0.1', 'port': 7424,
         'accelerator': 'CUDA', 'models_warm': True, 'idle_countdown_sec': 120,
+        'locked': {},
     }
     assert obj['user'] == {'disabled': False, 'sentinel_path': str(Path('/home/.daecore/disabled'))}
     assert obj['project'] == {
@@ -98,6 +99,7 @@ def test_status_json_daemon_not_running_is_still_a_valid_success():
     snapshot = {
         'alive': False, 'host': None, 'port': None,
         'accelerator': None, 'models_warm': None, 'idle_countdown_sec': None,
+        'locked': None,
     }
     with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
          mock.patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot):
@@ -111,6 +113,7 @@ def test_status_json_daemon_not_running_is_still_a_valid_success():
     assert obj['daemon'] == {
         'alive': False, 'host': None, 'port': None,
         'accelerator': None, 'models_warm': None, 'idle_countdown_sec': None,
+        'locked': None,
     }
 
 

@@ -204,25 +204,9 @@ class RecentMemoryItemsTests(unittest.TestCase):
             list_records=lambda include_inactive=False: [written_rec, derived_rec],
         )
 
-        with (
-            patch('daecore.server.search._s', create=True),
-            patch('daecore.memory.MemoryStore', return_value=fake_store),
-        ):
-            # Patch via the lazy import path used inside _recent_memory_items
-            import daecore.server as _sv
-            orig_gc = _sv._get_config
-            import daecore.memory as _dm
-            orig_store_cls = _dm.MemoryStore
-
-            fake_config = types.SimpleNamespace()
-            _sv._get_config = lambda: fake_config
-            _dm.MemoryStore = lambda cfg: fake_store
-
-            try:
-                results = _recent_memory_items(25)
-            finally:
-                _sv._get_config = orig_gc
-                _dm.MemoryStore = orig_store_cls
+        import daecore.server as _sv
+        with patch.object(_sv, '_get_memory_store', return_value=fake_store):
+            results = _recent_memory_items(25)
 
         ids = [r['memory_id'] for r in results]
         self.assertIn('w1', ids)
@@ -245,18 +229,9 @@ class RecentMemoryItemsTests(unittest.TestCase):
             list_records=lambda include_inactive=False: recs,
         )
 
-        import daecore.memory as _dm
         import daecore.server as _sv
-        orig_gc = _sv._get_config
-        orig_store_cls = _dm.MemoryStore
-        _sv._get_config = lambda: types.SimpleNamespace()
-        _dm.MemoryStore = lambda cfg: fake_store
-
-        try:
+        with patch.object(_sv, '_get_memory_store', return_value=fake_store):
             results = _recent_memory_items(25)
-        finally:
-            _sv._get_config = orig_gc
-            _dm.MemoryStore = orig_store_cls
 
         ids = [r['memory_id'] for r in results]
         self.assertEqual(ids, ['new', 'mid', 'old'])
@@ -272,16 +247,9 @@ class RecentMemoryItemsTests(unittest.TestCase):
         fake_store = types.SimpleNamespace(
             list_records=lambda include_inactive=False: [rec],
         )
-        import daecore.memory as _dm
         import daecore.server as _sv
-        orig_gc, orig_store_cls = _sv._get_config, _dm.MemoryStore
-        _sv._get_config = lambda: types.SimpleNamespace()
-        _dm.MemoryStore = lambda cfg: fake_store
-        try:
+        with patch.object(_sv, '_get_memory_store', return_value=fake_store):
             results = _recent_memory_items(25)
-        finally:
-            _sv._get_config = orig_gc
-            _dm.MemoryStore = orig_store_cls
 
         self.assertEqual(len(results), 1)
         lm = results[0]['last_modified']
@@ -303,42 +271,29 @@ class RecentMemoryItemsTests(unittest.TestCase):
             list_records=lambda include_inactive=False: recs,
         )
 
-        import daecore.memory as _dm
         import daecore.server as _sv
-        orig_gc = _sv._get_config
-        orig_store_cls = _dm.MemoryStore
-        _sv._get_config = lambda: types.SimpleNamespace()
-        _dm.MemoryStore = lambda cfg: fake_store
-
-        try:
+        with patch.object(_sv, '_get_memory_store', return_value=fake_store):
             results = _recent_memory_items(25)
-        finally:
-            _sv._get_config = orig_gc
-            _dm.MemoryStore = orig_store_cls
 
         ids = [r['memory_id'] for r in results]
         self.assertEqual(ids, ['w'])
 
 
 # ---------------------------------------------------------------------------
-# _recent_memory_items: scope isolation (strict / relaxed / all)
-#
-# A strict-scope workspace must never leak another project's records onto its
-# recency browse. Mirrors the policy `_memory_timeline_items` enforces. The
-# 'all' case proves the fix is NON-REGRESSIVE for the shipped global-recency
-# default (operator-locked relevance-first posture).
+# _recent_memory_items: installation-global memory under every corpus posture
 # ---------------------------------------------------------------------------
 
-class RecentMemoryItemsScopeTests(unittest.TestCase):
+class RecentMemoryItemsGlobalTests(unittest.TestCase):
     WS_A = 'ws-projecta0001'
     WS_B = 'ws-projectb0002'
 
     def _make_record(self, record_id, workspace_id):
-        """MemoryRecord-like namespace carrying workspace_id + metadata.
+        """MemoryRecord-like namespace carrying a workspace origin.
 
-        `_workspace_matches` reads `record.workspace_id` AND
-        `(record.metadata or {})`, so both fields must exist or it raises
-        AttributeError on the SimpleNamespace.
+        `_recent_memory_items` is installation-global: records from
+        workspace A, workspace B, and no workspace at all must surface
+        identically under every corpus posture, so the origins here exist
+        only to prove none of them is filtered.
         """
         return types.SimpleNamespace(
             id=record_id,
@@ -350,10 +305,8 @@ class RecentMemoryItemsScopeTests(unittest.TestCase):
             metadata=None,
         )
 
-    def _run(self, scope_mode):
-        """Invoke `_recent_memory_items` with config.scope.mode=scope_mode and
-        `_resolve_active_workspace` pinned to WS_A, over three records: A /
-        foreign B / unattributed. Returns the surfaced memory_id list."""
+    def _run(self, posture):
+        """Return ids under one corpus posture over A / B / unattributed."""
         from daecore.server.search import _recent_memory_items
 
         recs = [
@@ -364,47 +317,63 @@ class RecentMemoryItemsScopeTests(unittest.TestCase):
         fake_store = types.SimpleNamespace(
             list_records=lambda include_inactive=False: recs,
         )
-        fake_config = types.SimpleNamespace(
-            scope=types.SimpleNamespace(mode=scope_mode),
-        )
-
-        import daecore.memory as _dm
+        _ = posture  # corpus posture never changes installation-global memory
         import daecore.server as _sv
-        orig_gc = _sv._get_config
-        orig_store_cls = _dm.MemoryStore
-        orig_resolve = _sv._resolve_active_workspace
-        _sv._get_config = lambda: fake_config
-        _dm.MemoryStore = lambda cfg: fake_store
-        _sv._resolve_active_workspace = lambda *a, **kw: self.WS_A
-
-        try:
+        with patch.object(_sv, '_get_memory_store', return_value=fake_store):
             results = _recent_memory_items(25)
-        finally:
-            _sv._get_config = orig_gc
-            _dm.MemoryStore = orig_store_cls
-            _sv._resolve_active_workspace = orig_resolve
 
         return [r['memory_id'] for r in results]
 
-    def test_strict_excludes_foreign_and_unscoped(self):
-        """strict: only the current-workspace record A; foreign B AND unattributed excluded."""
-        ids = self._run('strict')
-        self.assertIn('a', ids)
-        self.assertNotIn('b', ids)
-        self.assertNotIn('unscoped', ids)
+    def test_every_corpus_posture_returns_same_memory_ids_and_order(self):
+        observed = [self._run(posture) for posture in ('active', 'global', 'all')]
+        self.assertEqual(observed[0], observed[1])
+        self.assertEqual(observed[1], observed[2])
+        self.assertEqual(set(observed[0]), {'a', 'b', 'unscoped'})
 
-    def test_relaxed_admits_current_and_unscoped_excludes_foreign(self):
-        """relaxed: current workspace A + unattributed; foreign B excluded."""
-        ids = self._run('relaxed')
-        self.assertIn('a', ids)
-        self.assertIn('unscoped', ids)
-        self.assertNotIn('b', ids)
 
-    def test_all_spans_every_scope_non_regressive(self):
-        """all (shipped global-recency default): every record surfaces — proves
-        the fix does not regress the operator-locked relevance-first posture."""
-        ids = self._run('all')
-        self.assertEqual(set(ids), {'a', 'b', 'unscoped'})
+# ---------------------------------------------------------------------------
+# recall_history tool: corpus_workspace_unresolved end-to-end.
+#
+# `_recent_corpus_items` (search.py) resolves scoping internally and just
+# returns [] on an empty allow-set — silent by itself. But the REGISTERED
+# recall_history tool (server/tools/recall.py `_make_history_recall_tool`)
+# independently re-derives the same scoping decision at the tool level and
+# appends the `corpus_workspace_unresolved` notice to the rendered body, so
+# the condition is already observable end-to-end. These tests pin that
+# (rather than adding a second, redundant marker inside search.py).
+# ---------------------------------------------------------------------------
+
+class RecallHistoryToolUnresolvedNoticeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        import os
+
+        from tests._server_test_helpers import _BASIC_TOML, _load_server_with_config
+        self._server, self._toml = _load_server_with_config(_BASIC_TOML)
+        self.addCleanup(lambda: os.unlink(self._toml))
+
+    def test_no_active_workspace_surfaces_notice(self):
+        from daecore.server.tools import recall as _recall
+        tool = _recall._make_history_recall_tool()
+        body = tool(ctx=None)
+        self.assertIn('corpus_workspace_unresolved', body)
+
+    def test_registered_active_workspace_omits_notice(self):
+        from daecore.workspace.registry import (
+            WorkspaceEntry,
+            register_workspace,
+            write_active_workspace,
+        )
+        register_workspace(WorkspaceEntry(
+            workspace_id='ws-a', display_name='repo-a',
+            root_path=str(self._server._get_config().repo_root),
+            sources_origin='toml', added_at='2026-06-14T00:00:00Z',
+        ))
+        write_active_workspace('ws-a')
+
+        from daecore.server.tools import recall as _recall
+        tool = _recall._make_history_recall_tool()
+        body = tool(ctx=None)
+        self.assertNotIn('corpus_workspace_unresolved', body)
 
 
 if __name__ == '__main__':

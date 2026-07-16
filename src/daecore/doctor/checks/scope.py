@@ -4,94 +4,13 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from pathlib import Path
 
 from daecore.doctor.checks._common import (
     DoctorFinding,
     _is_current_actionable_event,
     _parse_event_datetime,
     _path_mtime_utc,
-    _store_presence,
 )
-
-
-def _scope_state_path() -> Path:
-    """Path to the scope-mode state file used for first-transition gating."""
-    from daecore.paths import home
-    return home() / 'scope_state.json'
-
-
-def _load_scope_state() -> dict:
-    p = _scope_state_path()
-    try:
-        return json.loads(p.read_text(encoding='utf-8'))
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def _save_scope_state(state: dict) -> None:
-    p = _scope_state_path()
-    payload = json.dumps(state).encode('utf-8')
-    try:
-        if p.read_bytes() == payload:
-            return
-    except FileNotFoundError:
-        pass
-    except OSError:
-        return
-    try:
-        from daecore._atomic_file import atomic_write_bytes
-
-        p.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_bytes(p, payload)
-    except OSError:
-        pass
-
-
-def _check_scope_default(config) -> DoctorFinding:
-    """Surface ``scope_default_auto_flipped_to_strict`` on first strict transition.
-
-    Fires INFO exactly once: when the current mode is strict + auto-detected
-    AND the prior persisted mode was relaxed (or absent). Subsequent runs in
-    steady-state strict return OK without noise.
-    """
-    scope = getattr(config, 'scope', None)
-    if scope is None:
-        return DoctorFinding('scope-default', 'SKIP', 'no scope config')
-    # No store yet: nothing to latch, and doctor must not write state into a
-    # zero-state home. Latching starts with the store — the relaxed baseline
-    # persists on the first run after it exists, so the one-shot transition
-    # INFO still fires for real installs. A probe ERROR skips too, but names
-    # the failure (the memory-store check owns the FAIL for it).
-    presence, presence_err = _store_presence(config)
-    if presence == 'error':
-        return DoctorFinding(
-            'scope-default', 'SKIP',
-            f'store presence could not be determined ({presence_err}); '
-            'see the memory-store finding',
-        )
-    if presence == 'absent':
-        return DoctorFinding('scope-default', 'SKIP', 'no memory store yet')
-    mode = getattr(scope, 'mode', 'relaxed')
-    auto = getattr(scope, '_auto_detected', False)
-
-    state = _load_scope_state()
-    prior_mode = state.get('mode')
-
-    # Persist current mode for next run.
-    _save_scope_state({'mode': mode})
-
-    # Fire INFO only on the first relaxed → strict transition (an explicit
-    # operator opt-in; auto-detect never chooses strict).
-    if mode == 'strict' and prior_mode == 'relaxed':
-        return DoctorFinding(
-            'scope-default',
-            'INFO',
-            'scope mode flipped to strict: memory recall now contains to '
-            'records attributed to the active workspace only. '
-            'Override with [scope] mode = "relaxed" or "all" in daecore.toml.',
-        )
-    return DoctorFinding('scope-default', 'OK', f'scope.mode={mode} (auto_detected={auto})')
 
 
 def _workspace_chunk_counts(workspace_ids: list[str]) -> dict[str, int] | None:

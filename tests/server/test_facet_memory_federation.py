@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from daecore.config import FusionConfig
+from daecore.config import CrossWorkspaceConfig, FusionConfig
 from daecore.server.tools import recall as _recall
 from tests._server_test_helpers import (
     _BASIC_TOML,
@@ -90,7 +90,7 @@ class FacetMemoryFederationTests(unittest.TestCase):
             index_path=str(self.db_path),
             index_signature=lambda: 'facet-sig',
             repo_root=str(self.db_path.parent),
-            scope=SimpleNamespace(mode='all', _auto_detected=False),
+            cross_workspace=CrossWorkspaceConfig(default='all'),
         )
         self._server._cache_get = lambda key: None
         self._server._cache_put = lambda *args, **kwargs: None
@@ -202,9 +202,7 @@ class FacetMemoryFederationTests(unittest.TestCase):
         self.assertGreater(memory_pos, -1)
         self.assertLess(corpus_pos, memory_pos)
 
-    # --- federation must honor the caller's explicit narrowing filters ---
-
-    def _federation_disabled(self, **kwargs) -> None:
+    def test_memory_federation_has_no_workspace_containment_inputs(self) -> None:
         fake_context = {
             'items': [_decision_memory_item()],
             'filtered_total': 0,
@@ -213,42 +211,11 @@ class FacetMemoryFederationTests(unittest.TestCase):
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=fake_context) as retrieve, \
              patch('daecore.memory.MemoryStore', autospec=True):
-            body = self._call('incident error root cause', **kwargs)
-        retrieve.assert_not_called()
-        self.assertNotIn('memory:mem-trap', body)
-        self.assertNotIn('Generated Memory (evidence)', body)
-
-    def _federation_enabled(self, **kwargs) -> None:
-        fake_context = {
-            'items': [_decision_memory_item()],
-            'filtered_total': 0,
-            'filtered_reasons': {},
-        }
-        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=fake_context), \
-             patch('daecore.memory.MemoryStore', autospec=True):
-            body = self._call('incident error root cause', **kwargs)
+            body = self._call('incident error root cause', workspaces='all')
         self.assertIn('memory:mem-trap', body)
-
-    def test_authority_canonical_disables_memory_federation(self) -> None:
-        self._federation_disabled(authority='canonical')
-
-    def test_memory_class_corpus_disables_memory_federation(self) -> None:
-        self._federation_disabled(memory_class='corpus')
-
-    def test_lifecycle_filter_disables_memory_federation(self) -> None:
-        self._federation_disabled(lifecycle='active')
-
-    def test_authority_generated_memory_keeps_federation(self) -> None:
-        self._federation_enabled(authority='generated_memory')
-
-    def test_memory_class_written_keeps_federation(self) -> None:
-        self._federation_enabled(memory_class='written')
-
-    def test_include_derived_does_not_disable_memory(self) -> None:
-        # include_derived is additive (corpus shelf-class); it must not gate the
-        # generated-memory channel.
-        self._federation_enabled(include_derived=True)
+        self.assertNotIn('workspace_filter', retrieve.call_args.kwargs)
+        self.assertNotIn('local_workspace_ids', retrieve.call_args.kwargs)
+        self.assertNotIn('foreign_dense_floor', retrieve.call_args.kwargs)
 
     def test_include_superseded_threads_to_retrieve(self) -> None:
         # include_superseded is the opt-in heavy read that attaches a corrected

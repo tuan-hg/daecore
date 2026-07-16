@@ -277,9 +277,7 @@ class LoadConfigTests(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             config.load_config(f)
 
-    def test_scope_explicit_mode_beats_auto_detect(self):
-        # An explicit [scope] mode must win over auto-detect and must
-        # set _auto_detected = False.
+    def test_retired_scope_table_is_rejected(self):
         for mode in ('strict', 'relaxed', 'all'):
             with self.subTest(mode=mode):
                 f = self._write(
@@ -288,12 +286,8 @@ class LoadConfigTests(unittest.TestCase):
                     f'mode = "{mode}"\n'
                     '[[sources]]\nname = "x"\npath = "x"\n'
                 )
-                cfg = config.load_config(f)
-                self.assertEqual(cfg.scope.mode, mode)
-                self.assertFalse(
-                    cfg.scope._auto_detected,
-                    'explicit [scope] mode must not be marked auto-detected',
-                )
+                with self.assertRaisesRegex(config.ConfigError, r'\[scope\] is retired'):
+                    config.load_config(f)
 
     def test_daecore_memory_home_env_overrides_memory_root(self):
         # DAECORE_MEMORY_HOME env var must steer config.memory_root.

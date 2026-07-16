@@ -57,6 +57,14 @@ class SalienceResult:
     skip_reason: str | None = None
     decision: str = 'skip'                    # 'fire' | 'nudge' | 'skip' (audit)
     top_score: float | None = None            # best candidate score this turn
+    # Set when the corpus channel `infer_candidates` retrieved from this turn
+    # was fail-closed to empty because neither a request cwd nor the active
+    # workspace pointer resolved (see `DaemonRetrievalBackend.
+    # corpus_workspace_unresolved`) — the same condition the interactive
+    # recall tools annotate as `corpus_workspace_unresolved`. Distinguishes
+    # "corpus legitimately had no relevant hits" from "corpus channel was
+    # filtered to nothing", which is otherwise invisible in this audit trail.
+    corpus_workspace_unresolved: bool = False
 
     @property
     def fired(self) -> bool:
@@ -116,6 +124,12 @@ class SalienceEngine:
         # uncalibrated composite can be NaN, and `max` over a NaN is undefined.
         # top_score is audit-only (gates nothing) — keep it honest regardless.
         top_score = max((c.score for c in candidates if not math.isnan(c.score)), default=None)
+        # Corpus-channel audit signal: a `DaemonRetrievalBackend`-only capability
+        # (getattr, not a Protocol method — see RetrievalBackend), read here so
+        # every decision this turn (fire/nudge/skip) carries it regardless of
+        # session state. A fake backend without it is simply never unresolved.
+        _corpus_state_probe = getattr(self._backend, 'corpus_workspace_unresolved', None)
+        corpus_unresolved = bool(_corpus_state_probe()) if _corpus_state_probe is not None else False
 
         # ②③④ Gate → compose → commit is a read-modify-write on the session's
         #     firing state (budget / dedup / nudge cooldown). Serialize it per
@@ -136,7 +150,9 @@ class SalienceEngine:
                     reasons = (*reasons, gate.skip_reason)
                 # No FIRE — the gate may still authorize a generic adoption NUDGE.
                 if gate.nudge:
-                    result = self._commit_nudge(situation, session, now, top_score, reasons)
+                    result = self._commit_nudge(
+                        situation, session, now, top_score, reasons, corpus_unresolved,
+                    )
                 else:
                     return SalienceResult(
                         reasons=reasons,
@@ -144,6 +160,7 @@ class SalienceEngine:
                         skip_reason=gate.skip_reason,
                         decision='skip',
                         top_score=top_score,
+                        corpus_workspace_unresolved=corpus_unresolved,
                     )
             else:
                 # ③ Compose — render the survivors, capturing EXACTLY what renders.
@@ -163,10 +180,15 @@ class SalienceEngine:
                     # Survivors existed but nothing fit the remaining budget.
                     if gate.survivors:
                         reasons = (*reasons, 'budget_exhausted')
-                    return SalienceResult(reasons=reasons, decision='skip', top_score=top_score)
+                    return SalienceResult(
+                        reasons=reasons, decision='skip', top_score=top_score,
+                        corpus_workspace_unresolved=corpus_unresolved,
+                    )
 
                 # Commit only the rendered candidates, only once they surface.
-                result = self._commit(composed, situation, session, now, top_score)
+                result = self._commit(
+                    composed, situation, session, now, top_score, corpus_unresolved,
+                )
 
         # on_fire is fire-and-forget (the daemon thread-wraps it) and touches no
         # session state — dispatch it outside the per-session lock. Fires on every
@@ -182,6 +204,7 @@ class SalienceEngine:
         session,
         now: datetime,
         top_score: float | None,
+        corpus_workspace_unresolved: bool = False,
     ) -> SalienceResult:
         fired_record_ids: list[str] = []
         fired_content_types: list[str | None] = []
@@ -204,6 +227,7 @@ class SalienceEngine:
             token_cost=token_cost,
             decision='fire',
             top_score=top_score,
+            corpus_workspace_unresolved=corpus_workspace_unresolved,
         )
 
     def _commit_nudge(
@@ -213,6 +237,7 @@ class SalienceEngine:
         now: datetime,
         top_score: float | None,
         reasons: tuple[str, ...],
+        corpus_workspace_unresolved: bool = False,
     ) -> SalienceResult:
         """Render + commit the generic adoption nudge.
 
@@ -228,6 +253,7 @@ class SalienceEngine:
             reasons=reasons,
             decision='nudge',
             top_score=top_score,
+            corpus_workspace_unresolved=corpus_workspace_unresolved,
         )
 
 

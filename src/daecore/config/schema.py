@@ -22,7 +22,6 @@ DEFAULT_RRF_K = 60
 
 VALID_FUSION_MODES = {"rrf", "tm2c2"}
 VALID_GRAPH_REF_TYPES = {"code", "path", "slug"}
-VALID_SCOPE_MODES = {"strict", "relaxed", "all"}
 
 
 class ConfigError(ValueError):
@@ -265,29 +264,6 @@ class InduceConfig:
 
 
 @dataclass(frozen=True)
-class ScopeConfig:
-    """`[scope]` table — recall scope filter behaviour.
-
-    Three modes:
-      ``strict``   current workspace only (scope == current workspace scope)
-      ``relaxed``  current workspace + records with no scope set
-      ``all``      every opted-in workspace (no scope filtering)
-
-    ``mode`` is the active mode.  ``_auto_detected`` records whether the
-    mode was set by the toml override (False) or by auto-detect logic
-    (True).  Auto-detect fires at install time and on
-    ``daecore install --check``.
-
-    Auto-detect rule:
-      * Empty store or one distinct scope → ``relaxed``
-      * ≥2 distinct scopes → ``strict``
-    Explicit ``[scope] mode = ...`` in ``daecore.toml`` always wins.
-    """
-    mode: str = "relaxed"
-    _auto_detected: bool = True
-
-
-@dataclass(frozen=True)
 class SalienceConfig:
     """`[salience]` table — efferent firing-engine knobs.
 
@@ -337,7 +313,7 @@ class CrossWorkspaceConfig:
     """`[recall.cross_workspace]` — default recall scope across absorbed workspaces.
 
     Only meaningful in global (multi-workspace) mode. ``default``:
-      ``global``  (shipped default) relevance-first: a bare recall spans EVERY
+      ``global``  explicit relevance-first posture: a bare recall spans EVERY
                   workspace, but the active workspace (set via ``daecore use`` /
                   ``set_active_workspace``) is a RANKING PRIOR, not a hard
                   filter. Local rows (active workspace) are dense-floor-exempt
@@ -347,10 +323,9 @@ class CrossWorkspaceConfig:
                   disappears; relevant foreign surfaces; local is never
                   suppressed. Falls back gracefully to pure relevance when no
                   active workspace is set.
-      ``active``  hard isolation: a bare recall narrows the CORPUS to the active
-                  workspace, falling back to all-merged when no active workspace
-                  is set — so a bare recall never errors. This is the explicit
-                  fail-closed isolation posture (same as ``workspaces='active'``).
+      ``active``  (default) hard isolation: a bare recall narrows the CORPUS to
+                  the request workspace, then the active pointer. If neither
+                  resolves, the corpus channel is empty; it never widens.
       ``all``     a bare recall spans EVERY registered workspace with NO boost —
                   pure relevance, the intentionally-merged posture (your own
                   repos, all at once, no local prior).
@@ -360,14 +335,13 @@ class CrossWorkspaceConfig:
     HARD-ISOLATION override (fail-closed if unresolvable), ``workspaces='all'``
     stays pure relevance. The local-boost magnitude and foreign dense-floor are
     flagged params (``DAECORE_RECALL_LOCAL_BOOST`` / ``DAECORE_RECALL_FOREIGN_FLOOR``)
-    with conservative defaults, tuned by eval. The corpus axis and the
-    recall_memory / facet-recall memory axis honor the local-boost +
-    foreign-floor under the ``global`` posture; ``brief``'s memory channel is the
-    one exception -- it currently returns pure relevance (no local-boost seam), a
-    known asymmetry. Query-time only — deliberately NOT part of ``index_signature``
+    with conservative defaults, tuned by eval. They apply only to an explicitly
+    merged corpus posture. Store-owned authored/generated, imported, and derived
+    memory is installation-global and workspace-invariant. Query-time only —
+    deliberately NOT part of ``index_signature``
     (changing it must never trigger an index rebuild).
     """
-    default: str = "global"
+    default: str = "active"
 
 
 @dataclass(frozen=True)
@@ -501,7 +475,6 @@ class Config:
     update: UpdateConfig = field(default_factory=UpdateConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     security: SecurityConfig = field(default_factory=SecurityConfig)
-    scope: ScopeConfig = field(default_factory=ScopeConfig)
     spatial_bias: SpatialBiasConfig = field(default_factory=SpatialBiasConfig)
     salience: SalienceConfig = field(default_factory=SalienceConfig)
     cross_workspace: CrossWorkspaceConfig = field(default_factory=CrossWorkspaceConfig)

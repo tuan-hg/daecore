@@ -262,9 +262,8 @@ def test_cmd_reclassify_dry_run_does_not_mutate(tmp_path, monkeypatch):
     assert rec.types == ["decision"]          # unchanged
 
 
-def test_cmd_reclassify_scoped_filters_by_workspace(tmp_path, monkeypatch):
-    """A bare run (no ``--all``) re-stamps only the records attributed to the
-    cwd-resolved workspace; a record from another workspace is left alone."""
+def test_cmd_reclassify_bare_run_restamps_all_installation_memory(tmp_path, monkeypatch):
+    """Corpus posture must not narrow installation-global generated memory."""
     from daecore import cli
     from daecore.cli.common import _load_config
     from daecore.inference.comprehension_classifier import FacetStamps
@@ -275,6 +274,9 @@ def test_cmd_reclassify_scoped_filters_by_workspace(tmp_path, monkeypatch):
     )
     _seed_posterior_less(
         args, record_id="mem_out_of_scope", declared="decision", workspace_id="ws-other",
+    )
+    _seed_posterior_less(
+        args, record_id="mem_unattributed", declared="decision", workspace_id=None,
     )
 
     def _fake_classify(_content):
@@ -302,10 +304,13 @@ def test_cmd_reclassify_scoped_filters_by_workspace(tmp_path, monkeypatch):
     store = MemoryStore(_load_config(args))
     in_scope = store.get("mem_in_scope")
     out_of_scope = store.get("mem_out_of_scope")
+    unattributed = store.get("mem_unattributed")
     assert in_scope.facet_posteriors is not None
     assert in_scope.classifier_version == "tclf"
-    assert out_of_scope.facet_posteriors is None     # untouched -- different workspace
-    assert out_of_scope.classifier_version is None
+    assert out_of_scope.facet_posteriors is not None
+    assert out_of_scope.classifier_version == "tclf"
+    assert unattributed.facet_posteriors is not None
+    assert unattributed.classifier_version == "tclf"
 
 
 def test_cmd_reclassify_all_restamps_every_workspace(tmp_path, monkeypatch):
@@ -588,6 +593,44 @@ def test_cmd_reclassify_all_restamps_corpus_without_reembedding(tmp_path, monkey
     from daecore.memory.migrations.content_migration import read_store_meta
     store_meta = read_store_meta(MemoryStore(_load_config(args)))
     assert store_meta.get("classifier_version") == CLASSIFIER_BUNDLE.classifier_version
+
+
+def test_restamp_corpus_chunks_uses_each_workspace_config(tmp_path, monkeypatch):
+    """An all-workspace restamp must not judge foreign rows with cwd config."""
+    from daecore.cli import memory_commands as memory
+    from daecore.cli.common import _load_config
+
+    args = _reclassify_args(tmp_path, monkeypatch)
+    first_id = _seed_corpus_chunk(
+        args, source_path="docs/a.md", content="First.", workspace_id="ws-a",
+    )
+    second_id = _seed_corpus_chunk(
+        args, source_path="docs/b.md", content="Second.", workspace_id="ws-b",
+    )
+    config = _load_config(args)
+    rows, _ = memory._corpus_reclassify_scope(
+        config, all_ws=True, workspace_id=None,
+    )
+    config_a = types.SimpleNamespace(label="config-a")
+    config_b = types.SimpleNamespace(label="config-b")
+    seen = {}
+
+    def _capture(workspace_config, group, **_kwargs):
+        seen[group[0]["workspace_id"]] = workspace_config.label
+
+    monkeypatch.setattr(
+        "daecore.retrieval.indexer._classify_and_stamp_facets", _capture,
+    )
+
+    memory._restamp_corpus_chunks(
+        config,
+        rows,
+        classifier=_FakeCorpusClassifier(),
+        workspace_configs={"ws-a": config_a, "ws-b": config_b},
+    )
+
+    assert {row["id"] for row in rows} == {first_id, second_id}
+    assert seen == {"ws-a": "config-a", "ws-b": "config-b"}
 
 
 def test_cmd_reclassify_all_supports_corpus_only_without_phantom_backup(

@@ -434,10 +434,11 @@ def content_rekey(
                 survivor.metadata['corroboration_origins'] = sample_origins
 
             # Collided losers' workspace origins are already captured above in
-            # metadata['corroboration_origins'] — the SAME key the workspace
-            # readers (search._workspace_matches, forget._workspace_matches)
-            # consult — so a record folded across workspaces still surfaces
-            # under either origin on workspace-selected recall AND forget.
+            # metadata['corroboration_origins'] — the key the workspace-scoped
+            # forget selector (forget._workspace_matches) consults — so a
+            # record folded across workspaces still answers a workspace-
+            # selected forget under either origin. Recall needs no origin
+            # help: generated memory is installation-global on the read side.
             survivor.metadata['rekey_merged_from'] = merged_from
 
             # State / lifecycle: MOST-RESTRICTIVE wins, never inherit-from-group[0].

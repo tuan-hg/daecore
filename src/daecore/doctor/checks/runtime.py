@@ -111,9 +111,8 @@ def _check_scanner_flagged() -> DoctorFinding:
         quarantine_count = 0
 
     try:
-        from daecore.setup.install import _count_flagged_records, _count_unavailable_records
-        remembered_flagged = _count_flagged_records()
-        remembered_unavailable = _count_unavailable_records()
+        from daecore.setup.install import _record_safety_counts
+        remembered_flagged, remembered_unavailable = _record_safety_counts()
     except Exception:
         remembered_flagged = 0
         remembered_unavailable = 0

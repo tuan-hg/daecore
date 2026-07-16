@@ -559,7 +559,6 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
     returns, so an 8-dim vector would raise a dimension mismatch on insert.
     """
     import os
-    import sqlite3
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
 
@@ -587,9 +586,9 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
         os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
         indexer.build_global_index(cfg, load_registry())
 
-    # The build installs a generation file + pointer; resolve before raw connect.
-    from daecore.storage.index_generations import resolve_index_path
-    conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
+    # The build installs an encrypted generation; use the posture-aware reader.
+    from daecore import storage
+    conn = storage.open_db_readonly(cfg.index_path)
     try:
         paths = {
             r[0] for r in conn.execute(

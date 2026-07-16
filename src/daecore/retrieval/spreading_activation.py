@@ -16,8 +16,6 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from daecore.memory.schema import admits
-
 
 def spreading_activation_enabled() -> bool:
     return os.environ.get("DAECORE_SPREADING_ACTIVATION", "off").strip().lower() in {"1", "true", "yes", "on"}
@@ -28,7 +26,6 @@ def spread_memory_results(
     results: list[dict[str, Any]],
     *,
     max_results: int,
-    workspace_filter: frozenset | None = None,
     on_outcome: Callable[[str, bool], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Surface 1-hop coactivation neighbors within the same CFGT zone.
@@ -37,11 +34,9 @@ def spread_memory_results(
     record (in the order received) followed by spread-surfaced
     neighbors, ranked by edge weight / activation_count / updated_at.
 
-    `workspace_filter` is the caller's containment admit-set. A neighbor is
-    loaded from the store by edge, so it inherits none of the seed's
-    admission: an edge is free to cross workspaces, which would make any
-    coactivation a disclosure channel out of the seed's workspace. A neighbor
-    that cannot be loaded is dropped rather than surfaced unverified.
+    Store-owned memory is installation-global; workspace attribution does not
+    gate a neighbor. A neighbor that cannot be loaded is dropped rather than
+    surfaced unverified.
 
     `on_outcome` is an optional callable the caller may invoke later to
     record whether a spread-surfaced neighbor was grounded by downstream
@@ -96,11 +91,7 @@ def spread_memory_results(
             if source_zones.get(source_id) and zone and zone != source_zones[source_id]:
                 continue
             target_record = store.get(target_id)
-            if target_record is None or not admits(target_record, workspace_filter):
-                # Containment: an edge may cross workspaces, so a neighbor's
-                # own origin set decides — never the seed's. A target that
-                # will not load cannot be checked at all, so it is dropped
-                # rather than surfaced unverified.
+            if target_record is None:
                 continue
             if (getattr(target_record, 'metadata', None) or {}).get('scanner_flagged') is True:
                 # Content-safety: never surface a scanner-flagged coactivation

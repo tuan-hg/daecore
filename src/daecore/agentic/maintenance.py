@@ -27,7 +27,15 @@ def _read_index_summary(config) -> dict[str, Any]:
     }
     if not summary['exists']:
         return summary
-    conn = storage.open_db(str(config.index_path))
+    from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+    from daecore.storage.index_key import IndexKeyUnavailable
+    try:
+        conn = storage.open_db(str(config.index_path))
+    except (IndexKeyUnavailable, KeystoreUnavailableError) as exc:
+        # Environmental key failure, not index state: report a degraded
+        # summary instead of failing the whole maintenance/report command.
+        summary['unavailable'] = f'{type(exc).__name__}: {exc}'
+        return summary
     try:
         summary['chunk_count'] = storage.get_chunk_count(conn)
         summary['indexed_at'] = storage.get_meta(conn, 'indexed_at')

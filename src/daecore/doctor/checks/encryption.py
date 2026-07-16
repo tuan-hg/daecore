@@ -59,8 +59,8 @@ def _check_keychain_unreachable_at_startup(config=None) -> DoctorFinding:
     MACHINE_DERIVED branch (that branch is surfaced separately by
     ``machine-derived-tier-refused``) and never seals/mints a fresh key just
     to answer this diagnostic. An ``UNAVAILABLE`` verdict means no backend in
-    the chain returned a key — the daemon would refuse to start in
-    encrypt-at-rest mode (F-encstore-keychain-unreachable-at-startup).
+    the chain returned a key — an existing encrypted home starts only its
+    locked diagnostic plane and refuses every content-bearing tool.
 
     Skips (never probes) when no encrypted store exists yet: on first use
     the chain provisions and seals a master key, and doctor must diagnose,
@@ -89,7 +89,7 @@ def _check_keychain_unreachable_at_startup(config=None) -> DoctorFinding:
         return DoctorFinding(
             'keychain-unreachable-at-startup', 'WARN',
             f'keystore probe raised {type(exc).__name__}: {exc}. '
-            f'Daemon would refuse to start in encrypt-at-rest mode. Run '
+            f'Daemon content access would remain locked. Run '
             f'`daecore doctor` for keystore backend diagnosis.',
             payload=EncStoreFailure(
                 failure_mode='keychain_unreachable_at_startup',
@@ -100,8 +100,8 @@ def _check_keychain_unreachable_at_startup(config=None) -> DoctorFinding:
         warning = verdict.warning or 'no backend in the chain returned a key'
         return DoctorFinding(
             'keychain-unreachable-at-startup', 'WARN',
-            f'keystore verdict: UNAVAILABLE ({warning}). Daemon would '
-            f'refuse to start in encrypt-at-rest mode. Run `daecore '
+            f'keystore verdict: UNAVAILABLE ({warning}). Daemon content '
+            f'access would remain locked. Run `daecore '
             f'doctor` for keystore backend diagnosis.',
             payload=EncStoreFailure(
                 failure_mode='keychain_unreachable_at_startup',
@@ -834,14 +834,13 @@ def _content_bearing_state(path: Path) -> str:
 
 
 def _serving_index_memory_probe(config) -> tuple[str, str | None]:
-    """Tri-state probe: does the serving index carry projected memory bodies?
+    """Tri-state probe: is the serving index encrypted and readable?
 
-    Returns ``('exposed', path)`` when the plaintext SQLite index holds
-    projected generated-memory chunks, ``('clean', None)`` when it verifiably
-    does not (absent, empty, or corpus-only), and ``('unknown', reason)`` when
-    the index could not be inspected. The distinction matters: an unreadable
-    index is NOT evidence of no exposure, and collapsing it to "clean" lets an
-    encrypted installation with plaintext memory bodies read back OK.
+    Returns ``('exposed', path)`` for any plaintext serving database,
+    ``('clean', None)`` for an absent index or a keyed ciphertext open, and
+    ``('unknown', reason)`` when the format/key cannot be proved. Once ECS is
+    active the whole derived index is inside the at-rest boundary; a
+    corpus-only plaintext index is not a permitted special case.
 
     Opens read-only via :func:`daecore.storage.open_db_readonly`, which adds
     ``immutable=1`` and refuses an index with uncheckpointed WAL data on top of
@@ -850,10 +849,7 @@ def _serving_index_memory_probe(config) -> tuple[str, str | None]:
     atomically-published, supposedly-immutable serving-index generation.
     ``open_db_readonly`` closes that gap, so this probe never mutates the
     index; its deliberate uncheckpointed-WAL refusal surfaces as ``'unknown'``
-    (the caller warns) rather than a doctor crash or a silent pass. A
-    corpus-only index is not flagged: corpus content already exists in the
-    operator's plaintext source files, so only projected MEMORY bodies are a
-    new at-rest exposure.
+    (the caller warns) rather than a doctor crash or a silent pass.
     """
     index_path = getattr(config, 'index_path', None)
     if index_path is None:
@@ -868,7 +864,10 @@ def _serving_index_memory_probe(config) -> tuple[str, str | None]:
         return 'clean', None
     if bearing == 'unknown':
         return 'unknown', f'serving index unreadable: {resolved}'
-    import sqlite3
+    from daecore.storage.index_key import is_plaintext_sqlite
+
+    if is_plaintext_sqlite(resolved):
+        return 'exposed', str(resolved)
     try:
         from daecore.storage import open_db_readonly
         conn = open_db_readonly(resolved)
@@ -876,15 +875,8 @@ def _serving_index_memory_probe(config) -> tuple[str, str | None]:
         # uncheckpointed-WAL refusal; an unreadable/unsafe-to-open index is
         # "cannot verify", never a doctor crash and never a silent pass.
         return 'unknown', f'serving index could not be opened: {resolved} ({type(exc).__name__})'
-    try:
-        row = conn.execute(
-            "SELECT 1 FROM chunks WHERE source = 'memory' LIMIT 1"
-        ).fetchone()
-    except sqlite3.Error as exc:
-        return 'unknown', f'serving index could not be queried: {resolved} ({type(exc).__name__})'
-    finally:
-        conn.close()
-    return ('exposed', str(resolved)) if row is not None else ('clean', None)
+    conn.close()
+    return 'clean', None
 
 
 def _plaintext_wal_residues(config) -> list[Path]:
@@ -894,56 +886,156 @@ def _plaintext_wal_residues(config) -> list[Path]:
     payloads in plaintext; the tombstone holds only record IDs and is excluded
     from the body-exposure set.
 
-    The daemon derives its queue path from the ACTIVE store's ``memory_dir``
-    parent (server/lifecycle.py): ``<home>`` for a plaintext store
-    (``<home>/memory``), but ``<home>/projects`` for an encrypted one
-    (``<home>/projects/<id>``). BOTH candidates are probed — this check only
-    runs when an encrypted store is present, which is exactly when the live
-    queue sits under ``projects/``, while a pre-migration plaintext-era WAL can
-    still hold bodies at the home level.
-
-    Mirror WriteQueue's own dead-letter derivation (store/write_queue.py:
-    ``self._dlq_path = self._wal_path.with_suffix('.wal.deadletter')``) instead
-    of hardcoding the filename. ``with_suffix()`` replaces only the trailing
-    suffix, so for the production wal name (``write_queue.wal.jsonl``) this
-    resolves to ``write_queue.wal.wal.deadletter`` -- a hardcoded guess would
-    probe a path WriteQueue never writes to.
+    This is migration inventory, not a compatibility path. It recognizes only
+    the two production roots and exact sidecar spelling emitted by the retired
+    implementation.
     """
-    from daecore.memory.portable import APP_WAL_NAME, _daecore_home
-    root = _daecore_home(config)
+    from daecore.paths import effective_home
+    from daecore.store.legacy import legacy_queue_artifacts
+
+    root = effective_home(config)
     residues: list[Path] = []
-    for wal_path in (root / APP_WAL_NAME, root / 'projects' / APP_WAL_NAME):
-        residues.append(wal_path)
-        residues.append(wal_path.with_suffix('.wal.deadletter'))
+    for artifact in legacy_queue_artifacts(root):
+        residues.append(artifact.wal)
+        residues.extend(artifact.deadletters)
     return residues
 
 
-def _check_plaintext_at_rest(config=None) -> DoctorFinding:
-    """ACTIVATION when the canonical store is encrypted but generated-memory
-    bodies still sit in plaintext in the serving index or application WAL.
+def _plaintext_auxiliary_residues(config) -> list[Path]:
+    """Classifier ledgers and recovery JSONL left outside encrypted stores."""
+    from daecore.paths import effective_home, memory_store_dirs
 
-    SQLCipher encrypts ``store.enc``, but the serving index (plain SQLite whose
-    ``chunks.content`` carries projected memory bodies) and the application WAL
-    / dead-letter (plaintext NDJSON record payloads) are not yet encrypted — a
-    follow-up migration is required to bring the serving index and application
-    WAL under encryption. Until that migration lands, a build with an encrypted
-    store must not be described as fully encrypted at rest, and this finding
-    names the exact residual artifacts (paths only — it never reads their
-    content) so the gap is loud rather than silent. SKIP when no encrypted
-    store exists: with at-rest encryption off, a plaintext index/WAL is not an
-    encryption-consistency gap.
+    root = effective_home(config)
+    out = [directory / 'stamp_ledger.jsonl' for directory in memory_store_dirs(root)]
+    quarantine = root / 'quarantine'
+    if quarantine.is_dir():
+        for snapshot in quarantine.glob('pre-forget-*'):
+            out.extend((snapshot / 'memory').glob('*.jsonl'))
+    return out
+
+
+def _plaintext_index_residues(config) -> list[Path]:
+    """Non-serving plaintext index generations/backups and their sidecars.
+
+    Sidecars are enumerated independently of their parent database via
+    :func:`orphaned_plaintext_index_sidecars` -- a database deleted before its
+    ``-wal``/``-shm`` (whether by a crash mid-purge or otherwise) must not
+    read as clean just because the database itself is gone.
+    """
+    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index_key import (
+        orphaned_plaintext_index_sidecars,
+        superseded_plaintext_index_artifacts,
+    )
+
+    index_path = getattr(config, 'index_path', None)
+    if index_path is None:
+        return []
+    base = Path(index_path)
+    try:
+        active = resolve_index_path(base).resolve(strict=False)
+    except Exception:  # noqa: BLE001 -- serving probe reports pointer failures
+        active = base.resolve(strict=False)
+    out: list[Path] = list(superseded_plaintext_index_artifacts(base, active=active))
+    out.extend(orphaned_plaintext_index_sidecars(base, active=active))
+    return out
+
+
+def _check_projection_outbox_lag(config=None) -> DoctorFinding:
+    """Surface durable projection work that is stale or repeatedly failing."""
+    presence, detail = _encrypted_store_presence(config)
+    if presence != 'present':
+        reason = 'no encrypted store on disk' if presence == 'absent' else detail
+        return DoctorFinding('projection-outbox-lag', 'SKIP', str(reason))
+    try:
+        from daecore.memory.store import MemoryStore
+
+        store = MemoryStore(config, create=False)
+        reader = getattr(store.backend, 'pending_projection', None)
+        pending = list(reader()) if callable(reader) else []
+    except Exception as exc:  # noqa: BLE001 -- diagnostics must stay available
+        return DoctorFinding(
+            'projection-outbox-lag', 'WARN',
+            f'projection outbox could not be inspected ({type(exc).__name__}: {exc})',
+        )
+    if not pending:
+        return DoctorFinding(
+            'projection-outbox-lag', 'OK', 'canonical projection outbox is empty',
+        )
+    from daecore.store.outbox import MAX_PROJECTION_ATTEMPTS, summarize_pending
+
+    backlog = summarize_pending(pending)
+    if (
+        backlog.max_attempts >= MAX_PROJECTION_ATTEMPTS
+        or backlog.oldest_seconds >= 300
+    ):
+        suffix = f'; last_error={backlog.last_error}' if backlog.last_error else ''
+        return DoctorFinding(
+            'projection-outbox-lag', 'ACTIVATION',
+            f'{backlog.count} projection obligation(s) are not converging; '
+            f'oldest={backlog.oldest_seconds:.0f}s '
+            f'attempts={backlog.max_attempts}{suffix}. '
+            'Run `daecore doctor`, then restart the daemon after repairing the '
+            'reported index/key condition.',
+        )
+    return DoctorFinding(
+        'projection-outbox-lag', 'OK',
+        f'{backlog.count} projection obligation(s) remain inside the normal '
+        f'drain window (oldest={backlog.oldest_seconds:.0f}s, '
+        f'attempts={backlog.max_attempts})',
+    )
+
+
+def _at_rest_policy_enabled(config, store_presence: str) -> bool:
+    """Whether memory-content at-rest closure applies, without resolving a key."""
+    if store_presence == 'present':
+        return True
+    from daecore.memory.store import ECS_MARKER_FILENAME
+    from daecore.paths import effective_home
+    from daecore.security.sqlcipher_keystore import encryption_enabled
+    from daecore.storage.index_key import index_activation_marker
+
+    if (effective_home(config) / ECS_MARKER_FILENAME).exists():
+        return True
+    index_path = getattr(config, 'index_path', None)
+    if index_path is not None and index_activation_marker(index_path).exists():
+        return True
+    return encryption_enabled(config=config)
+
+
+def _check_plaintext_at_rest(config=None) -> DoctorFinding:
+    """Diagnose incomplete memory-content at-rest cutover.
+
+    Once encryption is configured or an ECS/index activation marker exists,
+    every durable copy of canonical/generated memory bodies and the derived
+    serving index must be encrypted. This read-only check names plaintext
+    pre-cutover index files, retired application-WAL residue, stamp ledgers,
+    and forget snapshots without reading or rendering their content.
 
     OK requires POSITIVE verification: every probe must affirmatively report
     no exposure. A probe that could not run (unreadable index, refused stat,
     failed WAL-path resolution) downgrades to WARN naming what could not be
     verified — an unverifiable artifact is never counted as clean.
     """
-    presence, _detail = _encrypted_store_presence(config)
-    if presence != 'present':
+    presence, detail = _encrypted_store_presence(config)
+    if presence == 'error':
+        return DoctorFinding(
+            'plaintext-at-rest', 'WARN',
+            f'at-rest policy could not be evaluated because encrypted-store '
+            f'presence is unknown ({detail})',
+        )
+    try:
+        enabled = _at_rest_policy_enabled(config, presence)
+    except OSError as exc:
+        return DoctorFinding(
+            'plaintext-at-rest', 'WARN',
+            f'at-rest activation markers could not be read '
+            f'({type(exc).__name__}: {exc})',
+        )
+    if not enabled:
         return DoctorFinding(
             'plaintext-at-rest', 'SKIP',
-            'no encrypted store on disk; at-rest encryption is not enabled, so a '
-            'plaintext index or WAL is not an encryption-consistency gap',
+            'memory-content at-rest encryption is not active for this home',
         )
     exposed: list[str] = []
     unverified: list[str] = []
@@ -953,11 +1045,15 @@ def _check_plaintext_at_rest(config=None) -> DoctorFinding:
     elif index_state == 'unknown':
         unverified.append(str(index_detail))
     try:
-        wal_candidates = _plaintext_wal_residues(config)
+        wal_candidates = [
+            *_plaintext_wal_residues(config),
+            *_plaintext_auxiliary_residues(config),
+            *_plaintext_index_residues(config),
+        ]
     except Exception as exc:  # noqa: BLE001 -- failed path resolution is
-        # "cannot verify the WAL locations", never a silent pass.
+        # "cannot verify artifact locations", never a silent pass.
         wal_candidates = []
-        unverified.append(f'application-WAL paths unresolved ({type(exc).__name__})')
+        unverified.append(f'plaintext artifact paths unresolved ({type(exc).__name__})')
     for p in wal_candidates:
         bearing = _content_bearing_state(p)
         if bearing == 'yes':
@@ -967,12 +1063,12 @@ def _check_plaintext_at_rest(config=None) -> DoctorFinding:
     if exposed:
         return DoctorFinding(
             'plaintext-at-rest', 'ACTIVATION',
-            'the canonical store is encrypted but generated-memory bodies remain in '
-            'plaintext at rest: ' + ', '.join(exposed) + '. A follow-up migration is '
-            'required to bring the serving index and application WAL under '
-            'encryption; until it lands, this build must not be described as fully '
-            'encrypted at rest. Preserve these files for the migration. (Paths only '
-            '— record content is never read.)',
+            'memory-content at-rest cutover is active but plaintext durable '
+            'artifacts remain: ' + ', '.join(exposed) + '. Stop the daemon and '
+            'run `daecore store encrypt-index` to preview the one-time cutover, '
+            'then apply it with `--no-dry-run`. Preserve these files until the '
+            'migration proves their canonical/encrypted replacements. (Paths only '
+            '— record content is never rendered.)',
         )
     if unverified:
         return DoctorFinding(
@@ -983,6 +1079,5 @@ def _check_plaintext_at_rest(config=None) -> DoctorFinding:
         )
     return DoctorFinding(
         'plaintext-at-rest', 'OK',
-        'the encrypted store has no plaintext content-bearing index or '
-        'application WAL beside it',
+        'no plaintext memory-content or derived-index artifacts were found',
     )

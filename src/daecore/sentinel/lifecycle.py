@@ -13,7 +13,7 @@ Two scopes:
   only inside that project. Composed with user scope: hooks/MCP go
   quiet when EITHER sentinel exists.
 
-The memory store (`$DAECORE_HOME/projects/<id>/store.enc`) is never touched
+The global memory store (`$DAECORE_HOME/projects/default/store.enc`) is never touched
 by these operations — disable is a host-integration toggle, not a memory
 wipe. That's `daecore uninstall --purge` territory.
 """

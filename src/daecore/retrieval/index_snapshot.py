@@ -32,14 +32,12 @@ def _maybe_snapshot_existing_index(db_path: str) -> Path | None:
     replay to recreate the ``vec_chunks`` vec0 table — ``storage.open_db`` does
     that.)
     """
-    import sqlite3 as _sqlite3
     p = Path(db_path)
-    if not p.exists():
+    from daecore.storage.index_generations import index_exists
+    if not index_exists(p):
         return None
     try:
-        ro_conn = _sqlite3.connect(
-            f'file:{db_path}?mode=ro', uri=True, check_same_thread=False,
-        )
+        ro_conn = storage.open_db_readonly(db_path)
         try:
             row = ro_conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"
@@ -51,7 +49,7 @@ def _maybe_snapshot_existing_index(db_path: str) -> Path | None:
                 return None
         finally:
             ro_conn.close()
-    except _sqlite3.Error:
+    except Exception:
         return None
 
     backup_path = p.with_suffix(p.suffix + '.bak')
@@ -62,12 +60,8 @@ def _maybe_snapshot_existing_index(db_path: str) -> Path | None:
         except OSError:
             pass
     try:
-        snap_conn = storage.open_db(db_path)
-        try:
-            snap_conn.execute('VACUUM INTO ?', (str(backup_path),))
-        finally:
-            snap_conn.close()
-    except (_sqlite3.Error, OSError) as e:
+        storage.snapshot_index_copy(db_path, backup_path)
+    except Exception as e:  # noqa: BLE001 — snapshot is a best-effort safety net
         print(
             f"  WARNING: could not snapshot {p.name} -> {backup_path.name}: {e}; "
             f"refresh will proceed without atomic safety",

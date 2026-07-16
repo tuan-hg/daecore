@@ -22,16 +22,21 @@ from daecore.time_utils import utc_now
 
 
 class RetrievalBackend(Protocol):
-    """The retrieval surface infer needs, injected by the engine."""
+    """The retrieval surface infer needs, injected by the engine.
+
+    ``corpus_workspace_unresolved`` is deliberately NOT declared here: it is a
+    ``DaemonRetrievalBackend``-only audit signal (see below), read by the
+    engine via ``getattr`` so a test/eval fake without it is simply never
+    reported as unresolved rather than needing every double updated.
+    """
 
     def memory_items(
         self, query: str, *, limit: int, cwd: str | None = None,
     ) -> list[dict]:
         """Lifecycle-gated generated-memory items (retrieve_memory_context shape).
 
-        ``cwd`` is the situation's launch directory; the backend resolves the
-        install-wide ``[scope].mode`` containment from it so proactive firing
-        honors the same workspace boundary as an explicit recall.
+        ``cwd`` is retained for backend protocol compatibility. Store-owned
+        memory is installation-global, so it is not a membership input.
         """
         ...
 
@@ -78,10 +83,8 @@ def infer_candidates(
     candidates: list[SalienceCandidate] = []
 
     # Generated-memory surface (lifecycle-gated). Items omit code_anchors/valid_at,
-    # so hydrate the full record for the OCI coordinate axes. The situation's
-    # cwd threads through so the backend can resolve [scope].mode containment
-    # request-scoped — proactive firing must honor the same workspace boundary
-    # as an explicit recall.
+    # so hydrate the full record for the OCI coordinate axes. Memory is
+    # installation-global; cwd is provenance only.
     for item in backend.memory_items(query, limit=mem_limit, cwd=situation.cwd):
         memory_id = item.get('memory_id')
         if not memory_id:
@@ -152,18 +155,9 @@ class DaemonRetrievalBackend:
     def memory_items(
         self, query: str, *, limit: int, cwd: str | None = None,
     ) -> list[dict]:
-        import daecore.server as _s
         from daecore.retrieval.context_composer import retrieve_memory_context
-        # Install-wide [scope].mode containment, resolved per evaluation from
-        # the situation's cwd. The daemon is a shared singleton serving
-        # concurrent sessions, so the firing surface must never inherit
-        # another session's active pointer — and under strict mode an
-        # unresolvable workspace admits nothing (fail closed), exactly like
-        # an explicit recall.
-        workspace_filter = _s._workspace_containment_filter(self._config, cwd=cwd)
         result = retrieve_memory_context(
             self._get_store(), query, limit=limit,
-            workspace_filter=workspace_filter,
         )
         return result.get('items', [])
 
@@ -180,6 +174,26 @@ class DaemonRetrievalBackend:
             top_n=max(limit * 4, 20),
             dense_threshold=self._dense_threshold,
         )
+
+    def corpus_workspace_unresolved(self) -> bool:
+        """Whether `corpus_hits` resolved the corpus channel to `unresolved`.
+
+        `corpus_hits` calls `_search_corpus` with no cwd (the firing path does
+        not yet thread the per-request cwd — see `SituationVector.cwd`), so it
+        resolves the active workspace from the shared pointer exactly like a
+        cold CLI call. When neither that pointer nor a request cwd resolves,
+        the corpus channel is fail-closed to empty — the same
+        `corpus_workspace_unresolved` condition the interactive recall tools
+        annotate (`server/tools/recall.py`). Without this check that emptiness
+        is indistinguishable from "no relevant hits", so a caller cannot tell
+        salience fired on generated memory only because the corpus channel was
+        filtered to nothing. Reads the CURRENT config singleton (not the
+        config captured at construction) so the reported state matches
+        exactly what `corpus_hits` resolved against.
+        """
+        import daecore.server as _s
+        selection = _s._resolve_workspace_ids(_s._get_config(), None, cwd=None)
+        return selection.state == 'unresolved'
 
 
 __all__ = ['DaemonRetrievalBackend', 'RetrievalBackend', 'infer_candidates']

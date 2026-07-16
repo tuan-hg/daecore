@@ -219,11 +219,18 @@ def import_native_memory_sources(
     *,
     classifier: Any = _AUTO_CLASSIFIER,
     touch_unchanged: bool = True,
+    store: Any = None,
 ) -> NativeImportReport:
     """Import selected native-memory sources into the generated-memory store.
 
     This path is fail-open per file: unreadable files or scanner
     failures are recorded in the report and do not abort the install flow.
+
+    ``store``: reuse a caller-owned store instead of opening a fresh one. The
+    daemon passes its singleton so imported records enqueue their projection
+    obligations on the instance the drainer reads; a throwaway store's
+    obligations are discarded with it, leaving imports unrecallable until the
+    next refresh.
 
     ``touch_unchanged=False`` preserves an existing successful scan receipt
     byte-for-byte when every selected source is unchanged. Install uses that
@@ -236,7 +243,7 @@ def import_native_memory_sources(
     Pass an explicit instance (seam tests inject a deterministic one) or ``None``
     to force the observation-residual degraded path.
     """
-    store = MemoryStore(_memory_store_config(config_or_root))
+    store = store or MemoryStore(_memory_store_config(config_or_root))
     if classifier is _AUTO_CLASSIFIER:
         # Resolve ONCE per run. None (no staged bundle / missing inference deps)
         # degrades imports to the observation residual — the same posture as a

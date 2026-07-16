@@ -53,6 +53,43 @@ class MemoryStoreTests(unittest.TestCase):
             self.assertGreater(second.recall_count, first.recall_count)
             self.assertGreater(second.strength, first.strength)
 
+    def test_duplicate_remember_failure_cannot_commit_partial_reinforcement(self):
+        """Metadata, activation, event, and outbox acknowledge as one unit."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            key = b'\x8d' * 32
+            store = MemoryStore(
+                _config(root), backend='sqlcipher', encryption_key=key,
+            )
+            first = store.remember(
+                'Atomic duplicate reinforcement contract.',
+                tier=MemoryTier.SHORT,
+            )
+            before = store.get(first.id).to_dict()
+            events_before = [event.to_dict() for event in store.list_events()]
+            pending_before = list(store.backend.pending_projection())
+
+            with mock.patch.object(
+                store.backend,
+                'commit_activation',
+                side_effect=RuntimeError('injected event write failure'),
+                create=True,
+            ):
+                with self.assertRaisesRegex(RuntimeError, 'injected event'):
+                    store.remember(
+                        'Atomic duplicate reinforcement contract.',
+                        tier=MemoryTier.SHORT,
+                        source='second-producer',
+                    )
+
+            self.assertEqual(store.get(first.id).to_dict(), before)
+            self.assertEqual(
+                [event.to_dict() for event in store.list_events()],
+                events_before,
+            )
+            self.assertEqual(store.backend.pending_projection(), pending_before)
+            store.backend.close()
+
     def test_overload_governor_admits_burst_memory_as_short_lived_candidate(self):
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:

@@ -13,7 +13,6 @@ from pathlib import Path
 
 from daecore.config import Config
 from daecore.memory.schema import MemoryState
-from daecore.memory.store import MemoryStore
 
 
 def _collect_terms(content: str, config: Config) -> list[str]:
@@ -81,10 +80,21 @@ def _memory_health_block(config: Config) -> str:
     records are indexed corpus chunks.
     """
     try:
-        store = MemoryStore(config)
+        import daecore.server as _server
+
+        store = _server._get_memory_store()
         records = store.list_records(include_inactive=True)
-        events = _count_jsonl_lines(store.events_path)
-        edges = _count_jsonl_lines(store.edges_path)
+        if store.backend_kind == 'sqlcipher':
+            events = len(store.list_events())
+            edges = len(store.list_edges())
+        else:
+            events = _count_jsonl_lines(store.events_path)
+            edges = _count_jsonl_lines(store.edges_path)
+        from daecore.store.outbox import MAX_PROJECTION_ATTEMPTS, summarize_pending
+
+        pending_reader = getattr(store.backend, 'pending_projection', None)
+        pending = pending_reader(limit=None) if callable(pending_reader) else []
+        backlog = summarize_pending(pending)
         by_state = _count_attr(records, 'state')
         by_tier = _count_attr(records, 'tier')
         active = sum(
@@ -103,7 +113,10 @@ def _memory_health_block(config: Config) -> str:
             f"  memories:      {len(records)} records ({active} active), "
             f"{events} events, {edges} edges\n"
             f"  memory_state:  {state_summary or '-'}\n"
-            f"  memory_tiers:  {tier_summary or '-'}"
+            f"  memory_tiers:  {tier_summary or '-'}\n"
+            f"  outbox_pending: {backlog.count} "
+            f"(failed>={MAX_PROJECTION_ATTEMPTS}: {backlog.failed_at_cap}, "
+            f"oldest: {backlog.oldest_enqueued_at or '-'})"
         )
     except Exception as exc:  # noqa: BLE001 — health should not fail on memory stats.
         return f"  memory:       unavailable ({type(exc).__name__}: {exc})"

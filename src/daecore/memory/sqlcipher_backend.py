@@ -40,12 +40,11 @@ from daecore.memory.jsonl_backend import (
     MemoryStoreWriteError,
 )
 from daecore.memory.schema import (
-    SCOPE_ATTRIBUTION_META_KEY,
-    LegacyScopeUnmigratedError,
     MemoryEdge,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
+    ProjectionObligation,
     format_time,
     utc_now,
 )
@@ -83,17 +82,13 @@ class SqlcipherBackend:
         self.edges_path = self.memory_dir / 'edges.jsonl'
         self.lock_path = self.memory_dir / '.store.lock'
         self._key = bytes(key)
-        # 'active' (default) keeps every existing caller byte-identical.
-        # 'recovery-ro' threads through to open_encrypted_db so a guard-
+        # 'active' is the writable canonical-store posture. 'recovery-ro'
+        # threads through to open_encrypted_db so a guard-
         # refused home can still be READ (no WAL, query_only=ON, never
         # creates); see open_encrypted_db's docstring for the full contract.
         self._mode = mode
         self._conn_lock = threading.RLock()
         self._conn: Any | None = None
-        # Legacy-scope rewrite guard: only the CLEAN verdict is cached (see
-        # _assert_no_unmigrated_scope).
-        self._legacy_scope_clean = False
-
     # ------------------------------------------------------------------
     # Connection lifecycle
     # ------------------------------------------------------------------
@@ -111,7 +106,12 @@ class SqlcipherBackend:
         with self._conn_lock:
             if self._conn is not None:
                 return self._conn
-            conn = open_encrypted_db(self.store_path, self._key, mode=self._mode)
+            conn = open_encrypted_db(
+                self.store_path,
+                self._key,
+                mode=self._mode,
+                durability='full',
+            )
             if self._mode != 'recovery-ro':
                 # A read-only recovery connection must never attempt schema
                 # self-heal / version-stamping — both are writes, and
@@ -133,6 +133,30 @@ class SqlcipherBackend:
                     self._conn.close()
                 finally:
                     self._conn = None
+
+    def projection_worker_backend(self) -> SqlcipherBackend:
+        """Return an independent connection owner for the outbox worker.
+
+        The canonical store and background projector must never share one
+        SQLite connection: a worker-side commit could otherwise commit or
+        roll back a request transaction in another thread. The key remains
+        encapsulated inside this backend boundary.
+        """
+        return type(self)(self.memory_dir, self._key, mode=self._mode)
+
+    def snapshot_backend(
+        self, memory_dir: Path | str, *, recovery_ro: bool = False,
+    ) -> SqlcipherBackend:
+        """Create a same-key peer for forget recovery snapshots.
+
+        Key bytes remain encapsulated by the encrypted backend; callers only
+        choose the snapshot directory and read-only posture.
+        """
+        return type(self)(
+            memory_dir,
+            self._key,
+            mode='recovery-ro' if recovery_ro else 'active',
+        )
 
     # ------------------------------------------------------------------
     # Public API — records
@@ -184,38 +208,6 @@ class SqlcipherBackend:
         ).fetchall()
         return [MemoryRecord.from_dict(json.loads(r['payload'])) for r in rows]
 
-    def _assert_no_unmigrated_scope(self) -> None:
-        """Refuse a full-record rewrite while un-migrated legacy scope exists.
-
-        Record serialization no longer emits the retired free-text ``scope``,
-        so any full rewrite would NULL the column store-wide — destroying the
-        only input the one-time `daecore store attribute` backfill maps onto
-        ``workspace_id``. Fail closed until that backfill has run.
-
-        Only the CLEAN verdict is cached (nothing can write a legacy scope
-        anymore, so clean is permanent). A dirty verdict re-censuses on every
-        attempt: a long-lived daemon must start accepting writes the moment
-        the operator's separate-process backfill lands, without a restart.
-        """
-        if self._legacy_scope_clean:
-            return
-        conn = self._connection()
-        present = False
-        if not conn.execute(
-            'SELECT 1 FROM daecore_meta WHERE key = ?',
-            (SCOPE_ATTRIBUTION_META_KEY,),
-        ).fetchone():
-            try:
-                present = bool(conn.execute(
-                    "SELECT 1 FROM records WHERE scope IS NOT NULL "
-                    "AND TRIM(scope) <> '' LIMIT 1"
-                ).fetchone())
-            except Exception:  # noqa: BLE001 — no scope column => nothing to protect
-                present = False
-        if present:
-            raise LegacyScopeUnmigratedError()
-        self._legacy_scope_clean = True
-
     def write_records(self, records: dict[str, MemoryRecord]) -> None:
         """Replace the stored records with the supplied mapping.
 
@@ -224,11 +216,25 @@ class SqlcipherBackend:
         backend uses DELETE+INSERT inside a single transaction so the
         end state is identical from the caller's point of view.
         """
-        self._assert_no_unmigrated_scope()
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
+            old_payloads = {
+                str(row['id']): str(row['payload'])
+                for row in conn.execute(
+                    'SELECT id, payload FROM records'
+                ).fetchall()
+            }
             self._write_records_core(conn, records)
+            new_payloads = {
+                record_id: json.dumps(record.to_dict(), sort_keys=True)
+                for record_id, record in records.items()
+            }
+            for record_id in sorted(old_payloads.keys() - new_payloads.keys()):
+                self._enqueue_projection_core(conn, record_id, 'delete')
+            for record_id in sorted(new_payloads):
+                if old_payloads.get(record_id) != new_payloads[record_id]:
+                    self._enqueue_projection_core(conn, record_id, 'upsert')
             conn.commit()
         except Exception:
             conn.rollback()
@@ -249,7 +255,7 @@ class SqlcipherBackend:
         conn.execute('DELETE FROM records')
         conn.executemany(
             'INSERT INTO records ('
-            'id, content, tier, state, source, source_origin, scope, '
+            'id, content, tier, state, source, source_origin, '
             'confidence, strength, base_half_life_hours, created_at, '
             'updated_at, last_activated_at, recall_count, '
             'successful_use_count, validated_use_count, conflict_count, '
@@ -257,9 +263,198 @@ class SqlcipherBackend:
             'epistemic_class, lifecycle_state, validation_status, '
             'action_vector, memory_kind, zone, valid_at, invalid_at, '
             'observed_at, superseded_at, schema_version, payload'
-            ') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            ') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             [_record_row(record) for record in ordered],
         )
+
+    def _upsert_record_core(self, conn: Any, record: MemoryRecord) -> None:
+        conn.execute(
+            'INSERT OR REPLACE INTO records ('
+            'id, content, tier, state, source, source_origin, '
+            'confidence, strength, base_half_life_hours, created_at, '
+            'updated_at, last_activated_at, recall_count, '
+            'successful_use_count, validated_use_count, conflict_count, '
+            'activation_count, superseded_by, content_type, '
+            'epistemic_class, lifecycle_state, validation_status, '
+            'action_vector, memory_kind, zone, valid_at, invalid_at, '
+            'observed_at, superseded_at, schema_version, payload'
+            ') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            _record_row(record),
+        )
+
+    def commit_remember(
+        self,
+        record: MemoryRecord,
+        event: MemoryEvent,
+        *,
+        stamp_entry: dict[str, Any] | None = None,
+    ) -> None:
+        """Atomically persist a remember result and its projection obligation."""
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            self._upsert_record_core(conn, record)
+            conn.execute(
+                'INSERT INTO events ('
+                'record_id, event_type, created_at, reason, delta_strength, '
+                'half_life_multiplier, schema_version, payload'
+                ') VALUES (?,?,?,?,?,?,?,?)',
+                _event_row(event),
+            )
+            self._enqueue_projection_core(conn, record.id, 'upsert')
+            if stamp_entry is not None:
+                self._append_stamp_core(conn, stamp_entry)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    def commit_activation(
+        self,
+        record: MemoryRecord,
+        event: MemoryEvent,
+        *,
+        edges: dict[str, MemoryEdge] | None = None,
+    ) -> None:
+        """Atomically persist activation state, event, edges, and projection."""
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            self._upsert_record_core(conn, record)
+            conn.execute(
+                'INSERT INTO events ('
+                'record_id, event_type, created_at, reason, delta_strength, '
+                'half_life_multiplier, schema_version, payload'
+                ') VALUES (?,?,?,?,?,?,?,?)',
+                _event_row(event),
+            )
+            if edges is not None:
+                self._write_edges_core(conn, edges)
+            self._enqueue_projection_core(conn, record.id, 'upsert')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    # ------------------------------------------------------------------
+    # Durable projection outbox + encrypted classifier stamp ledger
+    # ------------------------------------------------------------------
+
+    def _enqueue_projection_core(
+        self, conn: Any, record_id: str, op: str,
+    ) -> None:
+        if op not in {'upsert', 'delete'}:
+            raise ValueError(f'unsupported projection operation: {op!r}')
+        # Replace instead of updating in place so every newer obligation gets
+        # a distinct acknowledgement token. A worker that already read the old
+        # sequence may finish later, but deleting that old sequence can never
+        # consume the replacement written concurrently.
+        conn.execute(
+            'DELETE FROM projection_outbox WHERE record_id = ?',
+            (record_id,),
+        )
+        conn.execute(
+            'INSERT INTO projection_outbox('
+            'record_id, op, enqueued_at, attempts, last_error'
+            ') VALUES (?, ?, ?, 0, NULL)',
+            (record_id, op, format_time(utc_now())),
+        )
+
+    def enqueue_projection(self, record_id: str, op: str = 'upsert') -> None:
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            self._enqueue_projection_core(conn, record_id, op)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    def pending_projection(
+        self, *, limit: int | None = None, max_attempts: int | None = None,
+    ) -> list[ProjectionObligation]:
+        sql = (
+            'SELECT seq, record_id, op, enqueued_at, attempts, last_error '
+            'FROM projection_outbox'
+        )
+        params: list[Any] = []
+        if max_attempts is not None:
+            # The drainer's retry budget: rows at or past the cap stop being
+            # re-attempted but stay visible to uncapped diagnostic readers.
+            sql += ' WHERE attempts < ?'
+            params.append(int(max_attempts))
+        sql += ' ORDER BY seq ASC'
+        if limit is not None:
+            sql += ' LIMIT ?'
+            params.append(max(0, int(limit)))
+        rows = self._connection().execute(sql, tuple(params)).fetchall()
+        return [
+            ProjectionObligation(
+                seq=int(row['seq']),
+                record_id=str(row['record_id']),
+                op=str(row['op']),
+                enqueued_at=str(row['enqueued_at']),
+                attempts=int(row['attempts']),
+                last_error=row['last_error'],
+            )
+            for row in rows
+        ]
+
+    def complete_projection(self, seq: int) -> None:
+        conn = self._connection()
+        conn.execute('DELETE FROM projection_outbox WHERE seq = ?', (seq,))
+        conn.commit()
+
+    def clear_projection_outbox(self) -> int:
+        """Clear obligations after a verified full-store projection rebuild."""
+        conn = self._connection()
+        row = conn.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()
+        count = int(row[0]) if row else 0
+        conn.execute('DELETE FROM projection_outbox')
+        conn.commit()
+        return count
+
+    def record_projection_failure(self, seq: int, error: str) -> None:
+        conn = self._connection()
+        conn.execute(
+            'UPDATE projection_outbox SET attempts = attempts + 1, '
+            'last_error = ? WHERE seq = ?',
+            (str(error)[:2000], seq),
+        )
+        conn.commit()
+
+    def pending_projection_records(self, *, limit: int | None = None) -> list[MemoryRecord]:
+        out: list[MemoryRecord] = []
+        for item in self.pending_projection(limit=limit):
+            if item.op != 'upsert':
+                continue
+            record = self.get_record(item.record_id)
+            if record is not None:
+                out.append(record)
+        return out
+
+    def _append_stamp_core(self, conn: Any, entry: dict[str, Any]) -> None:
+        conn.execute(
+            'INSERT INTO stamp_ledger(ts, record_id, payload) VALUES (?, ?, ?)',
+            (
+                str(entry.get('ts') or format_time(utc_now())),
+                str(entry.get('record_id') or ''),
+                json.dumps(entry, sort_keys=True),
+            ),
+        )
+
+    def append_stamp_ledger(self, entry: dict[str, Any]) -> None:
+        conn = self._connection()
+        self._append_stamp_core(conn, entry)
+        conn.commit()
+
+    def read_stamp_ledger(self) -> list[dict[str, Any]]:
+        return [
+            json.loads(row['payload'])
+            for row in self._connection().execute(
+                'SELECT payload FROM stamp_ledger ORDER BY seq ASC'
+            ).fetchall()
+        ]
 
     def last_observed_at(self):
         """Return max observed_at across stored records (engine monotonic gate).
@@ -512,21 +707,70 @@ class SqlcipherBackend:
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            conn.execute('DELETE FROM conversations')
-            for convo in conversations:
-                payload_json = json.dumps(convo, sort_keys=True)
-                conn.execute(
-                    'INSERT INTO conversations ('
-                    'conversation_id, created_at, updated_at, schema_version, payload'
-                    ') VALUES (?,?,?,?,?)',
-                    (
-                        str(convo.get('conversation_id', convo.get('id', ''))),
-                        str(convo.get('created_at', '')),
-                        str(convo.get('updated_at', '')),
-                        int(convo.get('schema_version', 1)),
-                        payload_json,
-                    ),
-                )
+            self._write_conversations_core(conn, conversations)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    def _write_conversations_core(
+        self, conn: Any, conversations: list[dict[str, Any]],
+    ) -> None:
+        """Replace conversations on an already-open spanning transaction."""
+        conn.execute('DELETE FROM conversations')
+        for convo in conversations:
+            payload_json = json.dumps(convo, sort_keys=True)
+            conn.execute(
+                'INSERT INTO conversations ('
+                'conversation_id, created_at, updated_at, schema_version, payload'
+                ') VALUES (?,?,?,?,?)',
+                (
+                    str(convo.get('conversation_id', convo.get('id', ''))),
+                    str(convo.get('created_at', '')),
+                    str(convo.get('updated_at', '')),
+                    int(convo.get('schema_version', 1)),
+                    payload_json,
+                ),
+            )
+
+    def commit_portable_import(
+        self,
+        *,
+        records: dict[str, MemoryRecord],
+        events: list[MemoryEvent],
+        edges: dict[str, MemoryEdge],
+        bindings: list[dict[str, Any]],
+        conversations: list[dict[str, Any]],
+    ) -> None:
+        """Replace every portable memory table as one crash-atomic unit.
+
+        The audit table is deliberately retained: importing memory must not
+        erase local security history. Classifier stamps and non-schema store
+        metadata describe the replaced dataset, so they are cleared. The
+        projection outbox is rebuilt to delete vanished ids and upsert every
+        imported record.
+        """
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            old_ids = {
+                str(row['id'])
+                for row in conn.execute('SELECT id FROM records').fetchall()
+            }
+            self._write_records_core(conn, records)
+            self._write_events_core(conn, events)
+            self._write_edges_core(conn, edges)
+            self._write_bindings_core(conn, bindings)
+            self._write_conversations_core(conn, conversations)
+            conn.execute('DELETE FROM projection_outbox')
+            for record_id in sorted(old_ids - records.keys()):
+                self._enqueue_projection_core(conn, record_id, 'delete')
+            for record_id in sorted(records):
+                self._enqueue_projection_core(conn, record_id, 'upsert')
+            conn.execute('DELETE FROM stamp_ledger')
+            conn.execute(
+                "DELETE FROM daecore_meta WHERE key != 'encrypted_schema_version'"
+            )
             conn.commit()
         except Exception:
             conn.rollback()
@@ -672,7 +916,6 @@ class SqlcipherBackend:
         events: list[MemoryEvent],
         edges: dict[str, MemoryEdge],
         bindings: list[dict[str, Any]] | None,
-        allow_unmigrated_scope: bool = False,
     ) -> None:
         """Persist a content-rekey's records+events+edges(+bindings) ATOMICALLY.
 
@@ -683,23 +926,24 @@ class SqlcipherBackend:
         events/edges/bindings still point at vanished old ids. ``bindings=None``
         means the caller has no binding plan to write (leave the table as-is).
 
-        ``allow_unmigrated_scope=True`` is reserved for the scope-attribution
-        backfill — the one rewrite that is ALLOWED to strip the retired legacy
-        scope, because mapping-then-stripping it is its entire job. Every other
-        caller is refused while un-migrated legacy scope exists (the ordering
-        that keeps a content rekey or archive import from destroying the
-        attribution evidence first).
         """
-        if not allow_unmigrated_scope:
-            self._assert_no_unmigrated_scope()
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
+            old_ids = {
+                str(row['id'])
+                for row in conn.execute('SELECT id FROM records').fetchall()
+            }
             self._write_records_core(conn, records)
             self._write_events_core(conn, events)
             self._write_edges_core(conn, edges)
             if bindings is not None:
                 self._write_bindings_core(conn, bindings)
+            conn.execute('DELETE FROM projection_outbox')
+            for record_id in sorted(old_ids - records.keys()):
+                self._enqueue_projection_core(conn, record_id, 'delete')
+            for record_id in sorted(records):
+                self._enqueue_projection_core(conn, record_id, 'upsert')
             conn.commit()
         except Exception:
             conn.rollback()
@@ -775,7 +1019,6 @@ def _record_row(record: MemoryRecord) -> tuple:
         d['state'],
         d.get('source'),
         d.get('source_origin'),
-        d.get('scope'),
         float(d.get('confidence', 0.0)),
         float(d.get('strength', 0.0)),
         float(d.get('base_half_life_hours', 1.0)),
@@ -840,5 +1083,6 @@ __all__ = [
     'EncryptedDbUnavailable',
     'MemoryStoreLockTimeout',
     'MemoryStoreWriteError',
+    'ProjectionObligation',
     'SqlcipherBackend',
 ]

@@ -651,12 +651,9 @@ def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
         return exit_codes.OK
 
     if dry_run:
-        from daecore.memory.store import DEFAULT_PROJECT_ID
-        preview_project_id = (
-            getattr(args, 'project', None) or DEFAULT_PROJECT_ID
-        )
+        from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
         preview_store_path = (
-            home / 'projects' / preview_project_id / 'store.enc'
+            home / 'projects' / GLOBAL_MEMORY_STORE_ID / 'store.enc'
         )
         term.header(
             'daecore store encrypt',
@@ -665,7 +662,7 @@ def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
         )
         term.step('info', f'memory_dir: {memory_dir}', stream=sys.stdout)
         term.step('info', f'home: {home}', stream=sys.stdout)
-        term.step('info', f'project_id: {preview_project_id}', stream=sys.stdout)
+        term.step('info', 'memory_scope: installation-global', stream=sys.stdout)
         for kind, n in counts.items():
             term.step('info', f'{kind}: {n}', stream=sys.stdout)
         term.step(
@@ -699,10 +696,7 @@ def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
     # ------------------------------------------------------------------
     try:
         from daecore.security import sqlcipher_keystore as _keystore
-        from daecore.security.keys import (
-            derive_project_key,
-            encrypted_artifacts_present,
-        )
+        from daecore.security.keys import derive_memory_key, encrypted_artifacts_present
         existing_store = encrypted_artifacts_present(home)
         if flow is not None:
             flow.stage(
@@ -739,19 +733,15 @@ def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
         return exit_codes.USAGE
     master_key = verdict.key
 
-    # Project id resolution. The canonical layout is
-    # ``<home>/projects/<id>/store.enc`` with ``id`` defaulting to the
-    # per-home single-project sentinel from ``memory.store``. The bare
-    # directory name is also the HKDF salt downstream (matches
-    # export/import/doctor convention so a migrated home survives a
-    # full export → import round-trip without rekeying).
-    from daecore.memory.store import DEFAULT_PROJECT_ID
-    project_id = getattr(args, 'project', None) or DEFAULT_PROJECT_ID
-    project_key = derive_project_key(master_key, project_id)
+    # Generated memory has one installation-global canonical authority. The
+    # physical ``projects/default`` id is fixed and never caller-selectable.
+    from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
+    project_id = GLOBAL_MEMORY_STORE_ID  # historical event metadata field
+    memory_key = derive_memory_key(master_key)
 
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    project_dir = home / 'projects' / project_id
-    sqlcipher_path = project_dir / 'store.enc'
+    memory_store_dir = home / 'projects' / GLOBAL_MEMORY_STORE_ID
+    sqlcipher_path = memory_store_dir / 'store.enc'
     # Defensive: a partial run from a previous attempt could leave a
     # half-built store.enc behind. Remove it before opening a fresh
     # connection so the schema bootstrap runs on a clean file.
@@ -763,7 +753,7 @@ def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
         )
     if sqlcipher_path.exists():
         sqlcipher_path.unlink()
-    enc_backend = SqlcipherBackend(project_dir, project_key)
+    enc_backend = SqlcipherBackend(memory_store_dir, memory_key)
     try:
         # Write records, events, edges; bindings + conversations land
         # via the same dispatch when present.

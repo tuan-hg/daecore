@@ -66,6 +66,7 @@ __all__ = [
     'DEFAULT_OVERLOAD_WINDOW_HOURS',
     'TIER_CONTENT_BYTE_LIMITS',
     'ECS_MARKER_FILENAME',
+    'GLOBAL_MEMORY_STORE_ID',
     'DEFAULT_PROJECT_ID',
     '_load_ecs_marker_and_resolve_key',
 ]
@@ -92,13 +93,10 @@ class StoreNotProvisionedError(RuntimeError):
     """Read-only construction found no store to open (``create=False``).
 
     Raised by :func:`_load_ecs_marker_and_resolve_key` when a caller constructs
-    ``MemoryStore(config, create=False)`` and the routed project's ``store.enc``
-    does not yet exist. Read-only / probe callers (reconcile planning, doctor,
-    ``update --check``) catch this and treat the store as absent, so a probe on a
-    home whose routed project is unprovisioned never seals a key or creates a
-    fresh encrypted store — closing the gap where a home-scoped presence probe
-    read "present" while the project-scoped constructor would have provisioned a
-    DIFFERENT (routed) project.
+    ``MemoryStore(config, create=False)`` and the installation-global
+    ``store.enc`` does not yet exist. Read-only/probe callers catch this and
+    treat the store as absent, so observation never seals a key or creates a
+    fresh encrypted authority.
     """
 
 
@@ -115,17 +113,18 @@ verify, plaintext relocation, archon.jsonl.enc) completed clean.
 """
 
 
-DEFAULT_PROJECT_ID = 'default'
-"""Per-home default project id for the single-project layout.
+GLOBAL_MEMORY_STORE_ID = 'default'
+"""Reserved physical id for the one installation-global memory store.
 
-The canonical encrypted layout is ``<home>/projects/<id>/store.enc``.
-When no explicit ``--project`` flag was passed to migrate (the common
-single-project case), the verb uses this id and the auto-route helper
-opens the matching directory. The bare directory name is also the
-HKDF salt for :func:`derive_project_key`, so the convention is
-consistent across migrate (write), auto-route (read), export/import
-(round-trip), and doctor (integrity probe).
+The ``projects/default`` directory remains the on-disk location so the sole
+installation does not need a content rewrite merely to rename a directory.
+``default`` is not a project/workspace selector: runtime memory access never
+consults cwd, config ``project_id``, or ``DAECORE_PROJECT_ID``.
 """
+
+# Internal portable/archive code still uses this physical-layout name. It is
+# not a supported generated-memory routing selector.
+DEFAULT_PROJECT_ID = GLOBAL_MEMORY_STORE_ID
 
 
 def _ecs_home_for(config_or_root) -> Path | None:
@@ -165,67 +164,15 @@ def _active_store_home_for(config_or_root) -> Path | None:
     return Path(repo_root) / '.daecore'
 
 
-def _resolve_project_dir_for_auto_route(home: Path, config_or_root) -> Path:
-    """Pick the per-project directory the auto-route helper should open.
-
-    Canonical layout is ``<home>/projects/<id>/store.enc``. Resolution
-    order (highest priority first):
-
-    1. An explicit project id: a ``project_id`` attribute on an explicitly-
-       passed object, else the ``DAECORE_PROJECT_ID`` environment variable.
-       (The standard loaded Config no longer carries ``project_id`` — the
-       corpus axis renamed it to ``workspace_id`` — so the env var is the live
-       operator knob for the memory-store ECS project.)
-    2. Auto-resolve: walk ``<home>/projects/`` for dirs containing
-       ``store.enc``. Exactly one found → return it. Zero found → lazy
-       target ``<home>/projects/<DEFAULT_PROJECT_ID>/``.  More than one
-       found → raise :class:`EcsRequiredButUnavailableError`; the caller
-       must supply an explicit project id via option 1.
-
-    The bare directory name is what gets fed into HKDF as the salt,
-    so the path returned here uniquely determines the project_key
-    derivation downstream — same convention migrate, export/import,
-    and doctor each use.
-    """
-    projects_root = home / 'projects'
-
-    # Explicit project id — highest priority, overrides auto-resolve
-    # regardless of how many stores exist on disk.
-    explicit_id = (getattr(config_or_root, 'project_id', None) or None) \
-        or (os.environ.get('DAECORE_PROJECT_ID') or None)
-    if explicit_id:
-        return projects_root / explicit_id
-
-    # Auto-resolve: collect all project dirs that already have a store.
-    candidates: list[Path] = []
-    if projects_root.is_dir():
-        for project_dir in sorted(projects_root.iterdir()):
-            if not project_dir.is_dir():
-                continue
-            if (project_dir / 'store.enc').is_file():
-                candidates.append(project_dir)
-
-    if len(candidates) == 1:
-        return candidates[0]
-
-    if len(candidates) > 1:
-        ids = ', '.join(p.name for p in candidates)
-        raise EcsRequiredButUnavailableError(
-            f"Multiple per-project stores found under {projects_root} "
-            f"({ids}). Auto-routing is ambiguous with more than one "
-            f"store.enc present. Pass an explicit project via the "
-            f"DAECORE_PROJECT_ID environment variable to resolve the ambiguity."
-        )
-
-    # Zero candidates — lazy target: project dir will be created on
-    # first write, matching migrate-to-encrypted default behaviour.
-    return projects_root / DEFAULT_PROJECT_ID
+def _global_memory_store_dir(home: Path) -> Path:
+    """Return the sole installation-global generated-memory store directory."""
+    return home / 'projects' / GLOBAL_MEMORY_STORE_ID
 
 
 def _load_ecs_marker_and_resolve_key(
     config_or_root, *, create: bool = True,
 ) -> tuple[Path, bytes, bool] | None:
-    """Return ``(project_dir, project_key)`` when ECS encryption is required.
+    """Return ``(memory_store_dir, memory_key)`` when ECS is required.
 
     Returns ``None`` ONLY when the soft-fallback conditions hold:
       * the config cannot anchor a home (no ``memory_root``);
@@ -248,12 +195,9 @@ def _load_ecs_marker_and_resolve_key(
     ``MemoryStore(config)`` is on encrypted storage; when that promise cannot
     be honored, the store must raise instead of papering over it.
 
-    Project-key derivation uses the BARE PROJECT DIRECTORY NAME as the
-    HKDF salt (``project_key = HKDF(master, salt, info)``). The
-    convention matches what migrate-to-encrypted writes, what
-    export/import use for round-trip, and what doctor uses for its
-    page-integrity probe. The bare name survives home directory
-    relocation without rekeying every project store.
+    The memory key uses a fixed cryptographic domain matching the existing
+    ``projects/default`` store. No caller-controlled project/workspace value
+    participates in path or key selection.
     """
     home = _ecs_home_for(config_or_root)
     if home is None:
@@ -281,17 +225,16 @@ def _load_ecs_marker_and_resolve_key(
         )
 
     # Marker present or config-default encryption enabled — every failure
-    # path is fail-closed from here on. Resolve the routed project dir FIRST
-    # (pure path logic, no key material) so a read-only construction can bail
-    # before touching the keystore.
-    project_dir = _resolve_project_dir_for_auto_route(home, config_or_root)
-    store_exists = (project_dir / 'store.enc').exists()
+    # path is fail-closed from here on. Generated memory has one fixed physical
+    # store; corpus/workspace state cannot select a different authority.
+    memory_store_dir = _global_memory_store_dir(home)
+    store_exists = (memory_store_dir / 'store.enc').exists()
     if not create and not store_exists:
-        # Read-only construction against a not-yet-provisioned project: do NOT
+        # Read-only construction against a not-yet-provisioned store: do NOT
         # resolve a key (which seals/mints material) and do NOT create the
         # store. Signal "nothing to open" so the caller reads it as absent.
-        raise StoreNotProvisionedError(str(project_dir))
-    from daecore.security.keys import derive_project_key
+        raise StoreNotProvisionedError(str(memory_store_dir))
+    from daecore.security.keys import derive_memory_key
     try:
         # Never mint a key over an EXISTING store, regardless of what the
         # caller passed for `create`. A bare `MemoryStore(config)` defaults
@@ -333,8 +276,8 @@ def _load_ecs_marker_and_resolve_key(
             f"warning={verdict.warning!r}). Refusing fallback to "
             f"plaintext JsonlBackend (would create split-state)."
         )
-    project_key = derive_project_key(verdict.key, project_dir.name)
-    return project_dir, project_key, bool(getattr(verdict, 'legacy_source', False))
+    memory_key = derive_memory_key(verdict.key)
+    return memory_store_dir, memory_key, bool(getattr(verdict, 'legacy_source', False))
 
 
 def _plaintext_canonical_residue_exists(home: Path) -> bool:
@@ -353,11 +296,11 @@ def _plaintext_canonical_residue_exists(home: Path) -> bool:
 
 
 class MemoryStore:
-    """File-backed generated memory store.
+    """Canonical generated-memory store over SQLCipher or explicit JSONL.
 
-    ``records.jsonl`` is the materialized current state; ``events.jsonl`` is
-    append-only activation/resolution history. This layer never edits canonical
-    source docs.
+    Fresh configured homes route to ``store.enc``. JSONL remains available for
+    explicit plaintext/test configurations and the one-time migration reader.
+    This layer never edits canonical source docs.
 
     Owns the file lock so that test patches on ``store._locked`` or
     ``store._acquire_file_lock_nonblocking`` intercept every lock acquisition
@@ -376,7 +319,7 @@ class MemoryStore:
         """Construct a MemoryStore over the requested backend.
 
         ``create=False`` is an OPEN-EXISTING mode for read-only / probe callers:
-        if the auto-routed project's encrypted store is not yet provisioned,
+        if the installation-global encrypted store is not yet provisioned,
         construction raises :class:`StoreNotProvisionedError` instead of sealing
         a key and creating a fresh ``store.enc`` (JSONL is lazy and provisions
         nothing on construction regardless).
@@ -396,17 +339,13 @@ class MemoryStore:
         byte-identical.
 
         Default dispatch: when the caller passes neither ``backend`` nor
-        ``encryption_key`` (the bare ``MemoryStore(config)`` pattern used
-        by 25+ existing call sites), the constructor consults the
-        per-home ECS marker file
-        ``<home>/.daecore_ecs_enabled``. Marker present → resolve the
-        master key via :func:`security.sqlcipher_keystore.resolve_key`,
-        derive a project key via HKDF, route to ``SqlcipherBackend``.
-        Marker absent → fall through to ``JsonlBackend`` exactly as the
-        2226 pre-ECS baseline did. The marker is written by
-        ``daecore store encrypt --no-dry-run`` and only after the
-        migration verifies clean, so no live home enters sqlcipher mode
-        without an operator-driven migration.
+        ``encryption_key``, the constructor routes to ``SqlcipherBackend``
+        when the per-home ECS marker exists or the loaded configuration enables
+        encryption. It resolves the master key, derives the fixed memory key via
+        HKDF, and fails closed rather than falling back to plaintext. A legacy
+        home with canonical JSONL must cross over through
+        ``daecore store encrypt --no-dry-run``; fresh encrypted-by-default homes
+        provision SQLCipher directly.
 
         ``backend='sqlcipher'`` (explicit) requires ``encryption_key``
         (32 bytes). The store materializes a SqlcipherBackend rooted at
@@ -430,13 +369,12 @@ class MemoryStore:
 
         # Auto-routing gate — kicks in ONLY on the bare-default call
         # shape (backend='jsonl' AND encryption_key=None). Tests and any
-        # explicit caller that passes either argument bypass this path
-        # entirely, preserving the 2226-test baseline byte-for-byte on
-        # homes that have not migrated. The helper raises
+        # explicit caller that passes either argument bypasses this path
+        # entirely, preserving explicit JSONL/test composition. The helper raises
         # :class:`EcsRequiredButUnavailableError` when the marker is
         # present but the keystore cannot deliver a key — see its
         # docstring for the fail-closed rationale.
-        auto_project_dir: Path | None = None
+        auto_memory_store_dir: Path | None = None
         auto_legacy_source = False
         if backend == 'jsonl' and encryption_key is None:
             # recovery_ro is read-only by construction (there is nothing to
@@ -449,7 +387,7 @@ class MemoryStore:
                 config_or_root, create=resolve_create,
             )
             if auto is not None:
-                auto_project_dir, encryption_key, auto_legacy_source = auto
+                auto_memory_store_dir, encryption_key, auto_legacy_source = auto
                 backend = 'sqlcipher'
 
         if backend == 'sqlcipher':
@@ -457,11 +395,10 @@ class MemoryStore:
                 raise ValueError(
                     "MemoryStore(backend='sqlcipher') requires an encryption_key "
                     "(32 bytes). Resolve via security.sqlcipher_keystore.resolve_key "
-                    "then derive the per-project key via HKDF before construction."
+                    "then derive the appropriate store key before construction."
                 )
-            # When auto-routing fired, the helper picked the project
-            # directory under <home>/projects/<id>/ to match the layout
-            # migrate-to-encrypted writes. When the caller passed an
+            # When auto-routing fired, the helper picked the fixed global
+            # memory directory. When the caller passed an
             # explicit encryption_key, fall back to JsonlBackend's
             # path-resolution so the explicit-sqlcipher path still
             # routes under the (unmigrated) <home>/memory/ root — that
@@ -470,8 +407,8 @@ class MemoryStore:
             # under <home>/projects/.
             jsonl_helper = JsonlBackend(config_or_root)
             backend_root = (
-                auto_project_dir
-                if auto_project_dir is not None
+                auto_memory_store_dir
+                if auto_memory_store_dir is not None
                 else jsonl_helper.memory_dir
             )
             self._backend = SqlcipherBackend(
@@ -513,6 +450,10 @@ class MemoryStore:
         self._thread_lock = threading.RLock()
         self._lock_depth = 0
         self._lock_handle = None
+        # Home for the installation-wide access lease (see access_lock). None
+        # when the caller cannot anchor a home, in which case there is no
+        # store for a replacing operation to contend over either.
+        self._access_home = _active_store_home_for(config_or_root)
         self.lock_timeout_seconds = max(
             0.0,
             float(getattr(
@@ -541,6 +482,17 @@ class MemoryStore:
     @property
     def backend(self):
         return self._backend
+
+    def configure_near_duplicate_probe(
+        self,
+        *,
+        threshold: float,
+        probe,
+    ) -> None:
+        """Configure daemon-owned near-duplicate detection without exposing Engine."""
+        self._engine._near_dup_enabled = True
+        self._engine._near_dup_threshold = float(threshold)
+        self._engine._near_dup_probe = probe
 
     # ------------------------------------------------------------------
     # Path attributes — back-compat; tests and callers access these directly.
@@ -594,6 +546,32 @@ class MemoryStore:
 
     @contextmanager
     def _locked(self):
+        """Serialize this canonical mutation against writers and replacers.
+
+        Two authorities, always in this order. The installation-wide access
+        lease comes first: it lives at the home root, outside the store
+        directory a restore/import replaces, and is what makes a write either
+        complete before the replacement starts or refuse outright instead of
+        landing in a window where nothing preserves it. The store lock then
+        serializes mutations against each other. Reversing the order between
+        two callers would deadlock them.
+        """
+        if self._access_home is None:
+            with self._locked_store():
+                yield
+            return
+        from daecore.memory.access_lock import store_access
+
+        with store_access(
+            self._access_home,
+            operation='memory write',
+            timeout_seconds=self.lock_timeout_seconds,
+        ):
+            with self._locked_store():
+                yield
+
+    @contextmanager
+    def _locked_store(self):
         self._backend._ensure_dir()
         with self._thread_lock:
             if self._lock_depth == 0:
@@ -661,6 +639,23 @@ class MemoryStore:
 
     def list_edges(self) -> list[MemoryEdge]:
         return self._backend.list_edges()
+
+    def pending_projection_records(self, *, limit: int | None = None) -> list[MemoryRecord]:
+        reader = getattr(self._backend, 'pending_projection_records', None)
+        if not callable(reader):
+            return []
+        return reader(limit=limit)
+
+    def _snapshot_backend(self, memory_dir: Path, *, recovery_ro: bool = False):
+        """Return a same-key encrypted peer for a recovery snapshot.
+
+        This is deliberately store-internal: forget code can create/read a
+        standard ``store.enc`` without accepting raw key bytes in its API.
+        """
+        factory = getattr(self._backend, 'snapshot_backend', None)
+        if not callable(factory):
+            raise RuntimeError('snapshot backend is available only for encrypted stores')
+        return factory(memory_dir, recovery_ro=recovery_ro)
 
     # ------------------------------------------------------------------
     # Engine delegates

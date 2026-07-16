@@ -1,13 +1,9 @@
-"""Doctor coverage for ``_memory_stats`` provisioning safety.
+"""Doctor coverage for global-memory-store provisioning safety.
 
 ``_memory_stats(config)`` is a read-only diagnostic: it must never provision
-a project store as a side effect of being asked "what's in the store?". The
-home-scoped presence guard (``_store_presence``) can read 'present' while the
-``DAECORE_PROJECT_ID``-routed project is a different, unprovisioned project —
-``MemoryStore(config)`` in create-mode would happily provision that ghost
-project. This module pins the ``create=False`` + ``StoreNotProvisionedError``
-fix, mirroring the same ``create=False`` usage already established for
-reconcile planning (``daecore.cli.reconcile_commands``).
+the installation-global memory store as a side effect of being asked "what's
+in the store?". Project-scoped Archon stores and a stale
+``DAECORE_PROJECT_ID`` environment variable cannot redirect this read.
 
 Every test uses ``tempfile.mkdtemp(prefix='daecore-ecs-test-')`` so the
 operator's live ``~/.daecore`` is never touched, and resolves the encrypted
@@ -31,9 +27,8 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
-class MemoryStatsGhostProjectTests(unittest.TestCase):
-    """A store under the home but a different ``DAECORE_PROJECT_ID``-routed
-    project must never be silently provisioned by a doctor read."""
+class MemoryStatsGlobalStoreTests(unittest.TestCase):
+    """Doctor never creates or redirects the global memory authority."""
 
     def setUp(self) -> None:
         self._home = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
@@ -49,8 +44,8 @@ class MemoryStatsGhostProjectTests(unittest.TestCase):
         from daecore.memory.store import ECS_MARKER_FILENAME
         (self._home / ECS_MARKER_FILENAME).touch()
 
-        # A provisioned 'alpha' project satisfies the home-scoped presence
-        # guard so _memory_stats proceeds past the absent-store early return.
+        # A provisioned project-scoped Archon store satisfies the broad
+        # encrypted-artifact probe, but it is not the global memory authority.
         alpha_dir = self._home / 'projects' / 'alpha'
         alpha_dir.mkdir(parents=True, exist_ok=True)
         (alpha_dir / 'store.enc').write_bytes(b'')
@@ -73,9 +68,11 @@ class MemoryStatsGhostProjectTests(unittest.TestCase):
         self._keystore.resolve_key = self._orig_resolve
         shutil.rmtree(self._home, ignore_errors=True)
 
-    def test_memory_stats_never_provisions_routed_ghost_project(self) -> None:
+    def test_memory_stats_never_provisions_or_redirects_global_store(self) -> None:
         beta_store = self._home / 'projects' / 'beta' / 'store.enc'
+        global_store = self._home / 'projects' / 'default' / 'store.enc'
         self.assertFalse(beta_store.exists())
+        self.assertFalse(global_store.exists())
 
         with patch.dict(os.environ, {'DAECORE_PROJECT_ID': 'beta'}):
             from daecore.doctor.checks.memory_store import _memory_stats
@@ -83,9 +80,10 @@ class MemoryStatsGhostProjectTests(unittest.TestCase):
 
         self.assertFalse(
             beta_store.exists(),
-            'a doctor read must never provision the routed project store '
+            'a doctor read must never provision a caller-selected store '
             'as a side effect',
         )
+        self.assertFalse(global_store.exists())
         # Zero-state shape -- identical to the home-wide-absent early return.
         self.assertEqual(stats['status'], 'OK')
         self.assertIsNone(stats['path'])

@@ -156,56 +156,6 @@ def test_force_import_replaces_records_and_clears_sidecars(tmp_path):
     assert dest_store.edges_path.read_text(encoding='utf-8') == ''
 
 
-def test_import_refuses_pending_app_wal_without_force(tmp_path):
-    source = _config(tmp_path / 'source')
-    dest = _config(tmp_path / 'dest')
-    MemoryStore(source).remember('portable source memory')
-    archive = tmp_path / 'portable.jsonl'
-    export_portable_archive(source, archive)
-    home = dest.memory_root.parent
-    home.mkdir(parents=True, exist_ok=True)
-    (home / 'write_queue.wal.jsonl').write_text(
-        json.dumps({
-            'id': 'pending-1',
-            'content': 'acked pending memory',
-            'types': ['observation'],
-        }) + '\n',
-        encoding='utf-8',
-    )
-
-    with pytest.raises(PortableImportError, match='pending write queue'):
-        import_portable_archive(dest, archive)
-
-    assert (home / 'write_queue.wal.jsonl').exists()
-
-
-def test_force_import_clears_pending_app_wal_so_old_memories_cannot_replay(tmp_path):
-    source = _config(tmp_path / 'source')
-    dest = _config(tmp_path / 'dest')
-    MemoryStore(source).remember('portable replacement memory')
-    archive = tmp_path / 'portable.jsonl'
-    export_portable_archive(source, archive)
-    home = dest.memory_root.parent
-    home.mkdir(parents=True, exist_ok=True)
-    (home / 'write_queue.wal.jsonl').write_text(
-        json.dumps({
-            'id': 'pending-1',
-            'content': 'stale pending memory',
-            'types': ['observation'],
-        }) + '\n',
-        encoding='utf-8',
-    )
-    (home / 'write_queue.wal.tombstone').write_text('old-flushed\n', encoding='utf-8')
-
-    import_portable_archive(dest, archive, force=True)
-
-    assert not (home / 'write_queue.wal.jsonl').exists()
-    assert not (home / 'write_queue.wal.tombstone').exists()
-    assert [record.content for record in MemoryStore(dest).list_records()] == [
-        'portable replacement memory',
-    ]
-
-
 def test_import_scans_clean_archive_and_reports_no_flags(tmp_path):
     source = _config(tmp_path / 'source')
     dest = _config(tmp_path / 'dest')
@@ -286,10 +236,11 @@ def test_import_allow_unscanned_admits_records_stamped_unavailable(tmp_path, mon
 def test_import_refuses_while_a_live_daemon_holds_the_lifecycle_lock(
     tmp_path, monkeypatch,
 ):
-    """A live daemon's WriteQueue appends the application WAL without any
-    cross-process coordination with the store lock: a concurrent acknowledged
-    write could be deleted by --force or replay into the just-imported store.
-    The import must refuse outright, before any write."""
+    """A live daemon may commit records while an import replaces the store.
+
+    The lifecycle lock prevents replacement from racing content writes or the
+    projection-outbox worker.
+    """
     from daecore.memory import portable as portable_mod
 
     source = _config(tmp_path / 'source')

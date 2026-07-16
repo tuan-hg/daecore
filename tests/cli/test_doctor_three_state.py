@@ -476,7 +476,6 @@ class RenderSnapshotVisibilityTests(unittest.TestCase):
             'last_update': None,
             'mcp_connections': None,
             'event_summary': None,
-            'scope_state': None,
             'daecore_home': '/tmp/daecore',
             'models_warm': None,
             'accelerator': None,

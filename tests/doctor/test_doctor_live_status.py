@@ -41,7 +41,7 @@ class SnapshotShapeTests:
         assert set(snap.keys()) >= {
             'version', 'pid', 'host', 'port', 'alive', 'started_at',
             'uptime_sec', 'last_seen', 'heartbeat_age_sec',
-            'last_update', 'scope_state', 'daecore_home',
+            'last_update', 'daecore_home',
         }
         assert snap['alive'] is False
         assert snap['version'] is None

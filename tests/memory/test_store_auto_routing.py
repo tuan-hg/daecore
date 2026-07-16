@@ -5,11 +5,9 @@ Verifies that bare ``MemoryStore(config)`` calls consult
 the marker is present, while remaining identical to the pre-encryption
 baseline when the marker is absent.
 
-Also covers the ``_resolve_project_dir_for_auto_route`` ambiguity guard:
-when >1 per-project ``store.enc`` exists and no explicit project id is
-supplied, the helper raises
-``EcsRequiredButUnavailableError`` rather than silently routing to the
-first alphabetical project.
+Also covers the global-memory routing rule: other project-scoped stores and
+the retired ``DAECORE_PROJECT_ID`` environment variable cannot partition or
+redirect generated memory.
 
 Every test uses ``tempfile.mkdtemp(prefix='daecore-ecs-test-')`` so the
 operator's live ``~/.daecore`` is never touched.
@@ -171,12 +169,8 @@ class StoreAutoRoutingTests(unittest.TestCase):
         )
         self.assertIsInstance(store.backend, SqlcipherBackend)
 
-    def test_create_false_raises_for_unprovisioned_routed_project(self) -> None:
-        """Read-only construction (create=False) against an ECS home whose
-        ROUTED project has no store.enc raises StoreNotProvisionedError WITHOUT
-        resolving a key or creating a store — closing the gap where a
-        home-scoped presence probe read 'present' but the project-scoped
-        constructor would have provisioned a DIFFERENT routed project."""
+    def test_create_false_raises_for_unprovisioned_global_store(self) -> None:
+        """Read-only construction never provisions the global store."""
         from daecore.memory.store import (
             ECS_MARKER_FILENAME,
             MemoryStore,
@@ -189,6 +183,9 @@ class StoreAutoRoutingTests(unittest.TestCase):
             # Nothing provisioned as a side effect (no key sealed, no store).
             self.assertFalse(
                 (self._home / 'projects' / 'ghost' / 'store.enc').exists()
+            )
+            self.assertFalse(
+                (self._home / 'projects' / 'default' / 'store.enc').exists()
             )
 
     def test_create_false_forwards_get_only_to_keystore_for_existing_store(self) -> None:
@@ -209,8 +206,8 @@ class StoreAutoRoutingTests(unittest.TestCase):
         )
 
         (self._home / ECS_MARKER_FILENAME).touch()
-        # A single PROVISIONED project so auto-routing is unambiguous and the
-        # create=False store-absent short-circuit does NOT fire.
+        # Provision the one global memory store so the create=False
+        # store-absent short-circuit does not fire.
         project_dir = self._home / 'projects' / 'default'
         project_dir.mkdir(parents=True, exist_ok=True)
         (project_dir / 'store.enc').touch()
@@ -454,12 +451,8 @@ class StoreAutoRoutingTests(unittest.TestCase):
         promote.assert_not_called()
 
 
-class ResolveProjectDirAutoRoutingTests(unittest.TestCase):
-    """_resolve_project_dir_for_auto_route ambiguity guard.
-
-    Tests exercise the helper directly to avoid the keystore + SqlcipherBackend
-    machinery needed for full MemoryStore construction with multiple stores.
-    """
+class GlobalMemoryStoreRoutingTests(unittest.TestCase):
+    """Generated memory always resolves to one installation-global store."""
 
     def setUp(self) -> None:
         self._home = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
@@ -480,88 +473,38 @@ class ResolveProjectDirAutoRoutingTests(unittest.TestCase):
         (project_dir / 'store.enc').touch()
         return project_dir
 
-    def test_multi_project_auto_route_raises_without_explicit_project_id(self) -> None:
-        """Two store.enc files + no explicit id → EcsRequiredButUnavailableError."""
-        from daecore.memory.store import (
-            EcsRequiredButUnavailableError,
-            _resolve_project_dir_for_auto_route,
-        )
+    def test_other_project_stores_never_make_memory_routing_ambiguous(self) -> None:
+        from daecore.memory.store import _global_memory_store_dir
+
         self._make_store_enc('alpha')
         self._make_store_enc('beta')
 
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop('DAECORE_PROJECT_ID', None)
-            with self.assertRaises(EcsRequiredButUnavailableError) as ctx:
-                _resolve_project_dir_for_auto_route(self._home, self._config)
-
-        self.assertIn(
-            'DAECORE_PROJECT_ID', str(ctx.exception),
-            'error message must name DAECORE_PROJECT_ID so the operator '
-            'knows how to resolve the ambiguity',
+        self.assertEqual(
+            _global_memory_store_dir(self._home),
+            self._home / 'projects' / 'default',
         )
 
-    def test_multi_project_auto_route_uses_config_project_id(self) -> None:
-        """Two store.enc files + config.project_id='beta' → routes to beta."""
-        from daecore.memory.store import _resolve_project_dir_for_auto_route
+    def test_environment_project_id_cannot_partition_memory(self) -> None:
+        from daecore.memory.store import _global_memory_store_dir
 
         self._make_store_enc('alpha')
-        beta_dir = self._make_store_enc('beta')
-
-        config = types.SimpleNamespace(
-            memory_root=self._memory_dir,
-            repo_root=self._home,
-            project_id='beta',
-        )
-
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop('DAECORE_PROJECT_ID', None)
-            result = _resolve_project_dir_for_auto_route(self._home, config)
-
-        self.assertEqual(result, beta_dir)
-
-    def test_multi_project_auto_route_uses_env_project_id(self) -> None:
-        """Two store.enc files + DAECORE_PROJECT_ID=alpha → routes to alpha."""
-        from daecore.memory.store import _resolve_project_dir_for_auto_route
-
-        alpha_dir = self._make_store_enc('alpha')
         self._make_store_enc('beta')
 
         with patch.dict(os.environ, {'DAECORE_PROJECT_ID': 'alpha'}):
-            result = _resolve_project_dir_for_auto_route(self._home, self._config)
+            result = _global_memory_store_dir(self._home)
 
-        self.assertEqual(result, alpha_dir)
-
-    def test_single_project_auto_route_still_works(self) -> None:
-        """Regression: exactly one store.enc → auto-routes without error."""
-        from daecore.memory.store import _resolve_project_dir_for_auto_route
-
-        only_dir = self._make_store_enc('solo')
-
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop('DAECORE_PROJECT_ID', None)
-            result = _resolve_project_dir_for_auto_route(self._home, self._config)
-
-        self.assertEqual(result, only_dir)
-
-    def test_explicit_project_id_for_nonexistent_project_uses_lazy_target(self) -> None:
-        """Explicit id with no matching dir on disk → lazy target path returned."""
-        from daecore.memory.store import _resolve_project_dir_for_auto_route
-
-        # No projects dir at all — nothing on disk.
-        config = types.SimpleNamespace(
-            memory_root=self._memory_dir,
-            repo_root=self._home,
-            project_id='ghost',
+        self.assertEqual(
+            result,
+            self._home / 'projects' / 'default',
         )
 
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop('DAECORE_PROJECT_ID', None)
-            result = _resolve_project_dir_for_auto_route(self._home, config)
+    def test_global_memory_store_uses_one_lazy_target(self) -> None:
+        from daecore.memory.store import _global_memory_store_dir
 
-        expected = self._home / 'projects' / 'ghost'
-        self.assertEqual(result, expected)
+        expected = self._home / 'projects' / 'default'
+        self.assertEqual(_global_memory_store_dir(self._home), expected)
         # Lazy target — the directory need not exist yet.
-        self.assertFalse(result.exists())
+        self.assertFalse(expected.exists())
 
 
 class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):

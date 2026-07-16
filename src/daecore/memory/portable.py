@@ -10,9 +10,6 @@ from daecore.memory.schema import MemoryRecord
 from daecore.memory.store import MemoryStore
 from daecore.paths import home
 
-APP_WAL_NAME = 'write_queue.wal.jsonl'
-APP_WAL_TOMBSTONE_NAME = 'write_queue.wal.tombstone'
-
 
 @dataclass(frozen=True)
 class PortableExportResult:
@@ -73,64 +70,6 @@ def _daecore_home(config) -> Path:
     if memory_root is not None:
         return Path(memory_root).parent
     return home()
-
-
-def _app_wal_paths(config, *, memory_dir: Path | str | None = None) -> tuple[Path, Path]:
-    """Resolve the application write-queue WAL + tombstone paths.
-
-    The daemon derives its queue root from the ACTIVE store's ``memory_dir``
-    parent (server/lifecycle.py), NOT from config.memory_root — the two agree
-    for a plaintext store (``<home>/memory`` → ``<home>``) but diverge under
-    encrypted routing (``<home>/projects/<id>`` → ``<home>/projects``) and for
-    repo-rooted stores (``<repo>/.daecore/memory`` → ``<repo>/.daecore``).
-    Callers holding a store MUST pass its ``memory_dir`` so the pending-WAL
-    guard and the clear target the queue the daemon actually appends to; the
-    config-only form is the home-level fallback for callers with no store.
-    """
-    if memory_dir is not None:
-        root = Path(memory_dir).parent
-    else:
-        root = _daecore_home(config)
-    return root / APP_WAL_NAME, root / APP_WAL_TOMBSTONE_NAME
-
-
-def _read_tombstoned_ids(path: Path) -> set[str]:
-    try:
-        return {
-            line.strip()
-            for line in path.read_text(encoding='utf-8').splitlines()
-            if line.strip()
-        }
-    except FileNotFoundError:
-        return set()
-
-
-def _has_pending_app_wal(config, *, memory_dir: Path | str | None = None) -> bool:
-    wal_path, tombstone_path = _app_wal_paths(config, memory_dir=memory_dir)
-    tombstoned = _read_tombstoned_ids(tombstone_path)
-    try:
-        raw = wal_path.read_bytes()
-    except FileNotFoundError:
-        return False
-    for raw_line in raw.splitlines():
-        line = raw_line.decode('utf-8', errors='replace').strip()
-        if not line:
-            continue
-        try:
-            payload = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(payload, dict):
-            continue
-        record_id = payload.get('id')
-        if record_id and record_id not in tombstoned:
-            return True
-    return False
-
-
-def _clear_app_wal(config, *, memory_dir: Path | str | None = None) -> None:
-    for path in _app_wal_paths(config, memory_dir=memory_dir):
-        path.unlink(missing_ok=True)
 
 
 def _daemon_holds_lifecycle_lock(config) -> bool:
@@ -338,14 +277,9 @@ def import_portable_archive(
     back). The prior three independent writes could crash into a mixed
     store: new records beside stale events/edges still naming replaced ids.
 
-    A live daemon refuses the import outright: its WriteQueue appends the
-    application WAL without any cross-process coordination with the store
-    lock, so a concurrent acknowledged write could be deleted by ``--force``
-    or replay old records into the just-imported store. Under ``--force``
-    the WAL is cleared BEFORE the commit — pending writes were sanctioned
-    for discard by the flag, and a stale WAL surviving a crash-after-commit
-    would silently replay replaced records into the new store, which is the
-    worse failure.
+    A live daemon refuses the import outright so a replacement cannot race
+    active requests or the projection outbox worker. The encrypted backend's
+    replacement transaction clears and rebuilds projection obligations.
     """
     archive_path = Path(archive)
     records = _read_portable_records(config, archive_path)
@@ -359,8 +293,8 @@ def import_portable_archive(
     )
     if _daemon_holds_lifecycle_lock(config):
         raise PortableImportError(
-            'a running daemon holds the lifecycle lock; its write queue '
-            'cannot be coordinated with a store replacement. Stop it '
+            'a running daemon holds the lifecycle lock and cannot be '
+            'coordinated with a store replacement. Stop it '
             '(`daecore stop`) and re-run the import.'
         )
     store = MemoryStore(config)
@@ -373,16 +307,10 @@ def import_portable_archive(
         if callable(recover):
             recover()
         existing = backend._read_records()
-        pending_app_wal = _has_pending_app_wal(
-            config, memory_dir=store.memory_dir,
-        )
-        if (existing or pending_app_wal) and not force:
+        if existing and not force:
             raise PortableImportError(
-                'memory store or pending write queue is non-empty; '
-                'pass --force to replace it'
+                'memory store is non-empty; pass --force to replace it'
             )
-        if force:
-            _clear_app_wal(config, memory_dir=store.memory_dir)
         # Bindings: [] clears the encrypted backend's table (old bindings
         # reference replaced record ids); None on the JSONL backend, which
         # has no bindings table to clear.

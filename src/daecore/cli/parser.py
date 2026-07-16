@@ -80,8 +80,8 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'prune': VisibilityClass.OPERATOR,
     'relocate': VisibilityClass.OPERATOR,
     'encrypt': VisibilityClass.DEV_ONLY,
+    'encrypt-index': VisibilityClass.DEV_ONLY,
     'rekey': VisibilityClass.DEV_ONLY,
-    'attribute': VisibilityClass.DEV_ONLY,
 }
 
 _REPORT_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -987,21 +987,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     encrypt_p.add_argument(
-        '--project',
-        help=(
-            'Restrict migration to one project id. Reserved for the future '
-            'multi-project layout; in the current flat layout this is '
-            'ignored and the verb operates on the single per-home project.'
-        ),
-    )
-    encrypt_p.add_argument(
-        '--all', action='store_true',
-        help=(
-            'Migrate every project under the home. In the current flat '
-            'layout equivalent to no flag (one project per home).'
-        ),
-    )
-    encrypt_p.add_argument(
         '--no-dry-run', action='store_true',
         help=(
             'Mutate. Without this flag the verb prints the plan + counts '
@@ -1025,6 +1010,29 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     encrypt_p.set_defaults(store_func=_cmd_migrate_to_encrypted)
+
+    from daecore.cli.index_migrate_commands import (
+        cmd_encrypt_index as _cmd_encrypt_index,
+    )
+    encrypt_index_p = store_sub.add_parser(
+        'encrypt-index',
+        help=(
+            'Absorb retired plaintext write artifacts and rebuild the retrieval '
+            'index as a verified encrypted generation (dry-run by default).'
+        ),
+    )
+    encrypt_index_p.add_argument(
+        '--no-dry-run', action='store_true',
+        help='Apply the one-time migration; default is a read-only inventory.',
+    )
+    encrypt_index_p.add_argument(
+        '--ingest-deadletter', action='store_true',
+        help=(
+            'Explicitly retry every retired write-queue dead-letter record. '
+            'Without this flag any dead-letter row refuses the migration.'
+        ),
+    )
+    encrypt_index_p.set_defaults(store_func=_cmd_encrypt_index)
 
     # --- verify: transparency-log integrity ----------------------------------
     verify_events_p = verify_sub.add_parser(
@@ -1568,8 +1576,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     memory_reclassify_p = memory_sub.add_parser(
         'reclassify',
-        help='Re-stamp memory records through the comprehension classifier '
-             '(scoped to the current workspace by default; --all for every workspace)',
+        help='Re-stamp all generated memory and the current corpus workspace; '
+             '--all widens the corpus side',
     )
     memory_reclassify_p.add_argument(
         '--dry-run', action='store_true',
@@ -1579,8 +1587,8 @@ def build_parser() -> argparse.ArgumentParser:
         '--all', '--global',
         dest='all_workspaces',
         action='store_true',
-        help='re-stamp records in EVERY workspace (incl. unattributed); '
-             'default scopes to the current workspace, like `refresh`',
+        help='also re-stamp corpus chunks from every workspace (including '
+             'unattributed); generated memory is always installation-global',
     )
     memory_reclassify_p.set_defaults(memory_func=_cli.cmd_reclassify)
 
@@ -1658,42 +1666,6 @@ def build_parser() -> argparse.ArgumentParser:
         help='Write changes (default: dry-run census of would-merge groups).',
     )
     rekey_p.set_defaults(store_func=_cmd_migrate_content_rekey)
-
-    # store attribute: map the retired free-text scope onto workspace_id.
-    from daecore.cli.attribute_commands import (
-        cmd_store_attribute as _cmd_store_attribute,
-    )
-    attribute_p = store_sub.add_parser(
-        'attribute',
-        help=(
-            'Backfill workspace attribution from the retired scope field '
-            '(idempotent; dry-run by default).'
-        ),
-    )
-    attribute_p.add_argument(
-        '--map',
-        action='append',
-        metavar='SCOPE=WORKSPACE',
-        help=(
-            'Map a legacy scope value onto a workspace id or display name '
-            '(repeatable). Authoritative over auto-resolution.'
-        ),
-    )
-    attribute_p.add_argument(
-        '--unmapped',
-        choices=['refuse', 'unattribute'],
-        default='refuse',
-        help=(
-            'Disposition for scope values that resolve to no registered '
-            'workspace (default: refuse the apply rather than guess).'
-        ),
-    )
-    attribute_p.add_argument(
-        '--apply',
-        action='store_true',
-        help='Write changes (default: dry-run census of the proposed mapping).',
-    )
-    attribute_p.set_defaults(store_func=_cmd_store_attribute)
 
     _finalize_help_surface(store_sub, show_dev, _STORE_COMMAND_VISIBILITY)
     _finalize_help_surface(report_sub, show_dev, _REPORT_COMMAND_VISIBILITY)
@@ -1806,7 +1778,14 @@ def main():
     """
     from daecore.cli import exit_codes
     from daecore.memory.store import EcsRequiredButUnavailableError
+    from daecore.security.lock_state import StoreLockedError
+    from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
     from daecore.storage.fs_safety import StoreFsUnsafeError
+    from daecore.storage.index_generations import (
+        GenerationActivationError,
+        GenerationLeaseHeldError,
+    )
+    from daecore.storage.index_key import IndexKeyUnavailable
     debug = _debug_enabled()
     _traceback_flags = ('--traceback', '--debug')
     if any(flag in sys.argv[1:] for flag in _traceback_flags):
@@ -1832,12 +1811,41 @@ def main():
             stream=sys.stderr,
         )
         rc = exit_codes.FAILED
-    except EcsRequiredButUnavailableError as exc:
+    except (
+        EcsRequiredButUnavailableError,
+        IndexKeyUnavailable,
+        KeystoreUnavailableError,
+        StoreLockedError,
+    ) as exc:
         from daecore import term
         term.step(
             'fail',
-            'encrypted memory store unavailable',
-            detail=str(exc),
+            'store locked: master key unavailable',
+            detail=f'{exc}; check the OS keychain, then run `daecore doctor`',
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore doctor', stream=sys.stderr)
+        rc = exit_codes.FAILED
+    except GenerationLeaseHeldError as exc:
+        from daecore import term
+        term.step(
+            'fail',
+            'index busy: another process owns the generation lifecycle',
+            detail=(
+                f'{exc}; a running daemon or another daecore command is '
+                'building the index — retry after it finishes, or run '
+                '`daecore restart`'
+            ),
+            stream=sys.stderr,
+        )
+        rc = exit_codes.FAILED
+    except GenerationActivationError as exc:
+        from daecore import term
+        term.step(
+            'fail',
+            'index pointer unusable after generation cutover',
+            detail=f'{exc}; run `daecore doctor` to inspect, then '
+                   '`daecore refresh --all` to rebuild and heal the pointer',
             stream=sys.stderr,
         )
         term.fix_hint('daecore doctor', stream=sys.stderr)

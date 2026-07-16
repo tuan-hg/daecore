@@ -3,15 +3,9 @@
 All tests use ``tempfile.mkdtemp(prefix='daecore-ecs-test-')``; live
 ``~/.daecore`` is never touched.
 
-Design note — why file-copy rather than Connection.backup():
-  SQLCipher's Connection.backup() copies pages but writes a *new* random IV
-  into page 1 of the destination, making source and dest byte-divergent.
-  shutil.copy2 after PRAGMA wal_checkpoint(TRUNCATE) avoids the IV-rotation
-  problem.  However, the checkpoint and the WAL sidecar copy are not atomic:
-  a concurrent writer may extend the WAL between those two steps, causing the
-  encrypted byte sequences of source and destination to differ.  Tests must
-  therefore verify semantic (decrypted row-set) equivalence rather than
-  byte identity.
+The backup is an online SQLCipher snapshot. Encrypted bytes may differ because
+the destination receives fresh cipher page state; the contract is a consistent,
+decryptable, semantically equivalent database snapshot.
 """
 from __future__ import annotations
 
@@ -151,6 +145,23 @@ class BackupEncryptedTests(unittest.TestCase):
         finally:
             plain.close()
 
+    def test_backup_never_split_copies_the_database_and_wal(self) -> None:
+        """A snapshot must not assemble independently raced filesystem copies."""
+        from daecore.backup import backup_encrypted_store
+
+        key = b'\x9a' * 32
+        src = self._tmp / 'online-source.enc'
+        dst = self._tmp / 'online-backup.enc'
+        _seed_store(src, key, n=4)
+
+        with patch(
+            'daecore.backup.core.shutil.copy2',
+            side_effect=AssertionError('raw split-copy path used'),
+        ):
+            backup_encrypted_store(src, dst, key)
+
+        self.assertEqual(_read_store(dst, key), _read_store(src, key))
+
     # ------------------------------------------------------------------
     # test 2: concurrent active write
     # ------------------------------------------------------------------
@@ -162,11 +173,9 @@ class BackupEncryptedTests(unittest.TestCase):
         consistent snapshot; the final committed state (including the
         thread-A write) is readable from the backup.
 
-        Byte-divergence note: because the WAL sidecar copy is not atomic with
-        the checkpoint, the encrypted byte sequences of source and destination
-        may differ after the concurrent write completes.  This is expected
-        behaviour — both stores must decrypt cleanly; byte identity is not
-        required or tested.
+        Ciphertext bytes may differ because the destination snapshot has its
+        own page-encryption state. Both databases must decrypt cleanly; byte
+        identity is neither required nor tested.
         """
         from daecore.backup import backup_encrypted_store
         from daecore.storage.encrypted import open_encrypted_db
@@ -205,7 +214,7 @@ class BackupEncryptedTests(unittest.TestCase):
         self.assertTrue(dst.exists(), 'backup file was not created')
 
         # Both source and destination must decrypt cleanly regardless of
-        # byte-level divergence caused by the concurrent write.
+        # destination cipher-page differences.
         src_rows = _read_store(src, key)
         dst_rows = _read_store(dst, key)
         self.assertIsInstance(src_rows, list, 'source did not decrypt cleanly')

@@ -15,21 +15,25 @@ each database its own sidecars, so that failure class cannot occur. The same
 side-by-side + atomic-flip shape is already daecore's auto-update model for
 runtime venvs.
 
-Legacy compatibility: with no pointer file present, every helper resolves to
-the bare base path (``index.db``) and behaves exactly as before — the pointer
-is only born when a generational build commits. The legacy file is retired by
-:func:`prune_generations` once a pointer exists, when no process holds it.
+Before the one-time generation cutover, a missing pointer resolves to the bare
+base path (``index.db``). The first committed generation publishes an
+irreversible activation marker before the pointer; after that marker exists, a
+missing, malformed, or dangling pointer fails closed instead of reopening a
+stale legacy file. :func:`prune_generations` then retires the legacy file when
+no process holds it.
 """
 from __future__ import annotations
 
 import json
 import os
-import sqlite3
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 POINTER_SUFFIX = '.pointer.json'
+ACTIVATION_SUFFIX = '.generations-activated.json'
 _GEN_FMT = '.gen-{n:04d}'
 _POINTER_SCHEMA = 1
 # Current + one predecessor: the predecessor survives one build cycle as the
@@ -40,6 +44,18 @@ DEFAULT_KEEP = 2
 
 class IndexIntegrityError(RuntimeError):
     """A built index file failed SQLite's integrity verification."""
+
+
+class GenerationActivationError(RuntimeError):
+    """Generation activation forbids fallback but the pointer is unusable."""
+
+
+class GenerationLeaseHeldError(RuntimeError):
+    """Another process or thread owns the full generation lifecycle."""
+
+
+_lease_registry_lock = threading.Lock()
+_lease_registry: dict[str, threading.Lock] = {}
 
 
 @dataclass(frozen=True)
@@ -54,32 +70,104 @@ def pointer_path(base: str | Path) -> Path:
     return base.with_name(base.name + POINTER_SUFFIX)
 
 
+def generation_activation_marker(base: str | Path) -> Path:
+    base = Path(base)
+    return base.with_name(base.name + ACTIVATION_SUFFIX)
+
+
+def generation_lease_path(base: str | Path) -> Path:
+    base = Path(base)
+    return base.with_name(base.name + '.generation.lock')
+
+
+@contextmanager
+def generation_lease(base: str | Path):
+    """Own allocation through verification, pointer commit, and replay.
+
+    A filename-only ``O_EXCL`` reservation does not serialize two builders:
+    both can allocate from the same pointer generation before either commits.
+    This lease combines an in-process mutex with the same OS-released file lock
+    used by the daemon lifecycle, and callers hold it around the entire build.
+    """
+    from daecore.daemon.lock import LockHeldError, acquire_exclusive
+
+    base_path = Path(base).resolve(strict=False)
+    key = str(generation_lease_path(base_path))
+    with _lease_registry_lock:
+        local = _lease_registry.setdefault(key, threading.Lock())
+    if not local.acquire(blocking=False):
+        raise GenerationLeaseHeldError(
+            f'generation lifecycle already active for {base_path}'
+        )
+    try:
+        try:
+            with acquire_exclusive(generation_lease_path(base_path)):
+                yield
+        except LockHeldError as exc:
+            raise GenerationLeaseHeldError(
+                f'generation lifecycle already active for {base_path}'
+            ) from exc
+    finally:
+        local.release()
+
+
+def _invalid_pointer(base: str | Path, detail: str) -> None:
+    marker = generation_activation_marker(base)
+    if marker.exists():
+        raise GenerationActivationError(
+            f'generations are activated at {marker}, but the generation '
+            f'pointer is {detail}; refusing legacy {Path(base)} fallback.'
+        )
+
+
 def generation_path(base: str | Path, generation: int) -> Path:
     base = Path(base)
     return base.with_name(base.name + _GEN_FMT.format(n=generation))
 
 
-def read_pointer(base: str | Path) -> Pointer | None:
-    """The installed generation, or None when unset/invalid/missing on disk.
+def logical_index_base(path: str | Path) -> Path:
+    """Return ``index.db`` for an exact ``index.db.gen-NNNN`` path.
 
-    A pointer naming a vanished file is treated as absent rather than an
-    error: resolution falls back to the legacy base path, and the next build
-    re-establishes a valid pointer.
+    Builders and already-resolved readers legitimately open generation files
+    directly. Encryption policy still belongs to the logical base, where the
+    irreversible marker lives; treating the generation filename as a separate
+    logical index could create plaintext after cutover.
+    """
+    path = Path(path)
+    head, separator, tail = path.name.rpartition('.gen-')
+    if separator and head and tail.isdigit():
+        return path.with_name(head)
+    return path
+
+
+def read_pointer(base: str | Path) -> Pointer | None:
+    """Return the installed generation or the pre-cutover ``None`` state.
+
+    Once the activation marker exists, an unset, invalid, or dangling pointer
+    raises :class:`GenerationActivationError`; legacy fallback is then
+    permanently forbidden.
     """
     pp = pointer_path(base)
     try:
         raw = json.loads(pp.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        _invalid_pointer(base, 'missing')
+        return None
     except (OSError, ValueError):
+        _invalid_pointer(base, 'unreadable or malformed')
         return None
     if not isinstance(raw, dict):
+        _invalid_pointer(base, 'malformed')
         return None
     try:
         generation = int(raw['generation'])
         name = str(raw['filename'])
     except (KeyError, TypeError, ValueError):
+        _invalid_pointer(base, 'malformed')
         return None
     gen_file = Path(base).with_name(name)
     if not gen_file.exists():
+        _invalid_pointer(base, f'dangling (missing {gen_file.name})')
         return None
     return Pointer(
         generation=generation,
@@ -108,9 +196,28 @@ def begin_generation(base: str | Path) -> Path:
 
     The returned path is a plain filename the builder writes into; nothing is
     visible to readers until :func:`commit_generation` flips the pointer.
+
+    An activated but missing/corrupt pointer remains a hard read failure, but
+    must not make a full rebuild impossible. In that recovery state every
+    extant generation is unreadable dead weight (reads fail closed), so they
+    are reclaimed here — otherwise repeated failed recovery attempts accrete
+    one full-size copy each, starving the disk the recovery build needs.
+    Allocation still advances past the highest number ever seen, reclaimed or
+    not: a straggler that keeps an old file alive can never collide with the
+    new build, and numbering stays monotonic. The caller's generation lease
+    (which also excludes concurrent builders from this reclaim) then permits a
+    verified pointer replacement to heal the installation without ever serving
+    the legacy base file.
     """
-    ptr = read_pointer(base)
-    n = (ptr.generation if ptr is not None else 0) + 1
+    base = Path(base)
+    try:
+        ptr = read_pointer(base)
+    except GenerationActivationError:
+        extant = _numeric_generations(base)
+        _unlink_generation_set(path for _, path in extant)
+        n = max((g for g, _ in extant), default=0) + 1
+    else:
+        n = (ptr.generation if ptr is not None else 0) + 1
     target = generation_path(base, n)
     for stale in (target, _wal(target), _shm(target)):
         try:
@@ -131,13 +238,24 @@ def verify_index_file(path: str | Path) -> None:
     2026-07-07 corruption shipped behind an exit-0 refresh, so the exit code
     of the build is explicitly not trusted as the success signal.
     """
+    from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+    from daecore.storage.index_key import IndexKeyUnavailable
+
     try:
-        conn = sqlite3.connect(str(path))
+        from daecore import storage
+
+        conn = storage.open_db_readonly(path)
         try:
             row = conn.execute('PRAGMA quick_check').fetchone()
         finally:
             conn.close()
-    except sqlite3.Error as e:
+    except (IndexKeyUnavailable, KeystoreUnavailableError):
+        # Key resolution failing is an environmental condition, not evidence
+        # about the artifact. Wrapping it as corruption would make callers
+        # delete a legitimately-built generation over a transient keystore
+        # hiccup; let it surface as the key-availability problem it is.
+        raise
+    except Exception as e:
         raise IndexIntegrityError(
             f'index verification could not run on {path}: {e}'
         ) from e
@@ -164,6 +282,22 @@ def commit_generation(base: str | Path, built_path: Path) -> Pointer:
     generation = int(name[len(prefix):])
     verify_index_file(built_path)
 
+    # Encryption posture becomes irreversible before the generation pointer is
+    # visible. A crash after publishing an encrypted pointer but before writing
+    # this marker could otherwise let the next rebuild allocate a plaintext
+    # generation on a relocated home whose global ECS marker is elsewhere.
+    # First cutover runs while the daemon is stopped; existing encrypted
+    # rebuilds already serve an encrypted predecessor.
+    from daecore.storage.index_key import mark_index_encrypted, plain_sqlite_can_read
+
+    if not plain_sqlite_can_read(built_path):
+        mark_index_encrypted(base, generation=generation)
+
+    # Publish the irreversible generations marker BEFORE the pointer. A crash
+    # in this narrow window fails closed on restart instead of reopening a
+    # stale legacy index. A subsequent retry can finish the pointer commit.
+    _write_activation_marker(base)
+
     pp = pointer_path(base)
     payload = json.dumps({
         'schema': _POINTER_SCHEMA,
@@ -182,7 +316,39 @@ def commit_generation(base: str | Path, built_path: Path) -> Pointer:
     except OSError:
         pass
     _replace_with_retry(tmp, pp)
-    return Pointer(generation=generation, path=built_path, created_at=time.time())
+    _fsync_directory(pp.parent)
+    created_at = time.time()
+    return Pointer(generation=generation, path=built_path, created_at=created_at)
+
+
+def _write_activation_marker(base: Path) -> None:
+    marker = generation_activation_marker(base)
+    if marker.exists():
+        return
+    temp = marker.with_name(marker.name + f'.tmp.{os.getpid()}')
+    payload = json.dumps({
+        'schema': 1,
+        'activated_at': time.time(),
+    }, sort_keys=True)
+    with temp.open('w', encoding='utf-8', newline='\n') as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    _replace_with_retry(temp, marker)
+    _fsync_directory(marker.parent)
+
+
+def _fsync_directory(path: Path) -> None:
+    if os.name == 'nt':
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
 
 
 def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
@@ -194,20 +360,32 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     is best-effort: a file held open (Windows sharing violation) is skipped
     silently and reclaimed by a later prune — pruning never blocks or fails a
     build that already committed.
+
+    Within one victim the sidecars go before the database file, and a held
+    sidecar aborts that victim: rediscovery keys on the bare generation
+    filename, so deleting it while a sidecar lingered would orphan the sidecar
+    permanently. Sidecars already orphaned that way are swept independently.
+
+    While generations are activated but the pointer is unusable, reads fail
+    closed — nothing can serve ANY generation until a verified rebuild heals
+    the pointer, so superseded copies are dead weight and must not starve the
+    recovery build of disk. In that state the newest numeric generation alone
+    survives (a recovery build may be writing it; prune is not guaranteed the
+    generation lease) and everything else, the forbidden legacy file included,
+    is reclaimed.
     """
     base = Path(base)
-    ptr = read_pointer(base)
+    try:
+        ptr = read_pointer(base)
+    except GenerationActivationError:
+        gens = sorted(_numeric_generations(base))
+        doomed = [path for _, path in gens[:-1]]
+        doomed.extend([base, base.with_name(base.name + '.rebuild')])
+        return _unlink_generation_set(doomed) + _sweep_orphaned_sidecars(base)
     if ptr is None:
         return 0
 
-    removed = 0
-    prefix = base.name + '.gen-'
-    gens: list[tuple[int, Path]] = []
-    for cand in base.parent.glob(base.name + '.gen-*'):
-        tail = cand.name[len(prefix):]
-        # Sidecars ('0007-wal') and temps fail isdigit — only bare generations pass.
-        if tail.isdigit():
-            gens.append((int(tail), cand))
+    gens = _numeric_generations(base)
     survivors = {g for g, _ in sorted(gens, reverse=True)[:max(keep, 1)]}
     survivors.add(ptr.generation)
 
@@ -215,15 +393,62 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     # The legacy layout's file + sidecars + any orphaned rename-era temp are
     # superseded the moment a pointer exists.
     doomed.extend([base, base.with_name(base.name + '.rebuild')])
-    for victim in doomed:
-        for f in (victim, _wal(victim), _shm(victim)):
+    return _unlink_generation_set(doomed) + _sweep_orphaned_sidecars(base)
+
+
+def _numeric_generations(base: Path) -> list[tuple[int, Path]]:
+    prefix = base.name + '.gen-'
+    out: list[tuple[int, Path]] = []
+    for cand in base.parent.glob(base.name + '.gen-*'):
+        tail = cand.name[len(prefix):]
+        # Sidecars ('0007-wal') and temps fail isdigit — only bare generations pass.
+        if tail.isdigit():
+            out.append((int(tail), cand))
+    return out
+
+
+def _unlink_generation_set(victims) -> int:
+    """Best-effort unlink of index files with their sidecars, sidecars first.
+
+    A failing sidecar aborts its victim so the bare file survives: rediscovery
+    recomputes sidecar paths only from bare filenames still on disk, so a bare
+    file deleted while its sidecar lingered would orphan that sidecar
+    permanently. With the bare name deleted last, every partial outcome — a
+    held handle or a crash between unlinks — leaves the victim rediscoverable
+    and the whole set is retried on the next pass.
+    """
+    removed = 0
+    for victim in victims:
+        for f in (_wal(victim), _shm(victim), victim):
             try:
                 f.unlink()
                 removed += 1
             except FileNotFoundError:
                 pass
             except OSError:
-                pass  # held open — the next prune retries
+                break  # held open — the bare name survives; the next pass retries
+    return removed
+
+
+def _sweep_orphaned_sidecars(base: Path) -> int:
+    """Reclaim ``gen-NNNN`` sidecars whose bare generation file is gone.
+
+    Crash debris from between a victim's unlinks: rediscovery keys on bare
+    filenames, so nothing else ever revisits these.
+    """
+    removed = 0
+    prefix = base.name + '.gen-'
+    for cand in base.parent.glob(base.name + '.gen-*'):
+        tail = cand.name[len(prefix):]
+        for suffix in ('-wal', '-shm'):
+            if tail.endswith(suffix) and tail[:-len(suffix)].isdigit():
+                if not cand.with_name(cand.name[:-len(suffix)]).exists():
+                    try:
+                        cand.unlink()
+                        removed += 1
+                    except OSError:
+                        pass
+                break
     return removed
 
 

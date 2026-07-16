@@ -47,7 +47,7 @@ ALLOWED: dict[str, set[str]] = {
     # Operator plane: the CLI may wire to any subsystem it fronts.
     'cli': {
         'admission', 'backup', 'config', 'daemon', 'memory',
-        'observability', 'operations', 'security', 'setup', 'storage',
+        'observability', 'operations', 'security', 'setup', 'storage', 'store',
     },
     # Operator plane: doctor inspects daemon/inference/setup state; the index
     # check resolves the generational pointer (storage.index_generations)
@@ -73,8 +73,6 @@ ALLOWED: dict[str, set[str]] = {
     # detect.py's MEMORY_SCHEMA_VERSION compat probe ONLY — pinned by
     # test_storage_memory_edge_is_schema_version_only.
     'storage': {'memory'},
-    # write_queue flushes MemoryRecords (schema types).
-    'store': {'memory'},
     'ui': {'config', 'observability', 'storage'},
 }
 

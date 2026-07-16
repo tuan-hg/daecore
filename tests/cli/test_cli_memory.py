@@ -627,17 +627,15 @@ def test_cmd_memory_clear_flag_restores_direct_read_visibility(
     from daecore.memory import MemoryStore
     from daecore.server.search import _recent_memory_items
 
-    # One config object drives BOTH the store construction and the
-    # `_get_config` patch: a bare namespace lacks the attributes that drive
-    # MemoryStore's auto-routing, so two separately-built namespaces (even
-    # with the same repo_root) can resolve DIFFERENT memory_dir paths and the
-    # seeded record would silently land somewhere `_recent_memory_items`
-    # never reads (see the `memory map` real-store test above).
+    # The memory store is installation-global, not config/project-routed. Pin
+    # both CLI and read surfaces to the same isolated authority explicitly so
+    # this test exercises clear-flag visibility rather than server singleton
+    # lifecycle.
     config = types.SimpleNamespace(repo_root=tmp_path, memory_root=tmp_path / 'memory')
     store = MemoryStore(config)
     _seed_clear_flag_record(store, memory_id='mem_visibility')
     monkeypatch.setattr(memory, '_memory_store', lambda _args: store)
-    monkeypatch.setattr(server, '_get_config', lambda: config)
+    monkeypatch.setattr(server, '_get_memory_store', lambda: store)
 
     before_ids = {item['memory_id'] for item in _recent_memory_items(20)}
     assert 'mem_visibility' not in before_ids

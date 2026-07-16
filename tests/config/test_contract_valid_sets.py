@@ -25,7 +25,6 @@ from daecore.config import load_config  # noqa: E402
 from daecore.config.schema import (  # noqa: E402
     VALID_FUSION_MODES,
     VALID_GRAPH_REF_TYPES,
-    VALID_SCOPE_MODES,
 )
 
 
@@ -60,18 +59,6 @@ class ValidSetParityTests(unittest.TestCase):
                     '[[sources]]\nname="a"\npath="x"\n'
                 )
                 self.assertEqual(config.graph.patterns[0].type, ref_type)
-
-    def test_every_scope_mode_parses(self) -> None:
-        for mode in VALID_SCOPE_MODES:
-            with self.subTest(mode=mode):
-                config = self._load(
-                    f'schema_version=1\n[scope]\nmode="{mode}"\n'
-                    '[[sources]]\nname="a"\npath="x"\n'
-                )
-                self.assertEqual(config.scope.mode, mode)
-                # Explicit mode disables auto-detect.
-                self.assertFalse(config.scope._auto_detected)
-
 
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()

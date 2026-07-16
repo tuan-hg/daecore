@@ -8,19 +8,18 @@ registered workspace, so absorbing B can never drop A.
 from __future__ import annotations
 
 import os
-import sqlite3
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
 import pytest
 
+from daecore import storage
 from daecore.config import load_config
 from daecore.retrieval import indexer
 from daecore.storage.index_generations import (
     generation_path,
     read_pointer,
-    resolve_index_path,
 )
 from daecore.workspace.registry import (
     WorkspaceEntry,
@@ -76,9 +75,9 @@ def _entry(wsid: str, root: Path, name: str) -> WorkspaceEntry:
 
 def _chunks_by_workspace(index_path: Path) -> dict[str, int]:
     # build_global_index installs generationally (index.db.gen-NNNN + pointer
-    # flip); resolve the logical base path to the served generation before a
-    # raw connect, or this silently opens/creates an empty sibling file.
-    conn = sqlite3.connect(str(resolve_index_path(index_path)))
+    # flip) and encrypts fresh installs. The storage boundary resolves both the
+    # pointer and the installation-global index key.
+    conn = storage.open_db(index_path)
     try:
         return {
             wsid: n
@@ -260,7 +259,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     # Defense-in-depth: the cache must not just be HIT, the stamp must LAND —
     # a warm rebuild that skips the classifier but drops the facet stamp would
     # pass the skip assertions above with a null-faceted index.
-    conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
+    conn = storage.open_db(cfg.index_path)
     try:
         cts = {
             r[0]

@@ -15,6 +15,7 @@ embedder, mirroring the harness in tests/indexing/test_facet_ingest.py.
 """
 from __future__ import annotations
 
+import inspect
 import os
 import tempfile
 import time
@@ -822,6 +823,7 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
             index_path=str(db2),
             index_signature=lambda: "facet-sig",
             scope=_NS(mode="all", _auto_detected=False),
+            cross_workspace=_NS(default="all"),
         )
 
         tool = _recall._make_facet_recall_tool(
@@ -835,15 +837,15 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         self.assertIn("docs/trap.md", out)
         self.assertIn("docs/decision.md", out)
 
-        # Explicit content_type= is the sanctioned hard filter: only trap.
-        out_filtered = tool(
-            "incident error root cause",
-            threshold=-1.0,
-            content_type="trap",
-            ctx=None,
-        )
-        self.assertIn("docs/trap.md", out_filtered)
-        self.assertNotIn("docs/decision.md", out_filtered)
+        # The operation identity already carries intent; storage-axis filters
+        # are not part of the public agent surface.
+        with self.assertRaises(TypeError):
+            tool(
+                "incident error root cause",
+                threshold=-1.0,
+                content_type="trap",
+                ctx=None,
+            )
 
     def test_recall_risks_covers_retired_lessons_source_content(self) -> None:
         """A trap from the legacy `lessons` source remains reachable through
@@ -905,6 +907,7 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
             index_path=str(db2),
             index_signature=lambda: "facet-sig",
             scope=_NS(mode="all", _auto_detected=False),
+            cross_workspace=_NS(default="all"),
         )
 
         tool = _recall._make_facet_recall_tool(
@@ -1006,6 +1009,7 @@ class RecallTimelineToolTests(unittest.TestCase):
             index_path=str(self.db_path),
             index_signature=lambda: "timeline-sig",
             scope=SimpleNamespace(mode="all", _auto_detected=False),
+            cross_workspace=SimpleNamespace(default="all"),
             sources=(),
         )
 
@@ -1167,6 +1171,7 @@ class TimelineMemoryMergeTests(unittest.TestCase):
         self._real_get_searcher = self._server._get_searcher
         self._real_get_model = self._server._get_model
         self._real_embed = self._server._embed
+        self._real_state_config = self._server._state._config
 
         self._server._get_searcher = lambda: self._searcher
         self._server._embed = lambda text: _vec_for(text)
@@ -1174,20 +1179,31 @@ class TimelineMemoryMergeTests(unittest.TestCase):
         # repo_root is what JsonlBackend reads to locate the seeded store; the
         # other fields satisfy the cache mtime stat, audit-block scope read, and
         # reconstitution check inside _search_corpus.
-        self._server._get_config = lambda: SimpleNamespace(
+        self._config = SimpleNamespace(
             fusion=FusionConfig(),
             index_path=str(self.db_path),
             index_signature=lambda: "timeline-merge-sig",
             scope=SimpleNamespace(mode="all", _auto_detected=False),
+            cross_workspace=SimpleNamespace(default="all"),
             sources=(),
             repo_root=self._root,
         )
+        self._server._get_config = lambda: self._config
+        # _get_memory_store is owned by server.lifecycle and reads the shared
+        # state config, not a test-side rebinding of server._get_config. Keep
+        # both surfaces aligned exactly as the production singleton is.
+        with self._server._state._singleton_lock:
+            self._server._state._config = self._config
+            self._server._state._memory_store = None
 
         def _restore() -> None:
             self._server._get_config = self._real_get_config
             self._server._get_searcher = self._real_get_searcher
             self._server._get_model = self._real_get_model
             self._server._embed = self._real_embed
+            with self._server._state._singleton_lock:
+                self._server._state._memory_store = None
+                self._server._state._config = self._real_state_config
 
         self.addCleanup(_restore)
 
@@ -1331,14 +1347,19 @@ class TimelineMemoryMergeTests(unittest.TestCase):
         bad_file = self._root / "not_a_dir"
         bad_file.write_text("x", encoding="utf-8")
         from daecore.config import FusionConfig
-        self._server._get_config = lambda: SimpleNamespace(
+        bad_config = SimpleNamespace(
             fusion=FusionConfig(),
             index_path=str(self.db_path),
             index_signature=lambda: "timeline-merge-sig",
             scope=SimpleNamespace(mode="all", _auto_detected=False),
+            cross_workspace=SimpleNamespace(default="all"),
             sources=(),
             repo_root=bad_file,
         )
+        self._server._get_config = lambda: bad_config
+        with self._server._state._singleton_lock:
+            self._server._state._config = bad_config
+            self._server._state._memory_store = None
         results = self._server._search_timeline_merged(
             "timeline ledger", _vec_for("pattern timeline ledger"),
             order="desc", max_results=20, dense_threshold=-1.0,
@@ -1398,22 +1419,15 @@ class TimelineMemoryMergeTests(unittest.TestCase):
 
 
 # ===========================================================================
-# recall_timeline scope policy: by default the memory side honors
-# config.scope.mode (strict → current scope only); an explicit scope='all'
-# opt-in spans every scope. Superseded records remain included either way.
+# recall_timeline memory policy: store-owned memory remains installation-global
+# under every corpus posture. Superseded records remain included.
 # ===========================================================================
 
-class TimelineScopeFilteringTests(unittest.TestCase):
+class TimelineGlobalMemoryTests(unittest.TestCase):
     """Drive `_memory_timeline_items` through the server namespace with two
-    same-token records under DIFFERENT workspaces, plus a superseded one in
-    the current workspace. Strict mode (default) must hide the
-    foreign-workspace record; the real tool closure confirms containment
-    end-to-end. Superseded inclusion is never regressed.
-
-    There is no per-call scope selector anymore (generated memory is
-    federated; containment is derived solely from `[scope].mode` + the
-    resolved active workspace) — the retired opt-in-override coverage was
-    removed, not reshaped, when the free-text scope axis was retired.
+    same-token records under DIFFERENT workspaces, plus a superseded and an
+    unattributed record. Every record must remain eligible regardless of the
+    corpus posture; workspace ids are audit provenance only.
     """
 
     _CURRENT_WS = "ws-currentproj01"
@@ -1505,6 +1519,7 @@ class TimelineScopeFilteringTests(unittest.TestCase):
         self._real_get_searcher = self._server._get_searcher
         self._real_get_model = self._server._get_model
         self._real_embed = self._server._embed
+        self._real_state_config = self._server._state._config
 
         # A tmp repo has no registered workspace, so _resolve_active_workspace
         # would return None and strict filtering against None would be
@@ -1521,63 +1536,50 @@ class TimelineScopeFilteringTests(unittest.TestCase):
             self._server._get_searcher = self._real_get_searcher
             self._server._get_model = self._real_get_model
             self._server._embed = self._real_embed
+            with self._server._state._singleton_lock:
+                self._server._state._memory_store = None
+                self._server._state._config = self._real_state_config
 
         self.addCleanup(_restore)
         self._FusionConfig = FusionConfig
 
-    def _set_mode(self, mode: str) -> None:
-        self._server._get_config = lambda: SimpleNamespace(
+    def _set_posture(self, posture: str) -> None:
+        config = SimpleNamespace(
             fusion=self._FusionConfig(),
             repo_root=self._root,
             index_path=str(self.db_path),
             index_signature=lambda: "scope-sig",
             sources=(),
-            scope=SimpleNamespace(mode=mode, _auto_detected=False),
+            cross_workspace=SimpleNamespace(default=posture),
         )
+        self._server._get_config = lambda: config
+        with self._server._state._singleton_lock:
+            self._server._state._config = config
 
-    def test_strict_default_returns_only_current_scope(self) -> None:
-        self._set_mode("strict")
-        items = self._server._memory_timeline_items(
-            "ledger posting", since=None, until=None, max_results=20,
-        )
-        ids = {it["memory_id"] for it in items}
-        self.assertIn(self._ids["current"], ids)
-        # The foreign-workspace record is hidden under strict default.
-        self.assertNotIn(self._ids["other"], ids)
-        # Superseded current-workspace record is still present (not regressed).
-        self.assertIn(self._ids["superseded"], ids)
-
-    def test_relaxed_returns_current_and_unscoped_excludes_foreign(self) -> None:
-        # relaxed admits the CURRENT workspace OR unattributed records, and
-        # EXCLUDES the foreign workspace. The prior buggy
-        # `else: filter_scope=None` treated relaxed as span-all and would have
-        # returned the foreign record — this asserts the leak is closed.
-        self._set_mode("relaxed")
-        items = self._server._memory_timeline_items(
-            "ledger posting", since=None, until=None, max_results=20,
-        )
-        ids = {it["memory_id"] for it in items}
-        self.assertIn(self._ids["current"], ids)
-        self.assertIn(self._ids["unscoped"], ids)
-        # The foreign workspace must NOT leak under relaxed mode.
-        self.assertNotIn(self._ids["other"], ids)
-        # Superseded current-workspace record still included (include_inactive).
-        self.assertIn(self._ids["superseded"], ids)
+    def test_memory_membership_and_order_are_posture_invariant(self) -> None:
+        observed = []
+        for posture in ("active", "global", "all"):
+            self._set_posture(posture)
+            items = self._server._memory_timeline_items(
+                "ledger posting", since=None, until=None, max_results=20,
+            )
+            observed.append([it["memory_id"] for it in items])
+        self.assertEqual(observed[0], observed[1])
+        self.assertEqual(observed[1], observed[2])
+        self.assertEqual(set(observed[0]), set(self._ids.values()))
 
     # ----- end-to-end tool closure: containment plumbed through the real tool -
 
-    def test_tool_closure_strict_default_hides_foreign_scope(self) -> None:
-        # Drives the REAL recall_timeline closure (tool -> _search_timeline_merged
-        # -> _memory_timeline_items). A regression in the [scope].mode wiring at
-        # EITHER seam would resurface the foreign-workspace record here.
+    def test_tool_closure_keeps_global_memory_under_strict_corpus(self) -> None:
         from daecore.server.tools import recall as _recall
-        self._set_mode("strict")
+        self._set_posture("active")
         tool = _recall._make_timeline_recall_tool()
         out = tool("ledger posting", max_results=20, order="desc", ctx=None)
         self.assertIsInstance(out, str)
         self.assertIn(self._ids["current"], out)
         self.assertIn(self._ids["superseded"], out)
-        self.assertNotIn(self._ids["other"], out)
+        self.assertIn(self._ids["other"], out)
+        self.assertIn(self._ids["unscoped"], out)
 
 
 # ===========================================================================
@@ -1613,12 +1615,92 @@ class FacetToolRegistrationTests(unittest.TestCase):
         server = self._load()
         self.assertIn("recall_timeline", list(server.mcp._tools))
 
+    def test_operation_recall_public_surface_has_no_retired_hard_filters(self) -> None:
+        from daecore.server.tools import recall as recall_tools
+
+        tool = recall_tools._make_facet_recall_tool(
+            "recall_decisions", ["decision"], reconstitute=True,
+        )
+        parameters = set(inspect.signature(tool).parameters)
+        self.assertTrue(
+            {
+                "query", "threshold", "max_results", "workspaces",
+                "include_memory", "include_superseded", "as_of", "ctx",
+            } <= parameters
+        )
+        self.assertTrue(
+            {
+                "content_type", "memory_class", "authority", "lifecycle",
+                "include_derived",
+            }.isdisjoint(parameters)
+        )
+        doc = tool.__doc__ or ''
+        for retired in (
+            'content_type:', 'memory_class:', 'authority:', 'lifecycle:',
+            'include_derived:',
+        ):
+            self.assertNotIn(retired, doc)
+        self.assertIn('workspaces: corpus-only selector', doc)
+        self.assertIn('installation-global', doc)
+
     def test_registration_does_not_crash_import(self) -> None:
         # The facet registration runs at module import; assert the reload
         # completes and the server module is usable (no import-time crash).
         server = self._load()
         self.assertTrue(hasattr(server, "mcp"))
         self.assertTrue(hasattr(server, "_search_corpus_by_facets"))
+
+
+# ---------------------------------------------------------------------------
+# corpus_workspace_unresolved end-to-end: recall_timeline + a facet tool.
+#
+# `_search_timeline_merged` / `_search_corpus` resolve scoping internally and
+# stay silent about it — but the REGISTERED tools (`_make_timeline_recall_tool`,
+# `_make_facet_recall_tool`) independently re-derive the same scoping decision
+# at the tool level and append the notice to the rendered body, so the
+# condition is already observable end-to-end without any change to search.py.
+# ---------------------------------------------------------------------------
+
+class RecallToolsUnresolvedNoticeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from tests._server_test_helpers import _BASIC_TOML, _load_server_with_config
+        self._server, self._toml = _load_server_with_config(_BASIC_TOML)
+        self.addCleanup(lambda: os.unlink(self._toml))
+
+    def test_timeline_tool_no_active_workspace_surfaces_notice(self) -> None:
+        from daecore.server.tools import recall as _recall
+        tool = _recall._make_timeline_recall_tool()
+        body = tool("anything", ctx=None)
+        self.assertIn("corpus_workspace_unresolved", body)
+
+    def test_facet_tool_no_active_workspace_surfaces_notice(self) -> None:
+        from daecore.server.tools import recall as _recall
+        tool = _recall._make_facet_recall_tool("recall_decisions", ["decision"])
+        body = tool("anything", ctx=None)
+        self.assertIn("corpus_workspace_unresolved", body)
+
+    def test_timeline_tool_registered_active_workspace_omits_notice(self) -> None:
+        from daecore.workspace.registry import (
+            WorkspaceEntry,
+            register_workspace,
+            write_active_workspace,
+        )
+        register_workspace(WorkspaceEntry(
+            workspace_id="ws-a", display_name="repo-a",
+            root_path=str(self._server._get_config().repo_root),
+            sources_origin="toml", added_at="2026-06-14T00:00:00Z",
+        ))
+        write_active_workspace("ws-a")
+        # _TestEmptySearcher is a minimal no-I/O stub without
+        # _rowids_for_workspace (never exercised on the 'unresolved' path,
+        # which short-circuits before reaching the searcher); a resolved
+        # 'pinned' selection DOES reach it, so supply a trivial stand-in.
+        self._server._get_searcher()._rowids_for_workspace = lambda ids: set()
+
+        from daecore.server.tools import recall as _recall
+        tool = _recall._make_timeline_recall_tool()
+        body = tool("anything", ctx=None)
+        self.assertNotIn("corpus_workspace_unresolved", body)
 
 
 def _build_lifecycle_db(db_path: Path) -> None:

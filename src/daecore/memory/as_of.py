@@ -22,7 +22,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from daecore.memory.schema import MemoryRecord, admits
+from daecore.memory.schema import MemoryRecord
 
 log = logging.getLogger(__name__)
 
@@ -181,8 +181,7 @@ def _to_head(store: Any, record: MemoryRecord) -> MemoryRecord:
 
 
 def apply_as_of(
-    items: list[dict], at: datetime, store: Any, *,
-    workspace_filter: frozenset | None = None,
+    items: list[dict], at: datetime, store: Any,
 ) -> tuple[list[dict], int, int, int]:
     """Rewrite a recall result list to the versions current at ``at``.
 
@@ -198,13 +197,7 @@ def apply_as_of(
     it must not be asserted as the belief at ``at`` (a current/pending overlay
     row is exactly this case). Corpus rows (no ``memory_id``) always pass through.
 
-    ``workspace_filter`` re-applies the caller's containment to every resolved
-    version. An admitted row does NOT vouch for its own history: the
-    content-only ``memory_id`` folds a correction onto whatever record already
-    holds that content, so a chain can converge onto a foreign record and the
-    head's origin set can be a strict superset of a predecessor's. Without this
-    the chain walk hands a strict reader the content of a workspace it may not
-    see, at any earlier ``at``.
+    Store-owned memory is installation-global, including historical versions.
     """
     out: list[dict] = []
     seen_heads: set[str] = set()
@@ -236,12 +229,6 @@ def apply_as_of(
             v for v in versions
             if (getattr(v, 'metadata', None) or {}).get('scanner_flagged') is not True
         ]
-        # Containment: same treatment for a version the caller's admit-set does
-        # not cover — it is simply not the belief at ``at`` for this reader.
-        # Dropping the whole slot (rather than falling back to the admitted
-        # head) is what keeps the substitution honest: reporting the head as
-        # current at ``at`` would assert a belief that is not the one held then.
-        versions = [v for v in versions if admits(v, workspace_filter)]
         if not versions:
             dropped += 1
             continue
@@ -261,7 +248,6 @@ def apply_as_of(
 def resolve_history(
     items: list[dict], query: str, at: datetime, store: Any, *,
     limit: int = 20,
-    workspace_filter: frozenset | None = None,
 ) -> tuple[list[dict], int, int, int]:
     """``apply_as_of`` with the candidate set a time-travel read actually needs.
 
@@ -290,16 +276,7 @@ def resolve_history(
     bounded by ``limit`` instead — the cap that actually matters — so a deep field
     of active noise can never starve a relevant superseded predecessor.
 
-    ``workspace_filter`` is the caller's install-wide ``[scope].mode``
-    containment admit-set (same shape as ``retrieve_memory_context``'s). The
-    predecessor scan is store-wide, so it MUST re-apply the same containment
-    the caller already applied to ``items`` — otherwise a historical read
-    would re-admit foreign-workspace predecessors the live read excluded. It
-    is threaded into ``apply_as_of`` for the same reason: an admitted record
-    does not vouch for its own chain. A correction mints its replacement by
-    content address, so it converges onto whatever record already holds that
-    content — including one another workspace owns — which leaves the head
-    attributed to both while a predecessor stays attributed to only one.
+    Historical store memory is installation-global, like the live channel.
     """
     from daecore.memory.index_projection import index_content_types
     from daecore.memory.schema import MemoryState
@@ -313,8 +290,6 @@ def resolve_history(
     ):
         rec = h.record
         if rec.state != MemoryState.SUPERSEDED or rec.id in seen:
-            continue
-        if not admits(rec, workspace_filter):
             continue
         if (getattr(rec, 'metadata', None) or {}).get('scanner_flagged') is True:
             # Content-safety: a scanner-flagged predecessor stays withheld even in
@@ -336,7 +311,5 @@ def resolve_history(
         })
         if admitted >= limit:
             break
-    resolved, sub, drop, exp = apply_as_of(
-        merged, at, store, workspace_filter=workspace_filter,
-    )
+    resolved, sub, drop, exp = apply_as_of(merged, at, store)
     return resolved[:limit], sub, drop, exp

@@ -93,20 +93,20 @@ def paths_equal(a: Path, b: Path) -> bool:
 
 
 def memory_store_dirs(home: Path) -> list[Path]:
-    """Every directory under ``home`` that holds a generated-memory store.
+    """Conservatively enumerate encrypted stores and legacy memory directories.
 
-    Canonical layout is ``<home>/projects/<id>/store.enc`` (see
-    ``daecore.memory.store`` — ``DEFAULT_PROJECT_ID`` and the auto-route
-    resolver). A plaintext ``records.jsonl`` (pre-encryption) and the
-    pre-per-project ``<home>/memory/*.jsonl`` layout are accepted as
-    fallbacks so a store is never overlooked.
+    Generated memory has one authority at ``projects/default/store.enc``.
+    Other project directories can hold Archon audit stores; this conservative
+    helper retains them because uninstall and integrity checks must not delete
+    or overlook encrypted governance artifacts. A plaintext ``records.jsonl``
+    and ``<home>/memory/*.jsonl`` remain one-time migration inputs.
 
     Pure path probing — no decryption, key derivation, or store
     construction — so it is safe in the ``status`` hot path and cannot
     misread a key/backend error as absence.
 
-    This is the single source of truth for "what on disk counts as a
-    memory store". :func:`memory_store_present` is a thin bool over it,
+    This is the single source of truth for "what encrypted store material must
+    be preserved". :func:`memory_store_present` is a conservative bool over it,
     and the memory-preserving uninstall reducer consumes the same list
     so the presence probe and the destructive reducer cannot drift —
     a reducer that recognised fewer layouts than this probe would

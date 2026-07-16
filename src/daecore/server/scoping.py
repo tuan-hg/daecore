@@ -1,11 +1,12 @@
 """Workspace scoping for the MCP server's recall and memory surfaces.
 
-Resolves WHERE a request's reads and writes are scoped: the active
+Resolves WHERE a request's corpus reads are scoped: the active
 workspace (request-cwd precedence over the persisted pointer) that stamps
 `MemoryRecord.workspace_id` and drives `workspaces='active'` corpus recall,
 the hard workspace-id selection / rowid allow-set for corpus narrowing,
-the soft local-boost channel of the `global` recall posture, and the
-pending-write overlay's workspace filter.
+and the soft local-boost channel of an explicitly configured `global` corpus
+posture. Store-owned memory is installation-global; workspace attribution on a
+memory record is provenance, not containment or ranking evidence.
 
 Singleton accessors (`_get_config`, `_get_searcher`, ...) and sibling
 scoping helpers resolve through `daecore.server` at call time, so
@@ -13,11 +14,46 @@ test-side assignments patch the live binding these functions observe.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Literal
+
 from daecore import envconf
 
 
+@dataclass(frozen=True)
+class CorpusWorkspaceSelection:
+    """Discriminated corpus-membership selection.
+
+    ``merged`` deliberately has no row-id filter, ``pinned`` carries one or
+    more registry ids, and ``unresolved`` deliberately maps to an empty
+    allow-set. Keeping the state explicit prevents an empty selection from
+    being mistaken for the merged corpus by a falsey check.
+    """
+
+    state: Literal['merged', 'pinned', 'unresolved']
+    workspace_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.state == 'pinned' and not self.workspace_ids:
+            raise ValueError('a pinned corpus selection requires workspace ids')
+        if self.state != 'pinned' and self.workspace_ids:
+            raise ValueError(f'{self.state} corpus selection cannot carry ids')
+
+    @classmethod
+    def merged(cls) -> CorpusWorkspaceSelection:
+        return cls('merged')
+
+    @classmethod
+    def pinned(cls, *workspace_ids: str) -> CorpusWorkspaceSelection:
+        return cls('pinned', tuple(workspace_ids))
+
+    @classmethod
+    def unresolved(cls) -> CorpusWorkspaceSelection:
+        return cls('unresolved')
+
+
 def _resolve_active_workspace(cwd: str | None = None) -> str | None:
-    """The active workspace id for ``scope='active'`` corpus recall, or None.
+    """The active workspace id for strict corpus recall, or None.
 
     PER-REQUEST cwd precedence. The daemon is a shared
     singleton serving concurrent sessions from different repos; the persisted
@@ -30,10 +66,9 @@ def _resolve_active_workspace(cwd: str | None = None) -> str | None:
         (``Registry.workspace_for_path``, longest-root-wins — the same matcher
         the live watcher uses to map a changed file back to its workspace, so a
         recall issued from a SUBDIRECTORY of the repo still resolves). A cwd
-        that matches NO registered workspace resolves to None and does NOT fall
-        back to the pointer — falling back would reintroduce the very clobber
-        this fix removes (a request from an unabsorbed repo must not silently
-        inherit another session's active pointer).
+        that matches NO registered workspace falls back to the validated active
+        pointer. This supports hosts launched from neutral directories without
+        widening corpus access; an absent/stale pointer remains unresolved.
       * ``cwd`` absent (cold CLI path, an old relay that does not stamp, or a
         direct call) -> the persisted pointer, exactly today's behavior.
 
@@ -41,8 +76,8 @@ def _resolve_active_workspace(cwd: str | None = None) -> str | None:
     singleton — a long-lived daemon must observe a ``daecore use`` from another
     process immediately) and validated against the live registry. An unset or
     stale pointer (workspace forgotten / renamed away / registry absent)
-    resolves to None, which the recall resolver treats as the all-merged
-    default rather than an error.
+    resolves to None, which an omitted selector maps to an empty corpus rather
+    than silently widening to every workspace.
 
     Delegates the pointer path to the shared `registry.resolve_active_workspace`
     so the daemon recall path and the `remember` write-stamp path resolve the
@@ -53,8 +88,8 @@ def _resolve_active_workspace(cwd: str | None = None) -> str | None:
     from daecore.workspace.registry import load_registry, resolve_active_workspace
 
     if cwd:
-        # Request-scoped: the cwd is authoritative for THIS request. A match
-        # yields its id; no match yields None (NOT the pointer — see docstring).
+        # Request-scoped cwd is preferred evidence. If it does not identify a
+        # registered root, the validated pointer is the secondary source.
         try:
             registry = load_registry()
         except ValueError:
@@ -62,101 +97,56 @@ def _resolve_active_workspace(cwd: str | None = None) -> str | None:
         if registry is None:
             return None
         entry = registry.workspace_for_path(cwd)
-        return entry.workspace_id if entry is not None else None
+        if entry is not None:
+            return entry.workspace_id
+        # The request cwd is preferred evidence, not the only evidence. A host
+        # may launch from outside every registered root; in that case use the
+        # validated active pointer before declaring the corpus unresolved.
+        return resolve_active_workspace()
 
     return resolve_active_workspace()
-
-
-def _workspace_containment_filter(config, *, cwd: str | None = None) -> frozenset | None:
-    """The install-wide ``[scope].mode`` containment policy as an admit-set.
-
-    THE single construction of the workspace-attribution admit-set every
-    generated-memory read surface applies (recall, brief, facet federation,
-    historical resolve, salience firing). Keeping one builder keeps the policy
-    from drifting per-surface:
-
-      ``all``      -> ``None`` (no filter; the multi-workspace default)
-      ``strict``   -> ``{active}``, or the EMPTY set when no workspace
-                      resolves (fail closed)
-      ``relaxed``  -> ``{active, None}`` (active + unattributed)
-
-    ``cwd`` is the per-request launch directory; it takes precedence over the
-    shared active pointer so a concurrent session from another repo can never
-    decide this request's containment. Matching is by origin-set intersection
-    (``MemoryRecord.origin_workspaces()``), so a ``None`` member admits
-    unattributed records.
-    """
-    import daecore.server as _s
-
-    scope_mode = getattr(getattr(config, 'scope', None), 'mode', 'all')
-    if scope_mode == 'all':
-        return None
-    active = _s._resolve_active_workspace(cwd)
-    if scope_mode == 'strict':
-        return frozenset({active}) if active is not None else frozenset()
-    return frozenset({active, None})
-
-
-def _workspace_filter_memtable_entries(
-    entries: list[dict],
-    scope_mode: str,
-    active_workspace_id: str | None,
-) -> list[dict]:
-    """Filter pending-write overlay entries by the install-wide scope mode.
-
-    Modes (keyed on origin-workspace attribution):
-      ``strict``   only entries attributed to the active workspace; with no
-                   active workspace nothing matches (fail closed)
-      ``relaxed``  entries attributed to the active workspace OR unattributed
-      ``all``      no filtering
-
-    Unknown modes fall back to ``relaxed``.
-    """
-    if scope_mode == "all":
-        return entries
-    result: list[dict] = []
-    for entry in entries:
-        entry_ws = entry.get("workspace_id") or None
-        if scope_mode == "strict":
-            if active_workspace_id is not None and entry_ws == active_workspace_id:
-                result.append(entry)
-        else:  # relaxed (default)
-            if entry_ws is None or entry_ws == active_workspace_id:
-                result.append(entry)
-    return result
 
 
 def _workspace_rowids_for(workspace_ids, config):
     """Corpus-channel workspace filter: translate a workspace-id selection into a
     rowid allow-set, or None for no narrowing.
 
-    Confined to the corpus channel — NEVER applied to the memory/timeline
-    channel, whose rows carry NULL workspace_id and are governed by their own
-    scope axis. Returns None when no workspace selection is given (no
-    narrowing; all workspaces are searched).
+    Confined to the corpus channel — NEVER applied to generated/imported
+    memory, where workspace ids are attribution only. Returns None only for an
+    explicit merged-corpus selection.
     """
-    if not workspace_ids:
-        return None
+    if isinstance(workspace_ids, CorpusWorkspaceSelection):
+        if workspace_ids.state == 'merged':
+            return None
+        if workspace_ids.state == 'unresolved':
+            return set()
+        ids = workspace_ids.workspace_ids
+    else:
+        # Lower-level callers predating the discriminated resolver are accepted
+        # temporarily; importantly, an empty tuple means EMPTY, never merged.
+        if workspace_ids is None:
+            return None
+        ids = tuple(workspace_ids)
+        if not ids:
+            return set()
     import daecore.server as _s
-    return _s._get_searcher()._rowids_for_workspace(tuple(workspace_ids))
+    return _s._get_searcher()._rowids_for_workspace(ids)
 
 
-def _resolve_workspace_ids(config, workspaces, *, cwd=None):
-    """Map a recall ``workspaces=`` selection to a tuple of workspace_ids for the
-    corpus filter, or None for "all workspaces merged" (no narrowing).
+def _resolve_workspace_ids(config, workspaces, *, cwd=None) -> CorpusWorkspaceSelection:
+    """Resolve ``workspaces=`` to an explicit corpus-membership state.
 
     ``cwd`` (the per-request launch directory stamped by the native-free relay)
-    is threaded into the active-workspace resolution so ``scope=active`` and the
-    omitted-``active``-posture path resolve the active workspace REQUEST-SCOPED
+    is threaded into the active-workspace resolution so an explicit
+    ``workspaces='active'`` selector and the omitted default resolve REQUEST-SCOPED
     from the cwd rather than the shared global pointer. When
     cwd is None (cold CLI / old relay / direct call) the pointer is used,
-    exactly today's behavior. ``scope=active`` stays FAIL-CLOSED: it still
-    raises when neither cwd nor pointer resolves to a registered workspace.
+    exactly today's behavior. An explicit active selector raises when neither
+    source resolves; the omitted default returns the ``unresolved`` state.
 
-    OMITTED (``workspaces`` None/empty) -> the configured posture
-    (``[recall.cross_workspace].default``): "all" -> None (merged); "active" ->
-    the active workspace, or None (merged) when none is set. A BARE recall never
-    errors — it falls back to the merged default.
+    OMITTED (``workspaces is None``) follows the configured posture. The default
+    ``active`` posture pins the request workspace, then the active pointer; if
+    neither resolves it returns ``unresolved`` (empty corpus), never merged.
 
     EXPLICIT selectors FAIL LOUD (raise ValueError) when they cannot resolve to a
     real workspace, rather than silently WIDENING to the merged corpus (a
@@ -171,30 +161,36 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None):
     import daecore.server as _s
     from daecore.workspace.registry import load_registry
 
-    # Omitted -> posture default. The default path merge-falls-back so a bare
-    # recall never errors; only EXPLICIT narrowing fails loud.
-    if not workspaces:
+    if workspaces is None:
         # Fallback mirrors the shipped CrossWorkspaceConfig.default ('active');
         # unreachable for a schema-built Config (cross_workspace is never None),
         # but a hand-built mock must not silently restore the pre-flip 'all'.
         posture = getattr(getattr(config, 'cross_workspace', None), 'default', 'active')
         if posture == 'active':
             active = _s._resolve_active_workspace(cwd)
-            return (active,) if active else None
-        return None
+            return (
+                CorpusWorkspaceSelection.pinned(active)
+                if active else CorpusWorkspaceSelection.unresolved()
+            )
+        return CorpusWorkspaceSelection.merged()
 
     token = str(workspaces).strip().lower()
+    if not token or not [part for part in token.split(',') if part.strip()]:
+        raise ValueError(
+            "workspaces= is blank; omit it for the strict default or use "
+            "workspaces='all' for an explicitly merged corpus."
+        )
     if token in ('all', '*'):
-        return None
+        return CorpusWorkspaceSelection.merged()
     if token in ('active', 'current'):
         active = _s._resolve_active_workspace(cwd)
         if not active:
             raise ValueError(
                 "workspaces='active' but no active workspace is set — run "
-                "`daecore use <id>`, name explicit workspaces, or omit "
-                "workspaces= to span all workspaces."
+                "`daecore use <id>`, name explicit workspaces, or use "
+                "workspaces='all' for an explicitly merged corpus."
             )
-        return (active,)
+        return CorpusWorkspaceSelection.pinned(active)
 
     try:
         registry = load_registry()
@@ -203,7 +199,8 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None):
     if registry is None or not registry.workspaces:
         raise ValueError(
             f"workspaces={workspaces!r} requested but no workspaces are "
-            "registered. Run `daecore absorb <path>`, or omit workspaces=."
+            "registered. Run `daecore absorb <path>`, or use "
+            "workspaces='all' for an explicitly merged corpus."
         )
     ids: list[str] = []
     unknown: list[str] = []
@@ -225,18 +222,17 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None):
         )
         raise ValueError(
             f"unknown workspace(s) {unknown}: not in the registry. "
-            f"Registered: {available}. Omit workspaces= to span all."
+            f"Registered: {available}. Use workspaces='all' to merge them."
         )
-    # Degenerate input (e.g. only commas) -> treat as omitted/merged.
-    return tuple(ids) if ids else None
+    return CorpusWorkspaceSelection.pinned(*ids)
 
 
 def _resolve_scoping(config, workspaces, *, cwd=None):
-    """Resolve a recall selection into ``(hard_ws, local_ws, foreign_floor)``.
+    """Resolve recall into corpus membership and optional global-corpus prior.
 
     ``cwd`` is the per-request launch directory the native-free relay stamps
     onto the request (``params._meta.cwd``). It is threaded into the active-
-    workspace resolution so BOTH the hard ``scope=active`` channel and the soft
+    workspace resolution so both strict corpus selection and the optional
     ``global``-posture local boost track the request's actual workspace rather
     than the shared global pointer (this eliminates the concurrent
     two-repo clobber). cwd=None preserves today's pointer behavior.
@@ -244,10 +240,9 @@ def _resolve_scoping(config, workspaces, *, cwd=None):
     Exactly ONE of the workspace channels is ever populated — the two mechanisms
     are mutually exclusive (asserted below):
 
-      * ``hard_ws``  — HARD isolation rowid selection (``scope=active`` /
-        ``scope=<ws>``, or the ``active`` posture). Fail-closed: raises on an
-        explicit-but-unresolvable selector (via `_resolve_workspace_ids`).
-        Threaded as the searcher's ``workspace_rowids`` membership filter.
+      * ``corpus_selection`` — discriminated corpus membership: a pinned
+        workspace set, an explicit merged corpus, or an unresolved empty
+        corpus. Explicit invalid selectors fail loudly.
       * ``local_ws`` — SOFT ranking prior (the ``global`` default posture, bare
         recall only): the active workspace as a boost hint, NOT a filter.
         Threaded as ``local_workspace_ids``. ``foreign_floor`` is the dense floor
@@ -259,17 +254,17 @@ def _resolve_scoping(config, workspaces, *, cwd=None):
       * any explicit selector / ``all`` -> handled by `_resolve_workspace_ids`
         (hard or None); the soft channel stays off.
     """
-    hard_ws = _resolve_workspace_ids(config, workspaces, cwd=cwd)
+    corpus_selection = _resolve_workspace_ids(config, workspaces, cwd=cwd)
 
     local_ws = None
     foreign_floor = None
     posture = getattr(
-        getattr(config, 'cross_workspace', None), 'default', 'global'
+        getattr(config, 'cross_workspace', None), 'default', 'active'
     )
     # Soft boost is ONLY the bare-recall `global` posture. An explicit
     # `workspaces=` selector is always hard isolation or pure-`all` — never
     # boosted (the caller asked for a specific scope, honor it literally).
-    if not workspaces and posture == 'global' and hard_ws is None:
+    if workspaces is None and posture == 'global' and corpus_selection.state == 'merged':
         import daecore.server as _s
         active = _s._resolve_active_workspace(cwd)
         if active:
@@ -280,9 +275,9 @@ def _resolve_scoping(config, workspaces, *, cwd=None):
     # never coexist with a soft boost, or a row that should be hard-isolated could
     # be admitted via the soft path. A hard `raise` (not `assert`, which `-O`
     # strips) keeps the guard live in optimized runtimes.
-    if hard_ws and local_ws:
+    if corpus_selection.state != 'merged' and local_ws:
         raise RuntimeError(
             "scoping resolved BOTH a hard isolation set and a soft boost set — "
             "refusing to recall (would risk a cross-workspace leak)"
         )
-    return hard_ws, local_ws, foreign_floor
+    return corpus_selection, local_ws, foreign_floor

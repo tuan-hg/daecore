@@ -282,11 +282,11 @@ def open_db(
     under the GIL. Default `True` raises ProgrammingError on cross-thread
     access — surfaced to clients as "thread-isolation error".
 
-    ``encryption_key`` (32 bytes when set) routes through
-    :func:`daecore.storage.encrypted.open_encrypted_db` so the index can
-    optionally share the SQLCipher substrate the memory store uses. When
-    ``None`` (default), the connection is plain sqlite3 — the at-rest
-    encryption flip is opt-in until the index.db migration cluster lands.
+    ``encryption_key`` is an explicit 32-byte override. When omitted, the
+    logical index path resolves its own posture: an activated encrypted index
+    derives the installation-global index key, while a pre-cutover plaintext
+    index remains readable only until the one-time migration publishes the
+    irreversible encryption marker.
 
     Note: sqlite-vec loads the same way against both sqlite3 and
     sqlcipher3 connections (the latter is a CPython-level fork of the
@@ -300,12 +300,24 @@ def open_db(
     (legacy layout, temp/generation files, the memory store) pass through
     untouched.
     """
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index_generations import logical_index_base, resolve_index_path
+    from daecore.storage.index_key import key_for_open
 
-    db_path = resolve_index_path(Path(db_path))
+    requested_path = Path(db_path)
+    logical_base = logical_index_base(requested_path)
+    db_path = (
+        requested_path
+        if requested_path != logical_base
+        else resolve_index_path(logical_base)
+    )
+    if encryption_key is None:
+        encryption_key = key_for_open(
+            logical_base=logical_base,
+            resolved_path=db_path,
+        )
     if encryption_key is not None:
-        # Lazy import to avoid forcing every storage consumer to load
-        # sqlcipher3 — encryption is still opt-in for the index layer.
+        # Lazy import keeps plaintext pre-cutover and isolated-test opens from
+        # importing sqlcipher3 when no index key is required.
         from daecore.storage.encrypted import open_encrypted_db
         conn = open_encrypted_db(db_path, encryption_key)
     else:
@@ -320,9 +332,6 @@ def open_db(
     # set every open. Together these cut fsync stalls without sacrificing
     # crash-consistency: WAL+NORMAL guarantees durability after the next
     # checkpoint even if the process is killed mid-write.
-    # SQLite WAL — distinct from the application-level write buffer in
-    # daecore/store/. See store/RESPONSIBILITY.md for the two-layer
-    # distinction.
     conn.execute('PRAGMA journal_mode=WAL')
     conn.execute('PRAGMA synchronous=NORMAL')
     conn.execute('PRAGMA wal_autocheckpoint=1000')
@@ -342,14 +351,40 @@ def open_db_readonly(db_path: str | Path) -> sqlite3.Connection:
     connection. It is intended for planning, applicability, and diagnostic
     probes that run before operator approval.
     """
-    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index_generations import logical_index_base, resolve_index_path
+    from daecore.storage.index_key import key_for_open
 
-    resolved = resolve_index_path(Path(db_path)).resolve(strict=False)
+    requested_path = Path(db_path)
+    logical_base = logical_index_base(requested_path)
+    resolved = (
+        requested_path
+        if requested_path != logical_base
+        else resolve_index_path(logical_base)
+    ).resolve(strict=False)
     wal_path = Path(f'{resolved}-wal')
     if wal_path.exists() and wal_path.stat().st_size:
         raise sqlite3.OperationalError(
             'read-only evidence probe refused an index with uncheckpointed WAL data'
         )
+    encryption_key = key_for_open(
+        logical_base=logical_base,
+        resolved_path=resolved,
+    )
+    if encryption_key is not None:
+        from daecore.storage.encrypted import open_encrypted_db
+        conn = open_encrypted_db(
+            resolved, encryption_key, mode='recovery-ro',
+        )
+        try:
+            conn.enable_load_extension(True)
+            sqlite_vec.load(conn)
+            conn.enable_load_extension(False)
+            conn.execute('PRAGMA busy_timeout=5000')
+        except Exception:
+            conn.close()
+            raise
+        return conn
+
     # Serving generations are immutable after atomic publication. SQLite's
     # immutable URI bit is required even with mode=ro: on a WAL-mode database,
     # plain read-only open may create -wal/-shm sidecars. Refusing non-empty
@@ -372,6 +407,112 @@ def open_db_readonly(db_path: str | Path) -> sqlite3.Connection:
         conn.close()
         raise
     return conn
+
+
+def snapshot_index_copy(
+    source_path: str | Path,
+    target_path: str | Path,
+    *,
+    encrypt_target: bool | None = None,
+) -> Path:
+    """Create a self-contained index snapshot with an explicit target posture.
+
+    The default preserves the source layout. ``encrypt_target=True`` upgrades a
+    plaintext source into a database keyed with the domain-separated index key;
+    this is the shared primitive for migration and restore into an encrypted
+    installation. Downgrading an encrypted source is intentionally unsupported.
+
+    Plain-to-plain uses ``VACUUM INTO``. Every encrypted target uses
+    ``sqlcipher_export`` and is rejected unless its header is ciphertext and
+    both page-HMAC and SQLite integrity checks pass.
+    """
+    from daecore.storage.index_key import (
+        is_plaintext_sqlite,
+        key_for_open,
+    )
+
+    source = Path(source_path).resolve(strict=True)
+    target = Path(target_path).resolve(strict=False)
+    if source == target:
+        raise ValueError('index snapshot source and target must differ')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for residue in (
+        target,
+        Path(str(target) + '-wal'),
+        Path(str(target) + '-shm'),
+    ):
+        residue.unlink(missing_ok=True)
+
+    key = key_for_open(logical_base=source, resolved_path=source)
+    source_encrypted = key is not None
+    target_encrypted = source_encrypted if encrypt_target is None else bool(encrypt_target)
+    if source_encrypted and not target_encrypted:
+        raise ValueError('encrypted index snapshots cannot be downgraded to plaintext')
+    if not target_encrypted:
+        source_uri = f'{source.as_uri()}?mode=ro'
+        conn = sqlite3.connect(source_uri, uri=True)
+        try:
+            escaped = str(target).replace("'", "''")
+            conn.execute(f"VACUUM INTO '{escaped}'")
+        finally:
+            conn.close()
+    else:
+        from daecore.storage.encrypted import (
+            _ensure_driver_loaded,
+            _sqlcipher,
+            open_encrypted_db,
+            verify_page_integrity,
+        )
+
+        if key is None:
+            from daecore.storage.index_key import resolve_index_key
+
+            key = resolve_index_key()
+
+        if source_encrypted:
+            conn = open_encrypted_db(source, key)
+        else:
+            _ensure_driver_loaded()
+            assert _sqlcipher is not None
+            conn = _sqlcipher.connect(str(source), check_same_thread=False)
+            conn.row_factory = _sqlcipher.Row
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+        attached = False
+        try:
+            escaped = str(target).replace("'", "''")
+            conn.execute(
+                f"ATTACH DATABASE '{escaped}' AS snapshot "
+                f"KEY \"x'{key.hex()}'\""
+            )
+            attached = True
+            conn.execute("SELECT sqlcipher_export('snapshot')").fetchone()
+            conn.execute('DETACH DATABASE snapshot')
+            attached = False
+        finally:
+            if attached:
+                try:
+                    conn.execute('DETACH DATABASE snapshot')
+                except Exception:
+                    pass
+            conn.close()
+        if is_plaintext_sqlite(target):
+            target.unlink(missing_ok=True)
+            raise RuntimeError('encrypted index snapshot unexpectedly has a plaintext header')
+        verify = open_encrypted_db(target, key, mode='recovery-ro')
+        try:
+            if not verify_page_integrity(verify):
+                raise RuntimeError('encrypted index snapshot failed cipher integrity')
+            row = verify.execute('PRAGMA quick_check').fetchone()
+            if not row or str(row[0]) != 'ok':
+                raise RuntimeError(
+                    'encrypted index snapshot failed quick_check: '
+                    f'{row[0] if row else "no result"}'
+                )
+        finally:
+            verify.close()
+    return target
 
 
 _ORPHAN_TABLES = (
@@ -886,12 +1027,12 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         -- classes share this one retrieval surface.
         memory_class    TEXT NOT NULL DEFAULT 'corpus',
         memory_id       TEXT,
-        -- Multi-workspace scope: which absorbed workspace this row belongs to
+        -- Workspace provenance: which absorbed workspace this row belongs to
         -- (ws-<base32>, derived from the workspace's git remote / first commit
         -- / path). NULL on single-repo indexes and legacy rows. The global
-        -- ~/.daecore index stamps every row so cross-workspace recall can scope
-        -- by workspace; corpus rows are filtered by workspace_id, memory rows by
-        -- their existing `scope`.
+        -- ~/.daecore index stamps every row. Corpus rows may be filtered by
+        -- workspace_id; generated/imported memory remains installation-global
+        -- and uses workspace_id only for attribution/audit.
         workspace_id    TEXT,
         -- Spatial + bi-temporal coordinates (nullable). zone is the derived
         -- workspace area; valid_at/invalid_at bound when the content was

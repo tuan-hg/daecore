@@ -130,9 +130,8 @@ class _CwdProbeBackend(_FakeBackend):
 
 
 def test_infer_threads_the_situations_cwd_into_memory_retrieval():
-    # SituationVector.cwd exists precisely so the firing path can resolve
-    # [scope].mode containment request-scoped; infer must hand it to the
-    # backend on every evaluation.
+    # The port retains cwd for request provenance and backend compatibility;
+    # memory membership itself is installation-global.
     backend = _CwdProbeBackend()
     infer_candidates(
         SituationVector(prompt='refund', cwd='C:/repo/alpha'), backend,
@@ -140,50 +139,96 @@ def test_infer_threads_the_situations_cwd_into_memory_retrieval():
     assert backend.seen_cwd == ['C:/repo/alpha']
 
 
-def test_daemon_backend_resolves_containment_from_the_request_cwd(monkeypatch):
+def test_daemon_backend_never_passes_a_workspace_filter(monkeypatch):
     from types import SimpleNamespace
 
     import daecore.retrieval.context_composer as composer
+    from daecore.salience.infer import DaemonRetrievalBackend
+
+    captured = {}
+
+    def fake_retrieve(store, query, *, limit, **kwargs):
+        captured['kwargs'] = kwargs
+        return {'items': []}
+
+    monkeypatch.setattr(composer, 'retrieve_memory_context', fake_retrieve)
+    config = SimpleNamespace()
+    backend = DaemonRetrievalBackend(config, store=object())
+
+    backend.memory_items('q', limit=5, cwd='C:/repo/alpha')
+    assert 'workspace_filter' not in captured['kwargs']
+
+
+def test_daemon_backend_reports_corpus_workspace_unresolved(monkeypatch):
+    # corpus_hits never threads a request cwd (the cwd=None contract), so this
+    # mirrors the cold-CLI resolution: no active pointer -> unresolved.
+    from types import SimpleNamespace
+
     import daecore.server as srv
     from daecore.salience.infer import DaemonRetrievalBackend
 
-    captured = {}
+    monkeypatch.setattr(srv, '_get_config', lambda: SimpleNamespace(
+        is_global=True, cross_workspace=SimpleNamespace(default='active'),
+    ))
+    monkeypatch.setattr(srv, '_resolve_active_workspace', lambda cwd=None: None)
 
-    def fake_retrieve(store, query, *, limit, workspace_filter=None, **_kw):
-        captured['filter'] = workspace_filter
-        return {'items': []}
-
-    monkeypatch.setattr(composer, 'retrieve_memory_context', fake_retrieve)
-    monkeypatch.setattr(
-        srv, '_resolve_active_workspace',
-        lambda cwd=None: 'ws-a' if cwd == 'C:/repo/alpha' else None,
-    )
-    config = SimpleNamespace(scope=SimpleNamespace(mode='strict'))
-    backend = DaemonRetrievalBackend(config, store=object())
-
-    backend.memory_items('q', limit=5, cwd='C:/repo/alpha')
-    assert captured['filter'] == frozenset({'ws-a'})
-
-    # Strict mode with no resolvable workspace admits nothing (fail closed) --
-    # the shared active pointer of another session never leaks in.
-    backend.memory_items('q', limit=5, cwd=None)
-    assert captured['filter'] == frozenset()
+    backend = DaemonRetrievalBackend(SimpleNamespace(), store=object())
+    assert backend.corpus_workspace_unresolved() is True
 
 
-def test_daemon_backend_applies_no_filter_under_all_mode(monkeypatch):
+def test_daemon_backend_reports_resolved_when_active_workspace_set(monkeypatch):
     from types import SimpleNamespace
 
-    import daecore.retrieval.context_composer as composer
+    import daecore.server as srv
     from daecore.salience.infer import DaemonRetrievalBackend
 
-    captured = {}
+    monkeypatch.setattr(srv, '_get_config', lambda: SimpleNamespace(
+        is_global=True, cross_workspace=SimpleNamespace(default='active'),
+    ))
+    monkeypatch.setattr(srv, '_resolve_active_workspace', lambda cwd=None: 'ws-a')
 
-    def fake_retrieve(store, query, *, limit, workspace_filter=None, **_kw):
-        captured['filter'] = workspace_filter
-        return {'items': []}
+    backend = DaemonRetrievalBackend(SimpleNamespace(), store=object())
+    assert backend.corpus_workspace_unresolved() is False
 
-    monkeypatch.setattr(composer, 'retrieve_memory_context', fake_retrieve)
-    config = SimpleNamespace(scope=SimpleNamespace(mode='all'))
-    backend = DaemonRetrievalBackend(config, store=object())
-    backend.memory_items('q', limit=5, cwd='C:/repo/alpha')
-    assert captured['filter'] is None
+
+def test_daemon_backend_merged_posture_never_unresolved(monkeypatch):
+    # The 'all'/'global' postures resolve to an explicit merged corpus, never
+    # 'unresolved' — only the default 'active' posture can fail-closed empty.
+    from types import SimpleNamespace
+
+    import daecore.server as srv
+    from daecore.salience.infer import DaemonRetrievalBackend
+
+    monkeypatch.setattr(srv, '_get_config', lambda: SimpleNamespace(
+        is_global=True, cross_workspace=SimpleNamespace(default='all'),
+    ))
+    monkeypatch.setattr(
+        srv, '_resolve_active_workspace',
+        lambda cwd=None: (_ for _ in ()).throw(AssertionError('must not resolve under all')),
+    )
+
+    backend = DaemonRetrievalBackend(SimpleNamespace(), store=object())
+    assert backend.corpus_workspace_unresolved() is False
+
+
+def test_daemon_backend_reads_the_live_config_singleton_not_construction_snapshot(monkeypatch):
+    # corpus_hits resolves via _s._get_config() (the live singleton), not the
+    # config captured at construction — so the audit signal must track the SAME
+    # source, or it could misreport relative to what corpus_hits actually saw.
+    from types import SimpleNamespace
+
+    import daecore.server as srv
+    from daecore.salience.infer import DaemonRetrievalBackend
+
+    stale_config = SimpleNamespace(
+        is_global=True, cross_workspace=SimpleNamespace(default='all'),
+    )
+    live_config = SimpleNamespace(
+        is_global=True, cross_workspace=SimpleNamespace(default='active'),
+    )
+    monkeypatch.setattr(srv, '_get_config', lambda: live_config)
+    monkeypatch.setattr(srv, '_resolve_active_workspace', lambda cwd=None: None)
+
+    backend = DaemonRetrievalBackend(stale_config, store=object())
+    # If this read `self._config` (stale, 'all' posture) it would report False.
+    assert backend.corpus_workspace_unresolved() is True

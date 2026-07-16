@@ -25,7 +25,12 @@ Schema:
       "reasons":    ["below_relevance", ...],   // drop/skip reasons
       "session":    "<session-id?>",
       "zone":       "<zone?>",
-      "channel":    "prompt" | "tool" | "code"   // firing lane (per-lane budget telemetry)
+      "channel":    "prompt" | "tool" | "code",  // firing lane (per-lane budget telemetry)
+      "corpus_workspace_unresolved": true   // present+true only when the corpus channel
+                                             // this turn was fail-closed to empty because
+                                             // no request/active workspace resolved (the
+                                             // same condition the interactive recall tools
+                                             // annotate) — omitted otherwise
     }
 
 ``fired_facets`` / ``fired_classes`` make the observation-vs-actionable fire mix and
@@ -77,6 +82,7 @@ def append_decision(
     session_id: str | None = None,
     zone: str | None = None,
     channel: str | None = None,
+    corpus_workspace_unresolved: bool = False,
 ) -> bool:
     """Append one fire/nudge/skip audit entry. Returns True if written.
 
@@ -113,6 +119,8 @@ def append_decision(
             entry['zone'] = zone
         if channel is not None:
             entry['channel'] = channel
+        if corpus_workspace_unresolved:
+            entry['corpus_workspace_unresolved'] = True
         path = log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(entry, ensure_ascii=False, separators=(',', ':')) + '\n'

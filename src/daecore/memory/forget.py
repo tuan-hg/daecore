@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -25,7 +26,7 @@ from daecore.memory.store import MemoryStore
 from daecore.observability.semconv import validate_event_record
 from daecore.paths import home as default_home
 
-FORGET_SCHEMA_VERSION = 1
+FORGET_SCHEMA_VERSION = 2
 FORGET_OPERATION_KIND = 'daecore_forget_operation'
 FORGET_SNAPSHOT_KIND = 'daecore_forget_snapshot'
 FORGET_OPERATIONS_FILE = 'forget_operations.jsonl'
@@ -492,29 +493,44 @@ def _create_snapshot(
     events: list[MemoryEvent],
     edges: list[MemoryEdge],
     now: datetime,
-    main_store_backend: str = 'jsonl',
+    store: MemoryStore,
 ) -> Path:
     """Materialize a recovery snapshot directory.
 
-    The snapshot dir itself stays as plaintext JSONL — recovery snapshots
-    are separately keyed via ``daecore.recovery`` and that keychain entry
-    is owned by a separate subsystem (out of scope here). The manifest
-    surfaces the **main store's backend kind** so a future
-    operator-restore flow can route the recovered records back into the
-    correct primitive (JSONL vs SQLCipher store.enc).
-
-    ``main_store_backend`` reflects ``MemoryStore.backend_kind`` at the
-    time the snapshot was created. Restore tooling reads this to decide
-    whether to repopulate ``records.jsonl`` or ``store.enc`` tables.
+    Encrypted homes write a standard ``memory/store.enc`` with the SAME
+    installation-global memory key as the canonical store. This closes the durable plaintext
+    recovery copy without adding a second key hierarchy. Legacy JSONL homes
+    retain their native JSONL snapshot layout.
     """
     path = _snapshot_path(config, operation, now=now)
     if path.exists():
         raise ForgetError(f'forget snapshot already exists: {path}')
     memory_dir = path / 'memory'
     memory_dir.mkdir(parents=True)
-    _write_records(memory_dir / 'records.jsonl', records)
-    _write_events(memory_dir / 'events.jsonl', events)
-    _write_edges(memory_dir / 'edges.jsonl', edges)
+    main_store_backend = getattr(store, 'backend_kind', 'jsonl')
+    if main_store_backend == 'sqlcipher':
+        snapshot_backend = store._snapshot_backend(memory_dir)
+        try:
+            snapshot_backend.commit_rekey(
+                records={record.id: record for record in records},
+                events=events,
+                edges={edge.id: edge for edge in edges},
+                bindings=[],
+            )
+        finally:
+            snapshot_backend.close()
+        snapshot_files = {'store': 'memory/store.enc'}
+        snapshot_backend_kind = 'sqlcipher'
+    else:
+        _write_records(memory_dir / 'records.jsonl', records)
+        _write_events(memory_dir / 'events.jsonl', events)
+        _write_edges(memory_dir / 'edges.jsonl', edges)
+        snapshot_files = {
+            'records': 'memory/records.jsonl',
+            'events': 'memory/events.jsonl',
+            'edges': 'memory/edges.jsonl',
+        }
+        snapshot_backend_kind = 'jsonl'
     # Forensic-manifest accuracy: under the SqlcipherBackend the main
     # store has no records.jsonl/events.jsonl/edges.jsonl files —
     # records live in store.enc tables. Reflect that reality so the
@@ -540,12 +556,8 @@ def _create_snapshot(
         'selector': dict(operation.selector),
         'record_ids': [record.id for record in records],
         'record_count': len(records),
-        # Snapshot files — always JSONL inside the quarantine dir.
-        'files': {
-            'records': 'memory/records.jsonl',
-            'events': 'memory/events.jsonl',
-            'edges': 'memory/edges.jsonl',
-        },
+        'snapshot_backend': snapshot_backend_kind,
+        'files': snapshot_files,
         # Main store backend at snapshot time — restore tooling reads
         # this to decide JSONL repopulation vs SQLCipher INSERT.
         'main_store_backend': main_store_backend,
@@ -600,9 +612,20 @@ def execute_due_forgets(
     *,
     now: datetime | None = None,
     trigger: str = 'operator',
+    store: MemoryStore | None = None,
 ) -> list[ForgetExecutionResult]:
+    """Delete every due forget's records.
+
+    ``store``: reuse a caller-owned store instead of opening a fresh one. The
+    daemon passes its singleton so the deletions this sweep writes enqueue
+    projection obligations on the instance the drainer actually reads — a
+    throwaway store's obligations die with it, leaving forgotten records
+    live in the index until the next refresh. Callers on a hot path pass a
+    factory to ``maybe_sweep_due`` instead, so nothing is opened unless a
+    forget is actually due.
+    """
     at = now or _utc_now()
-    store = MemoryStore(config)
+    store = store or MemoryStore(config)
     results: list[ForgetExecutionResult] = []
     with store._locked():
         # Re-read the journal UNDER the store lock. With autonomous entry
@@ -648,7 +671,7 @@ def execute_due_forgets(
                     events=selected_events,
                     edges=selected_edges,
                     now=at,
-                    main_store_backend=getattr(store, 'backend_kind', 'jsonl'),
+                    store=store,
                 )
                 operation.status = 'executing'
                 operation.snapshot_path = snapshot
@@ -759,6 +782,7 @@ def maybe_sweep_due(
     trigger: str = 'autonomous',
     throttle_seconds: float = 0.0,
     now: datetime | None = None,
+    store_factory: Callable[[], MemoryStore] | None = None,
 ) -> list[ForgetExecutionResult]:
     """Run the due-forget sweep IFF a forget is due — best-effort, never raises.
 
@@ -786,7 +810,15 @@ def maybe_sweep_due(
             return []
         if not forget_watermark(config, now=now):
             return []
-        return execute_due_forgets(config, now=now, trigger=trigger)
+        # Resolved only AFTER the watermark gate: this runs on every MCP tool
+        # call, and opening the store to discover there is nothing to sweep
+        # would spend the cost the gate above exists to avoid.
+        return execute_due_forgets(
+            config,
+            now=now,
+            trigger=trigger,
+            store=store_factory() if store_factory is not None else None,
+        )
     except Exception:  # noqa: BLE001 — autonomous sweep is best-effort
         # Never propagate into the host path (daemon boot / recall / CLI).
         # The executor is idempotent and re-fires next activation.
@@ -798,7 +830,29 @@ def _reset_entry_throttle_for_tests() -> None:
         _last_entry_check.clear()
 
 
-def _load_snapshot(path: Path) -> tuple[dict[str, Any], list[MemoryRecord], list[MemoryEvent], list[MemoryEdge]]:
+def _snapshot_member_path(root: Path, raw: Any, *, field: str) -> Path:
+    """Resolve one manifest member without allowing it to escape ``root``."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ForgetError(f'forget snapshot manifest field files.{field} is invalid')
+    relative = Path(raw)
+    if relative.is_absolute():
+        raise ForgetError(
+            f'forget snapshot member files.{field} must stay within the snapshot directory'
+        )
+    resolved_root = root.resolve()
+    resolved_member = (resolved_root / relative).resolve()
+    try:
+        resolved_member.relative_to(resolved_root)
+    except ValueError as exc:
+        raise ForgetError(
+            f'forget snapshot member files.{field} must stay within the snapshot directory'
+        ) from exc
+    return resolved_member
+
+
+def _load_snapshot(
+    config, path: Path,
+) -> tuple[dict[str, Any], list[MemoryRecord], list[MemoryEvent], list[MemoryEdge]]:
     manifest_path = path / 'manifest.json'
     if not manifest_path.exists():
         raise ForgetError(f'forget snapshot manifest not found: {manifest_path}')
@@ -814,13 +868,33 @@ def _load_snapshot(path: Path) -> tuple[dict[str, Any], list[MemoryRecord], list
             f'forget snapshot schema_version {schema_version} is newer than '
             f'this runtime supports ({FORGET_SCHEMA_VERSION})'
         )
-    files = manifest.get('files') or {}
+    files = manifest.get('files')
+    if not isinstance(files, dict):
+        raise ForgetError('forget snapshot manifest files must be an object')
+    snapshot_backend = str(manifest.get('snapshot_backend') or 'jsonl')
+    if snapshot_backend == 'sqlcipher':
+        store_path = _snapshot_member_path(path, files.get('store'), field='store')
+        if not store_path.is_file():
+            raise ForgetError(f'encrypted forget snapshot store not found: {store_path}')
+        main_store = MemoryStore(config)
+        backend = main_store._snapshot_backend(store_path.parent, recovery_ro=True)
+        try:
+            records = list(backend.read_records().values())
+            events = backend.read_events()
+            edges = list(backend.read_edges().values())
+        except Exception as exc:
+            raise ForgetError(f'encrypted forget snapshot could not be read: {exc}') from exc
+        finally:
+            backend.close()
+        return manifest, records, events, edges
+    if snapshot_backend != 'jsonl':
+        raise ForgetError(f'unsupported forget snapshot backend: {snapshot_backend!r}')
     memory_dir = path
 
     def read_rows(name: str) -> list[dict[str, Any]]:
-        file_path = memory_dir / files[name]
-        if not file_path.exists():
-            return []
+        file_path = _snapshot_member_path(memory_dir, files.get(name), field=name)
+        if not file_path.is_file():
+            raise ForgetError(f'forget snapshot member not found: {file_path}')
         return [
             json.loads(line)
             for line in file_path.read_text(encoding='utf-8').splitlines()
@@ -849,7 +923,7 @@ def recover_forget_snapshot(
 ) -> ForgetRecoveryResult:
     at = now or _utc_now()
     snapshot_path = Path(snapshot)
-    manifest, records, events, edges = _load_snapshot(snapshot_path)
+    manifest, records, events, edges = _load_snapshot(config, snapshot_path)
     expires_at = parse_time(manifest.get('expires_at'))
     if at > expires_at:
         raise ForgetError(f'snapshot expired at {format_time(expires_at)}')

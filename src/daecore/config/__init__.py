@@ -1,7 +1,7 @@
 """daecore.config — public surface re-exported from sub-modules.
 
 Importers using ``from daecore.config import X`` or ``from daecore import config``
-continue to work unchanged after the split into schema / loader / scope.
+continue to work unchanged after the split into schema and loader modules.
 """
 from daecore.config.loader import (
     _companion_paths_probe,
@@ -18,7 +18,6 @@ from daecore.config.schema import (
     DEFAULT_RRF_K,
     VALID_FUSION_MODES,
     VALID_GRAPH_REF_TYPES,
-    VALID_SCOPE_MODES,
     Config,
     ConfigError,
     CrossWorkspaceConfig,
@@ -30,15 +29,9 @@ from daecore.config.schema import (
     InduceConfig,
     LiveReindexConfig,
     McpConfig,
-    ScopeConfig,
     SecurityConfig,
     SourceConfig,
     UpdateConfig,
-)
-from daecore.config.scope import (
-    _build_scope_config,
-    auto_detect_scope_mode,
-    count_registered_workspaces,
 )
 
 __all__ = [
@@ -51,7 +44,6 @@ __all__ = [
     "DEFAULT_RRF_K",
     "VALID_FUSION_MODES",
     "VALID_GRAPH_REF_TYPES",
-    "VALID_SCOPE_MODES",
     "Config",
     "ConfigError",
     "CrossWorkspaceConfig",
@@ -64,7 +56,6 @@ __all__ = [
     "LiveReindexConfig",
     "McpConfig",
     "SecurityConfig",
-    "ScopeConfig",
     "SourceConfig",
     "UpdateConfig",
     # loader
@@ -72,8 +63,4 @@ __all__ = [
     "_companion_paths_probe",
     "_load_daemon_config",
     "_read_index_embedder",
-    # scope
-    "_build_scope_config",
-    "auto_detect_scope_mode",
-    "count_registered_workspaces",
 ]

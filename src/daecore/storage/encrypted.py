@@ -6,7 +6,7 @@ required by the storage layer (composition with the concurrency spec):
   PRAGMA key = "x'<hex>'"          -- 256-bit raw key
   PRAGMA cipher_compatibility = 4  -- pin SQLCipher 4.x format
   PRAGMA journal_mode = WAL        -- composition with concurrency spec
-  PRAGMA synchronous = NORMAL      -- unchanged from open_db()
+  PRAGMA synchronous = NORMAL|FULL -- derived index default | canonical store
   PRAGMA wal_autocheckpoint = 1000 -- unchanged from open_db()
 
 Failure modes (F-encstore-*) surface as
@@ -16,11 +16,10 @@ remediation. The driver-specific exceptions
 wrapped at the boundary; callers should not need to import
 ``sqlcipher3`` directly.
 
-Design constraint: this module ships the primitive only. Higher layers
-(the MemoryStore SqlcipherBackend peer, the master-key bootstrap in
-``cli/daemon_commands.py``) compose these helpers; this module makes no
-decisions about per-project key derivation, keystore selection, or
-WAL-checkpoint cadence.
+Higher layers choose durability by role: the canonical generated-memory store
+uses ``FULL`` so an acknowledged write survives abrupt process or power loss;
+the rebuildable retrieval index uses ``NORMAL``. This module does not decide
+store-key derivation, keystore selection, or WAL-checkpoint cadence.
 """
 from __future__ import annotations
 
@@ -73,7 +72,13 @@ def _format_key_pragma(key: bytes) -> str:
     return "x'" + bytes(key).hex() + "'"
 
 
-def _apply_pragma_chain(conn: Any, key: bytes, *, writable: bool = True) -> None:
+def _apply_pragma_chain(
+    conn: Any,
+    key: bytes,
+    *,
+    writable: bool = True,
+    durability: str = 'normal',
+) -> None:
     """Apply the standard PRAGMA chain to an open connection.
 
     Key pragma MUST run first — any other statement against an encrypted
@@ -89,7 +94,11 @@ def _apply_pragma_chain(conn: Any, key: bytes, *, writable: bool = True) -> None
         conn.execute('PRAGMA cipher_compatibility = 4')
         if writable:
             conn.execute('PRAGMA journal_mode=WAL')
-            conn.execute('PRAGMA synchronous=NORMAL')
+            conn.execute(
+                'PRAGMA synchronous=FULL'
+                if durability == 'full'
+                else 'PRAGMA synchronous=NORMAL'
+            )
             conn.execute('PRAGMA wal_autocheckpoint=1000')
         else:
             conn.execute('PRAGMA query_only=ON')
@@ -130,7 +139,13 @@ def store_home_for_db(path: Path) -> Path:
     return path.parent
 
 
-def open_encrypted_db(path: Path, key: bytes, *, mode: str = 'active') -> Any:
+def open_encrypted_db(
+    path: Path,
+    key: bytes,
+    *,
+    mode: str = 'active',
+    durability: str = 'normal',
+) -> Any:
     """Open a SQLCipher database at ``path`` with the given key and access mode.
 
     ``active`` mode creates the parent when needed, enforces filesystem safety,
@@ -147,6 +162,11 @@ def open_encrypted_db(path: Path, key: bytes, *, mode: str = 'active') -> Any:
     if mode not in {'active', 'recovery-ro'}:
         raise ValueError(
             f"encrypted database mode must be 'active' or 'recovery-ro'; got {mode!r}"
+        )
+    if durability not in {'normal', 'full'}:
+        raise ValueError(
+            "encrypted database durability must be 'normal' or 'full'; "
+            f'got {durability!r}'
         )
 
     writable = mode == 'active'
@@ -173,7 +193,9 @@ def open_encrypted_db(path: Path, key: bytes, *, mode: str = 'active') -> Any:
     # with sqlcipher3.dbapi2 cursors and raises TypeError on coercion.
     conn.row_factory = _sqlcipher.Row
     try:
-        _apply_pragma_chain(conn, key, writable=writable)
+        _apply_pragma_chain(
+            conn, key, writable=writable, durability=durability,
+        )
         _verify_key_works(conn)
     except Exception:
         conn.close()

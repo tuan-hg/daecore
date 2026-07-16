@@ -129,7 +129,6 @@ def _make_record_row(idx: int) -> dict:
         "state": "active",
         "source": "perf_test",
         "source_origin": None,
-        "scope": "project",
         "confidence": round(0.5 + (idx % 10) * 0.05, 2),
         "strength": round(0.6 + (idx % 8) * 0.04, 2),
         "base_half_life_hours": float(48 + idx * 2),
@@ -160,7 +159,7 @@ def _make_record_row(idx: int) -> dict:
 
 _INSERT_SQL = """\
 INSERT INTO records (
-    id, content, tier, state, source, source_origin, scope,
+    id, content, tier, state, source, source_origin,
     confidence, strength, base_half_life_hours,
     created_at, updated_at, last_activated_at,
     recall_count, successful_use_count, validated_use_count,
@@ -169,7 +168,7 @@ INSERT INTO records (
     action_vector, memory_kind, zone, valid_at, invalid_at,
     observed_at, superseded_at, schema_version, payload
 ) VALUES (
-    :id, :content, :tier, :state, :source, :source_origin, :scope,
+    :id, :content, :tier, :state, :source, :source_origin,
     :confidence, :strength, :base_half_life_hours,
     :created_at, :updated_at, :last_activated_at,
     :recall_count, :successful_use_count, :validated_use_count,

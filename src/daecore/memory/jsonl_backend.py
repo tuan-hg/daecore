@@ -15,11 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from daecore.memory.schema import (
-    LegacyScopeUnmigratedError,
     MemoryEdge,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
+    ProjectionObligation,
     utc_now,
 )
 
@@ -71,9 +71,6 @@ class JsonlBackend:
         self._thread_lock = threading.RLock()
         self._lock_depth = 0
         self._lock_handle = None
-        # Legacy-scope rewrite guard: only the CLEAN verdict is cached (see
-        # _assert_no_unmigrated_scope).
-        self._legacy_scope_clean = False
         self.lock_timeout_seconds = max(
             0.0,
             float(getattr(
@@ -90,6 +87,10 @@ class JsonlBackend:
                 DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
             )),
         )
+        # In-memory projection queue — see the projection section below.
+        self._projection_lock = threading.Lock()
+        self._projection_seq = 0
+        self._projection_pending: dict[str, ProjectionObligation] = {}
 
     def _ensure_dir(self) -> None:
         self.memory_dir.mkdir(parents=True, exist_ok=True)
@@ -224,47 +225,101 @@ class JsonlBackend:
             return None
         return max(candidates)
 
-    def _assert_no_unmigrated_scope(self) -> None:
-        """Refuse a full-record rewrite while un-migrated legacy scope exists.
-
-        Record serialization no longer emits the retired free-text ``scope``,
-        so rewriting ``records.jsonl`` would drop the key from every line —
-        destroying the only input the one-time `daecore store attribute`
-        backfill maps onto ``workspace_id``. Fail closed until that backfill
-        has run.
-
-        Only the CLEAN verdict is cached (nothing can write a legacy scope
-        anymore, so clean is permanent). A dirty verdict re-censuses the raw
-        lines on every attempt: a long-lived daemon must start accepting
-        writes the moment the operator's separate-process backfill lands,
-        without a restart.
-        """
-        if self._legacy_scope_clean:
-            return
-        try:
-            lines = self.records_path.read_text(encoding='utf-8').splitlines()
-        except OSError:
-            lines = []
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                payload = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            value = payload.get('scope')
-            if isinstance(value, str) and value.strip():
-                raise LegacyScopeUnmigratedError()
-        self._legacy_scope_clean = True
-
     def _write_records(self, records: dict[str, MemoryRecord]) -> None:
-        self._assert_no_unmigrated_scope()
+        old_payloads = {
+            record_id: json.dumps(record.to_dict(), sort_keys=True)
+            for record_id, record in self._read_records().items()
+        }
         ordered = sorted(records.values(), key=lambda r: (r.created_at, r.id))
+        new_payloads = {
+            record.id: json.dumps(record.to_dict(), sort_keys=True)
+            for record in ordered
+        }
         self._atomic_write_text(
             self.records_path,
-            ''.join(json.dumps(r.to_dict(), sort_keys=True) + '\n' for r in ordered),
+            ''.join(new_payloads[record.id] + '\n' for record in ordered),
         )
+        # Enqueue only after the write is durable: an obligation must never
+        # reference state that was not persisted. Mirrors the encrypted
+        # backend's write_records diff semantics.
+        for record_id in sorted(old_payloads.keys() - new_payloads.keys()):
+            self._enqueue_projection(record_id, 'delete')
+        for record_id in sorted(new_payloads):
+            if old_payloads.get(record_id) != new_payloads[record_id]:
+                self._enqueue_projection(record_id, 'upsert')
+
+    # ------------------------------------------------------------------
+    # In-memory projection queue (live write → retrieval-index sync)
+    # ------------------------------------------------------------------
+    #
+    # Non-durable peer of the encrypted backend's projection_outbox table:
+    # records.jsonl is the canonical store, so a queue lost with the
+    # process costs only index freshness until the next refresh.
+    # Obligations are keyed by record id with replace semantics — every
+    # newer obligation gets a distinct acknowledgement seq, so completing
+    # a stale seq can never consume a replacement enqueued concurrently.
+
+    def _enqueue_projection(self, record_id: str, op: str) -> None:
+        if op not in {'upsert', 'delete'}:
+            raise ValueError(f'unsupported projection operation: {op!r}')
+        with self._projection_lock:
+            self._projection_seq += 1
+            self._projection_pending[record_id] = ProjectionObligation(
+                seq=self._projection_seq,
+                record_id=record_id,
+                op=op,
+                enqueued_at=utc_now().isoformat(),
+                attempts=0,
+                last_error=None,
+            )
+
+    def pending_projection(
+        self, *, limit: int | None = None, max_attempts: int | None = None,
+    ) -> list[ProjectionObligation]:
+        with self._projection_lock:
+            items = sorted(
+                self._projection_pending.values(), key=lambda item: item.seq,
+            )
+        if max_attempts is not None:
+            items = [item for item in items if item.attempts < int(max_attempts)]
+        if limit is not None:
+            items = items[:max(0, int(limit))]
+        return items
+
+    def complete_projection(self, seq: int) -> None:
+        with self._projection_lock:
+            for record_id, item in self._projection_pending.items():
+                if item.seq == seq:
+                    del self._projection_pending[record_id]
+                    break
+
+    def record_projection_failure(self, seq: int, error: str) -> None:
+        from dataclasses import replace as _replace
+
+        with self._projection_lock:
+            for record_id, item in self._projection_pending.items():
+                if item.seq == seq:
+                    self._projection_pending[record_id] = _replace(
+                        item,
+                        attempts=item.attempts + 1,
+                        last_error=str(error)[:2000],
+                    )
+                    break
+
+    def pending_projection_records(
+        self, *, limit: int | None = None,
+    ) -> list[MemoryRecord]:
+        out: list[MemoryRecord] = []
+        records: dict[str, MemoryRecord] | None = None
+        for item in self.pending_projection(limit=limit):
+            if item.op != 'upsert':
+                continue
+            if records is None:
+                records = self._read_records()
+            record = records.get(item.record_id)
+            if record is not None:
+                out.append(record)
+        return out
 
     # ------------------------------------------------------------------
     # Atomic multi-file migration commit (content-rekey crash-safety)
@@ -293,7 +348,6 @@ class JsonlBackend:
         events: list[MemoryEvent],
         edges: dict[str, MemoryEdge],
         bindings: list[dict[str, Any]] | None = None,
-        allow_unmigrated_scope: bool = False,
     ) -> None:
         """Persist a content-rekey's records+events+edges as a crash-safe unit.
 
@@ -306,13 +360,7 @@ class JsonlBackend:
         parity with the encrypted backend but ignored -- the JSONL backend has
         no bindings table.
 
-        ``allow_unmigrated_scope=True`` is reserved for the scope-attribution
-        backfill — the one rewrite allowed to strip the retired legacy scope,
-        because mapping-then-stripping it is its entire job. Every other caller
-        is refused while un-migrated legacy scope exists.
         """
-        if not allow_unmigrated_scope:
-            self._assert_no_unmigrated_scope()
         self._ensure_dir()
         records_text = ''.join(
             json.dumps(r.to_dict(), sort_keys=True) + '\n'

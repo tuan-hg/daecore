@@ -296,6 +296,18 @@ class SupersedeOrphanGuardTests(unittest.TestCase):
     supersession leaves it out of recall — never both visible. A content-addressed
     retry re-finds the hidden record and completes."""
 
+    def tearDown(self):
+        # The correction tools build the daemon's store, which wires the
+        # projection drainer. Its poll reads the store files, so it must stop
+        # before the temporary home is removed or the read races the delete.
+        import daecore.server as _s
+
+        drainer = getattr(_s._state, '_outbox_drainer', None)
+        if drainer is not None:
+            drainer.stop()
+        _s._state._outbox_drainer = None
+        _s._state._memory_store = None
+
     def test_replace_on_retired_target_mints_no_orphan(self):
         # Already-retired target is refused BEFORE remember — no winner minted.
         from daecore.memory.correction import supersede_record

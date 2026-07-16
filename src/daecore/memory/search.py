@@ -7,7 +7,7 @@ from datetime import datetime
 
 from daecore.memory.decay import current_strength
 from daecore.memory.policy import TERMINAL_STATES, is_scanner_flagged
-from daecore.memory.schema import MemoryRecord, MemoryTier, origin_workspaces
+from daecore.memory.schema import MemoryRecord, MemoryTier
 from daecore.time_utils import utc_now
 
 _TOKEN_RE = re.compile(r'[A-Za-z0-9_./-]+')
@@ -92,18 +92,6 @@ def score_memory(
     return MemorySearchHit(record=record, score=round(score, 6), reasons=reasons)
 
 
-def _workspace_matches(record, workspace_id: str) -> bool:
-    """Match a record against a hard workspace-attribution filter.
-
-    Delegates to ``origin_workspaces`` — the record's own origin workspace
-    plus any additional origin the reinforce path recorded (the content-only
-    id folds the same insight written from several workspaces onto one
-    record). Unattributed records (``workspace_id=None``) never match a hard
-    selector — attribution is exact, never invented.
-    """
-    return workspace_id in origin_workspaces(record)
-
-
 def search_memory(
     store,
     query: str,
@@ -111,7 +99,6 @@ def search_memory(
     now: datetime | None = None,
     limit: int | None = 10,
     tier: MemoryTier | str | None = None,
-    workspace_id: str | None = None,
     include_terminal: bool = False,
 ) -> list[MemorySearchHit]:
     """Ranked lexical hits. ``limit=None`` returns the FULL ranked list (the
@@ -126,8 +113,6 @@ def search_memory(
     # (the record is filtered one level up before scoring).
     for record in store.list_records(include_inactive=include_terminal):
         if tier_filter and record.tier != tier_filter:
-            continue
-        if workspace_id is not None and not _workspace_matches(record, workspace_id):
             continue
         if is_scanner_flagged(record):
             # Content-safety: a scanner-flagged body is withheld from every

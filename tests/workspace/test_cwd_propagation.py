@@ -83,14 +83,14 @@ class TestResolveActiveWorkspaceCwd:
         sub.mkdir(parents=True, exist_ok=True)
         assert server._resolve_active_workspace(cwd=str(sub)) == "ws-a"
 
-    def test_unregistered_cwd_resolves_none_not_pointer(self, tmp_path):
-        # A cwd outside every registered root must NOT silently inherit the
-        # pointer (that would reintroduce the concurrent clobber).
+    def test_unregistered_cwd_falls_back_to_valid_pointer(self, tmp_path):
+        # Hosts may launch from a neutral directory. Cwd is preferred, while
+        # the validated active pointer is the strict secondary source.
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         write_active_workspace("ws-a")
         outside = tmp_path / "elsewhere"
         outside.mkdir()
-        assert server._resolve_active_workspace(cwd=str(outside)) is None
+        assert server._resolve_active_workspace(cwd=str(outside)) == "ws-a"
 
     def test_no_cwd_falls_back_to_pointer(self, tmp_path):
         # cwd absent (cold CLI / old relay / direct call) -> persisted pointer.
@@ -133,7 +133,7 @@ class TestResolveScopingCwd:
         assert local_b == ("ws-b",), "cwd=B boosts B (no clobber from A)"
         assert local_n == ("ws-c",), "no cwd falls back to the pointer C"
         # All three are soft boosts (global posture): no hard filter, floor on.
-        assert hard_a is None and hard_b is None and hard_n is None
+        assert hard_a.state == hard_b.state == hard_n.state == "merged"
         assert floor_a is not None and floor_b is not None and floor_n is not None
 
     def test_cwd_boost_overrides_pointer_under_global(self, tmp_path):
@@ -145,9 +145,8 @@ class TestResolveScopingCwd:
         )
         assert local == ("ws-b",)
 
-    def test_unregistered_cwd_is_pure_relevance(self, tmp_path):
-        # cwd matches nothing, pointer set -> no boost (None), floor OFF. The
-        # request gets pure relevance, NOT the pointer's workspace.
+    def test_unregistered_cwd_uses_pointer_for_global_prior(self, tmp_path):
+        # A neutral launch directory falls back to the validated pointer.
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         write_active_workspace("ws-a")
         outside = tmp_path / "elsewhere"
@@ -155,7 +154,9 @@ class TestResolveScopingCwd:
         hard, local, floor = server._resolve_scoping(
             _fake_global_config("global"), None, cwd=str(outside)
         )
-        assert (hard, local, floor) == (None, None, None)
+        assert hard.state == "merged"
+        assert local == ("ws-a",)
+        assert floor is not None
 
 
 # ---------------------------------------------------------------------------
@@ -237,21 +238,22 @@ class TestCwdEndToEndOrdering:
 
 
 # ---------------------------------------------------------------------------
-# Fail-closed: scope=active still raises when cwd cannot resolve it
+# Fail-closed: explicit active still raises when neither source resolves
 # ---------------------------------------------------------------------------
 
 class TestExplicitIsolationFailsClosedWithCwd:
     def test_explicit_active_with_cwd_match(self, tmp_path):
-        # scope=active resolved from cwd (no pointer needed) -> hard isolation.
+        # Explicit active resolved from cwd (no pointer needed) -> hard isolation.
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
         out = server._resolve_workspace_ids(
             _fake_global_config("global"), "active", cwd=str(tmp_path / "b")
         )
-        assert out == ("ws-b",)
+        assert out.state == "pinned"
+        assert out.workspace_ids == ("ws-b",)
 
     def test_explicit_active_unresolvable_cwd_fails_loud(self, tmp_path):
-        # scope=active with an unregistered cwd AND no pointer -> still raises.
+        # Explicit active with an unregistered cwd AND no pointer still raises.
         # The fail-closed isolation contract must survive the cwd path.
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         outside = tmp_path / "elsewhere"
@@ -265,9 +267,11 @@ class TestExplicitIsolationFailsClosedWithCwd:
         # Pointer is stale (names a forgotten ws); cwd resolves it -> hard set.
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         write_active_workspace("ws-gone")
-        assert server._resolve_workspace_ids(
+        out = server._resolve_workspace_ids(
             _fake_global_config("global"), "active", cwd=str(tmp_path / "a")
-        ) == ("ws-a",)
+        )
+        assert out.state == "pinned"
+        assert out.workspace_ids == ("ws-a",)
 
 
 # ---------------------------------------------------------------------------

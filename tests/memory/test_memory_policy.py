@@ -481,12 +481,10 @@ class Phase2StoreRelocationTests(unittest.TestCase):
                     os.environ['DAECORE_MEMORY_HOME'] = prior
 
 
-class Phase2RecallWorkspaceFilterTests(unittest.TestCase):
-    """`search_memory` accepts a `workspace_id=` filter keyed on the
-    machine-derived origin-workspace attribution.
-    """
+class InstallationGlobalMemorySearchTests(unittest.TestCase):
+    """Memory attribution never narrows the generated-memory search pool."""
 
-    def test_search_memory_filters_by_workspace(self):
+    def test_search_memory_spans_attributed_workspaces(self):
         from daecore.memory.search import search_memory
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
@@ -498,12 +496,12 @@ class Phase2RecallWorkspaceFilterTests(unittest.TestCase):
                 "memory in repo B about decimal precision",
                 tier=MemoryTier.SHORT, workspace_id='ws-bbbb',
             )
-            hits = search_memory(
-                store, 'decimal precision', limit=10,
-                workspace_id='ws-aaaa',
+            hits = search_memory(store, 'decimal precision', limit=10)
+            self.assertEqual(len(hits), 2)
+            self.assertEqual(
+                {hit.record.workspace_id for hit in hits},
+                {'ws-aaaa', 'ws-bbbb'},
             )
-            self.assertEqual(len(hits), 1)
-            self.assertEqual(hits[0].record.workspace_id, 'ws-aaaa')
 
     def test_search_memory_no_workspace_filter_spans_all(self):
         from daecore.memory.search import search_memory
@@ -520,9 +518,7 @@ class Phase2RecallWorkspaceFilterTests(unittest.TestCase):
             hits = search_memory(store, 'decimal precision', limit=10)
             self.assertEqual(len(hits), 2)
 
-    def test_search_memory_workspace_filter_excludes_unattributed(self):
-        # A hard workspace selector matches attribution exactly; records with
-        # no origin workspace are not swept into it.
+    def test_search_memory_has_no_workspace_selector(self):
         from daecore.memory.search import search_memory
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
@@ -530,10 +526,11 @@ class Phase2RecallWorkspaceFilterTests(unittest.TestCase):
                 "unattributed decimal precision note",
                 tier=MemoryTier.SHORT, workspace_id=None,
             )
-            hits = search_memory(
-                store, 'decimal precision', limit=10, workspace_id='ws-aaaa',
-            )
-            self.assertEqual(len(hits), 0)
+            with self.assertRaises(TypeError):
+                search_memory(  # type: ignore[call-arg]
+                    store, 'decimal precision', limit=10,
+                    workspace_id='ws-aaaa',
+                )
 
 
 class LegacySchemaReadTests(unittest.TestCase):
