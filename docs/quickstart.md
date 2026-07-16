@@ -167,10 +167,10 @@ control what gets indexed, not what tools exist. The agent sees:
   written + imported memory (derived excluded), newest first.
 - `recall_memory(query, max_results=20)` — semantic search over the
   generated adaptive memory channel. Lifecycle-gated; lower-authority than
-  canonical recalls. There is no per-call workspace selector; the
-  install-wide `[scope].mode` (`strict` restricts to the active workspace's
-  attributed records, `all` spans everything) is the sole containment
-  policy.
+  canonical recalls. Generated and imported memory is installation-global
+  under every corpus workspace selection. There is no per-call or
+  install-wide memory workspace selector; a record's `workspace_id` is
+  provenance, not membership.
 - `remember(content)` —
   write reusable generated memory under the Daecore home. Content is
   free-form; a comprehension classifier stamps the facet set
@@ -178,16 +178,18 @@ control what gets indexed, not what tools exist. The agent sees:
   residual) from the content, and durability derives from the stamps. The
   server stamps the record's origin `workspace_id` from the caller's working
   directory (unattributed if it falls outside every registered workspace).
-  Legacy plaintext homes use `~/.daecore/memory/`; encrypted homes use
-  per-project SQLCipher `store.enc` files. Records start as lower-trust
-  candidates and are promoted only by lifecycle signals.
-  A success response means the memory write was persisted; unconfirmed
-  lock/disk failures are returned as explicit errors.
+  Fresh homes use SQLCipher `store.enc` files. Existing plaintext JSONL is
+  accepted only as input to the one-time storage migration. Records start as
+  lower-trust candidates and are promoted only by lifecycle signals. A success
+  response means the canonical record and its encrypted projection obligation
+  committed together with FULL durability; index projection may finish just
+  afterward. Lock, disk, and fsync failures return explicit unpersisted-write
+  errors.
 - `brief(task, max_corpus=10, max_memory=10)` — one budget-aware packet
   (10 canonical corpus + 10 memory chunks = 20 total) that combines
   canonical-corpus retrieval with lifecycle-gated generated memory, with
-  canonical evidence outranking memory. The generated-memory channel
-  follows the configured scope mode.
+  canonical evidence outranking memory. Corpus selection is workspace-aware;
+  the generated-memory channel remains installation-global.
 - `supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. Reversible at any time via `revert_correction(correction_id)`.
 - `merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)` — consolidate ≥2 duplicate or fragment memories into one corrected record (the N→1 sibling of supersede); one atomic, reversible correction.
 - `annotate_memory(target_memory_id, annotation_class, content, evidence_refs?)` — attach a non-mutating signal to a generated memory without disposing it. Use class `conflicts_with` (with the canonical chunk id in `evidence_refs`) to record a memory↔canon disagreement when certainty is insufficient to supersede.

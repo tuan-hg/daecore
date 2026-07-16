@@ -89,8 +89,9 @@ resolved from your cwd); `daecore refresh --all` (alias `--global`) rebuilds
 every registered workspace. Both reuse unchanged embeddings through the
 content-hash cache, so a refresh with no source changes re-embeds nothing; an
 embedder or classifier change invalidates the cache and re-embeds/re-classifies.
-Between refreshes, the live file-watcher applies per-file deltas automatically
-when daemon reindex is enabled.
+The live-reindex watcher is currently dormant; run refresh explicitly after
+source changes. A running daemon can keep serving the previous generation
+during the build and observes the atomic pointer flip afterward.
 
 ### `daecore refresh` reports `chunks: 0`
 
@@ -223,8 +224,9 @@ fast — typically < 10 s for an existing 2K-chunk index.
 ### `ValueError: ... must match ^[a-z][a-z0-9_]{0,31}$`
 
 **Cause:** a `[[sources]] name = "..."` value has uppercase letters,
-hyphens, or starts with a digit. Daecore names become MCP tool names
-(`recall_<name>`), and MCP tool names must be valid Python identifiers.
+hyphens, or starts with a digit. Source names are stable provenance and
+diagnostic identifiers, so Daecore restricts them to a portable identifier
+grammar.
 
 **Fix:** rename. `"how-to"` → `"how_to"`, `"How"` → `"how"`,
 `"3rd-party"` → `"third_party"`.
@@ -286,7 +288,7 @@ was replaced. Source-checkout edits alone should not affect a normal
 non-editable daemon; reinstall or update the package when you want the user
 runtime to absorb OSS changes.
 
-### `recall_<source>` returns "(no matching ... found above threshold)"
+### A recall tool returns "(no matching ... found above threshold)"
 
 **Cause:** same as `daecore search`'s "no matches" — threshold too strict
 or query out of distribution.
@@ -302,7 +304,7 @@ is not completing. Codex may show its own tool timeout; hosts without a
 client-side deadline can appear to hang indefinitely.
 
 **Fix:** Daecore enforces a native per-tool deadline through
-`DAECORE_MCP_TOOL_TIMEOUT_SEC` or `[mcp].tool_timeout_sec` (default 25s).
+`DAECORE_MCP_TOOL_TIMEOUT_SEC` or `[mcp].tool_timeout_sec` (default 30s).
 When it fires, inspect:
 
 ```bash

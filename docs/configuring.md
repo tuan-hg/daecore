@@ -35,8 +35,14 @@ model = "daecore/gte-reranker-modernbert"     # default
 mode = "rrf"                          # "rrf" (default) | "tm2c2"
 alpha = 0.6                           # only used by tm2c2
 
+[recall.cross_workspace]
+default = "active"                    # "active" (strict corpus default) | "all" | "global"
+
+[security]
+encrypt_at_rest = true                # default
+
 [[sources]]                           # ≥1 required
-name = "docs"                         # required; may become a recall_<name> MCP tool
+name = "docs"                         # required ingestion/provenance identifier
 path = "docs"                         # required (or path_glob)
 recursive = true                      # walk subdirectories
 glob = "*.md"                         # pattern within `path` directory
@@ -121,6 +127,25 @@ How BM25 + dense scores combine into a single ranking.
 `rrf` is robust to score-scale mismatch and recommended for most
 configurations.
 
+### `[recall.cross_workspace]`
+
+This setting controls only the canonical-corpus channel. It never filters or
+re-ranks generated/imported memory.
+
+| Field | Type | Default | Purpose |
+|---|---|---|---|
+| `default` | string | `"active"` | `active` hard-pins corpus to the request workspace and then the active pointer, failing closed when neither resolves. `all` explicitly merges every corpus workspace with pure relevance. `global` merges corpus with an active-workspace ranking prior and foreign relevance floor. |
+
+Generated and imported memory is installation-global under all three values;
+its `workspace_id` is provenance only. The retired `[scope]` table is a config
+error, and no per-call memory workspace selector exists.
+
+### `[security]`
+
+| Field | Type | Default | Purpose |
+|---|---|---|---|
+| `encrypt_at_rest` | bool | `true` | Encrypt fresh canonical memory stores and fresh index generations with domain-separated SQLCipher keys. Existing plaintext state requires the explicit one-time migration verbs. |
+
 ### `[[sources]]`
 
 One block per logical corpus. Order matters only for display
@@ -128,7 +153,7 @@ One block per logical corpus. Order matters only for display
 
 | Field | Type | Required | Purpose |
 |---|---|---|---|
-| `name` | string | yes | Source identifier and, for non-facet sources, MCP tool name `recall_<name>`. Facet-covered names/intents (`lessons`, `errors`, `decisions`, `rules`, `design`, or bullet lesson/error parsers) route through fixed facet tools instead. Must match `^[a-z][a-z0-9_]{0,31}$` — lowercase letters/digits/underscores, starting with a letter. |
+| `name` | string | yes | Ingestion source identifier used in provenance and diagnostics. It does not create an MCP tool; recall uses the fixed intent-routed surface. Must match `^[a-z][a-z0-9_]{0,31}$` — lowercase letters/digits/underscores, starting with a letter. |
 | `path` | string | one of | Single file or directory under repo root. |
 | `path_glob` | string | one of | Posix-style glob from repo root (e.g. `"packages/*/README.md"`). |
 | `glob` | string | no | Pattern within `path` directory (e.g. `"*.md"`). Ignored if `path` is a single file. |
@@ -209,6 +234,7 @@ value.
 | `DAECORE_LORA_RERANKER_DIR` | Local ONNX bundle dir for reranker LoRAs. |
 | `DAECORE_FUSION_MODE` | `rrf` or `tm2c2`. |
 | `DAECORE_FUSION_ALPHA` | Dense weight for tm2c2. |
+| `DAECORE_ENCRYPT_AT_REST` | Override `[security].encrypt_at_rest` (`1`/`true`/`yes`/`on` enables). |
 | `DAECORE_USE_GPU` | `dml` (DirectX 12) or `cuda`. Bulk indexer only — query path stays on CPU. |
 | `DAECORE_EMBED_BATCH_SIZE` | Default 32. |
 | `DAECORE_ALLOW_OUTSIDE_REPO` | `1` to disable repo-root containment on `[[sources]]` paths. NOT recommended (anything indexed becomes recallable via MCP). |

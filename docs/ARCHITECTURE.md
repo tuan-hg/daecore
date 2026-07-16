@@ -54,7 +54,7 @@ root leaves   paths · envconf · time_utils · term · _version · _branding
               (import zero daecore code; freely importable by anyone)
 
 data plane    storage ─→ memory        (detect.py schema-version probe ONLY)
-              store   ─→ memory        (WAL queue flushes MemoryRecords)
+              store   ─→ memory        (projection outbox drains MemoryRecords)
 
 domain        memory ⇄ inference       (documented pair — see exceptions)
               memory ─→ storage, observability
@@ -120,7 +120,7 @@ matching the schema above (`docs/**/*.md`, parser auto-detection).
 
 When no `daecore.toml` is present, `daecore install` uses the built-in
 `default.toml` fallback, which indexes `docs/**/*.md` with auto-detection.
-Add a `daecore.toml` at the repo root to pin sources or scope.
+Add a `daecore.toml` at the repo root to pin source coverage and retrieval posture.
 
 ## Universal parser
 
@@ -148,14 +148,14 @@ Always present:
 - `recall_risks(query, threshold, max_results, ...)`, `recall_decisions(...)`, `recall_constraints(...)`, `recall_mechanism(...)`, and `recall_procedure(...)` — fixed facet-routed recalls over stamped content. Lessons and resolved errors route through `recall_risks`; decision/rules/design sources route through their matching facet tools instead of source-routed duplicates.
 - `recall_timeline(query, since?, until?, ...)` — a topic's date-ordered evolution: corpus `corpus_date` hits merged with generated-memory's bi-temporal chain (`valid_at`), windowed and sorted by date rather than relevance.
 - `recall_history()` — **parameter-less** recency browse answering "what was just worked on": the most-recently-modified items across corpus + written + imported memory (**derived excluded**), newest first. Ordered by last-modified — `updated_at` for memory records, `corpus_date` for corpus docs. Non-mutating (does not activate the records it lists). Complements `recall_timeline` (topic evolution) and `recall_memory` (semantic relevance) with the recency axis.
-- `recall_memory(query, max_results, include_superseded?, as_of?)` — peer recall over the generated adaptive memory channel. Same per-call K shape as the facet recall tools. By default, candidates are included so freshly written memories can surface and feed the distinct-query promotion gate; pass `include_candidates=false` for stricter promoted-memory-only recall. There is no per-call workspace selector; the install-wide `[scope].mode` (`strict` restricts to the active workspace's attributed records, `relaxed` adds unattributed ones, `all` spans everything) is the sole containment policy. Overload-flagged memories are suppressed. Recall is itself a lifecycle event (recall_count++); the tool bypasses the result cache for this reason. Two supersession-aware reads layer on top: `include_superseded=true` attaches a retired original's content under `correction.original` on any winner that corrected another record, and `as_of=<ISO-8601>` is a bi-temporal read returning each memory at the version current at that timestamp (walking the supersession chain backward, dropping a thread that did not yet exist) — the same `as_of` axis is accepted by the facet recalls and `recall_timeline`. Omit both for current state.
+- `recall_memory(query, max_results, include_superseded?, as_of?)` — peer recall over the generated adaptive memory channel. Same per-call K shape as the facet recall tools. By default, candidates are included so freshly written memories can surface and feed the distinct-query promotion gate; pass `include_candidates=false` for stricter promoted-memory-only recall. Generated and imported memory is installation-global under every corpus workspace selection; `workspace_id` is provenance only, and no memory workspace selector exists. Overload-flagged memories are suppressed. Recall is itself a lifecycle event (recall_count++); the tool bypasses the result cache for this reason. Two supersession-aware reads layer on top: `include_superseded=true` attaches a retired original's content under `correction.original` on any winner that corrected another record, and `as_of=<ISO-8601>` is a bi-temporal read returning each memory at the version current at that timestamp (walking the supersession chain backward, dropping a thread that did not yet exist) — the same `as_of` axis is accepted by the facet recalls and `recall_timeline`. Omit both for current state.
 - `remember(content)` — generated-memory write path for reusable traps, decisions, constraints, observations, and handoff state. Confidence and tags are system-derived (classifier posterior + provenance), not agent-set. Content is free-form; a comprehension classifier stamps the facet set (trap / decision / constraint / mechanism / procedure; observation residual) from the content, and durability derives from the stamps. Records are attributed to the MCP producer, stamped with the workspace_id resolved from the caller's working directory (unattributed if it falls outside every registered workspace), stored under the portable memory home, and inserted as lower-trust candidates until lifecycle gates promote them. A success response is a confirmed persistence acknowledgement; lock, disk, or fsync failures return an explicit unpersisted-write error instead of silently dropping the memory.
-- `daecore store export --format portable FILE` / `daecore store import FILE [--force]` — cross-machine generated-memory backup path. Plaintext homes use records-only JSONL with local absolute paths tokenized. Encrypted homes use an inspectable tar.gz archive with per-project records, events, edges, bindings, and conversations, and export requires TTY confirmation plus fresh keychain re-authentication. Import refuses to overwrite existing records, project stores, or pending App-WAL entries without `--force`, refuses to run while a live daemon holds the lifecycle lock, refuses unscanned content when the safety scanner is unavailable unless `--allow-unscanned` is passed, replaces stale encrypted destination projects on forced restore, commits the replacement as one crash-safe unit, and runs a full `daecore refresh`.
-- `daecore store backup DIR [--force]` / `daecore store restore DIR [--force] [--confirm-key-migration]` — same-host full backup path. Backup uses SQLite's online backup API for the index, snapshots plaintext generated-memory JSONL under the memory-store lock or encrypted per-project `store.enc` files without decrypting them, and includes the app-level WAL/tombstone files so acknowledged pending writes survive restore. Restore refuses non-empty memory without `--force`, snapshots destination files before mutation, rolls them back if any restore step fails, clears stale SQLite/app-WAL sidecars, writes the ECS marker for encrypted restores, and requires key-migration confirmation when the backup manifest names another machine.
+- `daecore store export --format portable FILE` / `daecore store import FILE [--force]` — cross-machine generated-memory backup path. Current encrypted homes use an inspectable tar.gz archive with the installation-global store's records, events, edges, bindings, and conversations, and export requires TTY confirmation plus fresh keychain re-authentication. Import refuses to overwrite the global memory store without `--force`, refuses to run while a live daemon holds the lifecycle lock, refuses unscanned content when the safety scanner is unavailable unless `--allow-unscanned` is passed, preserves unrelated project-scoped audit stores, commits replacement as one crash-safe unit, restores the exact destination snapshot on failure or interruption, and runs a full `daecore refresh`.
+- `daecore store backup DIR [--force]` / `daecore store restore DIR [--force] [--confirm-key-migration]` — same-host full backup path. Backup snapshots the currently served index generation with an encryption-preserving SQLite/SQLCipher copy and takes a pinned SQLCipher online snapshot of each encrypted store. The staged store is published only after checkpoint, cipher-integrity, and semantic table-digest checks. Restore holds the external maintenance lease and installation daemon lock across preflight, mutation, verification, and rollback; it refuses non-empty memory without `--force`, restores the index as a verified generation, and requires key-migration confirmation when the manifest names another machine. If automatic rollback fails, the recovery snapshot remains on disk and its path is reported. Backup schema 2 is forward-only; create a fresh backup after the one-time at-rest cutover.
 - `daecore report inspect record MEMORY_ID [--format json]` — operator-only generated-memory inspection path. It displays the record, metadata, linked records, coactivation edges, and lifecycle events, and appends an `inspect_invoked` audit event under the Daecore home. The shortcut `daecore report inspect MEMORY_ID` resolves to record inspection. This is intentionally not exposed through MCP.
 - `daecore store forget --workspace WORKSPACE | --before DATE | --all` / `daecore store recover --from SNAPSHOT` — operator-only recoverable deletion path for generated memory. Forget records the selected memory ids, requires exact typed confirmation, waits 24 hours before execution, writes `forget_*` audit events under the Daecore home, journals `executing` with the recovery snapshot before deleting records and related graph edges, and resumes interrupted executions idempotently from that journal. `daecore store forget --status` lists pending/in-flight operations; `--cancel ID` aborts during the delay window before execution begins.
 - `daecore verify events [--home PATH] [--format markdown|json]` — operator/CI lint for local event logs. It checks Daecore's semantic event-name registry and payload schemas for MCP, daemon, reindex, query, audit, and adoption-ledger logs without sending logs anywhere.
-- `brief(task, max_corpus=10, max_memory=10, source_profile=None, format='markdown')` — composed context packet that combines canonical-corpus retrieval with lifecycle-gated generated memory in one budget-aware bundle. Canonical evidence outranks generated memory. Default budget **10 canonical corpus + 10 generated memory = 20 chunks total**. Corpus side pools all `[[sources]]` and picks top-`max_corpus` by composite score (no per-source quota). Memory side returns up to `max_memory` lifecycle-gated items and follows `[scope].mode = "strict"` by default. Automatic injectors may pass `source_profile="reflex_actionable"` to search learnings only, or `source_profile="reflex_planning"` to prefer decisions/rules/docs plus a small trap budget; handoffs are excluded from both profiles unless the caller requests handoff-specific recall directly.
+- `brief(task, max_corpus=10, max_memory=10, source_profile=None, format='markdown')` — composed context packet that combines canonical-corpus retrieval with lifecycle-gated generated memory in one budget-aware bundle. Canonical evidence outranks generated memory. Default budget **10 canonical corpus + 10 generated memory = 20 chunks total**. Corpus side pools all `[[sources]]` and picks top-`max_corpus` by composite score (no per-source quota). Corpus defaults to the request workspace and fails closed when no workspace resolves; memory remains installation-global. Automatic injectors may pass `source_profile="reflex_actionable"` to search learnings only, or `source_profile="reflex_planning"` to prefer decisions/rules/docs plus a small trap budget; handoffs are excluded from both profiles unless the caller requests handoff-specific recall directly.
 - `supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` / `revert_correction(correction_id)` — hard-correction path for generated memory: retire a wrong record (omit `new_content`) or replace it with corrected content. Reversible at any time.
 - `merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)` — N→1 consolidation: supersede ≥2 duplicate or fragment memories in favour of one corrected record, as a single reversible correction (one `revert_correction` restores them all).
 - `annotate_memory(target_memory_id, annotation_class, content, evidence_refs?)` — non-mutating signal attached to a generated memory without retiring it. Use class `conflicts_with` (with the canonical chunk id in `evidence_refs`) to record a memory↔canonical-corpus disagreement when certainty is insufficient to supersede. Other classes: `stale`, `confirmed`, `rejected`, `corrected`, `grounded`, `custom`.
@@ -176,7 +176,14 @@ Authority is signalled at two layers. The individual recall tools (the facet rec
 
 ## Storage layer
 
-Single SQLite file with three coordinated tables:
+The shared retrieval index is a sequence of immutable SQLite/sqlite-vec
+generations selected by an atomic pointer. Fresh encrypted installations and
+all post-cutover generations use the installation-global SQLCipher index key;
+the encryption marker permanently forbids plaintext fallback. Generated memory
+is canonical in one installation-global SQLCipher `store.enc` database and is projected
+into the shared index for retrieval.
+
+Each index generation contains these coordinated tables:
 
 | Table | Role |
 |---|---|
@@ -199,6 +206,18 @@ applies `delta_update_for_file` to changed, newly discovered, and deleted
 source files. If any structural drift is detected, it falls back to the
 normal full rebuild.
 
+`remember` commits the canonical record and a payload-free projection outbox
+entry in one FULL-synchronous SQLCipher transaction. The success response is
+therefore independent of projection timing: an interrupted projector retries
+the durable obligation, and the read-your-writes overlay covers the short lag.
+A plaintext (JSONL) store feeds the same projector through an in-memory,
+notify-driven queue — live projection is a per-backend obligation; only the
+queue's durability differs, and a queue lost with the process is reconciled by
+the next refresh. There is no separate plaintext application write queue. If the configured
+master key is missing or rejects an existing encrypted artifact, the daemon
+starts a locked health/control plane and refuses all content-bearing tools and
+resources.
+
 ## CLI surface
 
 | Command | Purpose |
@@ -209,7 +228,7 @@ normal full rebuild.
 | `daecore refresh [--incremental]` | Re-index source files; default is a full metadata rebuild with content-hash embedding reuse, `--incremental` applies source-file deltas |
 | `daecore store export --format portable FILE` | Export a portable generated-memory archive |
 | `daecore store import FILE [--force] [--allow-unscanned]` | Restore a portable generated-memory archive and refresh the index |
-| `daecore store backup DIR [--force]` | Create a WAL-safe same-host backup directory |
+| `daecore store backup DIR [--force]` | Create a coherent same-host backup directory |
 | `daecore store restore DIR [--force] [--confirm-key-migration]` | Restore a full backup directory |
 | `daecore report inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
 | `daecore store forget --workspace WORKSPACE \| --before DATE \| --all` | Schedule generated-memory deletion after exact typed confirmation and a 24-hour delay |

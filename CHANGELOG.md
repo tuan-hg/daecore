@@ -6,10 +6,75 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: disabling daecore is durable across every spawn surface (2026-07-16).**
+  `daecore disable` now also stops a running daemon, and every spawn surface — the MCP
+  launcher, the relay, and the session-start hook — honors the disable sentinel instead of
+  respawning past it. Re-running `disable` or `enable` when the sentinels already match no
+  longer skips the daemon: a no-op invocation reconciles daemon state (stopping a stray
+  daemon after a failed disable, starting one after enable), so retrying the command repairs
+  drift instead of reporting success while the daemon runs on.
+
+- **Fixed: the first registered workspace becomes the active workspace (2026-07-16).**
+  `daecore absorb` into an empty registry now writes the active-workspace pointer, so
+  corpus recall resolves immediately after first setup instead of failing closed until a
+  manual `daecore use`. Registering into a non-empty registry never touches the pointer —
+  an explicit operator choice is never overwritten, and a pointer-write failure warns
+  without failing the registration.
+
+- **Fixed: setup no longer mistakes stale ownership metadata for operator edits (2026-07-16).**
+  When managed settings entries still match what the current template declares but the
+  recorded ownership hash drifted, the settings merger now quietly refreshes the metadata
+  instead of reporting the entries as operator-customized and prompting for a resolution
+  that had nothing to resolve. Only genuinely edited entries prompt.
+
+- **Fixed: long index builds survive concurrent edits, key hiccups, and plaintext-store writes project live (2026-07-16).**
+  A build now publishes when files changed on disk while it ran: the built generation contains
+  only admitted-snapshot content, so pure census drift is reported as a note and the changed
+  files belong to the next sync — previously one edit in any registered workspace during the
+  build window discarded every workspace's work. Snapshot integrity failures still discard.
+  Index verification no longer wraps a keystore/key-resolution failure as corruption, so the
+  daemon keeps (rather than deletes) a freshly built generation when the OS keychain is
+  transiently unavailable. Plaintext (JSONL) stores gained live write→index projection through
+  the same drainer as encrypted stores via an in-memory, notify-driven queue — `remember` no
+  longer needs a manual refresh to become recallable. The projection drainer stops retrying an
+  obligation at the attempts cap instead of every 0.3s forever; doctor and the `health` tool
+  still see capped rows and now derive backlog staleness from one shared summarizer. CLI
+  commands interrupted by a held generation lease or an unusable generation pointer render
+  actionable guidance instead of a crash frame; the maintenance report and web console degrade
+  with a structured status when the index key cannot be resolved. Duplicate-content edge
+  rewrites on activation, ignored facet-search parameters, and an unretried Windows marker
+  replace were also fixed.
+
+- **Fixed: backup and destructive maintenance now have coherent ownership (2026-07-15).**
+  Encrypted backup uses SQLCipher's online snapshot API from a pinned read transaction,
+  requires destination checkpoint completion, and compares full user-table digests before
+  atomic publication; it no longer assembles independently raced database/WAL copies. Full
+  restore, portable import, and index-encryption cutover hold both the external maintenance
+  lease and installation daemon lock. Portable import replaces all five memory table families
+  in one SQLCipher transaction, validates exact manifest/member agreement, and treats an empty
+  archive as an empty replacement rather than a no-op. Restore and import recover their exact
+  destination snapshot after ordinary failure or Ctrl-C; if automatic rollback itself fails,
+  they preserve the sole recovery snapshot and report its path. Duplicate reinforcement commits
+  its record, lifecycle event, edge changes, and projection obligation atomically. Pending projection records are
+  query-ranked centrally for every composed memory recall surface, without an oldest-first cap.
+
+- **Changed: workspace scope is corpus-only and content at rest is closed (2026-07-15).**
+  Free-text memory `scope`, `[scope]`, and per-call memory workspace selectors are removed.
+  Corpus recall now defaults to the request workspace and fails closed when none resolves;
+  generated and imported memory remains installation-global, with `workspace_id` retained only
+  as provenance. Global corpus reclassification resolves each registered workspace's own
+  ingestion/classifier policy instead of applying the invoking workspace's overrides to every
+  row. Fresh indexes are SQLCipher-encrypted; existing plaintext indexes cross over
+  only through the one-time `store encrypt-index` migration. `remember` now commits the
+  canonical record and a payload-free projection outbox obligation in one FULL-durable
+  transaction, replacing the plaintext application WAL. Forget recovery snapshots and served
+  index backups preserve encryption. Missing or wrong keys start a locked diagnostic plane that
+  refuses content-bearing tools and resources.
+
 - **Fixed: content-scanner-flagged memories are withheld from all recall (2026-07-14).**
   A generated memory whose body the content-safety scanner matched (`metadata.scanner_flagged`)
   is now excluded from every agent-facing recall surface — the memory context composer that backs
-  recall_memory / brief / facet recalls, the pending-write overlay, the timeline and history
+  recall_memory / brief / facet recalls, the pending-projection overlay, the timeline and history
   browses, historical (as-of) reads, and coactivation spreading — and is skipped during index
   projection so it never enters the served index. Flagged content previously flowed back into
   agent context. Operators see flagged counts via `daecore doctor`, list the records with
@@ -31,30 +96,29 @@ Notable changes to Daecore are recorded here. The format follows
   multi-table replacement (one transaction on an encrypted store) instead of three independent
   writes, so a crash mid-import can no longer leave new records beside stale events and edges —
   a leftover journal is surfaced by `daecore doctor` and replayed by the next import or rekey.
-  The import also refuses to run while a live daemon holds the lifecycle lock (a concurrent
-  write queue cannot be coordinated with a store replacement), and the pending-write-queue guard
-  and `--force` clear now target the queue path the daemon actually writes.
+  The import also refuses to run while a live daemon holds the lifecycle lock because a
+  whole-store replacement cannot be coordinated with concurrent canonical writes.
 
-- **Fixed: same-host backup covers the encrypted installation's write queue (2026-07-14).**
-  `daecore store backup` / `store restore` previously snapshotted the application WAL and
-  tombstone only at the home level; an encrypted installation's daemon derives its queue from the
-  active store's directory (`projects/`), so acknowledged pending writes were silently dropped
-  from backups on exactly those installations. Both queue locations now round-trip, and the
-  backup manifest lists the WAL files actually included.
+- **Fixed: same-host backup preserves encrypted index generations (2026-07-14).**
+  `daecore store backup` snapshots the currently served generation with an
+  encryption-preserving SQLite/SQLCipher copy. Restore installs it as a verified generation and
+  rolls back pointer, activation markers, index, and memory state on failure. Backup schema 2
+  intentionally refuses pre-cutover schema-1 backups rather than retaining the retired
+  application-WAL format.
 
 - **Fixed: refresh no longer auto-merges colliding memory records (2026-07-14).**
   The content-id reconciliation that runs inside `daecore refresh` re-keys stranded singleton
   records only. Multi-record content collisions — where a merge can bury a live record under a
-  dead sibling's state or fold one scope's metadata into another's view — are reported and
+  dead sibling's state or fold one origin's metadata into another's view — are reported and
   deferred to the explicit `daecore store rekey` preview and `--apply`, so the judgment happens
   before mutation instead of as a post-facto warning.
 
 - **Fixed: the plaintext-at-rest doctor check verifies before reporting OK (2026-07-14).**
   An unreadable serving index or a failed probe previously counted as "no exposure" and could
   yield a clean OK on an encrypted installation; the check now reports WARN naming exactly what
-  it could not verify, and OK requires every probe to affirmatively pass. The application-WAL
-  probe additionally covers the queue location an encrypted installation's daemon actually
-  writes, not just the legacy home-level path.
+  it could not verify, and OK requires every probe to affirmatively pass. The residue inventory
+  also checks both historical application-WAL locations so the one-time migration cannot leave a
+  plaintext body behind.
 
 - **Fixed: import re-sync keeps annotations bound to the text they judged (2026-07-14).**
   When a source edit rebuilds an imported memory with new content, operator annotations
@@ -79,8 +143,8 @@ Notable changes to Daecore are recorded here. The format follows
 
 - **Added: `daecore memory map` reports generated-memory inventory (2026-07-14).**
   A new read-only verb summarizes the memory store — counts by type, tier, lifecycle, class, and
-  scope, plus flagged/unscanned counts, temporal span, and store size — with
-  `--type/--tier/--lifecycle/--scope/--flagged/--limit/--all` drill-downs and `--json`. It
+  origin workspace, plus flagged/unscanned counts, temporal span, and store size — with
+  `--type/--tier/--lifecycle/--workspace/--flagged/--limit/--all` drill-downs and `--json`. It
   complements `memory budget` (size/cap) and `memory graph` (coactivation) rather than duplicating
   them.
 
