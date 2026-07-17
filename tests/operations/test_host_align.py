@@ -305,6 +305,141 @@ def test_host_alignment_scopes_codex_toml_to_daecore_section(tmp_path):
     assert "command = 'daecore-mcp'" in text
 
 
+def test_host_alignment_accepts_setup_rendered_codex_args(tmp_path):
+    """The setup renderer's JSON-style TOML array is semantically canonical."""
+    from daecore.operations.host_align import align_hosts
+    from daecore.setup.merge.toml_block import TomlBlockEngine
+
+    relay = str(tmp_path / "relay.py")
+    template = "\n".join(
+        [
+            "# _daecore_owned: codex.mcp_servers.daecore@1",
+            "[mcp_servers.daecore]",
+            "command = 'pythonw'",
+            f'args = ["{relay.replace(chr(92), chr(92) * 2)}"]',
+            "",
+        ]
+    )
+    payload = TomlBlockEngine().plan(
+        None,
+        template,
+        "1.0.0",
+        template_hash="aa11bb22",
+    ).payload
+    config = tmp_path / "config.toml"
+    config.write_text(payload, encoding="utf-8")
+
+    report = align_hosts(
+        [config],
+        canonical_command="pythonw",
+        canonical_args=[relay],
+        apply=False,
+    )
+
+    assert report.drifted == 0
+
+
+def test_host_alignment_codex_apply_converges_with_setup(tmp_path, monkeypatch):
+    """A runtime-host repair must not make setup classify its own block as custom."""
+    from daecore.operations.host_align import align_hosts
+    from daecore.setup.merge.toml_block import TomlBlockEngine
+    from daecore.setup.merge.types import MergeAction
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    engine = TomlBlockEngine()
+    old_template = "\n".join(
+        [
+            "# _daecore_owned: codex.mcp_servers.daecore@1",
+            "[mcp_servers.daecore]",
+            "command = 'old-python'",
+            "args = []",
+            "",
+        ]
+    )
+    config = tmp_path / "config.toml"
+    config.write_text(
+        engine.plan(None, old_template, "1.0.0", template_hash="aa11bb22").payload,
+        encoding="utf-8",
+    )
+    relay = str(tmp_path / "relay.py")
+
+    report = align_hosts(
+        [config],
+        canonical_command="pythonw",
+        canonical_args=[relay],
+        apply=True,
+        restart_daemon_fn=lambda: False,
+    )
+
+    canonical_template = "\n".join(
+        [
+            "# _daecore_owned: codex.mcp_servers.daecore@1",
+            "[mcp_servers.daecore]",
+            "command = 'pythonw'",
+            f'args = ["{relay.replace(chr(92), chr(92) * 2)}"]',
+            "",
+        ]
+    )
+    setup_plan = engine.plan(
+        config.read_text(encoding="utf-8"),
+        canonical_template,
+        "1.0.0",
+        template_hash="aa11bb22",
+    )
+
+    assert report.changed == 1
+    assert setup_plan.action is MergeAction.NOOP
+
+
+def test_host_alignment_restamps_aligned_codex_content_hash(tmp_path, monkeypatch):
+    """An aligned transport with stale ownership metadata is still repairable."""
+    from daecore.operations.host_align import align_hosts
+    from daecore.setup.merge.toml_block import TomlBlockEngine
+    from daecore.setup.merge.types import MergeAction
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    engine = TomlBlockEngine()
+    template = "\n".join(
+        [
+            "# _daecore_owned: codex.mcp_servers.daecore@1",
+            "[mcp_servers.daecore]",
+            "command = 'pythonw'",
+            "args = []",
+            "",
+        ]
+    )
+    payload = engine.plan(
+        None,
+        template,
+        "1.0.0",
+        template_hash="aa11bb22",
+    ).payload
+    _, remainder = payload.split("\n", 1)
+    payload = (
+        "# daecore-setup-template: v1.0.0 sha:aa11bb22 content_hash:deadbeef\n"
+        + remainder
+    )
+    config = tmp_path / "config.toml"
+    config.write_text(payload, encoding="utf-8")
+
+    report = align_hosts(
+        [config],
+        canonical_command="pythonw",
+        canonical_args=[],
+        apply=True,
+        restart_daemon_fn=lambda: False,
+    )
+    setup_plan = engine.plan(
+        config.read_text(encoding="utf-8"),
+        template,
+        "1.0.0",
+        template_hash="aa11bb22",
+    )
+
+    assert report.changed == 1
+    assert setup_plan.action is MergeAction.NOOP
+
+
 def test_default_host_config_paths_include_project_codex_shadow(tmp_path, monkeypatch):
     from daecore.operations.host_align import default_host_config_paths
 

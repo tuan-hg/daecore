@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -442,11 +444,20 @@ def _align_codex_toml(
         return HostConfigResult(str(path), True, False, False, "no daecore MCP entry")
     command_line = _find_assignment_in_section(text, "[mcp_servers.daecore]", "command")
     args_line = _find_assignment_in_section(text, "[mcp_servers.daecore]", "args")
-    expected_args = "[" + ", ".join(repr(arg) for arg in canonical_args) + "]"
-    drift = (command_line != f"command = '{canonical_command}'") or (
-        args_line != f"args = {expected_args}"
-    )
-    if apply and drift:
+    expected_args = json.dumps(canonical_args)
+    parsed_transport = _parse_codex_transport(text)
+    if parsed_transport is None:
+        transport_drift = (command_line != f"command = '{canonical_command}'") or (
+            args_line != f"args = {expected_args}"
+        )
+    else:
+        actual_command, actual_args = parsed_transport
+        transport_drift = (
+            actual_command != canonical_command or actual_args != canonical_args
+        )
+    content_hash_stale = _toml_content_hash_stale(text)
+    drift = transport_drift or content_hash_stale
+    if apply and transport_drift:
         text = _replace_assignment_in_section(
             text,
             "[mcp_servers.daecore]",
@@ -459,14 +470,100 @@ def _align_codex_toml(
             "args",
             f"args = {expected_args}",
         )
+    if apply and drift:
+        text = _restamp_toml_content_hash(text)
         path.write_text(text, encoding="utf-8")
     return HostConfigResult(
         str(path),
         True,
         drift,
         apply and drift,
-        "aligned" if not drift else f"{command_line}; {args_line}",
+        (
+            "aligned"
+            if not drift
+            else "content hash requires restamp"
+            if content_hash_stale and not transport_drift
+            else f"{command_line}; {args_line}"
+        ),
     )
+
+
+def _parse_codex_transport(text: str) -> tuple[str, list[str]] | None:
+    """Read the Daecore transport semantically so TOML quote style is irrelevant."""
+    try:
+        document = tomllib.loads(text)
+        entry = document["mcp_servers"]["daecore"]
+        command = entry.get("command")
+        args = entry.get("args")
+    except (KeyError, TypeError, tomllib.TOMLDecodeError):
+        return None
+    if not isinstance(command, str) or not isinstance(args, list):
+        return None
+    if not all(isinstance(arg, str) for arg in args):
+        return None
+    return command, args
+
+
+def _toml_owned_content_hash(text: str) -> str | None:
+    try:
+        from daecore.sentinel.hashing import compute_content_hash
+        from daecore.setup import template_root
+        from daecore.setup.merge.toml_block import _scan_sentinel_blocks
+    except Exception:  # noqa: BLE001
+        return None
+    current_blocks = {
+        block.sentinel: block for block in _scan_sentinel_blocks(text)
+    }
+    if not current_blocks:
+        return None
+    try:
+        template = (template_root() / "codex" / "config.toml.patch").read_text(
+            encoding="utf-8",
+        )
+    except OSError:
+        return None
+    template_blocks = _scan_sentinel_blocks(template)
+    owned_text = "".join(
+        current_blocks[block.sentinel].text
+        for block in template_blocks
+        if block.sentinel in current_blocks
+    )
+    return compute_content_hash(owned_text) if owned_text else None
+
+
+_TOML_CONTENT_HASH_RE = re.compile(
+    r"^(?P<prefix>\s*#\s*daecore-setup-template:.*\bcontent_hash:)"
+    r"(?P<hash>[0-9a-f]+)(?P<suffix>\s*)$",
+)
+
+
+def _toml_content_hash_stale(text: str) -> bool:
+    owned_hash = _toml_owned_content_hash(text)
+    if owned_hash is None:
+        return False
+    for line in text.splitlines():
+        match = _TOML_CONTENT_HASH_RE.match(line)
+        if match is not None:
+            return match.group("hash") != owned_hash
+    return False
+
+
+def _restamp_toml_content_hash(text: str) -> str:
+    owned_hash = _toml_owned_content_hash(text)
+    if owned_hash is None:
+        return text
+    lines = text.splitlines(keepends=True)
+    for index, raw in enumerate(lines):
+        ending = "\n" if raw.endswith("\n") else ""
+        line = raw[:-1] if ending else raw
+        match = _TOML_CONTENT_HASH_RE.match(line)
+        if match is None:
+            continue
+        lines[index] = (
+            f'{match.group("prefix")}{owned_hash}{match.group("suffix")}{ending}'
+        )
+        break
+    return "".join(lines)
 
 
 def _find_assignment(text: str, key: str) -> str | None:
