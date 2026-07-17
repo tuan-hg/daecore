@@ -29,6 +29,7 @@ ROOT_LEAVES = {
     '_version',
     'envconf',
     'paths',
+    'sqlite_identity',
     'term',
     'time_utils',
 }

@@ -106,7 +106,10 @@ RECONCILE_RULES: tuple[ReconcileRule, ...] = (
         meta_key='classifier_version',
         package_fp=_classifier_package_fp,
         command=['memory', 'reclassify', '--all'],
-        cost='cheap',
+        # A store-wide restamp is lifecycle migration, not routine daemon
+        # convergence. Detection remains automatic; execution belongs to an
+        # explicit promotion runbook under the installation fence.
+        cost='expensive',
         order=1,
         subject='store',
     ),

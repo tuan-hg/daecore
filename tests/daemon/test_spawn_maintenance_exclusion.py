@@ -12,6 +12,10 @@ import pytest
 
 from daecore.cli import exit_codes
 from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
+from daecore.daemon.maintenance.intent import (
+    begin_maintenance_intent,
+    maintenance_intent_path,
+)
 from daecore.daemon.uninstall_transaction import uninstall_journal_path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,6 +59,17 @@ def active_maintenance(
 
 def _popen_must_not_run(*_args, **_kwargs):
     raise AssertionError('maintenance refusal must precede process spawn')
+
+
+def _publish_dormant_intent(operation: str = 'classifier promotion'):
+    attempt = acquire_lifecycle_lease(
+        LifecycleMode.MAINTENANCE,
+        operation=operation,
+    )
+    assert attempt.lease is not None
+    record = begin_maintenance_intent(lease=attempt.lease)
+    attempt.lease.release()
+    return record
 
 
 def _assert_refusal(stderr: str, *, operation: str = 'purge') -> dict:
@@ -275,6 +290,52 @@ def test_native_free_relay_refuses_spawn_with_structured_maintenance(
     _assert_refusal(capsys.readouterr().err)
 
 
+def test_native_free_relay_refuses_dormant_durable_intent(
+    active_maintenance,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from daecore.scripts import mcp_relay
+
+    active_maintenance.release()
+    record = _publish_dormant_intent()
+    monkeypatch.setattr(mcp_relay, '_daecore_serve_command', lambda: [sys.executable])
+    monkeypatch.setattr(mcp_relay, '_windowless_prefix', lambda value: value)
+    monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
+
+    assert mcp_relay._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
+    payload = _assert_refusal(
+        capsys.readouterr().err,
+        operation='classifier promotion',
+    )
+    assert payload['correlation_id'] == record.correlation_id
+
+
+def test_native_free_relay_fails_closed_on_corrupt_durable_intent(
+    active_maintenance,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from daecore.scripts import mcp_relay
+
+    active_maintenance.release()
+    path = maintenance_intent_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = b'{"schema_version":999}'
+    path.write_bytes(raw)
+    monkeypatch.setattr(mcp_relay, '_daecore_serve_command', lambda: [sys.executable])
+    monkeypatch.setattr(mcp_relay, '_windowless_prefix', lambda value: value)
+    monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
+
+    assert mcp_relay._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
+    payload = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
+    assert payload['kind'] == 'daecore.lifecycle.maintenance'
+    assert payload['active'] is True
+    assert payload['retryable'] is True
+    assert 'maintenance intent' in payload['reason']
+    assert path.read_bytes() == raw
+
+
 def test_native_free_relay_fails_closed_on_tampered_uninstall_journal(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -404,6 +465,84 @@ def test_session_hook_process_defers_spawn_with_structured_maintenance(
     assert result['maintenance']['mode'] == 'maintenance'
     assert result['maintenance']['operation'] == 'purge'
     assert result['maintenance']['retryable'] is True
+
+
+@pytest.mark.skipif(
+    __import__('shutil').which('node') is None,
+    reason='node not on PATH',
+)
+def test_session_hook_refuses_dormant_durable_intent(
+    active_maintenance,
+    tmp_path: Path,
+) -> None:
+    from shutil import which
+
+    active_maintenance.release()
+    record = _publish_dormant_intent()
+    env = os.environ.copy()
+    env['CLAUDE_PROJECT_DIR'] = str(tmp_path)
+    env['DAECORE_CLI'] = 'must-not-be-resolved-during-maintenance'
+    script = (
+        f"const hook = require({json.dumps(str(SESSION_AUTOSTART_HOOK))});"
+        "const result = hook.spawnDaemon();"
+        "process.stdout.write(JSON.stringify(result));"
+    )
+
+    proc = subprocess.run(
+        [which('node'), '-e', script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result['spawned'] is False
+    assert result['maintenance']['kind'] == 'daecore.lifecycle.maintenance'
+    assert result['maintenance']['operation'] == 'classifier promotion'
+    assert result['maintenance']['correlation_id'] == record.correlation_id
+
+
+@pytest.mark.skipif(
+    __import__('shutil').which('node') is None,
+    reason='node not on PATH',
+)
+def test_session_hook_fails_closed_on_corrupt_durable_intent(
+    active_maintenance,
+    tmp_path: Path,
+) -> None:
+    from shutil import which
+
+    active_maintenance.release()
+    path = maintenance_intent_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = b'{"schema_version":999}'
+    path.write_bytes(raw)
+    env = os.environ.copy()
+    env['CLAUDE_PROJECT_DIR'] = str(tmp_path)
+    env['DAECORE_CLI'] = 'must-not-be-resolved-during-maintenance'
+    script = (
+        f"const hook = require({json.dumps(str(SESSION_AUTOSTART_HOOK))});"
+        "const result = hook.spawnDaemon();"
+        "process.stdout.write(JSON.stringify(result));"
+    )
+
+    proc = subprocess.run(
+        [which('node'), '-e', script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result['spawned'] is False
+    assert result['maintenance']['kind'] == 'daecore.lifecycle.maintenance'
+    assert result['maintenance']['retryable'] is True
+    assert 'maintenance intent' in result['maintenance']['reason']
+    assert path.read_bytes() == raw
 
 
 @pytest.mark.skipif(

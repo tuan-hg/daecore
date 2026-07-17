@@ -18,9 +18,40 @@ def test_registry_covers_current_event_surfaces() -> None:
     assert 'read_audit' in known_event_names('mcp_events')
     assert 'mcp_tool_timed_out' in known_event_names('mcp_events')
     assert 'update.installed' in known_event_names('daemon_events')
+    assert {
+        'maintenance.entered',
+        'maintenance.fenced',
+        'maintenance.cutover_started',
+        'maintenance.rollback_started',
+        'maintenance.recovery_adopted',
+        'maintenance.recovery_blocked',
+        'maintenance.verifying',
+        'maintenance.reopened',
+    } <= known_event_names('daemon_events')
     assert 'native_memory_sync' in known_event_names('reindex_events')
     assert is_known_event('queries', 'query_recorded')
     assert is_known_event('adoption_ledger', 'adoption_session')
+
+
+def test_maintenance_event_schema_requires_its_identity_fields() -> None:
+    from daecore.observability.semconv import validate_event_record
+
+    valid = {
+        'timestamp': '2026-07-17T12:00:00Z',
+        'kind': 'maintenance.fenced',
+        'level': 'info',
+        'operation': 'store restore',
+        'posture': 'offline',
+        'correlation_id': 'a' * 32,
+        'frozen_identity_digest': 'b' * 64,
+    }
+
+    assert validate_event_record('daemon_events', valid) == []
+    invalid = dict(valid)
+    invalid.pop('frozen_identity_digest')
+    assert [issue.code for issue in validate_event_record('daemon_events', invalid)] == [
+        'missing_field'
+    ]
 
 
 def test_append_event_drops_unknown_names_for_known_logs(tmp_path) -> None:

@@ -13,6 +13,7 @@ from typing import TextIO
 
 from daecore.daemon.lifecycle_gate import (
     LifecycleGateError,
+    LifecycleMode,
     MaintenanceDecision,
     read_lifecycle_decision,
 )
@@ -33,6 +34,9 @@ def daemon_spawn_refusal(
     )
     if recovery is not None:
         return recovery
+    intent = maintenance_intent_spawn_refusal()
+    if intent is not None:
+        return intent
     disabled = user_disabled_spawn_refusal()
     if disabled is not None:
         return disabled
@@ -45,6 +49,39 @@ def daemon_spawn_refusal(
             reason=f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
         )
     return decision if decision.active else None
+
+
+def maintenance_intent_spawn_refusal() -> MaintenanceDecision | None:
+    """Return the durable installation-maintenance spawn barrier."""
+    from daecore.daemon.maintenance.intent import (
+        MaintenanceIntentError,
+        read_maintenance_intent,
+    )
+
+    try:
+        intent = read_maintenance_intent()
+    except (MaintenanceIntentError, OSError) as exc:
+        return MaintenanceDecision(
+            active=True,
+            mode=LifecycleMode.MAINTENANCE,
+            retryable=True,
+            reason=(
+                "maintenance intent unavailable: "
+                f"{type(exc).__name__}: {exc}"
+            ),
+        )
+    if intent is None:
+        return None
+    return MaintenanceDecision(
+        active=True,
+        mode=LifecycleMode.MAINTENANCE,
+        operation=intent.operation,
+        retryable=True,
+        owner_pid=intent.owner_pid,
+        owner_start_identity=intent.owner_start_identity,
+        correlation_id=intent.correlation_id,
+        reason="durable maintenance intent is active",
+    )
 
 
 def user_disabled_spawn_refusal() -> MaintenanceDecision | None:
@@ -108,6 +145,7 @@ def render_daemon_spawn_refusal(
 
 __all__ = [
     'daemon_spawn_refusal',
+    'maintenance_intent_spawn_refusal',
     'render_daemon_spawn_refusal',
     'uninstall_spawn_refusal',
     'user_disabled_spawn_refusal',

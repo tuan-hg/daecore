@@ -76,6 +76,7 @@ from daecore.doctor.checks.index import (  # noqa: F401
     _check_schema,
     _check_source_quality,
 )
+from daecore.doctor.checks.maintenance import _check_maintenance_fence  # noqa: F401
 from daecore.doctor.checks.mcp_surface import (  # noqa: F401
     _check_mcp_json_paths,
     _check_mcp_json_template_hash,
@@ -167,6 +168,7 @@ for _n in (
     '_check_ingest_perf',
     '_check_keychain_unreachable_at_startup',
     '_check_machine_derived_tier_refused',
+    '_check_maintenance_fence',
     '_check_mcp_json_paths',
     '_check_mcp_json_template_hash',
     '_check_memory_store',
@@ -1561,6 +1563,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('sqlite-vec', _check_sqlite_vec, ARG_NONE),
     ('uninstall-recovery', _check_uninstall_recovery, ARG_NONE),
     ('runtime-current', _check_runtime_current, ARG_NONE),
+    ('maintenance-fence', _check_maintenance_fence, ARG_NONE),
     ('fs-virtualization', _check_fs_virtualization, ARG_CONFIG),
     ('daemon-pidfile', _check_daemon_pidfile, ARG_NONE),
     ('daemon-health', _check_daemon_http_health, ARG_NONE),

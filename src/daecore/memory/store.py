@@ -471,6 +471,21 @@ class MemoryStore:
             )),
         )
 
+    def close(self) -> None:
+        """Release backend-owned database resources."""
+        close = getattr(self._backend, "close", None)
+        if callable(close):
+            close()
+
+    def read_identity_snapshot(self) -> dict[str, object]:
+        """Read semantic store identity without exposing key material."""
+        reader = getattr(self._backend, "read_identity_snapshot", None)
+        if not callable(reader):
+            raise RuntimeError(
+                "semantic identity is available only for the encrypted store"
+            )
+        return dict(reader())
+
     # ------------------------------------------------------------------
     # Public backend handle — forget.py + future migrate verb call into
     # this to dispatch reads/writes without depending on the underlying

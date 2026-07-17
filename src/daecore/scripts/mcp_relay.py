@@ -89,6 +89,7 @@ import os
 import socket
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -1134,6 +1135,114 @@ def _uninstall_journal_path() -> Path:
     return root / 'daecore-control' / 'control' / 'uninstall-transaction.json'
 
 
+def _maintenance_intent_path() -> Path:
+    """Mirror the durable maintenance barrier without importing Daecore."""
+    return _uninstall_journal_path().with_name('maintenance-intent.json')
+
+
+def _native_maintenance_failure(reason: str) -> dict:
+    return {
+        'kind': 'daecore.lifecycle.maintenance',
+        'active': True,
+        'mode': 'maintenance',
+        'operation': None,
+        'retryable': True,
+        'owner_pid': None,
+        'owner_start_identity': None,
+        'correlation_id': None,
+        'reason': reason,
+    }
+
+
+def _lower_hex(value: object, length: int) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == length
+        and value == value.lower()
+        and all(char in '0123456789abcdef' for char in value)
+    )
+
+
+def _aware_iso_time(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    normalized = value[:-1] + '+00:00' if value.endswith('Z') else value
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
+
+
+def _native_maintenance_intent_refusal() -> dict | None:
+    """Validate the language-neutral durable maintenance barrier."""
+    path = _maintenance_intent_path()
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        return _native_maintenance_failure(
+            f'maintenance intent unavailable: {type(exc).__name__}: {exc}',
+        )
+    keys = {
+        'schema_version',
+        'operation',
+        'owner_pid',
+        'owner_start_identity',
+        'correlation_id',
+        'preexisting_user_disabled',
+        'created_at',
+        'intent_hash',
+    }
+    if not isinstance(payload, dict) or set(payload) != keys:
+        return _native_maintenance_failure(
+            'maintenance intent fields do not match the supported schema',
+        )
+    fields = {key: payload[key] for key in keys if key != 'intent_hash'}
+    actual_hash = hashlib.sha256(json.dumps(
+        fields,
+        sort_keys=True,
+        separators=(',', ':'),
+        ensure_ascii=False,
+    ).encode('utf-8')).hexdigest()
+    operation = payload['operation']
+    owner_pid = payload['owner_pid']
+    owner_start = payload['owner_start_identity']
+    correlation_id = payload['correlation_id']
+    if (
+        type(payload['schema_version']) is not int
+        or payload['schema_version'] != 1
+        or not isinstance(operation, str)
+        or not operation.strip()
+        or operation != operation.strip()
+        or type(owner_pid) is not int
+        or owner_pid <= 0
+        or not isinstance(owner_start, str)
+        or not owner_start.strip()
+        or owner_start != owner_start.strip()
+        or not _lower_hex(correlation_id, 32)
+        or type(payload['preexisting_user_disabled']) is not bool
+        or not _aware_iso_time(payload['created_at'])
+        or not _lower_hex(payload['intent_hash'], 64)
+        or payload['intent_hash'] != actual_hash
+    ):
+        return _native_maintenance_failure(
+            'maintenance intent failed integrity validation',
+        )
+    return {
+        'kind': 'daecore.lifecycle.maintenance',
+        'active': True,
+        'mode': 'maintenance',
+        'operation': operation,
+        'retryable': True,
+        'owner_pid': owner_pid,
+        'owner_start_identity': owner_start,
+        'correlation_id': correlation_id,
+        'reason': 'durable maintenance intent is active',
+    }
+
+
 def _native_uninstall_failure(reason: str) -> dict:
     return {
         'kind': 'daecore.lifecycle.uninstall-recovery',
@@ -1383,20 +1492,23 @@ def _windowless_prefix(prefix: list[str] | None) -> list[str] | None:
 def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     """Best-effort cold-start: shell out to the venv ``daecore serve`` (no
     daecore import). Returns True once the daemon binds, False otherwise."""
+    import subprocess
+
+    refusal = _native_uninstall_spawn_refusal()
+    if refusal is not None:
+        print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
+        return False
+    refusal = _native_maintenance_intent_refusal()
+    if refusal is not None:
+        print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
+        return False
     if _native_lifecycle_disabled():
         print(
             "daecore relay: Daecore is disabled; run `daecore enable` to resume.",
             file=sys.stderr,
         )
         return False
-
-    import subprocess
-
     refusal = _native_lifecycle_spawn_refusal()
-    if refusal is not None:
-        print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
-        return False
-    refusal = _native_uninstall_spawn_refusal()
     if refusal is not None:
         print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
         return False

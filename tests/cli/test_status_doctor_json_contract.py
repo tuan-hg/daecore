@@ -27,6 +27,7 @@ import pytest
 
 from daecore.cli import daemon_commands as dc
 from daecore.cli import exit_codes
+from daecore.daemon.maintenance.status import MaintenanceStatus
 from daecore.doctor.signals import DoctorFinding
 from daecore.sentinel.lifecycle import StatusReport
 
@@ -43,6 +44,13 @@ def _run_json(fn, args):
         code = fn(args)
     line = buf.getvalue().strip()
     return code, json.loads(line)
+
+
+def _run_text(fn, args):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = fn(args)
+    return code, buf.getvalue()
 
 
 # --- status --json -----------------------------------------------------------
@@ -86,6 +94,18 @@ def test_status_json_daemon_running_envelope_and_exit_zero():
         'accelerator': 'CUDA', 'models_warm': True, 'idle_countdown_sec': 120,
         'locked': {},
     }
+    assert obj['maintenance'] == {
+        'active': False,
+        'integrity': 'ok',
+        'operation': None,
+        'posture': None,
+        'daemon_was_running': None,
+        'phase': 'open',
+        'frozen_at': None,
+        'recovery_required': False,
+        'age_seconds': None,
+        'detail': None,
+    }
     assert obj['user'] == {'disabled': False, 'sentinel_path': str(Path('/home/.daecore/disabled'))}
     assert obj['project'] == {
         'disabled': None, 'sentinel_path': None, 'project_root': str(Path.cwd()),
@@ -115,6 +135,80 @@ def test_status_json_daemon_not_running_is_still_a_valid_success():
         'accelerator': None, 'models_warm': None, 'idle_countdown_sec': None,
         'locked': None,
     }
+
+
+def test_status_uses_authoritative_maintenance_fallback_for_partial_snapshot():
+    fallback = MaintenanceStatus(
+        active=True,
+        integrity='invalid',
+        operation='store restore',
+        posture=None,
+        daemon_was_running=None,
+        phase='unknown',
+        frozen_at=None,
+        recovery_required=True,
+        age_seconds=None,
+        detail='maintenance manifest is unavailable',
+    )
+    snapshot = {'alive': False, 'maintenance': {}}
+    with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
+         mock.patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot), \
+         mock.patch(
+             'daecore.daemon.maintenance.status.read_maintenance_status',
+             return_value=fallback,
+         ):
+        code, obj = _run_json(dc.cmd_status, _status_args())
+
+    assert code == exit_codes.OK
+    assert obj['maintenance'] == fallback.as_dict()
+
+
+def test_status_json_reports_active_maintenance_when_daemon_is_offline():
+    maintenance = {
+        'active': True,
+        'integrity': 'ok',
+        'operation': 'store-encryption',
+        'posture': 'offline',
+        'daemon_was_running': True,
+        'phase': 'fenced',
+        'frozen_at': '2026-07-17T12:00:00Z',
+        'recovery_required': False,
+        'age_seconds': 15.0,
+        'detail': None,
+    }
+    snapshot = {'alive': False, 'maintenance': maintenance}
+    with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
+         mock.patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot):
+        code, obj = _run_json(dc.cmd_status, _status_args())
+
+    assert code == exit_codes.OK
+    assert obj['maintenance'] == maintenance
+
+
+def test_status_text_surfaces_damaged_maintenance_state():
+    snapshot = {
+        'alive': False,
+        'maintenance': {
+            'active': True,
+            'integrity': 'invalid',
+            'operation': None,
+            'posture': None,
+            'daemon_was_running': None,
+            'phase': 'recovery_required',
+            'frozen_at': None,
+            'recovery_required': True,
+            'age_seconds': None,
+            'detail': 'maintenance intent hash mismatch',
+        },
+    }
+    with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
+         mock.patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot):
+        code, output = _run_text(dc.cmd_status, _status_args(json=False))
+
+    assert code == exit_codes.OK
+    assert 'maintenance' in output
+    assert 'invalid' in output
+    assert 'maintenance intent hash mismatch' in output
 
 
 def test_status_json_gatherer_failure_emits_error_envelope_and_exit_one():

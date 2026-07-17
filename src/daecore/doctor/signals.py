@@ -43,6 +43,7 @@ SignalName = Literal[
     'uninstall-recovery',
     'sqlite-vec',
     'runtime-current',
+    'maintenance-fence',
     'fs-virtualization',
     'daemon-pidfile',
     'daemon-health',

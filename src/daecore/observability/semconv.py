@@ -248,6 +248,53 @@ _DAEMON_EVENTS = {
     }, {
         'seed_newer_version': NULLABLE_STR,
     }),
+    'maintenance.entered': _schema({
+        'operation': STR,
+        'posture': STR,
+        'correlation_id': STR,
+        'original_owner_identity': STR,
+    }),
+    'maintenance.fenced': _schema({
+        'operation': STR,
+        'posture': STR,
+        'correlation_id': STR,
+        'frozen_identity_digest': STR,
+    }),
+    'maintenance.cutover_started': _schema({
+        'operation': STR,
+        'correlation_id': STR,
+        'journal_phase': STR,
+    }),
+    'maintenance.rollback_started': _schema({
+        'operation': STR,
+        'correlation_id': STR,
+        'journal_phase': STR,
+        'reason': STR,
+    }),
+    'maintenance.recovery_adopted': _schema({
+        'operation': STR,
+        'correlation_id': STR,
+        'original_owner_identity': STR,
+        'adopting_owner_identity': STR,
+    }),
+    'maintenance.recovery_blocked': _schema({
+        'operation': STR,
+        'correlation_id': STR,
+        'journal_phase': STR,
+        'reason': STR,
+    }),
+    'maintenance.verifying': _schema({
+        'operation': STR,
+        'correlation_id': STR,
+        'outcome_path': STR,
+        'candidate_identity_digest': STR,
+    }),
+    'maintenance.reopened': _schema({
+        'operation': STR,
+        'correlation_id': STR,
+        'outcome': STR,
+        'served_identity_digest': STR,
+    }),
 }
 
 _LEGACY_UPGRADE_EVENT_ALIASES = {

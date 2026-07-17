@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import os
+import threading
+from pathlib import Path
+
+import pytest
+
+from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
+from daecore.daemon.maintenance.intent import (
+    begin_maintenance_intent,
+    maintenance_intent_path,
+)
+from daecore.daemon.maintenance.quiescence import (
+    background_mutation_unit,
+    get_quiescence_controller,
+    reset_quiescence_controller_for_tests,
+)
+
+
+@pytest.fixture(autouse=True)
+def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "system-home"))
+    monkeypatch.setenv(
+        "DAECORE_MEMORY_HOME",
+        str(tmp_path / "memory-home" / "projects"),
+    )
+    if os.name == "nt":
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
+    else:
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+    reset_quiescence_controller_for_tests()
+    yield
+    reset_quiescence_controller_for_tests()
+
+
+def _intent() -> None:
+    attempt = acquire_lifecycle_lease(
+        LifecycleMode.MAINTENANCE,
+        operation="test maintenance",
+    )
+    assert attempt.lease is not None
+    try:
+        begin_maintenance_intent(lease=attempt.lease)
+    finally:
+        attempt.lease.release()
+
+
+def test_background_unit_is_counted_until_it_exits() -> None:
+    controller = get_quiescence_controller()
+
+    with background_mutation_unit("projection") as admitted:
+        assert admitted is True
+        assert controller.snapshot().active_units == (("projection", 1),)
+
+    assert controller.snapshot().active_units == ()
+    assert controller.wait_for_quiescence(timeout_sec=0.01) is True
+
+
+def test_durable_intent_blocks_new_background_units() -> None:
+    _intent()
+
+    with background_mutation_unit("scheduler") as admitted:
+        assert admitted is False
+
+    snapshot = get_quiescence_controller().snapshot()
+    assert snapshot.durable_blocked is True
+    assert snapshot.active_units == ()
+
+
+def test_corrupt_intent_fails_closed_without_rewrite() -> None:
+    path = maintenance_intent_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"{not-json")
+
+    with background_mutation_unit("watcher") as admitted:
+        assert admitted is False
+
+    assert path.read_bytes() == b"{not-json"
+
+
+def test_requested_pause_waits_for_active_unit_then_quiesces() -> None:
+    controller = get_quiescence_controller()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def worker() -> None:
+        with background_mutation_unit("convergence") as admitted:
+            assert admitted is True
+            entered.set()
+            release.wait(2.0)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    assert entered.wait(1.0)
+    controller.request_quiescence("maintenance admission closed")
+
+    with background_mutation_unit("scheduler") as admitted:
+        assert admitted is False
+    assert controller.wait_for_quiescence(timeout_sec=0.01) is False
+
+    release.set()
+    thread.join(1.0)
+    assert controller.wait_for_quiescence(timeout_sec=1.0) is True
+    assert controller.snapshot().reason == "maintenance admission closed"

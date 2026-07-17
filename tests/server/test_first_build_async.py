@@ -8,11 +8,16 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import storage
+from daecore.daemon.maintenance.quiescence import (
+    get_quiescence_controller,
+    reset_quiescence_controller_for_tests,
+)
 from daecore.server import _state, lifecycle
 
 
 @pytest.fixture(autouse=True)
 def _reset_state():
+    reset_quiescence_controller_for_tests()
     before = (
         _state._first_build_in_progress,
         _state._background_rebuild_in_progress,
@@ -28,6 +33,7 @@ def _reset_state():
         _state._stale_check_done,
         _state._searcher,
     ) = before
+    reset_quiescence_controller_for_tests()
 
 
 def test_index_build_in_progress_reflects_flag():
@@ -129,3 +135,12 @@ def test_background_first_build_clears_flag_even_on_exception(monkeypatch):
     # stale-check reopens so a hard failure still gets a retry.
     assert _state._first_build_in_progress is False
     assert _state._stale_check_done is False
+
+
+def test_automatic_index_build_is_not_admitted_after_quiescence(monkeypatch):
+    calls = []
+    monkeypatch.setattr(lifecycle, "_background_rebuild_and_swap", lambda: calls.append(True))
+    get_quiescence_controller().request_quiescence("offline maintenance")
+
+    assert lifecycle._run_automatic_index_build() is False
+    assert calls == []

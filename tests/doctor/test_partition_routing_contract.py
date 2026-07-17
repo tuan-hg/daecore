@@ -61,6 +61,7 @@ EXPECTED_BUCKET: dict[str, str] = {
     'sqlite-vec':           'upstream_patch_required',
     'uninstall-recovery':   'upstream_patch_required',
     'runtime-current':      'upstream_patch_required',
+    'maintenance-fence':    'internal_handling',
     # --- filesystem isolation ---
     'fs-virtualization':    'operator_hardware_action',
     # --- daemon / MCP wiring ---

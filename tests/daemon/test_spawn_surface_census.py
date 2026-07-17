@@ -106,7 +106,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     _assert_guard_precedes_action(
         'src/daecore/scripts/mcp_relay.py',
         '_maybe_spawn_daemon',
-        '_native_lifecycle_disabled()',
+        '_native_maintenance_intent_refusal()',
         'subprocess.Popen',
     )
     _assert_guard_precedes_action(
@@ -125,6 +125,10 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     serve = _function_source('src/daecore/cli/daemon_commands.py', 'cmd_serve')
     assert 'acquire_lifecycle_lease' in serve
     assert 'LifecycleMode.STARTUP' in serve
+    assert serve.count('maintenance_intent_spawn_refusal()') == 2
+    assert serve.index('acquire_lifecycle_lease') < serve.rindex(
+        'maintenance_intent_spawn_refusal()',
+    )
     serve_window = _function_source(
         'src/daecore/cli/daemon_commands.py',
         '_cmd_serve_with_lifecycle_lease',
@@ -164,16 +168,40 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     hook = hook_path.read_text(encoding='utf-8')
     assert hook.count('childProcess.spawn(') == 1
     assert hook.count('childProcess.spawnSync(') == 1
-    spawn_function = hook[hook.index('function spawnDaemon()'):]
-    assert spawn_function.index('disabled(root)') < spawn_function.index(
-        'childProcess.spawn(',
+    blocker_function = hook[
+        hook.index('function spawnBlocker(root)'):
+        hook.index('function spawnDaemonUnchecked(root)')
+    ]
+    assert 'maintenanceIntent()' in blocker_function
+    assert 'disabled(root)' in blocker_function
+    assert 'lifecycleMaintenance()' in blocker_function
+    assert 'uninstallRecovery()' in blocker_function
+    spawn_function = hook[
+        hook.index('function spawnDaemon()'):
+        hook.index('function daemonServing(')
+    ]
+    assert spawn_function.index('spawnBlocker(root)') < spawn_function.index(
+        'spawnDaemonUnchecked(root)',
     )
-    assert hook.index('const maintenance = lifecycleMaintenance();') < hook.index(
-        'childProcess.spawn(',
+
+
+def test_session_hook_reuses_one_spawn_blocker_evaluation_per_path() -> None:
+    hook_path = (
+        ROOT
+        / 'src'
+        / 'daecore'
+        / 'setup'
+        / 'templates'
+        / 'claude-code'
+        / 'hooks'
+        / 'session'
+        / 'session-start-daecore-daemon.js'
     )
-    assert hook.index('const recovery = uninstallRecovery();') < hook.index(
-        'childProcess.spawn(',
-    )
+    hook = hook_path.read_text(encoding='utf-8')
+
+    assert 'function spawnBlocker(root)' in hook
+    assert hook.count('const recovery = uninstallRecovery();') == 1
+    assert hook.count('const intent = maintenanceIntent();') == 1
 
 
 def test_real_daemon_harnesses_route_through_authoritative_serve_gate() -> None:

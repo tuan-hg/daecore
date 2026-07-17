@@ -7,7 +7,7 @@ rejects new requests once draining has begun, and the wait loop that
 either completes naturally (every in-flight request finished) or fires
 the force-close timeout (default 30 seconds).
 
-State transitions (one-way; reset only by process restart):
+Replacement state transitions are one-way and reset only by process restart:
 
     ACTIVE  → DRAINING   `/admin/replace` accepted, drain started
     DRAINING → DRAINED   in-flight count reached zero before the deadline
@@ -154,6 +154,24 @@ class DrainController:
             self._drain_ended_at = time.monotonic()
         self._drained_event.set()
         return terminal
+
+    def reopen_after_failed_maintenance(self) -> bool:
+        """Restore admission after a maintenance-owned drain aborts.
+
+        Maintenance entry differs from daemon replacement: a failed entry
+        leaves the current daemon serving, so its provisional drain must not
+        become a permanent process-local outage.  Callers may use this only
+        after their own drain reached a terminal state; an in-progress or
+        untouched controller is never reopened here.
+        """
+        with self._lock:
+            if self._state not in (DrainState.DRAINED, DrainState.FORCED):
+                return False
+            self._state = DrainState.ACTIVE
+            self._drain_started_at = None
+            self._drain_ended_at = None
+            self._drained_event.clear()
+        return True
 
 
 _global_controller: DrainController | None = None

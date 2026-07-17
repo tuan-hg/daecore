@@ -58,6 +58,9 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
     last_update = _read_last_update(home)
     mcp_connections = _read_mcp_connections(home)
     event_summary = _read_event_summary(home)
+    from daecore.daemon.maintenance.status import read_maintenance_status
+
+    maintenance = read_maintenance_status().as_dict()
 
     pid = pid_data.get('pid') if pid_data else None
     started_at = pid_data.get('started_at') if pid_data else None
@@ -151,6 +154,7 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         'accelerator': accelerator,
         'idle_countdown_sec': idle_countdown_sec,
         'locked': locked,
+        'maintenance': maintenance,
     }
 
 
@@ -345,6 +349,10 @@ def render_snapshot(snapshot: dict) -> Any:
     rows.append(('mcp clients', _fmt_mcp_connections(snapshot.get('mcp_connections'))))
     rows.append(('recent events', _fmt_event_summary(snapshot.get('event_summary'))))
 
+    maintenance = snapshot.get('maintenance')
+    if isinstance(maintenance, dict) and maintenance.get('active'):
+        rows.append(('maintenance', _fmt_maintenance(maintenance)))
+
     rows.append(('daecore_home', _fmt_str(snapshot.get('daecore_home'))))
     return term.rich_table(
         title='daecore status',
@@ -449,6 +457,15 @@ def _fmt_event_summary(events: Any) -> str:
     if len(events) > 3:
         parts.append(f'+{len(events) - 3} more')
     return '; '.join(parts) if parts else 'none'
+
+
+def _fmt_maintenance(status: dict[str, Any]) -> str:
+    operation = status.get('operation') or 'unknown operation'
+    phase = status.get('phase') or 'unknown'
+    integrity = status.get('integrity') or 'unknown'
+    if integrity != 'ok':
+        return f'[red]invalid[/red] — {operation}; {status.get("detail") or phase}'
+    return f'[yellow]{operation}[/yellow] — {phase}'
 
 
 

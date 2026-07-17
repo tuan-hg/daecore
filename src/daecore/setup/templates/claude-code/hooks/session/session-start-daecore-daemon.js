@@ -90,6 +90,10 @@ function uninstallJournalFile() {
   return path.join(base, 'daecore-control', 'control', 'uninstall-transaction.json');
 }
 
+function maintenanceIntentFile() {
+  return path.join(path.dirname(uninstallJournalFile()), 'maintenance-intent.json');
+}
+
 function canonicalJson(value) {
   if (Array.isArray(value)) {
     return `[${value.map(canonicalJson).join(',')}]`;
@@ -110,6 +114,105 @@ function uninstallRecoveryFailure(reason) {
     spawn_allowed: false,
     retryable: false,
     reason,
+  };
+}
+
+function maintenanceIntentFailure(reason) {
+  return {
+    kind: 'daecore.lifecycle.maintenance',
+    active: true,
+    mode: 'maintenance',
+    operation: null,
+    retryable: true,
+    owner_pid: null,
+    owner_start_identity: null,
+    correlation_id: null,
+    reason,
+  };
+}
+
+function lowerHex(value, length) {
+  return (
+    typeof value === 'string' &&
+    value.length === length &&
+    value === value.toLowerCase() &&
+    /^[0-9a-f]+$/.test(value)
+  );
+}
+
+function awareIsoTime(value) {
+  return (
+    typeof value === 'string' &&
+    /(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
+function maintenanceIntent() {
+  let info;
+  try {
+    info = JSON.parse(fs.readFileSync(maintenanceIntentFile(), 'utf8'));
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return null;
+    return maintenanceIntentFailure(
+      `maintenance intent unavailable: ${e && e.message ? e.message : String(e)}`,
+    );
+  }
+  const keys = [
+    'schema_version',
+    'operation',
+    'owner_pid',
+    'owner_start_identity',
+    'correlation_id',
+    'preexisting_user_disabled',
+    'created_at',
+    'intent_hash',
+  ];
+  if (
+    !info ||
+    typeof info !== 'object' ||
+    Array.isArray(info) ||
+    Object.keys(info).sort().join('\0') !== keys.slice().sort().join('\0')
+  ) {
+    return maintenanceIntentFailure(
+      'maintenance intent fields do not match the supported schema',
+    );
+  }
+  const fields = { ...info };
+  delete fields.intent_hash;
+  const actualHash = crypto
+    .createHash('sha256')
+    .update(canonicalJson(fields), 'utf8')
+    .digest('hex');
+  if (
+    !Number.isInteger(info.schema_version) ||
+    info.schema_version !== 1 ||
+    typeof info.operation !== 'string' ||
+    !info.operation.trim() ||
+    info.operation !== info.operation.trim() ||
+    !Number.isInteger(info.owner_pid) ||
+    info.owner_pid <= 0 ||
+    typeof info.owner_start_identity !== 'string' ||
+    !info.owner_start_identity.trim() ||
+    info.owner_start_identity !== info.owner_start_identity.trim() ||
+    !lowerHex(info.correlation_id, 32) ||
+    typeof info.preexisting_user_disabled !== 'boolean' ||
+    !awareIsoTime(info.created_at) ||
+    !lowerHex(info.intent_hash, 64) ||
+    info.intent_hash !== actualHash
+  ) {
+    return maintenanceIntentFailure('maintenance intent failed integrity validation');
+  }
+  return {
+    kind: 'daecore.lifecycle.maintenance',
+    active: true,
+    mode: 'maintenance',
+    operation: info.operation,
+    retryable: true,
+    owner_pid: info.owner_pid,
+    owner_start_identity: info.owner_start_identity,
+    correlation_id: info.correlation_id,
+    reason: 'durable maintenance intent is active',
   };
 }
 
@@ -313,8 +416,23 @@ function daemonEnv(root = projectDir()) {
   };
 }
 
-function spawnDaemon() {
-  const root = projectDir();
+function spawnBlocker(root) {
+  const recovery = uninstallRecovery();
+  if (recovery) {
+    return {
+      spawned: false,
+      maintenance: recovery,
+      error: 'daemon spawn deferred by Daecore uninstall recovery',
+    };
+  }
+  const intent = maintenanceIntent();
+  if (intent) {
+    return {
+      spawned: false,
+      maintenance: intent,
+      error: 'daemon spawn deferred while Daecore maintenance is active',
+    };
+  }
   if (disabled(root)) {
     return {
       spawned: false,
@@ -330,14 +448,10 @@ function spawnDaemon() {
       error: 'daemon spawn deferred while Daecore maintenance is active',
     };
   }
-  const recovery = uninstallRecovery();
-  if (recovery) {
-    return {
-      spawned: false,
-      maintenance: recovery,
-      error: 'daemon spawn deferred by Daecore uninstall recovery',
-    };
-  }
+  return null;
+}
+
+function spawnDaemonUnchecked(root) {
   const env = daemonEnv(root);
   const resolved = resolveDaecoreCli(env);
   if (!resolved.command) return { spawned: false, error: resolved.error };
@@ -362,6 +476,13 @@ function spawnDaemon() {
   } catch (e) {
     return { spawned: false, error: (e && e.message) || String(e) };
   }
+}
+
+function spawnDaemon() {
+  const root = projectDir();
+  const blocker = spawnBlocker(root);
+  if (blocker) return blocker;
+  return spawnDaemonUnchecked(root);
 }
 
 function daemonServing(timeoutMs = 800) {
@@ -400,19 +521,21 @@ function daemonServing(timeoutMs = 800) {
 
 async function run() {
   if (!daemonAutostartEnabled()) return null;
-  if (disabled()) return null;
+  const root = projectDir();
+  const blocker = spawnBlocker(root);
+  if (blocker) {
+    if (blocker.disabled) return null;
+    return {
+      maintenance: blocker.maintenance,
+      stderr: `${JSON.stringify(blocker.maintenance)}\n`,
+    };
+  }
   // Skip the spawn only when the configured endpoint is actually serving — see
   // daemonServing(). A reused pid or a daemon on a since-changed port must NOT
   // suppress the spawn the current endpoint needs. This path is opt-in because
   // the MCP launcher is the default daemon autostart owner.
   if (await daemonServing()) return null;
-  const res = spawnDaemon();
-  if (res.maintenance) {
-    return {
-      maintenance: res.maintenance,
-      stderr: `${JSON.stringify(res.maintenance)}\n`,
-    };
-  }
+  const res = spawnDaemonUnchecked(root);
   if (res.spawned) {
     return {
       stderr: `[daecore-daemon] startup requested pid=${res.pid} on ${daemonHost()}:${daemonPort()} (central readiness pending; idle-timeout ${IDLE_TIMEOUT_SEC}s)\n`,
@@ -432,6 +555,8 @@ module.exports = {
   cliCandidates,
   lifecycleLockFile,
   lifecycleMaintenance,
+  maintenanceIntent,
+  maintenanceIntentFile,
   uninstallJournalFile,
   uninstallRecovery,
   pidAlive,

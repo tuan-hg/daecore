@@ -192,18 +192,25 @@ def _dispatch_autonomous_forget_sweep() -> None:
         config = _server._get_config()
 
         def _run() -> None:
+            from daecore.daemon.maintenance.quiescence import (
+                background_mutation_unit,
+            )
+
             try:
-                # Sweep on the daemon's own store so deletions enqueue their
-                # projection obligations where the drainer reads them. Passed
-                # as a factory: this fires on every tool call, and the store
-                # must not be opened unless a forget is actually due.
-                maybe_sweep_due(
-                    config,
-                    trigger='autonomous',
-                    throttle_seconds=ENTRY_SWEEP_THROTTLE_SECONDS,
-                    store_factory=_server._get_memory_store,
-                )
-                _server._notify_projection_drainer()
+                with background_mutation_unit("due-forget-sweep") as admitted:
+                    if not admitted:
+                        return
+                    # Sweep on the daemon's own store so deletions enqueue their
+                    # projection obligations where the drainer reads them. Passed
+                    # as a factory: this fires on every tool call, and the store
+                    # must not be opened unless a forget is actually due.
+                    maybe_sweep_due(
+                        config,
+                        trigger='autonomous',
+                        throttle_seconds=ENTRY_SWEEP_THROTTLE_SECONDS,
+                        store_factory=_server._get_memory_store,
+                    )
+                    _server._notify_projection_drainer()
             except Exception:  # noqa: BLE001 — best-effort background sweep
                 pass
 

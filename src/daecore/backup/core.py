@@ -8,12 +8,12 @@ import shutil
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 from daecore.memory.store import ECS_MARKER_FILENAME, MemoryStore
 from daecore.paths import home as default_home
+from daecore.sqlite_identity import semantic_database_digest
 
 BACKUP_SCHEMA_VERSION = 2
 BACKUP_KIND = 'daecore_full_backup'
@@ -712,46 +712,6 @@ def _restore_encrypted_memory_store(
     return True, bool(existing)
 
 
-def _semantic_database_digest(conn) -> str:
-    """Hash user-table schemas and row multisets from one SQLite snapshot."""
-    digest = sha256()
-    tables = conn.execute(
-        "SELECT name, sql FROM sqlite_master "
-        "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-    ).fetchall()
-    for table in tables:
-        name = str(table[0])
-        schema = str(table[1] or '')
-        for value in (name, schema):
-            payload = value.encode('utf-8')
-            digest.update(len(payload).to_bytes(8, 'big'))
-            digest.update(payload)
-        quoted = '"' + name.replace('"', '""') + '"'
-        encoded_rows: list[bytes] = []
-        for row in conn.execute(f'SELECT * FROM {quoted}').fetchall():
-            encoded = bytearray()
-            for value in tuple(row):
-                if value is None:
-                    payload = b'n'
-                elif isinstance(value, bytes):
-                    payload = b'b' + value
-                elif isinstance(value, str):
-                    payload = b's' + value.encode('utf-8')
-                elif isinstance(value, int):
-                    payload = b'i' + str(value).encode('ascii')
-                elif isinstance(value, float):
-                    payload = b'f' + value.hex().encode('ascii')
-                else:
-                    payload = b'r' + repr(value).encode('utf-8')
-                encoded.extend(len(payload).to_bytes(8, 'big'))
-                encoded.extend(payload)
-            encoded_rows.append(bytes(encoded))
-        for encoded in sorted(encoded_rows):
-            digest.update(len(encoded).to_bytes(8, 'big'))
-            digest.update(encoded)
-    return digest.hexdigest()
-
-
 def _remove_encrypted_snapshot_stage(path: Path) -> None:
     for candidate in (
         path,
@@ -800,7 +760,7 @@ def backup_encrypted_store(
         source = open_encrypted_db(source_path, key, mode='recovery-ro')
         try:
             source.execute('BEGIN')
-            source_digest = _semantic_database_digest(source)
+            source_digest = semantic_database_digest(source)
             destination = open_encrypted_db(
                 partial_path,
                 key,
@@ -851,7 +811,7 @@ def backup_encrypted_store(
                 raise BackupRestoreError(
                     f'cipher_integrity_check failed on backup at {partial_path}'
                 )
-            destination_digest = _semantic_database_digest(conn_verify)
+            destination_digest = semantic_database_digest(conn_verify)
             if destination_digest != source_digest:
                 raise BackupRestoreError(
                     'backup semantic digest differs from the pinned source snapshot'

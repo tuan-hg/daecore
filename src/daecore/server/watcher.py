@@ -298,12 +298,17 @@ def _apply_native_memory_event(abs_path: Path, source) -> None:
 
 def _apply_watched_event(abs_path: Path) -> None:
     """Dispatch one debounced file event to corpus reindex or native sync."""
-    config = _get_config()
-    source = _matching_native_memory_source(config, abs_path)
-    if source is not None and _is_native_memory_event_path(config, abs_path):
-        _apply_native_memory_event(abs_path, source)
-        return
-    _apply_delta_event(abs_path)
+    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+
+    with background_mutation_unit("live-reindex-watcher") as admitted:
+        if not admitted:
+            return
+        config = _get_config()
+        source = _matching_native_memory_source(config, abs_path)
+        if source is not None and _is_native_memory_event_path(config, abs_path):
+            _apply_native_memory_event(abs_path, source)
+            return
+        _apply_delta_event(abs_path)
 
 
 def _drain_pending_events() -> None:

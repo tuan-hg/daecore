@@ -30,6 +30,15 @@ from daecore.daemon.filelock import acquire_held_lock, lock_is_fresh
 
 _ARGS = argparse.Namespace(config=None)
 _RULES_BY_NAME = {r.name: r for r in RECONCILE_RULES}
+_TEST_CHEAP_CLASSIFIER = ReconcileRule(
+    name="classifier",
+    meta_key="classifier_version",
+    package_fp=lambda config=None: "pkg",
+    command=["test-classifier"],
+    cost="cheap",
+    order=1,
+    subject="store",
+)
 
 
 @pytest.fixture
@@ -48,8 +57,8 @@ def _reset_latch():
 
 def _cheap_rules(*names):
     """A plan_drift seam returning fake CHEAP rules (so the cheap-only auto-heal
-    gate runs them). The real registry has ONE cheap rule (classifier), so a
-    multi-rule executor test injects its own."""
+    gate runs them). Production store-wide restamps are deliberately expensive,
+    so executor mechanics use synthetic cheap rules."""
     rules = tuple(
         ReconcileRule(
             name=n, meta_key=f'{n}_key', package_fp=lambda config=None: 'pkg',
@@ -69,8 +78,15 @@ def _write_drift(rules):
 
 
 def _plan(*names):
-    """A live-re-plan seam returning the named real ReconcileRules."""
-    return lambda _config, _args: tuple(_RULES_BY_NAME[n] for n in names)
+    """A live-re-plan seam with a synthetic cheap classifier rule."""
+    return lambda _config, _args: tuple(
+        _TEST_CHEAP_CLASSIFIER if name == "classifier" else _RULES_BY_NAME[name]
+        for name in names
+    )
+
+
+def test_production_classifier_restamp_is_operator_controlled() -> None:
+    assert _RULES_BY_NAME["classifier"].cost == "expensive"
 
 
 def _events():

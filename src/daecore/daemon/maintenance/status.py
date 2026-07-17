@@ -1,0 +1,184 @@
+"""Read-only installation maintenance status."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from daecore.daemon.lifecycle_gate import (
+    LifecycleMode,
+    MaintenanceDecision,
+    read_lifecycle_decision,
+)
+from daecore.daemon.maintenance.intent import (
+    MaintenanceIntentIntegrityError,
+    read_maintenance_intent,
+)
+from daecore.daemon.maintenance.manifest import (
+    MaintenanceManifestIntegrityError,
+    MaintenancePhase,
+    read_maintenance_manifest,
+)
+from daecore.time_utils import parse_time, utc_now
+
+
+@dataclass(frozen=True)
+class MaintenanceStatus:
+    active: bool
+    integrity: str
+    operation: str | None
+    posture: str | None
+    daemon_was_running: bool | None
+    phase: str
+    frozen_at: str | None
+    recovery_required: bool
+    age_seconds: int | None
+    detail: str | None
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            name: getattr(self, name)
+            for name in self.__dataclass_fields__
+        }
+
+
+def _age_seconds(created_at: str) -> int | None:
+    parsed = parse_time(created_at)
+    if parsed is None:
+        return None
+    return max(0, int((utc_now() - parsed).total_seconds()))
+
+
+def _invalid(detail: str, *, operation: str | None = None) -> MaintenanceStatus:
+    return MaintenanceStatus(
+        active=True,
+        integrity="invalid",
+        operation=operation,
+        posture=None,
+        daemon_was_running=None,
+        phase="unknown",
+        frozen_at=None,
+        recovery_required=True,
+        age_seconds=None,
+        detail=detail,
+    )
+
+
+def _owner_is_live(
+    decision: MaintenanceDecision,
+    *,
+    operation: str,
+    owner_pid: int,
+    owner_start_identity: str,
+) -> bool:
+    return (
+        decision.active
+        and decision.mode is LifecycleMode.MAINTENANCE
+        and decision.operation == operation
+        and decision.owner_pid == owner_pid
+        and decision.owner_start_identity == owner_start_identity
+    )
+
+
+def read_maintenance_status() -> MaintenanceStatus:
+    """Read durable maintenance records without mutating or repairing them."""
+    try:
+        intent = read_maintenance_intent()
+    except MaintenanceIntentIntegrityError as exc:
+        return _invalid(f"maintenance intent is invalid: {exc}")
+    try:
+        manifest = read_maintenance_manifest()
+    except MaintenanceManifestIntegrityError as exc:
+        return _invalid(
+            f"maintenance operation manifest is invalid: {exc}",
+            operation=None if intent is None else intent.operation,
+        )
+    if intent is None and manifest is None:
+        return MaintenanceStatus(
+            active=False,
+            integrity="ok",
+            operation=None,
+            posture=None,
+            daemon_was_running=None,
+            phase="open",
+            frozen_at=None,
+            recovery_required=False,
+            age_seconds=None,
+            detail=None,
+        )
+    if intent is None:
+        return _invalid("maintenance operation manifest has no matching intent")
+    lifecycle = read_lifecycle_decision()
+    if manifest is None:
+        owner_live = _owner_is_live(
+            lifecycle,
+            operation=intent.operation,
+            owner_pid=intent.owner_pid,
+            owner_start_identity=intent.owner_start_identity,
+        )
+        return MaintenanceStatus(
+            active=True,
+            integrity="ok",
+            operation=intent.operation,
+            posture=None,
+            daemon_was_running=None,
+            phase="entering",
+            frozen_at=None,
+            recovery_required=not owner_live,
+            age_seconds=_age_seconds(intent.created_at),
+            detail=(
+                "maintenance intent is awaiting its initial operation manifest"
+                if owner_live
+                else "maintenance owner exited before publishing its operation manifest"
+            ),
+        )
+    if (
+        manifest.intent_hash != intent.intent_hash
+        or manifest.intent_correlation_id != intent.correlation_id
+        or manifest.operation != intent.operation
+    ):
+        return _invalid(
+            "maintenance intent and operation manifest identities do not match",
+            operation=intent.operation,
+        )
+    frozen_at = (
+        None
+        if manifest.frozen_identity is None
+        else manifest.frozen_identity.captured_at
+    )
+    if manifest.recovery_lineage:
+        latest_owner = manifest.recovery_lineage[-1]
+        owner_pid = latest_owner.adopter_pid
+        owner_start_identity = latest_owner.adopter_start_identity
+    else:
+        owner_pid = manifest.original_owner_pid
+        owner_start_identity = manifest.original_owner_start_identity
+    owner_live = _owner_is_live(
+        lifecycle,
+        operation=manifest.operation,
+        owner_pid=owner_pid,
+        owner_start_identity=owner_start_identity,
+    )
+    recovery_required = (
+        manifest.phase is MaintenancePhase.RECOVERY_REQUIRED or not owner_live
+    )
+    return MaintenanceStatus(
+        active=True,
+        integrity="ok",
+        operation=intent.operation,
+        posture=manifest.posture,
+        daemon_was_running=manifest.daemon_was_running,
+        phase=manifest.phase.value,
+        frozen_at=frozen_at,
+        recovery_required=recovery_required,
+        age_seconds=_age_seconds(intent.created_at),
+        detail=(
+            "maintenance recovery requires operation-journal evidence"
+            if manifest.phase is MaintenancePhase.RECOVERY_REQUIRED
+            else "maintenance owner exited while the durable barrier remained armed"
+            if not owner_live
+            else None
+        ),
+    )
+
+
+__all__ = ["MaintenanceStatus", "read_maintenance_status"]

@@ -521,6 +521,11 @@ def cmd_status(args):
         _d_models_str = 'warm' if _d_models_warm else ('cold' if _d_models_warm is not None else '-')
         _d_countdown = _snap.get('idle_countdown_sec')
         _d_locked = _snap.get('locked') or {}
+        _maintenance = _snap.get('maintenance')
+        if not _maintenance:
+            from daecore.daemon.maintenance.status import read_maintenance_status
+
+            _maintenance = read_maintenance_status().as_dict()
         return (
             report,
             project_root,
@@ -532,6 +537,7 @@ def cmd_status(args):
             _d_models_str,
             _d_countdown,
             _d_locked,
+            _maintenance,
         )
 
     gathered_ok, gathered = machine.guard_json_call(
@@ -553,6 +559,7 @@ def cmd_status(args):
         _d_models_str,
         _d_countdown,
         _d_locked,
+        _maintenance,
     ) = gathered
 
     if as_json:
@@ -566,6 +573,7 @@ def cmd_status(args):
                 'idle_countdown_sec': _d_countdown if _daemon_alive else None,
                 'locked': _d_locked if _daemon_alive else None,
             },
+            'maintenance': _maintenance,
             'user': {
                 'disabled': report.user_disabled,
                 'sentinel_path': str(report.user_sentinel),
@@ -600,6 +608,29 @@ def cmd_status(args):
         ], stream=sys.stdout)
     else:
         term.step('skip', 'daemon', detail='not running', stream=sys.stdout)
+
+    if _maintenance.get('active'):
+        maintenance_rows = [
+            ('operation', _maintenance.get('operation') or 'unknown'),
+            ('posture', _maintenance.get('posture') or 'not yet recorded'),
+            (
+                'daemon at entry',
+                'running'
+                if _maintenance.get('daemon_was_running') is True
+                else (
+                    'stopped'
+                    if _maintenance.get('daemon_was_running') is False
+                    else 'not yet recorded'
+                ),
+            ),
+            ('phase', _maintenance.get('phase') or 'unknown'),
+            ('integrity', _maintenance.get('integrity') or 'unknown'),
+        ]
+        if _maintenance.get('frozen_at'):
+            maintenance_rows.append(('frozen at', _maintenance['frozen_at']))
+        if _maintenance.get('detail'):
+            maintenance_rows.append(('detail', _maintenance['detail']))
+        term.panel('maintenance', maintenance_rows, stream=sys.stdout)
 
     # One aligned block; a deliberately disabled scope is an operator choice,
     # not a failure — it renders as plain state, with the re-enable action as
@@ -768,6 +799,7 @@ def cmd_serve(args):
         acquire_lifecycle_lease,
     )
     from daecore.daemon.spawn_guard import (
+        maintenance_intent_spawn_refusal,
         render_daemon_spawn_refusal,
         user_disabled_spawn_refusal,
     )
@@ -778,11 +810,6 @@ def cmd_serve(args):
         recover_uninstall_transaction,
     )
     from daecore.paths import home
-
-    disabled = user_disabled_spawn_refusal()
-    if disabled is not None:
-        render_daemon_spawn_refusal(disabled)
-        return exit_codes.OK
 
     # A crashed committed full uninstall owns startup semantically even after
     # its process-scoped OS lease is released. Recover it before competing for
@@ -802,6 +829,16 @@ def cmd_serve(args):
             if recovery.status is RecoveryStatus.UNINSTALLED
             else exit_codes.FAILED
         )
+
+    durable_maintenance = maintenance_intent_spawn_refusal()
+    if durable_maintenance is not None:
+        render_daemon_spawn_refusal(durable_maintenance)
+        return exit_codes.FAILED
+
+    disabled = user_disabled_spawn_refusal()
+    if disabled is not None:
+        render_daemon_spawn_refusal(disabled)
+        return exit_codes.OK
 
     try:
         attempt = acquire_lifecycle_lease(
@@ -833,6 +870,14 @@ def cmd_serve(args):
             else exit_codes.FAILED
         )
     try:
+        # The startup lease closes the check-to-start race. A durable intent
+        # left by a dead coordinator has no live lease, so it must be checked
+        # again after startup ownership is acquired and before daemon state is
+        # touched.
+        durable_maintenance = maintenance_intent_spawn_refusal()
+        if durable_maintenance is not None:
+            render_daemon_spawn_refusal(durable_maintenance)
+            return exit_codes.FAILED
         return _cmd_serve_with_lifecycle_lease(args, startup_lease=attempt.lease)
     finally:
         # The pidfile writer normally releases this immediately after
@@ -1416,6 +1461,7 @@ def _start_scheduler(
         auto_update_enabled,
         run_auto_update_check,
     )
+    from daecore.daemon.maintenance.quiescence import background_mutation_unit
     from daecore.daemon.scheduler import Scheduler, default_state_path
 
     if config is None:
@@ -1505,7 +1551,12 @@ def _start_scheduler(
             'coactivation_synthesis', float(_interval_sec), _synthesis_task
         )
 
-    scheduler.replay_overdue()
+    def _replay_overdue() -> None:
+        with background_mutation_unit("daemon-scheduler") as admitted:
+            if admitted:
+                scheduler.replay_overdue()
+
+    _replay_overdue()
 
     _loop_cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
 
@@ -1516,7 +1567,7 @@ def _start_scheduler(
             _time.sleep(_loop_cadence)
             if stop_event is not None and stop_event.is_set():
                 return
-            scheduler.replay_overdue()
+            _replay_overdue()
 
     t = _threading.Thread(target=_loop, name='daecore-scheduler', daemon=True)
     t.start()
@@ -1529,6 +1580,7 @@ def _start_convergence_executor(
     *,
     initial_delay_sec: float = 8.0,
     cadence_sec: float = 300.0,
+    stop_event=None,
 ):
     """Start the daemon-owned auto-reconcile executor thread.
 
@@ -1548,6 +1600,7 @@ def _start_convergence_executor(
     import time as _time
 
     from daecore.daemon.convergence import run_convergence_pass
+    from daecore.daemon.maintenance.quiescence import background_mutation_unit
 
     _log = _logging.getLogger(__name__)
 
@@ -1555,21 +1608,31 @@ def _start_convergence_executor(
         # Let the boot drift snapshot land and warmup settle before the first
         # pass; a missed snapshot just no-ops the gate and the next cadence
         # picks it up.
-        _time.sleep(initial_delay_sec)
+        if stop_event is not None:
+            if stop_event.wait(initial_delay_sec):
+                return
+        else:
+            _time.sleep(initial_delay_sec)
         while True:
             try:
-                result = run_convergence_pass(args, config=config)
-                if result.ran:
-                    _log.info(
-                        "daecore convergence: reconciled %s",
-                        ", ".join(result.ran),
-                    )
+                with background_mutation_unit("package-convergence") as admitted:
+                    if admitted:
+                        result = run_convergence_pass(args, config=config)
+                        if result.ran:
+                            _log.info(
+                                "daecore convergence: reconciled %s",
+                                ", ".join(result.ran),
+                            )
             except Exception as exc:  # noqa: BLE001 — a pass hiccup never kills the loop
                 _log.warning(
                     "daecore convergence: pass skipped — %s: %s",
                     type(exc).__name__, exc,
                 )
-            _time.sleep(cadence_sec)
+            if stop_event is not None:
+                if stop_event.wait(cadence_sec):
+                    return
+            else:
+                _time.sleep(cadence_sec)
 
     t = _threading.Thread(target=_loop, name='daecore-convergence', daemon=True)
     t.start()
@@ -1881,31 +1944,30 @@ def _start_reconciler_loop(
 
     def _loop():
         nonlocal meta_store_ref
+        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+
         while True:
             if stop_event is not None and stop_event.is_set():
                 return
-            try:
-                if chain_reconciler is not None and master_key is not None:
-                    refreshed_meta = _attach_chain_storage(
-                        chain_reconciler, home=home, master_key=master_key,
-                    )
-                    if refreshed_meta is not None and meta_store_ref is None:
-                        meta_store_ref = refreshed_meta
-                    _subscribe_decision_audit_once(meta_store_ref)
-                registry.evaluate_all()
-            except Exception:
-                # Per-iteration exception never kills the loop.
-                # Individual reconciler crashes are already caught by
-                # ReconcilerRegistry.evaluate_one() and surfaced as
-                # REPAIR_STARTED state; this guard only catches
-                # registry-level corruption (e.g., concurrent dict
-                # mutation during iteration).
-                pass
-            if snapshot_each_iteration:
-                try:
-                    _write_reconciler_snapshot(home, registry)
-                except Exception:
-                    pass
+            with background_mutation_unit("archon-reconcilers") as admitted:
+                if admitted:
+                    try:
+                        if chain_reconciler is not None and master_key is not None:
+                            refreshed_meta = _attach_chain_storage(
+                                chain_reconciler, home=home, master_key=master_key,
+                            )
+                            if refreshed_meta is not None and meta_store_ref is None:
+                                meta_store_ref = refreshed_meta
+                            _subscribe_decision_audit_once(meta_store_ref)
+                        registry.evaluate_all()
+                    except Exception:
+                        # Per-iteration exception never kills the loop.
+                        pass
+                if admitted and snapshot_each_iteration:
+                    try:
+                        _write_reconciler_snapshot(home, registry)
+                    except Exception:
+                        pass
             for _ in range(max(1, int(cadence * 10))):
                 if stop_event is not None and stop_event.is_set():
                     return
@@ -1920,12 +1982,16 @@ def _start_reconciler_loop(
         Drain cadence is shorter than the reconciler cadence so events
         flow within ~1s of publish on a healthy daemon.
         """
+        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+
         drain_interval = 1.0
         while True:
             if stop_event is not None and stop_event.is_set():
                 return
             try:
-                bus.drain()
+                with background_mutation_unit("archon-bus-drain") as admitted:
+                    if admitted:
+                        bus.drain()
             except Exception:
                 # Subscriber crashes are absorbed inside drain itself
                 # (per ArchonBus.drain contract); a thrown exception

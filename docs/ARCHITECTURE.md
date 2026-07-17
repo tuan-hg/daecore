@@ -49,7 +49,7 @@ they are the sanctioned pattern for startup latency and optional heavy
 dependencies.
 
 ```
-root leaves   paths · envconf · time_utils · term · _version · _branding
+root leaves   paths · envconf · sqlite_identity · time_utils · term · _version · _branding
               · _atomic_file
               (import zero daecore code; freely importable by anyone)
 

@@ -524,8 +524,8 @@ def _get_searcher() -> SemanticSearcher:
                 _state._stale_check_done = True
 
     # First open attempt — under singleton lock so the singleton is published
-    # atomically. Schema/embedder drift can be recovered by rebuilding under
-    # the active config; everything else propagates unchanged.
+    # atomically. Schema/embedder drift is identified here and refused below;
+    # everything else propagates unchanged.
     index_drift_error: storage.SchemaMismatchError | storage.EmbedderMismatchError | None = None
     with _state._singleton_lock:
         if _state._searcher is not None:
@@ -713,9 +713,8 @@ def _warmup() -> None:
       ``DAECORE_AUTO_REFRESH_ON_STALE=1`` opts into background stale rebuild.
       ``DAECORE_WARMUP_SKIP_REBUILD=1`` keeps the old debug opt-out explicit.
 
-    ``_get_searcher`` always auto-rebuilds on ``SchemaMismatchError``
-    regardless of this setting — that is a correctness gate, not a
-    freshness preference.
+    ``_get_searcher`` refuses schema or embedder drift and directs the
+    operator to an explicit refresh; a read request never repairs the index.
     """
     t_total = time.perf_counter()
 
@@ -862,7 +861,7 @@ def _background_rebuild_worker() -> None:
     """Run an atomic rebuild and clear the duplicate-dispatch guard."""
     swapped = False
     try:
-        swapped = bool(_background_rebuild_and_swap())
+        swapped = _run_automatic_index_build()
     finally:
         with _state._singleton_lock:
             _state._background_rebuild_in_progress = False
@@ -938,7 +937,7 @@ def _background_first_build() -> None:
     """
     swapped = False
     try:
-        swapped = bool(_background_rebuild_and_swap())
+        swapped = _run_automatic_index_build()
     finally:
         with _state._singleton_lock:
             _state._first_build_in_progress = False
@@ -950,6 +949,16 @@ def _background_first_build() -> None:
                  "empty, will retry on the next query",
             file=sys.stderr,
         )
+
+
+def _run_automatic_index_build() -> bool:
+    """Run one daemon-owned build only while background mutation is admitted."""
+    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+
+    with background_mutation_unit("automatic-index-build") as admitted:
+        if not admitted:
+            return False
+        return bool(_background_rebuild_and_swap())
 
 
 def _background_rebuild_and_swap() -> bool:

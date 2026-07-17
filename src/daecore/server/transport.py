@@ -18,10 +18,12 @@ from here.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from daecore import envconf
@@ -252,6 +254,57 @@ def _get_active_request_count_excluding_current() -> int:
     return max(0, _get_active_request_count() - 1)
 
 
+def maintenance_admission_refusal() -> dict[str, object] | None:
+    """Return a structured content-admission refusal for durable maintenance."""
+    from daecore.daemon.spawn_guard import maintenance_intent_spawn_refusal
+
+    decision = maintenance_intent_spawn_refusal()
+    if decision is None:
+        return None
+    return {
+        "kind": "daecore.lifecycle.maintenance",
+        "error": "installation maintenance is active",
+        **decision.as_dict(),
+    }
+
+
+class _MaintenanceAdmissionCache:
+    """Keep durable-intent reads off the event loop and out of the hot path."""
+
+    def __init__(
+        self,
+        reader: Callable[[], dict[str, object] | None],
+        *,
+        ttl_sec: float = 0.1,
+    ) -> None:
+        self._reader = reader
+        self._ttl_sec = ttl_sec
+        self._refresh_lock = asyncio.Lock()
+        self._cached: dict[str, object] | None = None
+        self._has_cached_value = False
+        self._expires_at = 0.0
+
+    def _fresh_value(self) -> tuple[bool, dict[str, object] | None]:
+        if not self._has_cached_value or time.monotonic() >= self._expires_at:
+            return False, None
+        return True, None if self._cached is None else dict(self._cached)
+
+    async def get(self) -> dict[str, object] | None:
+        fresh, value = self._fresh_value()
+        if fresh:
+            return value
+        async with self._refresh_lock:
+            fresh, value = self._fresh_value()
+            if fresh:
+                return value
+            loop = asyncio.get_running_loop()
+            refreshed = await loop.run_in_executor(None, self._reader)
+            self._cached = None if refreshed is None else dict(refreshed)
+            self._has_cached_value = True
+            self._expires_at = time.monotonic() + self._ttl_sec
+            return None if self._cached is None else dict(self._cached)
+
+
 # ---------------------------------------------------------------------------
 # ASGI middleware registration — idle tracking
 # ---------------------------------------------------------------------------
@@ -296,6 +349,86 @@ def _register_idle_tracking_once() -> None:
 # ASGI middleware registration — admin routes + drain gate
 # ---------------------------------------------------------------------------
 
+def quiesce_for_maintenance(
+    payload: dict,
+    *,
+    controller=None,
+    quiescence_controller=None,
+    get_active_count=None,
+    timeout_sec: float = 30.0,
+) -> tuple[dict, int]:
+    """Close admission and prove daemon background mutation is quiescent."""
+    from daecore.daemon.drain import DrainState, get_controller
+    from daecore.daemon.maintenance.intent import (
+        MaintenanceIntentIntegrityError,
+        read_maintenance_intent,
+    )
+    from daecore.daemon.maintenance.quiescence import get_quiescence_controller
+
+    drain = controller or get_controller()
+    quiescence = quiescence_controller or get_quiescence_controller()
+    active_count = get_active_count or _get_active_request_count_excluding_current
+    if not isinstance(payload, dict):
+        payload = {}
+    expected_hash = payload.get('intent_hash')
+    expected_correlation = payload.get('correlation_id')
+    try:
+        intent = read_maintenance_intent()
+    except MaintenanceIntentIntegrityError as exc:
+        return ({
+            'quiesced': False,
+            'error': 'maintenance intent is invalid',
+            'reason': str(exc),
+        }, 409)
+    if intent is None:
+        return ({
+            'quiesced': False,
+            'error': 'maintenance intent is missing',
+        }, 409)
+    if (
+        expected_hash != intent.intent_hash
+        or expected_correlation != intent.correlation_id
+    ):
+        return ({
+            'quiesced': False,
+            'error': 'maintenance intent identity mismatch',
+        }, 409)
+
+    triggered = drain.request_drain()
+    final = drain.wait_for_drain(active_count, timeout_sec=timeout_sec)
+    if final is not DrainState.DRAINED:
+        if triggered:
+            drain.reopen_after_failed_maintenance()
+        return ({
+            'quiesced': False,
+            'drain_state': final.value,
+            'triggered': triggered,
+            'error': 'accepted content calls did not drain',
+        }, 409)
+
+    quiescence.request_quiescence(
+        f'{intent.operation} ({intent.correlation_id})'
+    )
+    quiesced = quiescence.wait_for_quiescence(timeout_sec=timeout_sec)
+    snapshot = quiescence.snapshot()
+    body = {
+        'quiesced': quiesced,
+        'drain_state': final.value,
+        'triggered': triggered,
+        'operation': intent.operation,
+        'correlation_id': intent.correlation_id,
+        'active_background_units': [
+            {'name': name, 'count': count}
+            for name, count in snapshot.active_units
+        ],
+    }
+    if not quiesced:
+        body['error'] = 'background mutation did not quiesce'
+        if triggered:
+            drain.reopen_after_failed_maintenance()
+        return body, 409
+    return body, 200
+
 def _register_admin_routes_once() -> None:
     """Install drain-gate middleware + `/admin/replace` route on the Starlette app.
 
@@ -330,6 +463,10 @@ def _register_admin_routes_once() -> None:
             get_controller,
         )
 
+        maintenance_cache = _MaintenanceAdmissionCache(
+            maintenance_admission_refusal,
+        )
+
         class _DrainGateMW(BaseHTTPMiddleware):
             async def dispatch(self, request, call_next):
                 controller = get_controller()
@@ -339,6 +476,9 @@ def _register_admin_routes_once() -> None:
                 # while the daemon is shutting down.
                 if path.startswith('/admin/') or path == '/health':
                     return await call_next(request)
+                maintenance = await maintenance_cache.get()
+                if maintenance is not None:
+                    return JSONResponse(maintenance, status_code=503)
                 if not controller.is_accepting_requests():
                     return JSONResponse(
                         {
@@ -387,6 +527,19 @@ def _register_admin_routes_once() -> None:
                 'target_version': target_version,
             })
 
+        async def _admin_maintenance_quiesce(request):
+            try:
+                payload = await request.json()
+            except Exception:  # noqa: BLE001
+                payload = {}
+            import asyncio as _asyncio
+            loop = _asyncio.get_running_loop()
+            body, status = await loop.run_in_executor(
+                None,
+                lambda: quiesce_for_maintenance(payload),
+            )
+            return JSONResponse(body, status_code=status)
+
         async def _health(request):
             # Build the snapshot OFF the event loop (like the admin/salience
             # routes): even with the accelerator detection cached, the pidfile
@@ -399,6 +552,13 @@ def _register_admin_routes_once() -> None:
 
         app.routes.append(
             Route('/admin/replace', _admin_replace, methods=['POST']),
+        )
+        app.routes.append(
+            Route(
+                '/admin/maintenance/quiesce',
+                _admin_maintenance_quiesce,
+                methods=['POST'],
+            ),
         )
         app.routes.append(
             Route('/health', _health, methods=['GET']),

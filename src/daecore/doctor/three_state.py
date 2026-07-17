@@ -53,6 +53,7 @@ _INTERNAL_HANDLING_SIGNALS: frozenset[str] = frozenset({
     'archon-blocked-repair',
     'bi-temporal-skew-detected',
     'workspace-registry',
+    'maintenance-fence',
     # reconciler-readback emits ACTIVATION (status-routed first) on a loud
     # BREACH_SIGNAL/REPAIR_BLOCKED_EXTERNAL state; its only non-loud emission is
     # an advisory WARN (DRIFT_DETECTED or a malformed snapshot). Routing that

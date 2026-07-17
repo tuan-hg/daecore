@@ -185,12 +185,16 @@ class OutboxDrainer:
         return completed
 
     def _run(self) -> None:
+        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+
         while not self._stop.is_set():
             self._wake.wait(self.poll_seconds)
             self._wake.clear()
             if self._stop.is_set():
                 break
-            self.drain_once()
+            with background_mutation_unit("projection-outbox") as admitted:
+                if admitted:
+                    self.drain_once()
 
 
 __all__ = [
