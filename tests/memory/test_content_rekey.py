@@ -196,6 +196,29 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         ids = {r.id for r in self.store.list_records(include_inactive=True)}
         self.assertEqual(ids, {'mem_old_a', 'mem_old_b'})
 
+    def test_dry_run_does_not_acquire_mutation_locks(self):
+        a, b = self._two_workspace_dups('read-only census body')
+        records = {a.id: a, b.id: b}
+
+        class ReadOnlyBackend:
+            @staticmethod
+            def _read_records():
+                return records
+
+        class ReadOnlyStore:
+            _backend = ReadOnlyBackend()
+
+            @staticmethod
+            def _locked():
+                raise AssertionError('dry-run census acquired the mutation lock')
+
+        from daecore.memory.migrations.content_rekey import content_rekey
+
+        result = content_rekey(ReadOnlyStore(), apply=False)
+
+        self.assertEqual(result['merge_groups'], 1)
+        self.assertFalse(result['applied'])
+
     def test_apply_merges_dups_and_folds_counters(self):
         a, b = self._two_workspace_dups('merge-fold body')
         a.successful_use_count = 1

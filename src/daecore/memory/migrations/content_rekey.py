@@ -181,6 +181,61 @@ def _resolve_liveness(
     }
 
 
+def _census_details(
+    records: dict[str, MemoryRecord],
+) -> tuple[dict[str, list[str]], dict[str, list[str]], int, int, int]:
+    groups = _census(records)
+    merge_groups = {cid: ids for cid, ids in groups.items() if len(ids) > 1}
+    records_removed = sum(len(ids) - 1 for ids in merge_groups.values())
+    records_rekeyed = sum(
+        1 for rid, record in records.items()
+        if rid != memory_id(record.content)
+    )
+    singleton_rekeys = sum(
+        1 for cid, ids in groups.items() if len(ids) == 1 and ids[0] != cid
+    )
+    return (
+        groups,
+        merge_groups,
+        records_removed,
+        records_rekeyed,
+        singleton_rekeys,
+    )
+
+
+def _dry_run_result(records: dict[str, MemoryRecord]) -> dict[str, Any]:
+    (
+        _groups,
+        merge_groups,
+        records_removed,
+        records_rekeyed,
+        singleton_rekeys,
+    ) = _census_details(records)
+    preflight_review: list[dict[str, Any]] = []
+    for cid, ids in merge_groups.items():
+        group = sorted(
+            (records[record_id] for record_id in ids),
+            key=lambda record: (_is_dead(record), record.created_at, record.id),
+        )
+        liveness = _resolve_liveness(group, group[0])
+        if liveness['mixed']:
+            preflight_review.append({
+                'survivor_id': cid,
+                'final_state': liveness['final_state'].value,
+                'final_lifecycle_state': liveness['final_lifecycle_state'],
+                'members': liveness['members'],
+            })
+    return {
+        'merge_groups': len(merge_groups),
+        'records_removed': records_removed,
+        'records_rekeyed': records_rekeyed,
+        'singleton_rekeys': singleton_rekeys,
+        'manual_review': preflight_review,
+        'merge_groups_deferred': 0,
+        'applied': False,
+    }
+
+
 def content_rekey(
     store: MemoryStore,
     *,
@@ -224,6 +279,12 @@ def content_rekey(
     at = now or utc_now()
     b = store._backend
 
+    if not apply:
+        # A census is a read-only diagnostic. Taking the mutation locks here
+        # materializes lock files and makes Doctor change the home it inspects.
+        # Backend reads already provide one coherent records snapshot.
+        return _dry_run_result(b._read_records())
+
     with store._locked():
         # Crash recovery FIRST, before the census. A store crashed mid-migration
         # (JSONL: between the multi-file replaces) left a durable journal of the
@@ -237,9 +298,13 @@ def content_rekey(
             recover()
 
         records = b._read_records()
-        groups = _census(records)
-        merge_groups = {cid: ids for cid, ids in groups.items() if len(ids) > 1}
-        records_removed = sum(len(ids) - 1 for ids in merge_groups.values())
+        (
+            groups,
+            merge_groups,
+            records_removed,
+            records_rekeyed,
+            singleton_rekeys,
+        ) = _census_details(records)
         # A singleton written before the id change still carries its stale
         # legacy id on disk (the legacy key folded the retired free-text scope
         # string into the hash, so EVERY legacy id differs from the content-only id).
@@ -247,47 +312,9 @@ def content_rekey(
         # content cannot find it (engine.py:435 is an exact content-only-id get,
         # no fallback) and CREATES A DUPLICATE -- exactly the fragmentation this
         # rekey exists to prevent.
-        records_rekeyed = sum(
-            1 for rid, rec in records.items() if rid != memory_id(rec.content)
-        )
         # The safe subset a merge-deferring apply may touch: stranded records
         # with no content-colliding sibling. Reported on every census so the
         # refresh drain can decide whether an apply has any safe work at all.
-        singleton_rekeys = sum(
-            1 for cid, ids in groups.items() if len(ids) == 1 and ids[0] != cid
-        )
-
-        if not apply:
-            # Preflight the mixed-liveness merges so a clean dry-run cannot hide
-            # a bury the apply would perform -- the operator sees the SAME
-            # manual_review BEFORE mutating, not as a post-facto warning. Sort
-            # each group exactly as apply will (live-first, then created_at, id)
-            # so the previewed survivor and resolved state match the apply
-            # outcome. No record is mutated (`_resolve_liveness` is pure).
-            preflight_review: list[dict[str, Any]] = []
-            for cid, ids in merge_groups.items():
-                group = sorted(
-                    (records[i] for i in ids),
-                    key=lambda r: (_is_dead(r), r.created_at, r.id),
-                )
-                liveness = _resolve_liveness(group, group[0])
-                if liveness['mixed']:
-                    preflight_review.append({
-                        'survivor_id': cid,
-                        'final_state': liveness['final_state'].value,
-                        'final_lifecycle_state': liveness['final_lifecycle_state'],
-                        'members': liveness['members'],
-                    })
-            return {
-                'merge_groups': len(merge_groups),
-                'records_removed': records_removed,
-                'records_rekeyed': records_rekeyed,
-                'singleton_rekeys': singleton_rekeys,
-                'manual_review': preflight_review,
-                'merge_groups_deferred': 0,
-                'applied': False,
-            }
-
         # Proceed whenever ANY record needs re-keying, not only when there are
         # multi-record collisions. On a normal single-repo store (legacy records,
         # no two-scope dups) merge_groups is empty but every record is stranded;
