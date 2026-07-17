@@ -182,7 +182,7 @@ def test_archon_typed_confirmation_is_stderr_chrome(
     assert code == exit_codes.USAGE
     assert "lifecycle: daecore archon acknowledge" in captured.out
     assert "Cancelled — breach remains locked" in captured.out
-    assert "type 'I understand this acknowledges potential tampering" in captured.err
+    assert "type 'ACKNOWLEDGE potential tampering" in captured.err
     assert "archon command refused" in captured.err
     assert "fix: daecore archon --help" in captured.err
     assert "ERROR:" not in captured.err

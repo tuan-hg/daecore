@@ -561,11 +561,23 @@ class SemanticSearcher:
         blob = sqlite_vec.serialize_float32(list(query_embedding))
         rows = self.conn.execute(
             'SELECT rowid, distance FROM vec_chunks '
-            'WHERE embedding MATCH ? AND k = ? ORDER BY distance',
+            'WHERE embedding MATCH ? AND k = ? AND distance < 3.4028235e38 '
+            'ORDER BY distance',
             (blob, top_n),
         ).fetchall()
-        # cosine distance ∈ [0, 2]; similarity = 1 - distance ∈ [-1, 1].
-        return [(int(r['rowid']), 1.0 - float(r['distance'])) for r in rows]
+        # sqlite-vec emits NULL cosine distance for a zero vector and accepts
+        # only range constraints on the KNN distance column. The finite
+        # float32 upper bound excludes NULL/NaN without imposing a zero lower
+        # bound that could discard a near-identical hit rounded just negative.
+        # The Python check remains defensive for extension-version drift.
+        # Cosine distance is mathematically in [0, 2], but float32 arithmetic
+        # can round an exact or near-exact match just below zero. Preserve that
+        # best hit and clamp only the reported similarity to its valid range.
+        return [
+            (int(r['rowid']), max(-1.0, min(1.0, 1.0 - float(r['distance']))))
+            for r in rows
+            if r['distance'] is not None
+        ]
 
     def _bm25_retrieve_scored(self, query_text, top_n):
         """Returns [(rowid, bm25_score), ...] in BM25 order (best first).
@@ -2115,7 +2127,9 @@ def _fts_query(text: str) -> str:
     for ws_tok in _re.split(r'\s+', text.strip()):
         for sub in _re.split(r'[^\w]+', ws_tok):
             if sub and len(sub) >= 2:
-                safe.append(sub)
+                # Quote every token so prose words that are also FTS5
+                # operators (AND, OR, NOT, NEAR) remain literal terms.
+                safe.append(f'"{sub}"')
     if not safe:
         return '""'
     if len(safe) > _FTS_MAX_TERMS:

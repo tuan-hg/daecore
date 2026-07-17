@@ -13,7 +13,11 @@ from daecore.doctor.checks._common import (
 )
 
 
-def _workspace_chunk_counts(workspace_ids: list[str]) -> dict[str, int] | None:
+def _workspace_chunk_counts(
+    workspace_ids: list[str],
+    *,
+    index_path=None,
+) -> dict[str, int] | None:
     """Per-workspace chunk counts from the global index, or None when unreadable.
 
     Read-only evidence probe: never creates or mutates the index. A missing
@@ -26,7 +30,7 @@ def _workspace_chunk_counts(workspace_ids: list[str]) -> dict[str, int] | None:
         from daecore import storage
         from daecore.storage.index_generations import resolve_index_path
 
-        idx = resolve_index_path(_home() / 'index.db')
+        idx = resolve_index_path(index_path or (_home() / 'index.db'))
         if not idx.exists():
             return dict.fromkeys(workspace_ids, 0)
         conn = storage.open_db_readonly(idx)
@@ -97,7 +101,10 @@ def _check_workspace_registry(config) -> DoctorFinding:
     missing_roots: list[str] = []
     unabsorbed: list[str] = []
     healthy: list[str] = []
-    counts = _workspace_chunk_counts([e.workspace_id for e in reg.workspaces])
+    counts = _workspace_chunk_counts(
+        [e.workspace_id for e in reg.workspaces],
+        index_path=getattr(config, 'index_path', None),
+    )
     for entry in reg.workspaces:
         root = _Path(entry.root_path)
         if not root.is_dir():

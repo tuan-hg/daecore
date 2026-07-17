@@ -435,6 +435,7 @@ def _memory_timeline_items(
     overlay here: their canonical store timestamps are already available.
     """
     import daecore.server as _s
+    from daecore.memory.index_projection import memory_class_for_record
     from daecore.memory.search import _tokens
 
     store = _s._get_memory_store()
@@ -467,6 +468,7 @@ def _memory_timeline_items(
             'authority': 'generated_memory',
             'source': 'generated_memory',
             'source_path': 'generated_memory',
+            'memory_class': memory_class_for_record(record),
             'memory_id': record.id,
             'title': f'memory:{record.id}',
             'text': record.content,

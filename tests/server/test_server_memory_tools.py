@@ -689,9 +689,8 @@ class BriefCorpusWorkspaceUnresolvedTests(unittest.TestCase):
         self.assertNotIn('corpus_workspace_unresolved', json.loads(json_body))
 
 
-class Phase1AttributionExtractionTests(unittest.TestCase):
-    """ADR `2026-05-08-daecore-memory-write-policy.md` Decision 5 — server-side
-    extraction of MCP `clientInfo.name` into the producer-attribution fields
+class AttributionExtractionTests(unittest.TestCase):
+    """Extract MCP `clientInfo.name` into the producer-attribution fields
     that downstream `query_log.append_recall` and `Daecore.remember()` consume.
     """
 
@@ -727,8 +726,7 @@ class Phase1AttributionExtractionTests(unittest.TestCase):
         # Telemetry stability + coactivation-graph correctness depend on
         # one ServerSession yielding one stamped id across calls (records
         # that surface together within one session form coactivation
-        # edges; promotion is keyed on distinct queries, not sessions —
-        # see ADR Decision 3 / 2026-05-09 amendment).
+        # edges; promotion is keyed on distinct queries, not sessions).
         server, _ = _load_server_with_config(_BASIC_TOML)
         sess = types.SimpleNamespace()
         ctx_a = self._ctx_with_client('claude-code', session_obj=sess)
@@ -754,7 +752,7 @@ class Phase1AttributionExtractionTests(unittest.TestCase):
         # ctx-less calls within one process — otherwise every CLI tool
         # call burns a fresh "session" and corrupts session-keyed
         # analytics. Process-lifetime UUID stamped at module import; see
-        # ADR Decision 5 / 2026-05-09 amendment.
+        # The process-lifetime identifier keeps repeated calls stable.
         server, _ = _load_server_with_config(_BASIC_TOML)
         _, sid_a = server._extract_agent_attribution(None)
         _, sid_b = server._extract_agent_attribution(None)
@@ -775,10 +773,10 @@ class Phase1AttributionExtractionTests(unittest.TestCase):
         self.assertTrue(session)
 
 
-class Phase25McpRememberTests(unittest.TestCase):
+class McpRememberTests(unittest.TestCase):
     """Memory-write policy multi-type regression coverage. The
     `remember` MCP tool is the agent-reachable write surface — it
-    forces `state='candidate'` (per Decision 3 tiered-trust), stamps
+    forces `state='candidate'` under the tiered-trust policy, stamps
     `source` from MCP `clientInfo.name`, and stamps `workspace_id`
     from the resolved active workspace (request cwd against the
     workspace registry).
@@ -830,7 +828,7 @@ class Phase25McpRememberTests(unittest.TestCase):
                     ctx=ctx,
                 )
                 self.assertIn('Stored `mem_', body)
-                self.assertIn('status: candidate', body)  # Decision 3: freeform -> candidate
+                self.assertIn('status: candidate', body)
                 store = server._get_memory_store()
                 records = list(store.list_records())
                 self.assertEqual(len(records), 1)
@@ -943,8 +941,8 @@ class Phase25McpRememberTests(unittest.TestCase):
             self.assertIn('memory write was not persisted', body)
 
 
-class Phase3AutoHealRoundTripTests(unittest.TestCase):
-    """End-to-end pin for the ADR's auto-heal claim — the gradient
+class AutoHealRoundTripTests(unittest.TestCase):
+    """End-to-end pin for automatic candidate promotion — the gradient
     actually fires in production, not just in unit-test isolation. The
     flow: write CANDIDATE → recall_memory surfaces it (cold-start fix:
     `include_candidates=True` default) → distinct queries trigger the
@@ -1007,9 +1005,8 @@ class Phase3AutoHealRoundTripTests(unittest.TestCase):
             self.assertIn('No matching generated memory', body)
 
 
-class Phase25RecallActivateWiringTests(unittest.TestCase):
-    """ADR Decision 3 / 2026-05-09 amendment. The `candidate → active`
-    promotion gate is fed by `MemoryStore.activate(record_id, RECALLED,
+class RecallActivateWiringTests(unittest.TestCase):
+    """The `candidate → active` gate is fed by `MemoryStore.activate(record_id, RECALLED,
     query=...)` calls from the recall path. This test pins that the live
     recall composer threads `query=` through.
     """

@@ -6,6 +6,19 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: runtime-conformance evidence is stable and independently grounded (2026-07-16).**
+  Expected-red hashing now normalizes absolute Windows and POSIX paths that contain spaces,
+  so private scratch-directory names cannot make an approved finding change identity between
+  runs. Index-identity conformance now compares the four public reporting surfaces with a
+  fifth identity read directly from the cloned pointer and database; unanimous adapter output
+  can no longer certify the wrong generation or metadata. Full schema-version tokens remain
+  load-bearing, including minor versions such as `13.1`.
+
+- **Changed: destructive confirmations remain explicit operator acknowledgements (2026-07-16).**
+  Forget, decrypted export, and portable import once again require first-person confirmation
+  sentences. Neutral project narration does not apply to text an operator types to acknowledge
+  personal authority and irreversible consequences.
+
 - **Fixed: disabling daecore is durable across every spawn surface (2026-07-16).**
   `daecore disable` now also stops a running daemon, and every spawn surface — the MCP
   launcher, the relay, and the session-start hook — honors the disable sentinel instead of
@@ -204,7 +217,7 @@ Notable changes to Daecore are recorded here. The format follows
   not-yet-implemented stubs — now reports a new `NOT_OBSERVING` state rather than
   `IN_SYNC`. `daecore doctor` no longer reads such a reconciler as green: an
   applicable monitor that is not observing surfaces as a loud release-blocking
-  finding, while a capability whose native phase has not shipped is skipped.
+  finding, while an unavailable native capability is skipped.
 
 - **Fixed: `daecore refresh` heals stranded memory ids so repeats reinforce (2026-07-14).**
   A memory written before identity became content-only kept a legacy
@@ -1241,7 +1254,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
 - **`DoctorFinding` frozen dataclass + `EncStoreFailure` structured payload** (`src/daecore/doctor/signals.py`). Replaces the historical `tuple[str, str, str]` return form across all 41 `_check_*` functions. The optional `payload` field carries structured data (`failure_mode`, `project_id`, `detail`, `affected_projects`) so automation can consume drift signals without parsing English messages. 22 test files migrated to attribute access; new `tests/doctor/test_finding_shape.py` pins the contract (immutability, tuple-iteration rejection, `dataclasses.asdict` round-trip, JSON-serializable `report()` output, payload omission when None).
 - **`MemoryEventType.MIGRATION_TO_ENCRYPTED_SUCCEEDED` / `MIGRATION_TO_ENCRYPTED_FAILED`** enum members in `src/daecore/memory/schema.py`. First-class typed members for migration outcomes so diagnostics can match on `event_type` without inspecting `metadata['migration_kind']`. The legacy `migration_kind` metadata key is preserved as backward compatibility for any on-disk events written by the original 2026-05-27 build.
 - **`SqlcipherBackend.append_archon_per_project` + `read_archon_per_project`** methods wire the previously orphaned `archon_per_project` table DDL. The table is reserved for future per-project audit supplements; v1 has no other writer.
-- **Portable import sovereignty gate.** `daecore import --format portable` now requires a TTY plus a confirmation sentence ("I understand this import will overwrite local memory and re-encrypt foreign content under my master key") OR an explicit `--non-interactive --confirm-decrypt-import` flag pair. Mirrors the export-side gate; closes a sovereignty hole where CI could silently re-encrypt foreign archive content under the local master key.
+- **Portable import sovereignty gate.** `daecore import --format portable` now requires a TTY plus the confirmation sentence `I understand this import will overwrite local memory and re-encrypt foreign content under my master key`, or an explicit `--non-interactive --confirm-decrypt-import` flag pair. Mirrors the export-side gate; closes a sovereignty hole where CI could silently re-encrypt foreign archive content under the local master key.
 
 #### Changed
 
@@ -2462,8 +2475,8 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   so the tool bypasses the result cache. Authority is signalled in
   every rendered item (`tier`, `state`, `authority=generated_memory`,
   `lifecycle_score`, `authority_score`) so callers can weigh memory
-  against canonical evidence. Locks ADR
-  `2026-05-08-daecore-recall-k-contract-and-memory-tool.md` Decision 2.
+  against canonical evidence. Implements the recorded per-call retrieval-budget
+  and authority contract.
 - **INTENT-TO-TOOL TABLE updated** to include `recall_memory` and
   `prepare_agent_context` rows with their distinct intents and the
   authority-precedence framing the ADR pins.
@@ -2495,8 +2508,8 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   per-source quota inside the corpus channel). Legacy
   `max_per_source` parameter kept as a back-compat alias — emits a
   `DeprecationWarning` and maps to `max_corpus = max_per_source ×
-  len(sources)` to preserve pre-2026-05-08 behavior. Locks ADR
-  Decision 4.
+  len(sources)` to preserve pre-2026-05-08 behavior. Implements the
+  recorded global context-budget contract.
 
 - **`max_results` field on `~/.daecore/queries.jsonl` entries (2026-05-08).**
   Captures the `K` parameter the caller requested, separate from
@@ -2527,43 +2540,43 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   describe the public-vs-internal split. Zero call-site changes; 437-test
   sweep green.
 
-- **Memory-write policy ADR: schema + producer attribution
-  (2026-05-09).** Implements the recall-side half of the ADR
-  `2026-05-08-daecore-memory-write-policy.md` decisions; write-side
-  activation (MCP write tools) is a follow-up phase. Changes:
-  - `MemoryRecord.kind` → `MemoryRecord.type` (Decision 7). `from_dict`
+- **Memory-write policy: schema + producer attribution
+  (2026-05-09).** Implements the recall-side schema and attribution
+  contract; write-side activation through MCP tools followed separately.
+  Changes:
+  - `MemoryRecord.kind` → `MemoryRecord.type`. `from_dict`
     accepts both `"kind"` and `"type"` keys for one-release back-compat;
     `to_dict` emits `"type"` only.
-  - `MemoryRecord.source_origin` field added (Decision 5) with values
+  - `MemoryRecord.source_origin` field added with values
     `'stamped' | 'override' | 'unknown'`. Locks the trust-state of the
     `source` attribution so telemetry can filter by `source_origin =
     'stamped'` for trustworthy cross-agent aggregation.
   - `Daecore.remember()` accepts a `_stamped_source` internal channel
     (server stamps from MCP `clientInfo.name`) and the public `source=`
-    override; resolution rules per Decision 5 set `source_origin`
+    override; the attribution rules set `source_origin`
     accordingly. Soft-deprecated `kind=` kwarg accepted as alias for
     `type=` with `DeprecationWarning`.
   - `query_log.append_recall()` accepts new `agent_runtime` and
     `agent_session` parameters; entries optionally carry both fields.
     Older entries on disk read as missing-field, which the writer
-    tolerates (Decision 5 back-compat clause).
+    tolerates for backward compatibility.
   - `server.py` adds `_extract_agent_attribution(ctx)` reading
     `ctx.session.client_params.clientInfo.name` from the MCP handshake;
     normalises (`name.lower().strip()`, whitespace → `-`); stamps a
     UUID-fallback session id on `ServerSession._daecore_session_id` once
-    per connection so Decision 3's "distinct sessions" promotion gate
+    per connection so the original "distinct sessions" promotion gate
     has stable input. Wired through every existing `@mcp.tool()`
     write-of-queries.jsonl call site (recall_X factory + `recall_memory`
     + `prepare_brief` + `prepare_context` + `prepare_agent_context`).
   - `tests/test_server.py:_stub_deps` extended with a `_FakeContext`
     stub on the test-side `mcp.server.fastmcp` module so `from
     mcp.server.fastmcp import Context, FastMCP` resolves under pytest.
-  - 13 new tests across `test_memory.py` (Phase1AttributionTests:
-    source_origin trust-state branches, kind-kwarg deprecation alias,
+  - 13 new tests across `test_memory.py` (source-origin trust-state
+    branches, kind-kwarg deprecation alias,
     schema dual-key from_dict, type-only to_dict), `test_query_log.py`
     (agent_runtime/agent_session round-trip + back-compat absence), and
-    `test_server.py` (Phase1AttributionExtractionTests: clientInfo.name
-    normalization, session-id stickiness, distinct-session distinctness,
+    `test_server.py` (clientInfo.name normalization, session-id stickiness,
+    distinct-session distinctness,
     fallback on missing clientInfo). Sweep: 450 passed / 1 skipped (was
     437/1).
   - **Second pass (2026-05-09, review) — two real bugs + ADR
@@ -2589,7 +2602,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
     refreshed (telemetry/coactivation, not promotion). Sweep: 452 passed
     / 1 skipped.
   - **Promotion gate in source, both grow-vectors capped
-    (2026-05-09).** ADR Decision 3's `candidate → active` distinct-query gate
+    (2026-05-09).** The recorded `candidate → active` distinct-query gate
     moved from docs to code. New `daecore.memory.schema.normalize_query`
     helper (`lowercase + whitespace-collapse`); new
     `MemoryRecord.distinct_recall_queries: list[str]` field with full
@@ -2602,15 +2615,15 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
     'distinct_query_count': N}`); no new `MemoryEventType` enum value.
     Producer history cap (`_PRODUCER_HISTORY_CAP = 32`) and distinct-query
     cap (`_DISTINCT_QUERIES_CAP = 32`) are explicit constants in
-    `store.py`. 9 new tests (`Phase15PromotionGateTests`) covering
+    `store.py`. Nine new promotion-gate tests cover
     normalisation, two-query promotion, repeat-query no-op, no-query
     no-op, active-state no-op, both FIFO caps, promotion event
     metadata, JSONL round-trip. Sweep: 461 passed / 1 skipped.
     **NOT in scope:** recall-side MCP wiring — no `@mcp.tool()` recall
     path calls `activate(query=...)` yet; the gate is fed by direct
     `MemoryStore.activate()` calls only. Tiered-trust default for
-    freeform `remember()` writes (Decision 3) also deferred to the MCP
-    write-tool phase.
+    freeform `remember()` writes was also deferred to the MCP write-tool
+    delivery.
   - **Agent-reachable write surface + multi-type schema + auto-tier
     routing (2026-05-09).** The full write-side activation: agents
     can now persist memories via MCP, recorded memories actually feed
@@ -2618,7 +2631,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
     multi-valued case (a record can be both a TRAP and a PATTERN).
       - **MCP write tool `daecore_remember`** (`server.py`). Server-stamps
         `source` from MCP `clientInfo.name`, forces `state='candidate'`
-        per Decision 3 tiered-trust, server-detects `scope` from
+        under the tiered-trust contract, server-detects `scope` from
         `git remote get-url origin` (absolute-path fallback), accepts
         agent-override `scope=`. Discoverable via the standard MCP tool
         list.
@@ -2654,13 +2667,13 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
         path.
       - **Library `Daecore.remember()` default state stays `ACTIVE`.**
         Trust-tier decision lives at the entry point — the MCP write
-        tool explicitly passes `state=CANDIDATE` because that's the
-        freeform-from-agent path Decision 3 specifies; in-process
+        tool explicitly passes `state=CANDIDATE` because that is what the
+        freeform-from-agent path requires; in-process
         Python callers (tests, internal composers) keep ACTIVE for
         back-compat.
-      - 19 new tests across `Phase25MultiTypeAndAutoTierTests` (12) and
-        `Phase25McpRememberTests` + `Phase25RecallActivateWiringTests`
-        (7). Sweep: 481 passed / 1 skipped (was 462/1).
+      - Nineteen new tests cover multi-type and automatic-tier behavior
+        (12), MCP remember behavior, and recall-activation wiring (7).
+        Sweep: 481 passed / 1 skipped (was 462/1).
       - **Bug found and fixed during implementation:** `tier_for_types`
         pre-floored `best = MemoryTier.SHORT`, which suppressed WORKING
         for `state`-only records (WORKING ranks below SHORT). Fix: pick
@@ -2701,10 +2714,10 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
         `DAECORE_MEMORY_HOME` to the tempdir so CLI-driven `load_config`
         writes stay isolated. Canonical for any future CLI test that
         exercises the production config-load path.
-      - 13 new tests: `Phase2StoreRelocationTests` (3),
-        `Phase2RecallScopeFilterTests` (3), `Phase2MigrationHelperTests`
-        (5 incl. rid-recompute pin), `Phase2RecallMemoryScopeMcpTests`
-        (2). Sweep: 495 passed / 1 skipped (was 482/1).
+      - Thirteen new tests cover store relocation (3), recall scope
+        filtering (3), migration helpers (5, including id recomputation),
+        and the MCP recall scope surface (2). Sweep: 495 passed / 1 skipped
+        (was 482/1).
   - **Conflict detection sidecar + auto-heal resolution sidecar
     (2026-05-09).** Two paired MCP tools that close
     the loop on memory ↔ canonical disagreements; trust model is
@@ -2744,7 +2757,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
       - `AGENTS.md § Conflict flagging and resolution (auto-heal)`
         shipped — agent-discovery surface for both tools with the
         trust-model framing.
-      - 13 new tests in `Phase3FlagConflictTests`: 6 for
+      - Thirteen new conflict tests: six for
         `flag_conflict` (registration, happy path, unknown record,
         empty-input rejection, strength/state preservation, reason
         truncation) + 7 for `resolve_conflict` (registration, each
@@ -2764,7 +2777,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
         promoted ones. Caller can pass `include_candidates=False`
         to match the stricter `prepare_agent_context` gating when
         feeding canonical packets downstream. 3 round-trip tests
-        in `Phase3AutoHealRoundTripTests` pin the END-TO-END claim
+        in three automatic-healing round-trip tests pin the end-to-end claim
         (CANDIDATE write → recall → activate → state→ACTIVE).
         Recorded as a generic trap in `docs/agents/logs/lessons.md`
         ("lifecycle gate filters out records the lifecycle gate is
@@ -2784,7 +2797,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
     parallel block (`state first_build=… stale=… skip=…`) so
     per-stage numbers are interpretable. Silent default — single
     `os.environ.get` per call site, dominated by anything else
-    in warmup. 6 new tests in `Phase8bProfileWarmupTests` pin
+    in warmup. Six new warmup-profile tests pin
     silent-when-unset, silent-when-zero, emit-when-one,
     state-dump emission, and the `\d+\.\dms` decimal-precision
     contract that post-trace grep relies on. Sweep: 517 passed /
@@ -2792,7 +2805,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
     not skip ahead to lazy-load changes before capturing a clean
     cold-start trace — most "Daecore is slow" intuitions
     are wrong; the trace dictates the change. See
-    `.claude/handoffs/2026-05-09-daecore-latency-phase8b.md`.
+    the archived latency investigation notes.
   - **First cold-start trace and latency reframing
     (2026-05-09).** Trace captured via `DAECORE_PROFILE_WARMUP=1`
     one-shot Python invocation (Claude Code MCP log doesn't capture
@@ -2822,7 +2835,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
     `('replace','merge')`), `search_build`. `_profile_recall`
     helper duplicated identically in `server.py` and `searcher.py`
     so library code (searcher) doesn't import `server`. 6 new tests
-    in `Phase8bProfileRecallTests` pin silent-when-unset,
+    in six recall-profile tests pin silent-when-unset,
     silent-when-warmup-only-set (env-cross-talk guard),
     emit-timed-stage, emit-marker-stage (no-duration form),
     searcher-module-helper-exists, searcher-silent-when-unset.
@@ -2840,8 +2853,8 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
         `scope=None` records rekey under the post-stamp id; without
         rekey, a subsequent agent write with the same `(content, tier,
         scope)` would miss dedup and create a duplicate. Migration
-        merge also switched to **content-hash dedup** (per ADR
-        Decision 6: "merge by content_hash") so cross-scope content
+        merge also switched to the recorded **content-hash dedup**
+        contract so cross-scope content
         unions into one home record with `migration_alternate_scopes`
         rather than fragmenting into N records. Agent writes via
         `Daecore.remember()` after migration retain scope-as-identity
@@ -2938,7 +2951,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
     earlier default flip),
     warmup-total drops from 2502.7ms (warm cache) / ~7 min (cold disk)
     to 959.7ms (warm) / ~17.6s (cold) — embedder dominates. 6 helper
-    unit tests in `Phase8bRerankerEagerLoadTests` lock the env-var
+    unit tests for reranker eager loading lock the env-var
     contract (unset → skip, empty → skip, `replace`/`merge` → eager,
     case-insensitive, anything else → skip); integration coverage of
     the wiring left to live trace verification rather than fragile
@@ -2968,10 +2981,10 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
     SSD): file-sink ON 12.9us p50; OFF 1.0us p50; net file-sink
     overhead ~12us per call ≈ 0.2% of the 72ms steady-state recall
     p50. Both `server._profile_recall` and `searcher._profile_recall`
-    route through the shared sink; existing `Phase8bProfile{Warmup,
-    Recall}Tests` setUp/tearDown updated to redirect to a tempdir so
+    route through the shared sink; existing warmup and recall profile
+    tests redirect to a temporary directory so
     test runs never touch production `~/.daecore/profile.log`. 9 new
-    tests in `Phase8bProfileFileSinkTests` pin always-on behavior
+    profile-file-sink tests pin always-on behavior
     (server + searcher + warmup + state + marker), disable opt-out,
     UTC timestamp prefix shape, oversize rotation, and path-change
     handle reopen. Live `_warmup` end-to-end verified: 11 timestamped
@@ -2982,11 +2995,11 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
     automatically. The LAST `daecore recall profile:` line names the
     stage that completed; the NEXT stage (whose end-of-stage line
     never landed) is the suspect. Reading instructions in
-    `.claude/handoffs/2026-05-09-daecore-latency-phase8b.md`.
+    archived latency investigation notes.
   - **Scope note:** This release plumbs the write path's attribution channel
     (`_stamped_source`) but does not add an MCP write tool that exercises
     it. Server-side, no `@mcp.tool()` calls `Daecore.remember()` today —
-    the channel sits idle until a future phase adds MCP write tools.
+    the channel sits idle until MCP write tools are available.
     Telemetry (read side / `queries.jsonl`) is meaningful as of this
     commit; cross-agent producer attribution is captured on every recall.
 

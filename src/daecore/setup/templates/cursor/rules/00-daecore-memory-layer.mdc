@@ -34,7 +34,7 @@ Before non-trivial planning, review, debugging, or implementation:
   - `recall_risks` — past failures (TRAPs/PATTERNs), resolved errors with root cause + fix, known pitfalls
   - `recall_memory` — generated adaptive memory (lower default authority than canon, but it may be fresher)
   - `recall_timeline` — date-ordered stream; "what changed around \<when\>?"
-  - `recall_history()` — parameter-less recency; "what was I just working on?"
+  - `recall_history()` — parameter-less recency; "what changed most recently?"
 
 Write side — call `mcp__daecore__remember(content)` proactively,
 throughout the session, not just at the end. Whenever something durable

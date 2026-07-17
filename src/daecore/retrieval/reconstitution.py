@@ -34,6 +34,8 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
             groups[key] = {
                 'bullets': {},
                 'best_score': result.get('score'),
+                'chunk_id': result.get('chunk_id'),
+                'chunk_ids': [],
                 'date': result.get('date'),
                 'title': result.get('title'),
                 'source': result.get('source'),
@@ -54,6 +56,9 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
                 # → same document → same corpus_date).
                 'corpus_date': result.get('corpus_date'),
             }
+        chunk_id = result.get('chunk_id')
+        if chunk_id and chunk_id not in groups[key]['chunk_ids']:
+            groups[key]['chunk_ids'].append(chunk_id)
         text = result.get('text') or ''
         title = result.get('title') or ''
         if title and text.startswith(title + '\n'):
@@ -64,6 +69,7 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
             best = groups[key]['best_score']
             if not isinstance(best, int | float) or score > best:
                 groups[key]['best_score'] = score
+                groups[key]['chunk_id'] = result.get('chunk_id')
 
     merged: list[tuple[int, dict[str, Any]]] = []
     for key, group in groups.items():
@@ -79,6 +85,8 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
         )
         merged.append((group_first_rank[key], {
             'text': merged_text,
+            'chunk_id': group['chunk_id'],
+            'chunk_ids': list(group['chunk_ids']),
             'source': group['source'],
             'source_path': group['source_path'],
             'section_path': group['section_path'],

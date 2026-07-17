@@ -25,8 +25,8 @@ from daecore.cli import data, exit_codes
 logger = logging.getLogger(__name__)
 
 BREACH_ACKNOWLEDGE_SENTENCE = (
-    'I understand this acknowledges potential tampering '
-    'and unlocks recall from a chain that may have been mutated'
+    'ACKNOWLEDGE potential tampering and unlock recall from a possibly '
+    'mutated chain'
 )
 """Locked sentence the operator must type verbatim to clear a breach.
 

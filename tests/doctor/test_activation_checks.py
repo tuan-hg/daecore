@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -66,7 +68,8 @@ class TestSalienceRelay:
         finding = _check_salience_relay(_salience_cfg(), tmp_path)
         assert finding.status == 'ACTIVATION'
         assert 'relay' in finding.message.lower()
-        assert 'daecore install' in finding.message
+        assert 'daecore setup' in finding.message
+        assert '--refresh-templates' in finding.message
 
     def test_ok_when_relay_wired(self, monkeypatch, tmp_path):
         host = tmp_path / 'home'
@@ -75,15 +78,156 @@ class TestSalienceRelay:
         finding = _check_salience_relay(_salience_cfg(), tmp_path)
         assert finding.status == 'OK'
 
-    def _wire_relay(self, claude: Path) -> None:
+    def _wire_relay(self, claude: Path, *, owned: bool = True) -> None:
         (claude / 'hooks' / 'prompt').mkdir(parents=True)
-        (claude / 'hooks' / 'prompt' / 'prompt-salience-relay.js').write_text('x', encoding='utf-8')
+        relay = claude / 'hooks' / 'prompt' / 'prompt-salience-relay.js'
+        relay.write_text('x', encoding='utf-8')
+        entry = {
+            'hooks': [{
+                'type': 'command',
+                'command': f'node "{relay}"',
+                'timeout': 5,
+            }],
+        }
+        if owned:
+            entry['_daecore_owned'] = 'claude.hooks.user-prompt-salience@1'
         (claude / 'settings.json').write_text(
-            json.dumps({'hooks': {'UserPromptSubmit': [
-                {'_sentinel': 'claude.hooks.user-prompt-salience@1'},
-            ]}}),
+            json.dumps({'hooks': {'UserPromptSubmit': [entry]}}),
             encoding='utf-8',
         )
+
+    def test_ok_when_relay_command_is_wired_without_ownership_metadata(
+        self, monkeypatch, tmp_path,
+    ):
+        """Missing setup metadata is drift, not evidence that the hook is dead."""
+        host = tmp_path / 'home'
+        self._wire_relay(host / '.claude', owned=False)
+        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
+
+        finding = _check_salience_relay(_salience_cfg(), tmp_path)
+
+        assert finding.status == 'OK', finding.message
+
+    def test_activation_when_ownership_marker_has_no_relay_command(
+        self, monkeypatch, tmp_path,
+    ):
+        """Ownership metadata alone cannot make UserPromptSubmit executable."""
+        host = tmp_path / 'home'
+        claude = host / '.claude'
+        (claude / 'hooks' / 'prompt').mkdir(parents=True)
+        (claude / 'hooks' / 'prompt' / 'prompt-salience-relay.js').write_text(
+            'x', encoding='utf-8',
+        )
+        (claude / 'settings.json').write_text(
+            json.dumps({'hooks': {'UserPromptSubmit': [{
+                '_daecore_owned': 'claude.hooks.user-prompt-salience@1',
+                'hooks': [{'type': 'command', 'command': 'node unrelated.js'}],
+            }]}}),
+            encoding='utf-8',
+        )
+        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
+
+        finding = _check_salience_relay(_salience_cfg(), tmp_path)
+
+        assert finding.status == 'ACTIVATION'
+
+    def test_ok_when_project_registration_uses_template_variable(
+        self, monkeypatch, tmp_path,
+    ):
+        host = tmp_path / 'home'
+        project = tmp_path / 'proj'
+        claude = project / '.claude'
+        (claude / 'hooks' / 'prompt').mkdir(parents=True)
+        (claude / 'hooks' / 'prompt' / 'prompt-salience-relay.js').write_text(
+            'x', encoding='utf-8',
+        )
+        (claude / 'settings.json').write_text(
+            json.dumps({'hooks': {'UserPromptSubmit': [{
+                'hooks': [{
+                    'type': 'command',
+                    'command': (
+                        'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt/'
+                        'prompt-salience-relay.js"'
+                    ),
+                }],
+            }]}}),
+            encoding='utf-8',
+        )
+        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
+
+        finding = _check_salience_relay(_salience_cfg(), project)
+
+        assert finding.status == 'OK', finding.message
+
+    @pytest.mark.parametrize('separator', ['=', ',', ';'])
+    def test_ok_when_command_uses_shell_argument_separator(
+        self, monkeypatch, tmp_path, separator,
+    ):
+        host = tmp_path / 'home'
+        claude = host / '.claude'
+        relay = claude / 'hooks' / 'prompt' / 'prompt-salience-relay.js'
+        relay.parent.mkdir(parents=True)
+        relay.write_text('x', encoding='utf-8')
+        (claude / 'settings.json').write_text(
+            json.dumps({'hooks': {'UserPromptSubmit': [{
+                'hooks': [{
+                    'type': 'command',
+                    'command': f'node --script{separator}{relay}',
+                }],
+            }]}}),
+            encoding='utf-8',
+        )
+        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
+
+        finding = _check_salience_relay(_salience_cfg(), tmp_path)
+
+        assert finding.status == 'OK', finding.message
+
+    def test_ok_when_user_registration_uses_home_relative_path(
+        self, monkeypatch, tmp_path,
+    ):
+        host = tmp_path / 'home'
+        claude = host / '.claude'
+        relay = claude / 'hooks' / 'prompt' / 'prompt-salience-relay.js'
+        relay.parent.mkdir(parents=True)
+        relay.write_text('x', encoding='utf-8')
+        (claude / 'settings.json').write_text(
+            json.dumps({'hooks': {'UserPromptSubmit': [{
+                'hooks': [{
+                    'type': 'command',
+                    'command': 'node ~/.claude/hooks/prompt/prompt-salience-relay.js',
+                }],
+            }]}}),
+            encoding='utf-8',
+        )
+        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
+
+        finding = _check_salience_relay(_salience_cfg(), tmp_path)
+
+        assert finding.status == 'OK', finding.message
+
+    def test_activation_when_command_targets_backup_lookalike(
+        self, monkeypatch, tmp_path,
+    ):
+        host = tmp_path / 'home'
+        claude = host / '.claude'
+        relay = claude / 'hooks' / 'prompt' / 'prompt-salience-relay.js'
+        relay.parent.mkdir(parents=True)
+        relay.write_text('x', encoding='utf-8')
+        (claude / 'settings.json').write_text(
+            json.dumps({'hooks': {'UserPromptSubmit': [{
+                'hooks': [{
+                    'type': 'command',
+                    'command': f'node {relay}.bak',
+                }],
+            }]}}),
+            encoding='utf-8',
+        )
+        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
+
+        finding = _check_salience_relay(_salience_cfg(), tmp_path)
+
+        assert finding.status == 'ACTIVATION'
 
     def test_ok_when_both_hosts_present_but_only_user_wired(self, monkeypatch, tmp_path):
         # Realistic single-scope install: ~/.claude AND <project>/.claude both

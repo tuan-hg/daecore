@@ -10,20 +10,63 @@ from daecore.doctor.checks._common import DoctorFinding
 from daecore.storage.index_generations import resolve_index_path
 
 
+def _index_snapshot_path(config) -> Path:
+    """Exact Doctor-run snapshot, including a pre-generation legacy file."""
+    if getattr(config, '_doctor_index_pinned', False):
+        return Path(config.index_path)
+    return resolve_index_path(Path(config.index_path))
+
+
 def _check_index(config) -> DoctorFinding:
-    p = resolve_index_path(Path(config.index_path))
-    if not p.exists():
-        return DoctorFinding('index', 'WARN', f'{p} does not exist — run `daecore refresh` to build it')
+    base = Path(getattr(config, '_doctor_index_base', config.index_path))
+    from daecore import storage
+    from daecore.retrieval.strategy import assess_index_scale
+
+    try:
+        profile = storage.read_index_profile(
+            base,
+            snapshot=getattr(config, '_doctor_index_snapshot', None),
+        )
+    except Exception as exc:  # noqa: BLE001 — this row owns profile readability.
+        return DoctorFinding(
+            'index',
+            'FAIL',
+            f'active index profile could not be read: {type(exc).__name__}: {exc}',
+        )
+    p = profile.resolved_index_path
+    if not profile.exists:
+        return DoctorFinding(
+            'index', 'WARN', f'{p} does not exist — run `daecore refresh` to build it'
+        )
     try:
         size_mb = p.stat().st_size / (1024 * 1024)
     except OSError as e:
         return DoctorFinding('index', 'FAIL', f'cannot stat {p}: {e}')
-    return DoctorFinding('index', 'OK', f'{p} ({size_mb:.1f} MB)')
+    profile = {
+        'index_path': str(base),
+        'resolved_index_path': str(p),
+        'generation': profile.generation,
+        'index_config_hash': profile.index_config_hash,
+        'embedder_model': profile.embedder_model,
+        'embedder_dim': profile.embedder_dim,
+        'schema': profile.schema_version,
+        'chunk_count': profile.chunk_count,
+    }
+    scale = assess_index_scale(profile['chunk_count'])
+    profile['scale_status'] = scale.status
+    if scale.notice is not None:
+        return DoctorFinding(
+            'index',
+            'WARN',
+            f'{p} ({size_mb:.1f} MB) — {scale.notice}',
+            payload=profile,
+        )
+    return DoctorFinding('index', 'OK', f'{p} ({size_mb:.1f} MB)', payload=profile)
 
 
 def _check_schema(config) -> DoctorFinding:
     from daecore import storage
-    p = resolve_index_path(Path(config.index_path))
+    p = _index_snapshot_path(config)
     if not p.exists():
         return DoctorFinding('schema', 'SKIP', 'no index yet')
     try:
@@ -104,7 +147,7 @@ def _check_embed_geometry(config) -> DoctorFinding:
     from daecore.config.schema import _effective_embedder_max_seq
 
     budget = _effective_embedder_max_seq(config.embedder_model)
-    p = resolve_index_path(Path(config.index_path))
+    p = _index_snapshot_path(config)
     if not p.exists():
         return DoctorFinding(
             'embed-geometry', 'SKIP',
@@ -266,7 +309,7 @@ def _check_source_quality(config) -> DoctorFinding:
     parser output — excluded from every arm. Skipped when the index doesn't
     exist yet (``daecore refresh`` not run).
     """
-    p = resolve_index_path(Path(config.index_path))
+    p = _index_snapshot_path(config)
     if not p.exists():
         return DoctorFinding('source-quality', 'SKIP', 'no index')
 
@@ -617,7 +660,7 @@ def _check_discovery_cascade_notice(config) -> DoctorFinding:
             'discovery-cascade-notice', 'OK',
             'operator has explicitly set [discovery] cascade -- notice silenced',
         )
-    p = resolve_index_path(Path(config.index_path))
+    p = _index_snapshot_path(config)
     if not p.exists():
         return DoctorFinding('discovery-cascade-notice', 'SKIP', 'no index')
 
@@ -687,7 +730,7 @@ def _check_ingest_perf(config) -> DoctorFinding:
     Advisory-only: SKIPs on any read problem, never FAILs; the builder resets
     the baseline whenever the stack signature changes, so a deliberately
     bigger model never reads as a regression."""
-    p = resolve_index_path(Path(config.index_path))
+    p = _index_snapshot_path(config)
     if not p.exists():
         return DoctorFinding('ingest-perf', 'SKIP', 'no index')
     from daecore import storage
@@ -730,7 +773,7 @@ def _check_ingest_perf(config) -> DoctorFinding:
 
 def _check_sample_query(config) -> DoctorFinding:
     """Run one tiny query to confirm the searcher pipeline is wired."""
-    p = resolve_index_path(Path(config.index_path))
+    p = _index_snapshot_path(config)
     if not p.exists():
         return DoctorFinding('sample-query', 'SKIP', 'no index')
     from daecore import storage

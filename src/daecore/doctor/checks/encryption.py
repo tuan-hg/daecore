@@ -931,7 +931,7 @@ def _plaintext_index_residues(config) -> list[Path]:
     index_path = getattr(config, 'index_path', None)
     if index_path is None:
         return []
-    base = Path(index_path)
+    base = Path(getattr(config, '_doctor_index_base', index_path))
     try:
         active = resolve_index_path(base).resolve(strict=False)
     except Exception:  # noqa: BLE001 -- serving probe reports pointer failures
@@ -997,7 +997,9 @@ def _at_rest_policy_enabled(config, store_presence: str) -> bool:
 
     if (effective_home(config) / ECS_MARKER_FILENAME).exists():
         return True
-    index_path = getattr(config, 'index_path', None)
+    index_path = getattr(config, '_doctor_index_base', None)
+    if index_path is None:
+        index_path = getattr(config, 'index_path', None)
     if index_path is not None and index_activation_marker(index_path).exists():
         return True
     return encryption_enabled(config=config)

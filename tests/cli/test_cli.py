@@ -1,4 +1,4 @@
-"""daecore.cli — helpers added in Workstream B.
+"""Unit contracts for pure CLI helpers.
 
 Covers the pure helpers (no I/O, no MCP) so cli surface bugs surface in
 unit-test runtime, not in human-driven smoke. The CLI subcommands

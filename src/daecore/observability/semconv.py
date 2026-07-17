@@ -3,10 +3,18 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore.time_utils import parse_time
+
 SEMCONV_VERSION = 1
+
+# The update vocabulary became the only valid emission surface at this instant.
+# Older persisted rows remain readable without allowing the retired names back
+# onto the live write path.
+LEGACY_UPGRADE_HISTORY_CUTOFF = datetime(2026, 7, 9, 1, 17, 57, tzinfo=UTC)
 
 _LEVELS = {'debug', 'info', 'warn', 'error'}
 
@@ -51,6 +59,7 @@ class EventValidationIssue:
     line: int | None = None
     event_name: str | None = None
     field: str | None = None
+    event_timestamp: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -61,6 +70,7 @@ class EventValidationIssue:
             'line': self.line,
             'event_name': self.event_name,
             'field': self.field,
+            'event_timestamp': self.event_timestamp,
         }
 
 
@@ -70,6 +80,7 @@ class EventVerificationReport:
     files_checked: int
     records_checked: int
     issues: list[EventValidationIssue]
+    verified_at: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -82,6 +93,7 @@ class EventVerificationReport:
             'ok': self.ok,
             'files_checked': self.files_checked,
             'records_checked': self.records_checked,
+            'verified_at': self.verified_at,
             'issues': [issue.to_dict() for issue in self.issues],
         }
 
@@ -236,6 +248,14 @@ _DAEMON_EVENTS = {
     }, {
         'seed_newer_version': NULLABLE_STR,
     }),
+}
+
+_LEGACY_UPGRADE_EVENT_ALIASES = {
+    'upgrade.poll_failed': 'update.poll_failed',
+    'upgrade.refused': 'update.refused',
+    'upgrade.pending_restart': 'update.pending_restart',
+    'upgrade.install_failed': 'update.install_failed',
+    'upgrade.installed': 'update.installed',
 }
 
 _REINDEX_FILE_EVENT = _schema({
@@ -467,9 +487,29 @@ def validate_event_record(
     file: str | None = None,
     line: int | None = None,
 ) -> list[EventValidationIssue]:
+    """Validate a current event emission against the live vocabulary."""
+    return _validate_event_record(log_name, record, file=file, line=line)
+
+
+def _validate_event_record(
+    log_name: str,
+    record: dict[str, Any],
+    *,
+    file: str | None,
+    line: int | None,
+    schema_event_name: str | None = None,
+) -> list[EventValidationIssue]:
     schema = LOG_SCHEMAS.get(log_name)
+    event_timestamp = _event_timestamp(record)
     if schema is None:
-        return [_issue(log_name, 'unknown_log', f'unknown event log: {log_name}', file, line)]
+        return [_issue(
+            log_name,
+            'unknown_log',
+            f'unknown event log: {log_name}',
+            file,
+            line,
+            event_timestamp=event_timestamp,
+        )]
 
     issues: list[EventValidationIssue] = []
     event_name = _event_name(schema, record)
@@ -481,6 +521,7 @@ def validate_event_record(
         file=file,
         line=line,
         event_name=event_name,
+        event_timestamp=event_timestamp,
     ))
     if 'level' in record and isinstance(record.get('level'), str) and record['level'] not in _LEVELS:
         issues.append(_issue(
@@ -491,6 +532,7 @@ def validate_event_record(
             line,
             event_name=event_name,
             field='level',
+            event_timestamp=event_timestamp,
         ))
     if event_name is None:
         issues.append(_issue(
@@ -499,9 +541,11 @@ def validate_event_record(
             'event name is missing',
             file,
             line,
+            event_timestamp=event_timestamp,
         ))
         return issues
-    if event_name not in schema.events:
+    effective_event_name = schema_event_name or event_name
+    if effective_event_name not in schema.events:
         issues.append(_issue(
             log_name,
             'unknown_event_name',
@@ -509,10 +553,11 @@ def validate_event_record(
             file,
             line,
             event_name=event_name,
+            event_timestamp=event_timestamp,
         ))
         return issues
 
-    event_schema = schema.events[event_name]
+    event_schema = schema.events[effective_event_name]
     issues.extend(_validate_fields(
         log_name,
         record,
@@ -521,6 +566,7 @@ def validate_event_record(
         file=file,
         line=line,
         event_name=event_name,
+        event_timestamp=event_timestamp,
     ))
     return issues
 
@@ -571,7 +617,7 @@ def verify_event_logs(home: Path | str) -> EventVerificationReport:
                     line_number,
                 ))
                 continue
-            issues.extend(validate_event_record(
+            issues.extend(_validate_persisted_event_record(
                 log_name,
                 row,
                 file=schema.filename,
@@ -582,7 +628,51 @@ def verify_event_logs(home: Path | str) -> EventVerificationReport:
         files_checked=files_checked,
         records_checked=records_checked,
         issues=issues,
+        verified_at=datetime.now(tz=UTC).isoformat(timespec='seconds'),
     )
+
+
+def _validate_persisted_event_record(
+    log_name: str,
+    record: dict[str, Any],
+    *,
+    file: str | None,
+    line: int | None,
+) -> list[EventValidationIssue]:
+    schema_event_name = _legacy_upgrade_schema_name(log_name, record)
+    return _validate_event_record(
+        log_name,
+        record,
+        file=file,
+        line=line,
+        schema_event_name=schema_event_name,
+    )
+
+
+def _legacy_upgrade_schema_name(
+    log_name: str,
+    record: dict[str, Any],
+) -> str | None:
+    if log_name != 'daemon_events':
+        return None
+    event_name = record.get('kind')
+    if not isinstance(event_name, str):
+        return None
+    schema_event_name = _LEGACY_UPGRADE_EVENT_ALIASES.get(event_name)
+    if schema_event_name is None:
+        return None
+    event_time = parse_time(record.get('timestamp'))
+    if event_time is None or event_time >= LEGACY_UPGRADE_HISTORY_CUTOFF:
+        return None
+    return schema_event_name
+
+
+def _event_timestamp(record: dict[str, Any]) -> str | None:
+    for field_name in ('timestamp', 'ts', 'created_at'):
+        value = record.get(field_name)
+        if isinstance(value, str):
+            return value
+    return None
 
 
 def _event_name(schema: LogSchema, record: dict[str, Any]) -> str | None:
@@ -605,6 +695,7 @@ def _validate_fields(
     file: str | None,
     line: int | None,
     event_name: str | None,
+    event_timestamp: str | None,
 ) -> list[EventValidationIssue]:
     issues: list[EventValidationIssue] = []
     for field_name, spec in required.items():
@@ -617,6 +708,7 @@ def _validate_fields(
                 line,
                 event_name=event_name,
                 field=field_name,
+                event_timestamp=event_timestamp,
             ))
             continue
         if not _matches_spec(record[field_name], spec):
@@ -628,6 +720,7 @@ def _validate_fields(
                 line,
                 event_name=event_name,
                 field=field_name,
+                event_timestamp=event_timestamp,
             ))
     for field_name, spec in optional.items():
         if field_name in record and not _matches_spec(record[field_name], spec):
@@ -639,6 +732,7 @@ def _validate_fields(
                 line,
                 event_name=event_name,
                 field=field_name,
+                event_timestamp=event_timestamp,
             ))
     return issues
 
@@ -670,6 +764,7 @@ def _issue(
     *,
     event_name: str | None = None,
     field: str | None = None,
+    event_timestamp: str | None = None,
 ) -> EventValidationIssue:
     return EventValidationIssue(
         log_name=log_name,
@@ -679,12 +774,14 @@ def _issue(
         line=line,
         event_name=event_name,
         field=field,
+        event_timestamp=event_timestamp,
     )
 
 
 __all__ = [
     'EventValidationIssue',
     'EventVerificationReport',
+    'LEGACY_UPGRADE_HISTORY_CUTOFF',
     'SEMCONV_VERSION',
     'is_known_event',
     'known_event_names',

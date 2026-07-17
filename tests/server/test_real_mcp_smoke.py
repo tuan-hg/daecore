@@ -117,6 +117,52 @@ class RealMcpImportTests:
         count = int(result.stdout.split()[1])
         assert count > 0, f"tool count must be positive, got {count}"
 
+    def test_recall_tools_receive_request_context(self):
+        probe = (
+            "import daecore.server as srv\n"
+            "names = ('recall_risks', 'recall_decisions', "
+            "'recall_constraints', 'recall_mechanism', 'recall_procedure', "
+            "'recall_timeline', 'recall_history')\n"
+            "tools = srv.mcp._tool_manager._tools\n"
+            "for name in names:\n"
+            "    tool = tools[name]\n"
+            "    assert tool.context_kwarg == 'ctx', "
+            "f'{name} context={tool.context_kwarg!r}'\n"
+            "    assert 'ctx' not in (tool.parameters.get('properties') or {}), "
+            "f'{name} exposes ctx'\n"
+            "print('OK')\n"
+        )
+        result = _run(probe)
+        assert result.returncode == 0, (
+            f"probe failed: rc={result.returncode}\n"
+            f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+        )
+        assert result.stdout.strip() == 'OK', result.stdout
+
+    def test_registered_tools_reject_unknown_arguments(self):
+        probe = (
+            "import daecore.server as srv\n"
+            "from pydantic import ValidationError\n"
+            "tools = srv.mcp._tool_manager._tools\n"
+            "for name, tool in tools.items():\n"
+            "    assert tool.parameters.get('additionalProperties') is False, "
+            "f'{name} permits unknown arguments in its schema'\n"
+            "health = tools['health']\n"
+            "try:\n"
+            "    health.fn_metadata.arg_model.model_validate({'unexpected': True})\n"
+            "except ValidationError:\n"
+            "    pass\n"
+            "else:\n"
+            "    raise AssertionError('health accepted an unknown argument')\n"
+            "print('OK')\n"
+        )
+        result = _run(probe)
+        assert result.returncode == 0, (
+            f"probe failed: rc={result.returncode}\n"
+            f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+        )
+        assert result.stdout.strip() == 'OK', result.stdout
+
     @pytest.mark.smoke
     def test_launcher_auto_mode_starts_daemon_and_calls_tools(self, tmp_path):
         """Real startup smoke: launcher auto-spawn must support MCP tool calls."""

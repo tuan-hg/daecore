@@ -32,6 +32,14 @@ def home() -> Path:
     return Path.home() / ".daecore"
 
 
+def models_home() -> Path:
+    """Resolve the model-asset directory independently from mutable state."""
+    override = os.environ.get("DAECORE_MODELS_HOME", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return home() / "models"
+
+
 def effective_home(config=None) -> Path:
     """The home that actually holds the store, honoring a relocated memory root.
 

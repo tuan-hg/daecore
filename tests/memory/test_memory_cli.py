@@ -22,7 +22,7 @@ def _config(root: Path):
     return types.SimpleNamespace(repo_root=root)
 
 class MemoryCliTests(unittest.TestCase):
-    # Per ADR Decision 6 (2026-05-09), `load_config` now resolves
+    # `load_config` resolves
     # memory_root from `DAECORE_MEMORY_HOME` env / user-home default. CLI
     # tests that exercise the full config-load path must override the env
     # var so writes stay inside the tempdir; otherwise they pollute the

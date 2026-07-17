@@ -22,7 +22,6 @@ from daecore.memory.store import MemoryStore
 from daecore.observability import profile_io as _profile_io
 from daecore.observability import query_log
 from daecore.retrieval.indexer import (
-    LAST_INDEX_DURATION_MS_META,
     make_embedder,
     query_path_providers,
 )
@@ -360,7 +359,7 @@ search server or a bag of old notes:
        clear intent with broad fan-out.
     3. After EVERY durable, reusable fact surfaces — not at session end —
        call `remember(...)`. The bar is "future sessions would benefit
-       from knowing this", not "the user explicitly asked me to remember".
+       from knowing this", not "an explicit user request is required".
        Avoid secrets, raw PII, transient scratch notes, and vague praise.
     4. If a generated memory is wrong or stale, correct it with
        `supersede_memory(...)` (retire or replace, reversible at any time); to fold
@@ -455,45 +454,65 @@ def resource_sources() -> str:
 @mcp.resource("daecore://index/stats")
 def resource_index_stats() -> str:
     """Read-only SQLite index statistics for agent inventory checks."""
+    from daecore.retrieval.strategy import assess_index_scale
     from daecore.security.lock_state import assert_unlocked
-    from daecore.storage.index_generations import index_exists
 
     assert_unlocked()
     config = _get_config()
+    try:
+        profile = storage.read_index_profile(config.index_path)
+    except Exception as exc:  # noqa: BLE001 — resources stay readable diagnostics.
+        payload = {
+            'schema_version': 1,
+            'index_path': str(config.index_path),
+            'resolved_index_path': str(config.index_path),
+            'generation': None,
+            'exists': config.index_path.exists(),
+            'chunk_count': 0,
+            'embedder_model': None,
+            'embedder_dim': None,
+            'index_config_hash': None,
+            'reranker_model': config.reranker_model,
+            'fusion': {
+                'mode': config.fusion.mode,
+                'alpha': config.fusion.alpha,
+                'rrf_k': config.fusion.rrf_k,
+            },
+            'schema': None,
+            'indexed_at': None,
+            'last_index_duration_ms': None,
+            'source_counts': {},
+            'scale_status': None,
+            'scale_notice': None,
+            'error': f'{type(exc).__name__}: {exc}',
+        }
+        return _resource_json(payload)
+    resolved_index_path = profile.resolved_index_path
+    scale = assess_index_scale(profile.chunk_count)
     payload = {
         'schema_version': 1,
         'index_path': str(config.index_path),
-        'exists': index_exists(config.index_path),
-        'chunk_count': 0,
-        'embedder_model': None,
-        'embedder_dim': None,
-        'schema': None,
-        'indexed_at': None,
-        'last_index_duration_ms': None,
-        'source_counts': {},
+        'resolved_index_path': str(resolved_index_path),
+        'generation': profile.generation,
+        'exists': profile.exists,
+        'chunk_count': profile.chunk_count,
+        'embedder_model': profile.embedder_model,
+        'embedder_dim': profile.embedder_dim,
+        'index_config_hash': profile.index_config_hash,
+        'reranker_model': config.reranker_model,
+        'fusion': {
+            'mode': config.fusion.mode,
+            'alpha': config.fusion.alpha,
+            'rrf_k': config.fusion.rrf_k,
+        },
+        'schema': profile.schema_version,
+        'indexed_at': profile.indexed_at,
+        'last_index_duration_ms': profile.last_index_duration_ms,
+        'source_counts': profile.source_counts,
+        'scale_status': scale.status,
+        'scale_notice': scale.notice,
         'error': None,
     }
-    if not payload['exists']:
-        return _resource_json(payload)
-    try:
-        conn = storage.open_db(str(config.index_path))
-        try:
-            payload['chunk_count'] = storage.get_chunk_count(conn)
-            payload['embedder_model'] = storage.get_meta(conn, 'embedder_model')
-            payload['embedder_dim'] = storage.get_meta(conn, 'embedder_dim')
-            payload['schema'] = storage.get_meta(conn, 'schema_version')
-            payload['indexed_at'] = storage.get_meta(conn, 'indexed_at')
-            payload['last_index_duration_ms'] = storage.get_meta(
-                conn, LAST_INDEX_DURATION_MS_META,
-            )
-            rows = conn.execute(
-                "SELECT source, COUNT(*) AS n FROM chunks GROUP BY source ORDER BY source"
-            ).fetchall()
-            payload['source_counts'] = {r['source']: int(r['n']) for r in rows}
-        finally:
-            conn.close()
-    except Exception as exc:  # noqa: BLE001 — resources should remain readable diagnostics.
-        payload['error'] = f'{type(exc).__name__}: {exc}'
     return _resource_json(payload)
 
 
@@ -617,6 +636,10 @@ for _tools_mod in (
 del _importlib, _tools_mod  # type: ignore[name-defined]  -- loop var always set
 
 from daecore.server import tools  # noqa: F401 — ensures sub-package is imported on first load
+from daecore.server.tool_runtime import harden_registered_tool_arguments as _harden_tool_arguments
+
+_harden_tool_arguments(mcp)
+del _harden_tool_arguments
 
 # Re-export tool functions as module attributes so existing call-sites
 # (`server.remember(...)`, `server.health()`, etc.) continue to resolve.

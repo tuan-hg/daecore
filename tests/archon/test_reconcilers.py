@@ -160,12 +160,69 @@ class EventSchemaReconcilerRetrofitTests(unittest.TestCase):
     def test_persistent_unknown_name_blocks_external(self) -> None:
         from daecore.archon.reconcilers import EventSchemaReconciler, ReconcilerState
         class _Report:
+            verified_at = '2026-07-16T12:00:00Z'
             issues = [
-                {'code': 'unknown_event_name', 'event_name': 'archon.weird.thing'}
+                {
+                    'code': 'unknown_event_name',
+                    'event_name': 'archon.weird.thing',
+                    'event_timestamp': '2026-07-16T11:00:00Z',
+                }
             ] * 5
         r = EventSchemaReconciler(report_supplier=lambda: _Report())
         ev = r.evaluate()
         self.assertEqual(ev.state, ReconcilerState.REPAIR_BLOCKED_EXTERNAL)
+
+    def test_ancient_unknown_names_do_not_trigger_persistent_drift(self) -> None:
+        from daecore.archon.reconcilers import EventSchemaReconciler, ReconcilerState
+        class _Report:
+            verified_at = '2026-07-16T12:00:00Z'
+            issues = [
+                {
+                    'code': 'unknown_event_name',
+                    'event_name': 'archon.weird.thing',
+                    'event_timestamp': '2026-07-14T12:00:00Z',
+                }
+            ] * 5
+        r = EventSchemaReconciler(report_supplier=lambda: _Report())
+        ev = r.evaluate()
+        self.assertEqual(ev.state, ReconcilerState.DRIFT_DETECTED)
+
+    def test_only_unknown_names_in_rolling_24_hours_count_toward_threshold(self) -> None:
+        from daecore.archon.reconcilers import EventSchemaReconciler, ReconcilerState
+        class _Report:
+            verified_at = '2026-07-16T12:00:00Z'
+            issues = [
+                {
+                    'code': 'unknown_event_name',
+                    'event_name': 'archon.weird.thing',
+                    'event_timestamp': timestamp,
+                }
+                for timestamp in (
+                    '2026-07-16T11:00:00Z',
+                    '2026-07-15T12:00:00Z',
+                    '2026-07-15T11:59:59Z',
+                    'not-a-timestamp',
+                    None,
+                )
+            ]
+        r = EventSchemaReconciler(report_supplier=lambda: _Report())
+        ev = r.evaluate()
+        self.assertEqual(ev.state, ReconcilerState.DRIFT_DETECTED)
+
+    def test_malformed_report_timestamp_falls_back_without_crashing(self) -> None:
+        from daecore.archon.reconcilers import EventSchemaReconciler, ReconcilerState
+        class _Report:
+            verified_at = 'not-a-timestamp'
+            issues = [
+                {
+                    'code': 'unknown_event_name',
+                    'event_name': 'archon.weird.thing',
+                    'event_timestamp': 'also-not-a-timestamp',
+                }
+            ] * 5
+        r = EventSchemaReconciler(report_supplier=lambda: _Report())
+        ev = r.evaluate()
+        self.assertEqual(ev.state, ReconcilerState.DRIFT_DETECTED)
 
 
 class BiTemporalSkewReconcilerTests(unittest.TestCase):

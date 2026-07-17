@@ -16,7 +16,7 @@ several across a task as different questions arise:
 - `mcp__daecore__recall_risks("<topic>")` — past TRAPs, resolved errors with root cause + fix, known pitfalls.
 - `mcp__daecore__recall_memory("<topic>")` — generated adaptive memory (lower default authority than canon, but it may be fresher).
 - `mcp__daecore__recall_timeline("<topic>")` — date-ordered stream; "what changed around \<when\>?"
-- `mcp__daecore__recall_history()` — parameter-less recency; "what was I just working on?"
+- `mcp__daecore__recall_history()` — parameter-less recency; "what changed most recently?"
 - `mcp__daecore__remember(content)` — write durable memory proactively, not just at the end and not just for failures. A decision, a preference, an important observation, a constraint, a reusable insight — anything you'd want a future session to know, the way a person keeps notes. Content is free-form; the classifier stamps the facets. Over-write rather than under-write.
 - Lazy-loaded runtimes: if `mcp__daecore__remember` is not visible, use the host's tool discovery/search for "Daecore remember write durable memory", then call it. Do not route write intent through `mcp__daecore__brief("remember: ...")`; `brief` is retrieval-only and will not persist memory.
 - `mcp__daecore__supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` — when a generated memory is wrong or stale: retire it (omit `new_content`) or replace it with corrected content. Reversible at any time via `mcp__daecore__revert_correction(correction_id)`.

@@ -725,74 +725,79 @@ def cmd_search(args):
 
 def cmd_stats(args):
     from daecore import storage
-    from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
-    from daecore.retrieval.strategy import describe_strategy, select_index_strategy
+    from daecore.retrieval.strategy import (
+        assess_index_scale,
+        describe_strategy,
+        select_index_strategy,
+    )
 
     config = _load_config(args)
-    db_path = config.index_path
-    if not db_path.exists():
+    profile = storage.read_index_profile(config.index_path)
+    db_path = profile.resolved_index_path
+    if not profile.exists:
         term.step('fail', 'no index', stream=sys.stderr)
         term.fix_hint('daecore refresh', stream=sys.stderr)
         term.summary('stats report failed', ok=False, stream=sys.stderr)
         return exit_codes.FAILED
 
-    conn = storage.open_db(str(db_path))
-    try:
-        n = storage.get_chunk_count(conn)
-        model = storage.get_meta(conn, 'embedder_model')
-        dim = storage.get_meta(conn, 'embedder_dim')
-        schema_version = storage.get_meta(conn, 'schema_version')
-        indexed_at = storage.get_meta(conn, 'indexed_at')
-        last_index_duration_ms = storage.get_meta(conn, LAST_INDEX_DURATION_MS_META)
+    n = profile.chunk_count
+    model = profile.embedder_model
+    dim = profile.embedder_dim
+    schema_version = profile.schema_version
+    config_hash = profile.index_config_hash
+    indexed_at = profile.indexed_at
+    last_index_duration_ms = profile.last_index_duration_ms
 
-        # Show the resolved (config-or-env) reranker, not just the env
-        # default — otherwise a daecore.toml override won't be visible here.
-        meta_rows = [
-            ('chunks', f"{n}"),
-            ('embedder', f"{model} (dim={dim})"),
-            ('reranker', config.reranker_model),
-            ('schema', schema_version),
-        ]
-        if indexed_at:
-            ago = time.time() - float(indexed_at)
-            human = (
-                f"{int(ago)}s ago" if ago < 60 else
-                f"{int(ago/60)}m ago" if ago < 3600 else
-                f"{int(ago/3600)}h ago" if ago < 86400 else
-                f"{int(ago/86400)}d ago"
-            )
-            meta_rows.append(('indexed', human))
-        meta_rows.append(('last index', _format_duration_ms(last_index_duration_ms)))
+    # Show the resolved (config-or-env) reranker, not just the env
+    # default — otherwise a daecore.toml override won't be visible here.
+    meta_rows = [
+        ('generation', str(profile.generation) if profile.generation is not None else 'legacy'),
+        ('chunks', f"{n}"),
+        ('embedder', f"{model} (dim={dim})"),
+        ('index config hash', config_hash or '(unstamped)'),
+        ('reranker', config.reranker_model),
+        ('schema', schema_version),
+    ]
+    if indexed_at:
+        ago = time.time() - float(indexed_at)
+        human = (
+            f"{int(ago)}s ago" if ago < 60 else
+            f"{int(ago/60)}m ago" if ago < 3600 else
+            f"{int(ago/3600)}h ago" if ago < 86400 else
+            f"{int(ago/86400)}d ago"
+        )
+        meta_rows.append(('indexed', human))
+    meta_rows.append(('last index', _format_duration_ms(last_index_duration_ms)))
 
-        term.header("daecore report stats", str(db_path), stream=sys.stdout)
-        term.panel("index", meta_rows, stream=sys.stdout)
+    term.header("daecore report stats", str(db_path), stream=sys.stdout)
+    term.panel("index", meta_rows, stream=sys.stdout)
 
-        rows = conn.execute(
-            "SELECT source, COUNT(*) as n FROM chunks GROUP BY source ORDER BY n DESC"
-        ).fetchall()
-        if rows:
-            term.header("by source", stream=sys.stdout)
-            for r in rows:
-                term.step('info', r['source'], detail=f"{r['n']}", stream=sys.stdout)
+    if profile.source_counts:
+        term.header("by source", stream=sys.stdout)
+        for source, count in sorted(
+            profile.source_counts.items(), key=lambda item: (-item[1], item[0])
+        ):
+            term.step('info', source, detail=f"{count}", stream=sys.stdout)
 
         # Zero chunks but the index file exists — the user ran refresh
         # but every source resolved to an empty set. Same hint as
         # cmd_refresh, surfaced here for users who hit `stats` first.
-        if n == 0:
-            term.step(
-                'skip', "0 chunks indexed",
-                detail="`[[sources]]` paths probably match nothing; "
-                       "run `daecore refresh` to see resolved paths and globs",
-                stream=sys.stdout,
-            )
+    if n == 0:
+        term.step(
+            'skip', "0 chunks indexed",
+            detail="`[[sources]]` paths probably match nothing; "
+                   "run `daecore refresh` to see resolved paths and globs",
+            stream=sys.stdout,
+        )
 
-        strategy = select_index_strategy(n)
-        term.header("strategy", str(strategy), stream=sys.stdout)
-        term.step('info', describe_strategy(strategy), stream=sys.stdout)
-        term.summary('index statistics ready', stream=sys.stdout)
-        return exit_codes.OK
-    finally:
-        conn.close()
+    strategy = select_index_strategy(n)
+    term.header("strategy", str(strategy), stream=sys.stdout)
+    term.step('info', describe_strategy(strategy), stream=sys.stdout)
+    scale = assess_index_scale(n)
+    if scale.notice is not None:
+        term.step('warn', 'scale evidence required', detail=scale.notice, stream=sys.stdout)
+    term.summary('index statistics ready', stream=sys.stdout)
+    return exit_codes.OK
 
 
 def cmd_warm(args, *, config_override=None, connected: bool = False):

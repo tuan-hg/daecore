@@ -4,8 +4,8 @@ Wraps the existing rule-based detector
 :func:`bi_temporal_skew_stub.reconcile_bi_temporal_skew` so the broader
 reconciler framework can iterate it like any other reconciler.
 
-Skew remediation policy is deferred to the multi-machine sync phase;
-this reconciler currently surfaces the condition and returns
+Cross-machine skew remediation is not implemented; this reconciler
+currently surfaces the condition and returns
 ``REPAIR_BLOCKED_EXTERNAL`` for cross-machine restores that produce
 future-valid records.
 """

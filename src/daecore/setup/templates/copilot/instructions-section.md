@@ -21,7 +21,7 @@ type and call several across a task:
 - `mcp__daecore__recall_risks(query)` — past failures (TRAPs/PATTERNs), resolved errors with root cause + fix, known pitfalls.
 - `mcp__daecore__recall_memory(query)` — generated adaptive memory (lower default authority than canon, but it may be fresher).
 - `mcp__daecore__recall_timeline(query)` — date-ordered stream; "what changed around \<when\>?"
-- `mcp__daecore__recall_history()` — parameter-less recency; "what was I just working on?"
+- `mcp__daecore__recall_history()` — parameter-less recency; "what changed most recently?"
 
 Write side: call `mcp__daecore__remember(content)` proactively and
 often — not just at the end, not just for failures. Whenever something

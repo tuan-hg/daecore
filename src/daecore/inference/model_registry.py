@@ -28,8 +28,9 @@ import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import envconf
 from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET
-from daecore.paths import home
+from daecore.paths import models_home
 
 
 @dataclass(frozen=True)
@@ -106,7 +107,7 @@ def get_embed_spec(model_id: str) -> EmbedModelSpec | None:
 
 
 def _staged_dir(model_id: str) -> Path:
-    return home() / "models" / "staged" / model_id.replace("/", "--")
+    return models_home() / "staged" / model_id.replace("/", "--")
 
 
 def _clamp_tokenizer_max_length(tc_path: Path, cap: int) -> None:
@@ -152,6 +153,10 @@ def _stage_model(spec: EmbedModelSpec) -> Path:
     dest = _staged_dir(spec.model_id)
     if _staged_ok(dest, spec):  # fast path, no lock
         return dest
+    if envconf.get('DAECORE_MODELS_READ_ONLY'):
+        raise RuntimeError(
+            f'model bundle is missing or incomplete in read-only model home: {dest}'
+        )
 
     with _STAGE_LOCK:
         # Double-checked: a sibling thread may have staged while this thread waited.

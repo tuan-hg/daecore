@@ -123,6 +123,14 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_HOME', Path, None,
         'Override for ~/.daecore', OwnerCategory.PATHS,
     ),
+    'DAECORE_MODELS_HOME': EnvVar(
+        'DAECORE_MODELS_HOME', Path, None,
+        'Override for the model-asset directory', OwnerCategory.PATHS,
+    ),
+    'DAECORE_MODELS_READ_ONLY': EnvVar(
+        'DAECORE_MODELS_READ_ONLY', bool, False,
+        'Refuse to stage or modify model bundles', OwnerCategory.PATHS,
+    ),
     'DAECORE_ROOT': EnvVar(
         'DAECORE_ROOT', Path, None,
         'Alias for DAECORE_HOME used by some legacy scripts',

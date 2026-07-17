@@ -23,7 +23,7 @@ markdown corpus (per daecore.toml [[sources]])
                                       `daecore refresh --incremental`
        ▼
    SQLite + sqlite-vec + FTS5 single file
-       │  default: <repo_root>/.daecore/index.db
+       │  logical base: ~/.daecore/index.db; immutable generations selected by pointer
        │  index db schema = 4      (distinct from the user-facing
        │                            `schema_version = 1` in daecore.toml)
        ▼
@@ -242,20 +242,29 @@ resources.
 Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in
 top-level help and hidden eval/curation verbs in `daecore memory --help`.
 
-## Performance envelope
+## Performance and scale status
 
-Empirical on a ~2,500-chunk markdown corpus, 768-dimensional embeddings:
+The shipped indexer is single-process and batched. It reuses unchanged
+inference by content identity, while dense retrieval is an exact linear
+sqlite-vec scan. Classification, embedding, query encoding, exact scan,
+hybrid merge, and optional reranking are distinct costs and are measured
+separately; a small-corpus timing is not extrapolated into a supported scale
+claim.
 
-|  | CPU only | DML (RTX 3060 Ti) |
-|---|---|---|
-| Cold rebuild | ~7 min | ~50 sec |
-| Warm rebuild (≤10 changed chunks) | ~3-5 sec | same (cache-bound) |
-| Warm query (hybrid + rerank) | ~1.5 sec | (query path stays on CPU) |
+There is not yet decision-grade 100k-corpus evidence. The scale gate must bank
+current-corpus and deterministic synthetic-100k cold, warm, delta, and
+reclassification runs. Evidence includes per-stage p50/p95, total throughput,
+peak process-tree RSS, available/peak VRAM, encrypted bytes per row, and work
+reused versus repeated after injected interruption. The canonical recall p95
+ceiling is 3 seconds; machine resource and restart-waste budgets are recorded
+by the operator before the run.
 
-`strategy.select_index_strategy()` defines tier thresholds. Tier 2
-(parallel embedding pool) activates when cold rebuild exceeds 4 h or
-peak RAM exceeds 8 GB — implementation deferred until a corpus hits
-those bounds.
+`strategy.select_index_strategy()` therefore reports the only implementation
+that exists instead of enforcing an unmeasured chunk threshold. Approximate
+search, partitioning, parallel inference, or another successor opens only if
+the measured exact path misses its registered latency or resource budget.
+Checkpoint/resume and bounded-memory generation writes must ship before an
+interrupted-build benchmark can claim recoverability.
 
 ## Trust boundaries
 
@@ -268,12 +277,12 @@ those bounds.
 
 | Path | Purpose | Override |
 |---|---|---|
-| `<repo_root>/.daecore/index.db` | Default index location | `[index] path = ...` in daecore.toml, or `DAECORE_INDEX` env |
+| `~/.daecore/index.db` | Logical global-index base; active immutable generation is selected by its pointer | `[index] path = ...` in daecore.toml, or `DAECORE_INDEX` for direct config resolution |
 | `~/.cache/huggingface/hub/` | Default HF model cache | `HF_HOME` / `HUGGINGFACE_HUB_CACHE` env |
 
 ## What Daecore is NOT
 
-- A vector database (use Qdrant/Milvus past ~100K chunks; sqlite-vec brute-force degrades).
+- A hosted vector database. The current exact sqlite-vec path remains until measured scale evidence justifies and selects a replacement.
 - Multilingual quality guarantees (the default embedder/reranker are English-focused).
 - A cloud service (single-machine, single-file storage; no multi-tenant story).
 - An LLM (optional cross-encoder rerankers are classifiers, not generative models, in the retrieval path).

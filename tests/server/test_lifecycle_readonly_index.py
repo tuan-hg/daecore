@@ -173,6 +173,50 @@ def test_get_searcher_deduplicates_opt_in_stale_background_rebuild(monkeypatch, 
     assert starts == [(lifecycle._background_rebuild_worker, "daecore-rebuild", True), "started"]
 
 
+def test_get_searcher_reopens_when_pointer_flips_during_construction(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.storage import index_generations as gens
+
+    index_base = tmp_path / "index.db"
+    generation_one = gens.begin_generation(index_base)
+    _sqlite_index(generation_one, rows=1)
+    gens.commit_generation(index_base, generation_one)
+    generation_two = gens.begin_generation(index_base)
+    _sqlite_index(generation_two, rows=2)
+
+    cfg = _config(index_base)
+    opened = []
+
+    class _Searcher:
+        def __init__(self, path):
+            self.path = Path(path)
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    def construct(path, **_kwargs):
+        searcher = _Searcher(path)
+        opened.append(searcher)
+        if len(opened) == 1:
+            gens.commit_generation(index_base, generation_two)
+        return searcher
+
+    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
+    monkeypatch.setattr(lifecycle, "SemanticSearcher", construct)
+    lifecycle._state._stale_check_done = True
+
+    current = lifecycle._get_searcher()
+
+    assert len(opened) == 2
+    assert opened[0].path == generation_one
+    assert opened[0].closed is True
+    assert current.path == generation_two
+    assert lifecycle._get_searcher() is current
+
+
 def test_get_searcher_preserves_embedder_mismatch_even_if_rebuild_helper_exists(
     monkeypatch,
     tmp_path,

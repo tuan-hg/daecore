@@ -43,7 +43,7 @@ from daecore import envconf
 from daecore.inference._locked_session import LockedSession
 from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET
 from daecore.observability import profile_io as _profile_io
-from daecore.paths import home
+from daecore.paths import models_home
 
 
 def _emit_init(stage: str, dt_ms: float | None = None) -> None:
@@ -65,10 +65,12 @@ def _emit_init(stage: str, dt_ms: float | None = None) -> None:
 
 def _source_tree_models_dir() -> Path:
     """Return `<repo>/models` for source checkouts, else the runtime models dir."""
+    if envconf.get('DAECORE_MODELS_HOME'):
+        return models_home()
     for parent in Path(__file__).resolve().parents:
         if (parent / "pyproject.toml").is_file() and (parent / "src" / "daecore").is_dir():
             return parent / "models"
-    return home() / "models"
+    return models_home()
 
 
 def _resolve_default_onnx_dir() -> Path:
@@ -85,7 +87,7 @@ def _resolve_default_onnx_dir() -> Path:
     explicit = envconf.get('DAECORE_LORA_RERANKER_DIR')
     if explicit:
         return Path(explicit)
-    runtime = home() / "models" / "gte-reranker-modernbert"
+    runtime = models_home() / "gte-reranker-modernbert"
     if runtime.is_dir():
         return runtime
     return _source_tree_models_dir() / "gte-reranker-modernbert"
@@ -411,6 +413,10 @@ def _stage_rerank_bundle(spec: RerankBundleSpec, dest: Path) -> Path:
     model_registry staging."""
     if _bundle_staged_ok(dest, spec):
         return dest
+    if envconf.get('DAECORE_MODELS_READ_ONLY'):
+        raise RuntimeError(
+            f'reranker bundle is missing or incomplete in read-only model home: {dest}'
+        )
     with _RERANK_STAGE_LOCK:
         if _bundle_staged_ok(dest, spec):  # double-checked under the lock
             return dest

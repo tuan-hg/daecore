@@ -962,11 +962,11 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     'the fail-closed pedigree floor.',
     ),
     'salience-relay': RemediationEntry(
-        tier=SafetyTier.PROMPT,
-        fn=_remediate_setup_drift,
-        description='Re-render the host setup to wire the UserPromptSubmit salience relay '
-                    '(prompt-salience-relay.js) into the configured Claude-Code host so '
-                    'fired memories reach the agent at prompt time.',
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore setup --host claude --refresh-templates` '
+                    'interactively and approve only the intended host-settings change; '
+                    'customized Claude settings are not safe for broad doctor auto-fix.',
     ),
     'plaintext-at-rest': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,

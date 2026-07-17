@@ -54,6 +54,10 @@ class GenerationLeaseHeldError(RuntimeError):
     """Another process or thread owns the full generation lifecycle."""
 
 
+class GenerationSnapshotChangedError(RuntimeError):
+    """The active generation did not stay stable long enough to capture."""
+
+
 _lease_registry_lock = threading.Lock()
 _lease_registry: dict[str, threading.Lock] = {}
 
@@ -63,6 +67,16 @@ class Pointer:
     generation: int
     path: Path          # absolute path of the generation file
     created_at: float
+
+
+@dataclass(frozen=True)
+class GenerationSnapshot:
+    """One stable logical-base to serving-generation binding."""
+
+    base: Path
+    path: Path
+    generation: int | None
+    token: tuple[int, float, int]
 
 
 def pointer_path(base: str | Path) -> Path:
@@ -471,6 +485,33 @@ def generation_token(base: str | Path) -> tuple[int, float, int]:
     except OSError:
         return (ptr.generation, 0.0, -1)
     return (ptr.generation, st.st_mtime, st.st_size)
+
+
+def capture_generation_snapshot(
+    base: str | Path,
+    *,
+    max_attempts: int = 3,
+) -> GenerationSnapshot:
+    """Capture a stable pointer binding under bounded concurrent flips."""
+    if max_attempts < 1:
+        raise ValueError('max_attempts must be at least 1')
+    base_path = Path(base)
+    for _attempt in range(max_attempts):
+        before = generation_token(base_path)
+        pointer = read_pointer(base_path)
+        after = generation_token(base_path)
+        expected_generation = pointer.generation if pointer is not None else -1
+        if before != after or after[0] != expected_generation:
+            continue
+        return GenerationSnapshot(
+            base=base_path,
+            path=pointer.path if pointer is not None else base_path,
+            generation=pointer.generation if pointer is not None else None,
+            token=after,
+        )
+    raise GenerationSnapshotChangedError(
+        f'active index changed repeatedly while capturing {base_path}'
+    )
 
 
 _POINTER_REPLACE_RETRIES = 10

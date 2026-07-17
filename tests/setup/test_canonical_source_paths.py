@@ -14,7 +14,7 @@ def test_canonical_source_paths_resource_ships_with_package() -> None:
     assert data_file.name == 'canonical_source_paths.json'
 
 
-def test_canonical_source_paths_match_phase_2c_contract() -> None:
+def test_canonical_source_paths_match_packaging_contract() -> None:
     policy = load_canonical_source_paths()
 
     assert policy.version == 1

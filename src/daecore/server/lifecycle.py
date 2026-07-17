@@ -443,7 +443,6 @@ def _get_searcher() -> SemanticSearcher:
     assert_unlocked()
 
     config = _get_config()
-    db_path = str(gens.resolve_index_path(config.index_path))
 
     with _state._singleton_lock:
         if _state._searcher is not None:
@@ -462,7 +461,6 @@ def _get_searcher() -> SemanticSearcher:
             _state._searcher = None
             _state._searcher_generation_token = None
             _state._stale_check_done = True  # freshly installed, not stale
-            db_path = str(gens.resolve_index_path(config.index_path))
 
     # Build path: serialise concurrent index replacement via ``_rebuild_lock``.
     # Existing-index reads never run an in-place rebuild. A stale snapshot is
@@ -532,26 +530,47 @@ def _get_searcher() -> SemanticSearcher:
     with _state._singleton_lock:
         if _state._searcher is not None:
             return _state._searcher
-        try:
-            searcher = SemanticSearcher(
-                db_path,
-                embedder_model=config.embedder_model,
-                reranker_model=config.reranker_model,
-            )
+        for _attempt in range(3):
+            # Bind the cache token to the exact generation being opened.  A
+            # CLI refresh can flip the pointer while SemanticSearcher is
+            # constructing; recording a post-construction token would then
+            # permanently label the old connection as the new generation.
+            try:
+                snapshot = gens.capture_generation_snapshot(
+                    config.index_path,
+                    max_attempts=1,
+                )
+            except gens.GenerationSnapshotChangedError:
+                continue
+            opening_token = snapshot.token
+            db_path = str(snapshot.path)
+            try:
+                searcher = SemanticSearcher(
+                    db_path,
+                    embedder_model=config.embedder_model,
+                    reranker_model=config.reranker_model,
+                )
+            except Exception as e:
+                if not _is_index_drift_error(e):
+                    raise
+                # Readers do not mutate the index; schema drift surfaces as this
+                # exception. Embedder drift is equally unsafe: same-dimension
+                # models can live in different latent spaces. Hoist the rebuild
+                # OUT of the singleton lock so ``_rebuild_lock`` can be acquired
+                # in the canonical order.
+                index_drift_error = e
+                _state._searcher = None
+                break
+            if opening_token != gens.generation_token(config.index_path):
+                searcher.close()
+                continue
             _state._searcher = searcher
-            # Token for the out-of-process flip check in the fast path above.
-            _state._searcher_generation_token = gens.generation_token(config.index_path)
+            _state._searcher_generation_token = opening_token
             return _state._searcher
-        except Exception as e:
-            if not _is_index_drift_error(e):
-                raise
-            # Readers do not mutate the index; schema drift surfaces as this
-            # exception. Embedder drift is equally unsafe: same-dimension
-            # models can live in different latent spaces. Hoist the rebuild
-            # OUT of the singleton lock so ``_rebuild_lock`` can be acquired
-            # in the canonical order.
-            index_drift_error = e
-            _state._searcher = None
+        else:
+            raise RuntimeError(
+                'index generation changed repeatedly while opening; retry the request'
+            )
 
     # Schema/embedder drift means the existing DB cannot be safely searched
     # under this runtime. Do not repair it from a read tool; preserve the

@@ -24,6 +24,7 @@ def _entry(
     date: str | None = '2026-01-01',
     title: str | None = None,
     score: float | None = 0.9,
+    chunk_id: str | None = None,
 ) -> dict:
     """Produce a minimal result dict matching the shape returned by hybrid_search."""
     return {
@@ -34,6 +35,7 @@ def _entry(
         'date': date,
         'title': title,
         'score': score,
+        'chunk_id': chunk_id,
     }
 
 
@@ -121,6 +123,7 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
             title='Err42',
             source_path='docs/errors.md',
             score=0.55,
+            chunk_id='chunk-low',
         )
         high_chunk = _entry(
             'root cause text',
@@ -128,6 +131,7 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
             title='Err42',
             source_path='docs/errors.md',
             score=0.92,
+            chunk_id='chunk-best',
         )
         low2_chunk = _entry(
             'issue text',
@@ -135,12 +139,18 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
             title='Err42',
             source_path='docs/errors.md',
             score=0.71,
+            chunk_id='chunk-mid',
         )
 
         out = reconstitute_errors_entries([low_chunk, high_chunk, low2_chunk])
 
         self.assertEqual(len(out), 1)
         self.assertAlmostEqual(out[0]['score'], 0.92)
+        self.assertEqual(out[0]['chunk_id'], 'chunk-best')
+        self.assertEqual(
+            out[0]['chunk_ids'],
+            ['chunk-low', 'chunk-best', 'chunk-mid'],
+        )
 
     # ------------------------------------------------------------------
     # Test 5: rank preservation — merged group appears at first-seen position

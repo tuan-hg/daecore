@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 import time
 
+from mcp.server.fastmcp import Context
+
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.workspace.registry import load_registry  # module-level so tests can patch it
@@ -135,7 +137,7 @@ def _make_facet_recall_tool(
         include_superseded: bool = False,
         as_of: str | None = None,
         workspaces: str | None = None,
-        ctx=None,
+        ctx: Context | None = None,
     ) -> str:
         import daecore.server as _s
         from daecore.observability import query_log
@@ -403,7 +405,7 @@ def _make_timeline_recall_tool():
         max_results: int = 20,
         order: str = 'desc',
         as_of: str | None = None,
-        ctx=None,
+        ctx: Context | None = None,
     ) -> str:
         import daecore.server as _s
         from daecore.observability import query_log
@@ -589,7 +591,7 @@ def _make_history_recall_tool():
     tool_name = 'recall_history'
 
     @mcp_tool_guard(tool_name, breach_check=True)
-    def _tool(ctx=None) -> str:
+    def _tool(ctx: Context | None = None) -> str:
         import daecore.server as _s
         from daecore.observability import query_log
         from daecore.server.formatting import format_history_results

@@ -12,7 +12,6 @@ import time
 from mcp.server.fastmcp import Context
 
 from daecore import envconf
-from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.term import format_duration_ms_with_seconds
@@ -34,7 +33,7 @@ def health(ctx: Context | None = None) -> str:
 
     import daecore.server as _s
     from daecore import storage
-    from daecore.storage.index_generations import index_exists
+    from daecore.retrieval.strategy import assess_index_scale
 
     _s._check_mcp_rate_limit('health', ctx)
     t0 = time.perf_counter()
@@ -55,10 +54,12 @@ def health(ctx: Context | None = None) -> str:
             'health', body, 0, elapsed_ms, count_label=('chunk', 'chunks'),
         )
     building = _s.index_build_in_progress()
-    if not index_exists(config.index_path):
+    profile = storage.read_index_profile(config.index_path)
+    resolved_index_path = profile.resolved_index_path
+    if not profile.exists:
         memory_block = _s._memory_health_block(config)
         body = (
-            f"index missing at {config.index_path}\n"
+            f"index missing at {resolved_index_path}\n"
             + ("first build in progress — serving empty until ready\n" if building
                else "call refresh_archive() to build it\n")
             + memory_block
@@ -71,20 +72,19 @@ def health(ctx: Context | None = None) -> str:
             elapsed_ms,
             count_label=('chunk', 'chunks'),
         )
-    conn = storage.open_db(str(config.index_path))
-    try:
-        chunk_count = storage.get_chunk_count(conn)
-        embedder_model = storage.get_meta(conn, 'embedder_model') or '?'
-        embedder_dim = storage.get_meta(conn, 'embedder_dim') or '?'
-        schema_version = storage.get_meta(conn, 'schema_version') or '?'
-        indexed_at = storage.get_meta(conn, 'indexed_at')
-        last_index_duration_ms = storage.get_meta(conn, LAST_INDEX_DURATION_MS_META)
-        rows = conn.execute(
-            "SELECT source, COUNT(*) AS n FROM chunks GROUP BY source ORDER BY n DESC"
-        ).fetchall()
-        per_source = '\n'.join(f"  {r['source']:>16s}: {r['n']}" for r in rows)
-    finally:
-        conn.close()
+    chunk_count = profile.chunk_count
+    embedder_model = profile.embedder_model or '?'
+    embedder_dim = profile.embedder_dim or '?'
+    schema_version = profile.schema_version or '?'
+    config_hash = profile.index_config_hash or '(unstamped)'
+    indexed_at = profile.indexed_at
+    last_index_duration_ms = profile.last_index_duration_ms
+    per_source = '\n'.join(
+        f"  {source:>16s}: {count}"
+        for source, count in sorted(
+            profile.source_counts.items(), key=lambda item: (-item[1], item[0])
+        )
+    )
 
     if indexed_at:
         try:
@@ -101,18 +101,33 @@ def health(ctx: Context | None = None) -> str:
         human = '?'
 
     memory_block = _s._memory_health_block(config)
+    index_base_line = (
+        f"  index_base:    {config.index_path}\n"
+        if profile.generation is not None
+        else ''
+    )
+    scale = assess_index_scale(chunk_count)
+    scale_line = (
+        f"  scale_status:  {scale.status} — {scale.notice}\n"
+        if scale.notice is not None
+        else f"  scale_status:  {scale.status}\n"
+    )
     body = (
         f"daecore health\n"
-        f"  index_path:    {config.index_path}\n"
+        f"  index_path:    {resolved_index_path}\n"
+        f"{index_base_line}"
+        f"  generation:    {profile.generation if profile.generation is not None else 'legacy'}\n"
         f"  config:        {config.config_path or '(default)'}\n"
         f"  chunk_count:   {chunk_count}\n"
         f"  index_status:  {'building (first index in progress)' if building else 'ready'}\n"
         f"  embedder:      {embedder_model} (dim={embedder_dim})\n"
+        f"  index_config_hash: {config_hash}\n"
         f"  reranker:      {config.reranker_model}\n"
         f"  schema_version: {schema_version}\n"
         f"  fusion:        {config.fusion.mode} (alpha={config.fusion.alpha})\n"
         f"  indexed_at:    {human}\n"
         f"  last_index_duration: {_format_duration_ms(last_index_duration_ms)}\n"
+        f"{scale_line}"
         f"{memory_block}\n"
         f"  per source:\n{per_source}"
     )

@@ -1356,8 +1356,8 @@ def _restore_projects(
             'only the installation-global default memory store is accepted'
         )
 
-    # Phase 1 — read + scan every project into memory. No destination byte
-    # is touched in this phase, so a manifest mismatch, parse failure, or
+    # Read and scan every project before changing the destination. No
+    # destination byte is touched here, so a manifest mismatch, parse failure, or
     # the fail-closed unscanned refusal all abort with the store pristine.
     bundles: list[tuple[str, dict, list, dict, list, list]] = []
     project_dirs = sorted(projects_src.iterdir()) if projects_src.is_dir() else []
@@ -1412,8 +1412,8 @@ def _restore_projects(
     if total_scanner_unavailable and not allow_unscanned:
         _refuse_unscanned(total_scanner_unavailable)
 
-    # Phase 2 — write. Only reached with every project scanned (or the
-    # override recorded). Each archive currently has one installation-global
+    # Commit only after every project is scanned or the override is recorded.
+    # Each archive currently has one installation-global
     # bundle, and every table family lands in one SQLCipher transaction.
     if not bundles:
         # A valid archive from an empty source home has no projects/ members.

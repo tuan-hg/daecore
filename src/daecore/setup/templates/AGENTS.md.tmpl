@@ -12,7 +12,7 @@ the same canonical corpus and writes to the same generated-memory store.
 |---|---|---|---|
 | Canonical corpus | Configured repo docs, rules, ADRs, runbooks, design/spec canon, and other indexed sources | Highest default authority, but subject to index freshness and possible staleness | Current project rules, design, architecture, and decisions |
 | Generated memory | Agent-written or imported observations, preferences, traps, session learnings, and state notes | Lower default authority; lifecycle-gated; may be fresher than stale canon | Durable experience, leads, and cross-session continuity |
-| Timeline/history | Date-ordered and recent corpus + memory context | Orienting evidence | "What changed?" / "what was I just working on?" |
+| Timeline/history | Date-ordered and recent corpus + memory context | Orienting evidence | "What changed?" / "what changed most recently?" |
 | Lifecycle/correction governance | `remember`, `supersede_memory`, `merge_memories`, `annotate_memory`, authority labels, and promotion/decay gates | Keeps context honest | Writing useful memory, correcting/consolidating memories, and annotating canon-vs-memory disagreements |
 
 ### Call Daecore before non-trivial work — not only when stuck
@@ -34,7 +34,7 @@ tool at a single query.
 | Past failures (TRAPs), resolved errors with root cause + fix, known pitfalls | `mcp__daecore__recall_risks` |
 | Generated adaptive memory (lower authority than canonical) | `mcp__daecore__recall_memory` |
 | Date-ordered stream — "what changed around \<when\>?" | `mcp__daecore__recall_timeline` |
-| Recency / "what was I just working on?" (no parameter) | `mcp__daecore__recall_history()` |
+| Recency / "what changed most recently?" (no parameter) | `mcp__daecore__recall_history()` |
 | Cross-source packet for planning, reviewing, debugging, or non-trivial implementation | `mcp__daecore__brief(task)` |
 | Durable generated-memory write | `mcp__daecore__remember(content)` |
 

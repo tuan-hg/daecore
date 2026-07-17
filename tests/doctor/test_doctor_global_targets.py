@@ -430,6 +430,109 @@ class TestPerTargetDispatch:
         assert failures[0].name == 'config'
         assert failures[0].workspace == 'broken'
 
+    def test_index_checks_share_one_generation_snapshot(self, monkeypatch, tmp_path):
+        import sqlite3
+
+        from daecore.doctor import checks as checks_mod
+        from daecore.storage import index_generations as gens
+
+        index_base = tmp_path / 'index.db'
+
+        def _make_generation(path: Path, marker: str) -> None:
+            conn = sqlite3.connect(path)
+            try:
+                conn.execute('CREATE TABLE marker (value TEXT)')
+                conn.execute('INSERT INTO marker VALUES (?)', (marker,))
+                conn.commit()
+            finally:
+                conn.close()
+
+        generation_one = gens.begin_generation(index_base)
+        _make_generation(generation_one, 'one')
+        gens.commit_generation(index_base, generation_one)
+        generation_two = gens.begin_generation(index_base)
+        _make_generation(generation_two, 'two')
+        seen: list[Path] = []
+
+        def _check_index(config):
+            seen.append(gens.resolve_index_path(config.index_path))
+            gens.commit_generation(index_base, generation_two)
+            return DoctorFinding('index', 'OK', 'ran')
+
+        def _read_snapshot(name):
+            def _check(config):
+                seen.append(Path(config.index_path))
+                return DoctorFinding(name, 'OK', 'ran')
+            return _check
+
+        monkeypatch.setattr(checks_mod, 'CHECK_REGISTRY', (
+            ('index', _check_index, ARG_CONFIG),
+            ('schema', _read_snapshot('schema'), ARG_CONFIG),
+            ('workspace-registry', _read_snapshot('workspace-registry'), ARG_CONFIG),
+            ('plaintext-at-rest', _read_snapshot('plaintext-at-rest'), ARG_CONFIG),
+        ))
+        monkeypatch.setattr(checks_mod, '_memory_stats', lambda _config: {})
+        config = SimpleNamespace(index_path=index_base)
+
+        run_all_checks(config, [WorkspaceTarget(root=tmp_path)])
+
+        assert seen == [generation_one, generation_one, generation_one, generation_one]
+
+    def test_index_checks_keep_legacy_snapshot_during_first_generation_publish(
+        self,
+        monkeypatch,
+        tmp_path,
+    ):
+        from daecore import storage
+        from daecore.doctor import checks as checks_mod
+        from daecore.doctor.checks.index import _check_index, _check_schema
+        from daecore.storage import index_generations as gens
+
+        index_base = tmp_path / 'index.db'
+
+        def _make_index(path: Path) -> None:
+            conn = storage.open_db(path)
+            try:
+                storage.init_schema(conn)
+                storage.set_meta(conn, 'embedder_model', storage.EMBED_MODEL)
+                storage.set_meta(conn, 'embedder_dim', str(storage.EMBED_DIM))
+                conn.commit()
+            finally:
+                conn.close()
+
+        _make_index(index_base)
+        generation = gens.begin_generation(index_base)
+        _make_index(generation)
+        opened: list[Path] = []
+        real_open_db = storage.open_db
+
+        def _tracked_open(path, *args, **kwargs):
+            opened.append(Path(path))
+            return real_open_db(path, *args, **kwargs)
+
+        def _publish_after_index(config):
+            finding = _check_index(config)
+            gens.commit_generation(index_base, generation)
+            return finding
+
+        monkeypatch.setattr(storage, 'open_db', _tracked_open)
+        monkeypatch.setattr(checks_mod, 'CHECK_REGISTRY', (
+            ('index', _publish_after_index, ARG_CONFIG),
+            ('schema', _check_schema, ARG_CONFIG),
+        ))
+        monkeypatch.setattr(checks_mod, '_memory_stats', lambda _config: {})
+        config = SimpleNamespace(
+            index_path=index_base,
+            embedder_model=storage.EMBED_MODEL,
+        )
+
+        findings, _ = run_all_checks(config, [WorkspaceTarget(root=tmp_path)])
+
+        assert opened[0] == index_base
+        drift = [f for f in findings if f.name == 'index' and f.status == 'FAIL']
+        assert len(drift) == 1
+        assert 'changed during doctor' in drift[0].message
+
 
 class TestWorkspaceLabelSerialization:
     def test_json_row_carries_workspace_when_present(self):

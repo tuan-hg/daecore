@@ -10,7 +10,7 @@ Schema (all sections optional unless marked required):
     schema_version = 1                          # MUST equal CONFIG_SCHEMA_VERSION
 
     [index]
-    path = "{repo_root}/.daecore/index.db"        # default; override here or via DAECORE_INDEX
+    path = "~/.daecore/index.db"                  # default; override here or via DAECORE_INDEX
 
     [embedder]
     model = "Alibaba-NLP/gte-modernbert-base"   # default
@@ -992,9 +992,9 @@ def _build_config(
         classifier=classifier_cfg,
     )
 
-    # Memory home: env override wins over the user-home default. Per ADR
-    # Decision 6 generated-memory is portable across workspaces, so the
-    # default lives in the user-home rather than per-repo. Env-var override
+    # Memory home: env override wins over the user-home default. Generated
+    # memory is portable across workspaces, so the default lives under the
+    # user home rather than per-repo. The environment override
     # exists for power users running multiple isolated Daecore instances.
     memory_home_env = envconf.get('DAECORE_MEMORY_HOME')
     memory_root = (

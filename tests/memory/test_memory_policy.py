@@ -27,9 +27,8 @@ def _remember_typed(store, content, types, **kw):
 def _config(root: Path):
     return types.SimpleNamespace(repo_root=root)
 
-class Phase1AttributionTests(unittest.TestCase):
-    """ADR `2026-05-08-daecore-memory-write-policy.md` Decisions 5 + 7 — producer
-    attribution trust state and the `kind` → `type` rename.
+class AttributionTests(unittest.TestCase):
+    """Producer attribution trust state and the `kind` → `type` rename.
 
     The initial policy ships the *shape* (fields, parameter, default behaviour); the
     cross-IDE telemetry hookup at the MCP edge is exercised in tests under
@@ -109,7 +108,7 @@ class Phase1AttributionTests(unittest.TestCase):
         self.assertEqual(d['source_origin'], 'stamped')
 
     def test_remember_collision_preserves_attribution_via_producer_history(self):
-        # Decision 5 + 2026-05-09 amendment. Same content from a second
+        # Same content from a second
         # producer must NOT silently degrade attribution. `source` stays
         # first-write-wins (trust state stable); subsequent producers
         # land in `metadata['producer_history']` so cross-agent provenance
@@ -154,20 +153,18 @@ class Phase1AttributionTests(unittest.TestCase):
             self.assertEqual(history3[1]['source_origin'], 'override')
 
 
-class Phase15PromotionGateTests(unittest.TestCase):
-    """ADR `2026-05-08-daecore-memory-write-policy.md` Decision 3 (2026-05-09
-    amendment). The `candidate → active` gate counts distinct queries per
+class PromotionGateTests(unittest.TestCase):
+    """The `candidate → active` gate counts distinct queries per
     record after `normalize_query` (lowercase + whitespace-collapse).
     Lifecycle gating lives in `MemoryStore.activate()` itself; the
-    recall-side wiring (MCP `recall_X` tools calling `activate(query=...)`
-    after surfacing a record) lands in a later phase.
+    recall-side wiring calls `activate(query=...)` after surfacing a record.
     """
 
     def _candidate_record(self, store: MemoryStore) -> str:
         # Helper: write a record directly in CANDIDATE state so the gate
         # has something to promote. Default `remember()` writes ACTIVE
-        # today; tiered-trust write paths (per ADR Decision 3) wire in
-        # the future MCP-write-tool phase.
+        # today; tiered-trust write paths wire in
+        # a separate MCP write path.
         r = store.remember(
             "candidate content",
             tier=MemoryTier.SHORT,
@@ -337,9 +334,8 @@ class Phase15PromotionGateTests(unittest.TestCase):
             self.assertEqual(reread.distinct_recall_queries, ['alpha', 'beta'])
 
 
-class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
-    """ADR `2026-05-08-daecore-memory-write-policy.md` Decision 2 amendment
-    + Multi-type schema migration. `MemoryRecord.type` rename to `types: list[str]` (multi-
+class MultiTypeAndAutoTierTests(unittest.TestCase):
+    """Multi-type schema: `MemoryRecord.type` becomes `types: list[str]` (multi-
     value); type → tier auto-routing via `schema.tier_for_types`.
     """
 
@@ -435,9 +431,8 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
 
 
 
-class Phase2StoreRelocationTests(unittest.TestCase):
-    """ADR `2026-05-08-daecore-memory-write-policy.md` Decision 6.
-    Memory store moves to a portable user-home location; per-repo paths
+class StoreRelocationTests(unittest.TestCase):
+    """Memory store moves to a portable user-home location; per-repo paths
     survive only as a back-compat fallback. Migration helper merges any
     existing per-repo store into the home store on first server start.
     """

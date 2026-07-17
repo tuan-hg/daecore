@@ -78,7 +78,8 @@ def _seed_via_global_core(cfg, *, workspace_id="ws-a"):
         return indexer.build_global_index(cfg, load_registry())
 
 _DIM = 768
-# Toy class axes in the 768-d space: 0=decision 1=rule 2=trap 3=pattern 4=other.
+# Toy class axes in the 768-d space map dimensions 0..4 to
+# decision, rule, trap, pattern, and other.
 _AXIS = {"decision": 0, "rule": 1, "trap": 2, "pattern": 3, "other": 4}
 
 

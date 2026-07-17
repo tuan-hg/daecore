@@ -106,8 +106,8 @@ class MemoryEventType(str, Enum):
     # agent write is re-stamped imported -> agent_authored, so the
     # trust-pedigree rewrite is audited.
     EPISTEMIC_RECLASSIFIED = 'epistemic_reclassified'
-    # Historical event value retained so stores can still deserialize the
-    # completed scope-retirement audit. Its synthetic record id identifies a
+    # Historical event value retained for stores that recorded the
+    # workspace-attribution migration. Its synthetic record id identifies a
     # store-wide migration rather than an ordinary memory record.
     WORKSPACE_ATTRIBUTED = 'workspace_attributed'
     # Emitted by the content migration when an original record is replaced
@@ -155,8 +155,7 @@ TIER_DEFAULT_HALF_LIFE_HOURS = {
 # SHORT so unknown / agent-coined types decay at the same
 # rate as observations. Multi-type records take the max tier across mapped
 # types — durability is union-like (if any type warrants long-term storage,
-# the whole record does). Caller-passed `tier=` always wins. See ADR
-# `2026-05-08-daecore-memory-write-policy.md` Decision 2 + amendment log.
+# the whole record does). Caller-passed `tier=` always wins.
 TYPE_TO_TIER_DEFAULT: dict[str, MemoryTier] = {
     'trap':        MemoryTier.LONG,     # failure modes are evergreen
     'decision':    MemoryTier.LONG,     # ADR-style rationale
@@ -234,9 +233,8 @@ def normalize_content(content: str) -> str:
 def normalize_query(query: str) -> str:
     """Lowercase + whitespace-collapse for the candidate→active promotion gate.
 
-    The gate (ADR `2026-05-08-daecore-memory-write-policy.md` Decision 3,
-    2026-05-09 amendment) counts distinct queries per record after this
-    normalisation. Keep this single source of truth — recall-side wiring
+    The candidate-promotion gate counts distinct queries per record after
+    this normalisation. Keep this single source of truth — recall-side wiring
     that feeds queries into `MemoryStore.activate(..., query=...)` MUST
     use the same helper, otherwise the gate's notion of "distinct" drifts.
     """
@@ -357,14 +355,14 @@ class MemoryRecord:
     # 'override' — agent passed source explicitly (captured, not trusted as
     #              cross-agent attribution)
     # 'unknown'  — clientInfo absent and no override (default)
-    # See ADR `2026-05-08-daecore-memory-write-policy.md` Decision 5.
+    # This trust label distinguishes server stamps from caller overrides.
     source_origin: str = 'unknown'
     # `types` is multi-valued because the routing facets (TRAP / DECISION /
     # CONSTRAINT / MECHANISM / PROCEDURE) are not
     # mutually exclusive — a single record can be both a trap and a decision.
     # `record.type` (single-value read alias) returns `types[0]` for
     # backward-compat with single-value readers (resolver, training exporter).
-    # See ADR Decision 2 amendment log entry dated 2026-05-09.
+    # The primary read alias preserves single-value reader compatibility.
     types: list[str] = field(default_factory=lambda: ['observation'])
     confidence: float = 0.70
     strength: float | None = None
@@ -379,8 +377,8 @@ class MemoryRecord:
     activation_count: int = 0
     linked_memory_ids: list[str] = field(default_factory=list)
     # Distinct (normalised) recall queries this record has surfaced under.
-    # Drives the candidate→active promotion gate (ADR Decision 3 / 2026-05-09
-    # amendment). Capped FIFO in `MemoryStore.activate()` so a re-recall loop
+    # Drives the candidate→active promotion gate. Capped FIFO in
+    # `MemoryStore.activate()` so a re-recall loop
     # cannot bloat the record. Empty list = legacy record / never recalled
     # with a query.
     distinct_recall_queries: list[str] = field(default_factory=list)

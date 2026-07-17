@@ -1652,6 +1652,29 @@ _SLOW_CHECK_SPINNERS: dict[str, str] = {
 }
 
 
+class _IndexSnapshotConfig:
+    """Read-only config view whose index path is one pinned generation."""
+
+    def __init__(
+        self,
+        config,
+        *,
+        index_base: Path,
+        index_path: Path,
+        generation: int | None,
+        snapshot,
+    ):
+        self._config = config
+        self._doctor_index_pinned = True
+        self._doctor_index_base = index_base
+        self._doctor_index_generation = generation
+        self._doctor_index_snapshot = snapshot
+        self.index_path = index_path
+
+    def __getattr__(self, name):
+        return getattr(self._config, name)
+
+
 def run_all_checks(
     config, targets: Sequence[WorkspaceTarget], *, progress: bool = False,
 ) -> tuple[list[DoctorFinding], dict]:
@@ -1687,6 +1710,28 @@ def run_all_checks(
 
     if not targets:
         raise ValueError('run_all_checks requires at least one workspace target')
+
+    index_config = config
+    index_base: Path | None = None
+    index_snapshot_token = None
+    index_snapshot_error: str | None = None
+    from daecore.storage import index_generations as gens
+
+    try:
+        index_base = Path(config.index_path)
+        snapshot = gens.capture_generation_snapshot(index_base)
+        index_snapshot_token = snapshot.token
+        index_config = _IndexSnapshotConfig(
+            config,
+            index_base=index_base,
+            index_path=snapshot.path,
+            generation=snapshot.generation,
+            snapshot=snapshot,
+        )
+    except gens.GenerationSnapshotChangedError:
+        index_snapshot_error = 'active index changed repeatedly during doctor snapshot'
+    except Exception:  # noqa: BLE001 — the registered index checks report it.
+        pass
 
     def _stamped(finding: DoctorFinding, target: WorkspaceTarget) -> DoctorFinding:
         if target.label is None:
@@ -1740,7 +1785,10 @@ def run_all_checks(
                 if arg_kind == ARG_NONE:
                     checks.append(safe_run_check(fn))
                 elif arg_kind == ARG_CONFIG:
-                    checks.append(safe_run_check(fn, config))
+                    # Every config-scoped check observes the same serving
+                    # generation. The proxy changes only index_path; checks
+                    # that need the logical base use _doctor_index_base.
+                    checks.append(safe_run_check(fn, index_config))
                 elif arg_kind == ARG_PROJECT_ROOT:
                     for target in targets:
                         checks.append(_stamped(safe_run_check(fn, target.root), target))
@@ -1761,6 +1809,24 @@ def run_all_checks(
                         f"check {name!r} has unknown arg_kind {arg_kind!r}; "
                         f"expected one of {sorted(_VALID_ARG_KINDS)}"
                     )
+
+    if index_snapshot_error is None and index_snapshot_token is not None:
+        try:
+            if gens.generation_token(index_base) != index_snapshot_token:
+                index_snapshot_error = 'active index changed during doctor; retry the report'
+        except Exception as exc:  # noqa: BLE001 — identity loss invalidates the report.
+            index_snapshot_error = (
+                'active index identity became unreadable during doctor: '
+                f'{type(exc).__name__}: {exc}'
+            )
+    if index_snapshot_error is not None:
+        drift_finding = DoctorFinding('index', 'FAIL', index_snapshot_error)
+        for i, finding in enumerate(checks):
+            if finding.name == 'index' and finding.workspace_id is None:
+                checks[i] = drift_finding
+                break
+        else:
+            checks.append(drift_finding)
 
     return checks, memory_stats
 

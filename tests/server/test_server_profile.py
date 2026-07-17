@@ -13,12 +13,12 @@ from tests._server_test_helpers import (  # noqa: E402
 
 _stub_deps()
 
-class Phase8bProfileWarmupTests(unittest.TestCase):
+class ProfileWarmupTests(unittest.TestCase):
     """Cold-start instrumentation — `DAECORE_PROFILE_WARMUP=1` env gate.
 
     Lines emit to stderr only when the env var is `'1'`. Silent
     default protects production stderr; opt-in dictates the surgery
-    in `.claude/handoffs/2026-05-09-daecore-latency-phase8b.md`.
+    in the historical latency investigation.
 
     File sink is always-on (see `_profile_io`); these tests assert the
     stderr surface specifically. The fixture redirects the file sink
@@ -274,7 +274,7 @@ class RerankerEagerLoadGateTests(unittest.TestCase):
     # above lock the env-var contract.
 
 
-class Phase8bProfileFileSinkTests(unittest.TestCase):
+class ProfileFileSinkTests(unittest.TestCase):
     """File sink — durable trace capture for `/mcp` reconnect scenarios.
 
     Stderr-gated emission alone misses the 766s recall hang because

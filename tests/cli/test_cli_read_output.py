@@ -278,6 +278,7 @@ def test_report_stats_existing_empty_index_is_a_designed_state(
         storage.init_schema(conn)
         storage.set_meta(conn, "embedder_model", "test/embedder")
         storage.set_meta(conn, "embedder_dim", "768")
+        storage.set_meta(conn, "config_hash", "build-config-abc123")
         conn.commit()
     finally:
         conn.close()
@@ -290,6 +291,81 @@ def test_report_stats_existing_empty_index_is_a_designed_state(
     assert "daecore report stats" in captured.out
     assert "0 chunks indexed" in captured.out
     assert "ERROR:" not in captured.err
+
+
+def test_report_stats_and_doctor_surface_unvalidated_scale(
+    monkeypatch, tmp_path, capsys,
+):
+    from daecore import storage
+    from daecore.doctor.checks.index import _check_index
+    from daecore.retrieval import strategy
+
+    index_path = tmp_path / "index.db"
+    conn = storage.open_db(index_path)
+    try:
+        storage.init_schema(conn)
+        storage.set_meta(conn, "embedder_model", "test/embedder")
+        storage.set_meta(conn, "embedder_dim", "768")
+        conn.commit()
+    finally:
+        conn.close()
+    config = _config(index_path)
+    monkeypatch.setattr(retrieval, "_load_config", lambda _args: config)
+    monkeypatch.setattr(strategy, "TIER1_SCALE_PROBE_CHUNKS", 0)
+
+    code = retrieval.cmd_stats(SimpleNamespace())
+    finding = _check_index(config)
+
+    captured = capsys.readouterr()
+    assert code == exit_codes.OK
+    assert "scale evidence required" in captured.out
+    assert "Exact scan latency and space are not validated" in captured.out
+    assert finding.status == "WARN"
+    assert finding.payload["scale_status"] == "evidence_required"
+    assert "not validated" in finding.message
+
+
+def test_report_stats_reads_the_same_active_generation_as_doctor_and_storage(
+    monkeypatch, tmp_path, capsys,
+):
+    from daecore import storage
+    from daecore.doctor.checks.index import _check_index
+    from daecore.storage.index_generations import begin_generation, commit_generation
+
+    index_base = tmp_path / "index.db"
+    generation = begin_generation(index_base)
+    conn = storage.open_db(generation)
+    try:
+        storage.init_schema(conn)
+        storage.set_meta(conn, "embedder_model", "test/embedder")
+        storage.set_meta(conn, "embedder_dim", "768")
+        storage.set_meta(conn, "config_hash", "build-config-abc123")
+        conn.commit()
+    finally:
+        conn.close()
+    commit_generation(index_base, generation)
+    assert not index_base.exists()
+
+    config = _config(index_base)
+    monkeypatch.setattr(retrieval, "_load_config", lambda _args: config)
+
+    code = retrieval.cmd_stats(SimpleNamespace())
+    doctor_finding = _check_index(config)
+    serving_conn = storage.open_db(index_base)
+    try:
+        serving_model = storage.get_meta(serving_conn, "embedder_model")
+    finally:
+        serving_conn.close()
+
+    captured = capsys.readouterr()
+    assert code == exit_codes.OK
+    assert str(generation) in captured.out
+    assert "index config hash" in captured.out
+    assert "build-config-abc123" in captured.out
+    assert str(generation) in doctor_finding.message
+    assert doctor_finding.payload["generation"] == 1
+    assert doctor_finding.payload["index_config_hash"] == "build-config-abc123"
+    assert serving_model == "test/embedder"
 
 
 def test_runtime_warm_download_failure_keeps_detail_and_exact_retry(

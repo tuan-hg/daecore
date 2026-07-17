@@ -17,7 +17,7 @@
 
 fs_virtualization_detected:
   template: |
-    Daecore reports {fs_type} detected on {path}. Help me relocate
+    Daecore reports {fs_type} detected on {path}. Relocate
     ~/.daecore/ to a non-virtualized local path (suggested: {suggested_path}).
     Filesystem virtualization corrupts SQLCipher's page-checksum guarantees
     and inflates Python heavy-import times; the relocation must complete
@@ -30,7 +30,7 @@ fs_virtualization_detected:
 keychain_unreachable:
   template: |
     Daecore reports the OS keychain is unreachable on this {os} machine.
-    Help me debug keychain access for the Daecore daemon process so it can
+    Diagnose keychain access for the Daecore daemon process so it can
     fetch the at-rest encryption master key. Common causes: keychain locked,
     permission denied, libsecret/keychain daemon not running.
   fields_required:
@@ -39,7 +39,7 @@ keychain_unreachable:
 keychain_unreachable_at_startup:
   template: |
     Daecore daemon refused to start because the OS keychain is unreachable.
-    Help me debug keychain access on this machine. Without the master key
+    Diagnose keychain access on this machine. Without the master key
     Daecore cannot open the encrypted canonical store; the daemon is
     intentionally failing closed rather than falling back to plaintext.
   fields_required: []
@@ -48,15 +48,14 @@ tpm_unavailable_after_opt_in:
   template: |
     Daecore reports the TPM-bound master key is unreachable. This usually
     means hardware changed (motherboard / TPM reset / disk move) since the
-    operator opted in to the TPM-bound master-key tier during install. Help
-    me run the escrow-recovery flow to restore access after this hardware
-    change.
+    operator opted in to the TPM-bound master-key tier during install. Run
+    the escrow-recovery flow to restore access after this hardware change.
   fields_required: []
 
 disk_full_after_archival:
   template: |
     Daecore reports the disk is full after Archon attempted automatic
-    archival. Help me identify the largest files under {locations} and
+    archival. Identify the largest files under {locations} and
     free enough space for the daemon to resume. Daecore's own archival
     has exhausted its options; further action requires inspecting the
     operator's broader disk usage.
@@ -65,7 +64,7 @@ disk_full_after_archival:
 
 launcher_script_missing:
   template: |
-    Daecore launcher script is missing at {path}. Help me reinstall
+    Daecore launcher script is missing at {path}. Reinstall
     Daecore via `pipx install --force daecore` and verify the launcher
     binary lands on PATH. Without the launcher, MCP-attached clients
     cannot spawn the daemon.
@@ -77,11 +76,12 @@ breach_chain_break:
     Daecore detected a SHA chain break at {file}. The audit chain has
     diverged from the recomputed hash — this could be intentional
     operator activity (post-restore, post-forget-recover) OR active
-    tampering. Help me determine which by inspecting recent activity
+    tampering. Determine which by inspecting recent activity
     under ~/.daecore/, then run either:
       - `daecore archon acknowledge --reason "..." --acknowledge-breach`
         (when the divergence is legitimate); or
-      - investigate further and contact the maintainer if tampering is
-        suspected.
+      - stop affected Daecore processes, preserve the evidence, and follow
+        `SECURITY.md` to report suspected tampering without publishing
+        sensitive logs.
   fields_required:
     - file

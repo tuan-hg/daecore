@@ -117,10 +117,34 @@ def _fake_download_factory(onnx_rel: str, sentinel_value, *, drop: tuple[str, ..
 
 
 class StageModelTests(unittest.TestCase):
+    def test_stage_uses_shared_models_home(self):
+        spec = mr.EMBED_MODEL_SPECS[GTE]
+        with tempfile.TemporaryDirectory() as td:
+            model_root = Path(td) / 'shared-models'
+            expected = model_root / 'staged' / GTE.replace('/', '--')
+            with mock.patch.dict(
+                'os.environ', {'DAECORE_MODELS_HOME': str(model_root)}, clear=False,
+            ):
+                self.assertEqual(mr._staged_dir(spec.model_id), expected.resolve())
+
+    def test_read_only_model_home_refuses_incomplete_bundle(self):
+        spec = mr.EMBED_MODEL_SPECS[GTE]
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(mr, "models_home", return_value=Path(td)):
+                with mock.patch.dict(
+                    'os.environ', {'DAECORE_MODELS_READ_ONLY': '1'}, clear=False,
+                ):
+                    with mock.patch(
+                        'huggingface_hub.snapshot_download',
+                    ) as download:
+                        with self.assertRaisesRegex(RuntimeError, 'read-only model home'):
+                            mr._stage_model(spec)
+                    download.assert_not_called()
+
     def test_stage_downloads_clamps_and_writes_sentinel(self):
         spec = mr.EMBED_MODEL_SPECS[GTE]
         with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(mr, "home", return_value=Path(td)):
+            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
                 fake = _fake_download_factory(spec.onnx_file, 10 ** 30)
                 with mock.patch("huggingface_hub.snapshot_download", side_effect=fake) as dl:
                     dest = mr._stage_model(spec)
@@ -144,7 +168,7 @@ class StageModelTests(unittest.TestCase):
     def test_stage_restages_when_sentinel_cap_differs(self):
         spec = mr.EMBED_MODEL_SPECS[GTE]
         with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(mr, "home", return_value=Path(td)):
+            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
                 fake = _fake_download_factory(spec.onnx_file, 10 ** 30)
                 with mock.patch("huggingface_hub.snapshot_download", side_effect=fake):
                     dest = mr._stage_model(spec)
@@ -160,7 +184,7 @@ class StageModelTests(unittest.TestCase):
         # unguarded write would cache an unusable bundle permanently.
         spec = mr.EMBED_MODEL_SPECS[GTE]
         with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(mr, "home", return_value=Path(td)):
+            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
                 fake = _fake_download_factory(
                     spec.onnx_file, 10 ** 30, drop=("tokenizer.json",),
                 )

@@ -60,6 +60,55 @@ class FilterHelperTests(unittest.TestCase):
         self.assertEqual(filt(pairs, None), pairs)
 
 
+class DenseRetrieveTests(unittest.TestCase):
+    def test_null_distance_is_omitted_without_synthetic_similarity(self):
+        class _Result:
+            def fetchall(self):
+                return [
+                    {'rowid': 1, 'distance': None},
+                    {'rowid': 2, 'distance': 0.25},
+                ]
+
+        class _Connection:
+            def execute(self, _sql, _params):
+                return _Result()
+
+        instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+        instance.conn = _Connection()
+        instance._drift = None
+
+        pairs = instance._dense_retrieve([1.0], top_n=2)
+
+        self.assertEqual(pairs, [(2, 0.75)])
+
+    def test_tiny_negative_distance_is_preserved_as_the_closest_match(self):
+        class _Result:
+            def fetchall(self):
+                return [
+                    {'rowid': 1, 'distance': -1e-6},
+                    {'rowid': 2, 'distance': 0.25},
+                ]
+
+        class _Connection:
+            def __init__(self):
+                self.sql = ''
+
+            def execute(self, sql, _params):
+                self.sql = sql
+                return _Result()
+
+        connection = _Connection()
+        instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+        instance.conn = connection
+        instance._drift = None
+
+        pairs = instance._dense_retrieve([1.0], top_n=2)
+
+        self.assertEqual(pairs, [(1, 1.0), (2, 0.75)])
+        self.assertIn('distance < 3.4028235e38', connection.sql)
+        self.assertNotIn('distance >= 0', connection.sql)
+
+
 class BuildResultsTests(unittest.TestCase):
     """Guards the filter-then-slice contract — top_k is only counted AFTER
     threshold filtering, so callers actually receive up to N above-threshold rows."""
@@ -391,12 +440,18 @@ class FtsQueryTests(unittest.TestCase):
     def test_drops_short_tokens_and_punct(self):
         # `_fts_query` keeps tokens whose word-only length is >= 2.
         self.assertEqual(searcher._fts_query('a! b?'), '""')  # both 1-char post-strip
-        self.assertEqual(searcher._fts_query('foo bar'), 'foo OR bar')
+        self.assertEqual(searcher._fts_query('foo bar'), '"foo" OR "bar"')
         # Hyphenated identifiers must split into both halves so each
         # part can match the FTS5-tokenized index. The naïve form
         # concatenates `idr-007` → `idr007`, which never matches `idr`
         # / `007` as separate tokens in the index.
-        self.assertEqual(searcher._fts_query('idr-007'), 'idr OR 007')
+        self.assertEqual(searcher._fts_query('idr-007'), '"idr" OR "007"')
+
+    def test_fts_query_quotes_reserved_operators(self):
+        self.assertEqual(
+            searcher._fts_query('why not this'),
+            '"why" OR "not" OR "this"',
+        )
 
     def test_caps_oversized_query(self):
         # Cap to prevent unbounded FTS expressions DoSing the engine.
@@ -620,11 +675,15 @@ class ParaphraseRouterTests(unittest.TestCase):
     """
 
     def _build_searcher(self, dense_top1_score, bm25_top1_score):
-        s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+        class _ParaphraseSearcher(searcher.SemanticSearcher):
+            @property
+            def chunk_count(self):
+                return 10
+
+        s = _ParaphraseSearcher.__new__(_ParaphraseSearcher)
         s.conn = object()
         s._query_definitely_misses = lambda _q: False
         # `chunk_count > 0` so `hybrid_search`'s empty-corpus guard skips.
-        type(s).chunk_count = property(lambda _self: 10)
         s._dense_retrieve = lambda _emb, top_n: [
             (1, dense_top1_score), (2, dense_top1_score - 0.10),
         ]

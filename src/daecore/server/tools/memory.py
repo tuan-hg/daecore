@@ -116,8 +116,8 @@ def recall_memory(
     Investigate evidence, recency, and provenance before resolving.
 
     **State filter:** by default `recall_memory` includes candidates
-    so freshly-written memories (which land in `state='candidate'` per
-    Decision 3 tiered-trust) can surface and feed the promotion gate
+    so freshly-written memories (which land in `state='candidate'` under the
+    tiered-trust policy) can surface and feed the promotion gate
     via `activate(query=)` — without this, the cold-start case where
     the first agent recall after a write would filter out every
     record. The lifecycle scoring already penalises CANDIDATE records
@@ -301,8 +301,8 @@ def remember(
     use `brief` as a substitute; `brief` is retrieval-only and will not persist
     memory.
 
-    **Trust model:** writes from this tool land in `state='candidate'`
-    (per ADR Decision 3 tiered-trust). Promotion to `state='active'`
+    **Trust model:** writes from this tool land in `state='candidate'` under
+    the tiered-trust policy. Promotion to `state='active'`
     (visible to default `recall_memory` filters) happens automatically
     when the same record surfaces under at least 2 distinct queries —
     relevance is earned, not asserted. Producer attribution is

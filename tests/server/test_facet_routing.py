@@ -1265,6 +1265,7 @@ class TimelineMemoryMergeTests(unittest.TestCase):
             self.assertRegex(it["corpus_date"], r"^\d{4}-\d{2}-\d{2}$")
             self.assertEqual(it["source"], "generated_memory")
             self.assertEqual(it["authority"], "generated_memory")
+            self.assertIn(it["memory_class"], {"written", "imported", "derived"})
 
     def test_memory_items_window_applies_to_memory(self) -> None:
         # active=2025-03-01, superseded=2023-07-01. A 2024+ lower bound keeps
@@ -1580,6 +1581,8 @@ class TimelineGlobalMemoryTests(unittest.TestCase):
         self.assertIn(self._ids["superseded"], out)
         self.assertIn(self._ids["other"], out)
         self.assertIn(self._ids["unscoped"], out)
+        for memory_id in self._ids.values():
+            self.assertIn(f"memory_id={memory_id}", out)
 
 
 # ===========================================================================

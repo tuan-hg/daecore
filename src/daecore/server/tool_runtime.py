@@ -49,6 +49,29 @@ _ACTIVE_TIMED_WORKERS = 0
 _PROCESS_SESSION_ID = str(uuid.uuid4())
 
 
+def harden_registered_tool_arguments(fastmcp: Any) -> None:
+    """Make every registered FastMCP argument model reject unknown fields."""
+    manager = getattr(fastmcp, '_tool_manager', None)
+    if manager is None:
+        return
+    tools = getattr(manager, '_tools', None)
+    if not isinstance(tools, dict):
+        raise RuntimeError('FastMCP tool registry is unavailable')
+    for name, tool in tools.items():
+        metadata = getattr(tool, 'fn_metadata', None)
+        model = getattr(metadata, 'arg_model', None)
+        if model is None:
+            raise RuntimeError(f'FastMCP tool {name!r} has no argument model')
+        model.model_config['extra'] = 'forbid'
+        model.model_rebuild(force=True)
+        parameters = model.model_json_schema(by_alias=True)
+        if parameters.get('additionalProperties') is not False:
+            raise RuntimeError(
+                f'FastMCP tool {name!r} did not reject unknown arguments'
+            )
+        tool.parameters = parameters
+
+
 def mcp_tool_guard(
     tool_name: str,
     *,

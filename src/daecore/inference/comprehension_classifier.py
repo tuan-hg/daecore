@@ -196,11 +196,13 @@ def _source_tree_models_dir() -> Path:
     imported so the classifier staging path stays self-contained and does not
     pull the reranker module's (heavier) import graph on a cheap availability
     check."""
-    from daecore.paths import home
+    from daecore.paths import models_home
+    if envconf.get('DAECORE_MODELS_HOME'):
+        return models_home()
     for parent in Path(__file__).resolve().parents:
         if (parent / 'pyproject.toml').is_file() and (parent / 'src' / 'daecore').is_dir():
             return parent / 'models'
-    return home() / 'models'
+    return models_home()
 
 
 def _classifier_bundle_dir() -> Path:

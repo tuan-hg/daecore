@@ -36,9 +36,15 @@ def _isolate_home(tmp_path, monkeypatch):
 
 
 def _make_config(tmp_path: Path) -> SimpleNamespace:
+    from daecore.paths import home
+
     repo_root = tmp_path / 'repo'
     repo_root.mkdir(exist_ok=True)
-    return SimpleNamespace(is_global=True, repo_root=str(repo_root))
+    return SimpleNamespace(
+        is_global=True,
+        repo_root=str(repo_root),
+        index_path=home() / 'index.db',
+    )
 
 
 def _get_check():
@@ -135,6 +141,20 @@ def test_ok_when_registered_and_absorbed(tmp_path, _isolate_home):
     assert 'test-repo (3 chunks)' in result.message
     # cwd IS the registered workspace: no orientation note.
     assert 'not a registered workspace' not in result.message
+
+
+def test_workspace_counts_use_doctor_pinned_index(tmp_path):
+    cfg = _make_config(tmp_path)
+    wsid = _register(Path(cfg.repo_root), 'test-repo')
+    pinned = tmp_path / 'pinned-index.db'
+    cfg.index_path = pinned
+    _seed_index(pinned.parent, wsid, 3)
+    (pinned.parent / 'index.db').replace(pinned)
+
+    result = _get_check()(cfg)
+
+    assert result.status == 'OK', f'{result.status}: {result.message}'
+    assert 'test-repo (3 chunks)' in result.message
 
 
 def test_unregistered_cwd_adds_note_without_changing_status(tmp_path, _isolate_home):

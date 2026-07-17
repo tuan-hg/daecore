@@ -9,11 +9,10 @@ from typing import Any
 # as a hard error from `load_config`; users see the conflict immediately.
 CONFIG_SCHEMA_VERSION = 1
 
-# The default index lives *inside the repo* at `<repo_root>/.daecore/index.db`
-# so two repos can never share an index by default. A global path (e.g.
-# `~/.claude/daecore/index.db`) is still supported via `[index].path` in
-# `daecore.toml` or `DAECORE_INDEX=...` for users who explicitly want one
-# index across multiple checkouts of the same repo.
+# Every registered workspace shares the installation-global logical index base
+# at ``~/.daecore/index.db``; rows carry workspace provenance and the active
+# pointer selects one immutable generation. ``[index].path`` or
+# ``DAECORE_INDEX`` can explicitly relocate that logical base.
 DEFAULT_EMBED_MODEL = "Alibaba-NLP/gte-modernbert-base"
 DEFAULT_RERANKER_MODEL = "daecore/gte-reranker-modernbert"
 DEFAULT_FUSION_MODE = "rrf"
@@ -488,9 +487,8 @@ class Config:
     # the `authority` facet by longest-path match. Hashed into `index_signature`
     # (an authority change re-stamps + re-bridges epistemic_class).
     roots: tuple[RootConfig, ...] = ()
-    # Per ADR `2026-05-08-daecore-memory-write-policy.md` Decision 6 the
-    # generated-memory store moves from `<repo_root>/.daecore/memory/` to a
-    # user-home location so memories are portable across workspaces. None
+    # Generated memory is installation-global, so the store lives under the
+    # user home rather than `<repo_root>/.daecore/memory/`. None
     # falls back to the per-repo path inside `MemoryStore` (preserves
     # back-compat for tests / scripts that construct stores without a
     # full Config).

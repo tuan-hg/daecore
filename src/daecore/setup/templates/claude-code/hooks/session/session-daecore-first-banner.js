@@ -103,7 +103,7 @@ const banner = [
   '    mcp__daecore__recall_risks(query)           — past failures (TRAPs), resolved errors with root cause + fix, known pitfalls',
   '    mcp__daecore__recall_memory(query)          — generated adaptive memory (lower default authority than canon, but it may be fresher)',
   '    mcp__daecore__recall_timeline(query)        — date-ordered stream; "what changed around <when>?"',
-  '    mcp__daecore__recall_history()              — parameter-less recency; "what was I just working on?"',
+  '    mcp__daecore__recall_history()              — parameter-less recency; "what changed most recently?"',
   '  Write side (durable; cross-runtime; lifecycle-gated — safe to write early):',
   '    mcp__daecore__remember(content)             — free-form write of anything worth keeping: a decision, preference, important observation, constraint, or insight (not just failures); the classifier stamps the facets',
   '    mcp__daecore__supersede_memory(target_memory_id, reason, new_content?, evidence_refs?) — retire or replace a wrong/stale generated memory (reversible at any time via revert_correction)',

@@ -121,15 +121,14 @@ class BreachAcknowledgeCommandTests(unittest.TestCase):
         meta.close()
 
     def _ack_args(self, **overrides):
+        from daecore.cli.archon_commands import BREACH_ACKNOWLEDGE_SENTENCE
+
         ns = argparse.Namespace(
             home=str(self._tmp),
             reason='operator verified false-positive after restore',
             acknowledge_breach=True,
             non_interactive=True,
-            confirm_sentence=(
-                'I understand this acknowledges potential tampering '
-                'and unlocks recall from a chain that may have been mutated'
-            ),
+            confirm_sentence=BREACH_ACKNOWLEDGE_SENTENCE,
             format='json',
         )
         for k, v in overrides.items():

@@ -162,8 +162,8 @@ _CORROBORATION_ORIGINS_CAP = 64
 # hot record reinforced from many reworded writes can't bloat its metadata.
 _ALTERNATE_PHRASINGS_CAP = 32
 
-# Promotion threshold for `candidate → active`. ADR Decision 3 / 2026-05-09
-# amendment: "recall_count ≥ 2 across distinct queries (normalised)."
+# Promotion threshold for `candidate → active`: recall under at least two
+# distinct normalized queries.
 _PROMOTION_DISTINCT_QUERIES_THRESHOLD = 2
 
 # Event types that bump `recall_count` and therefore admit a query string
@@ -666,7 +666,7 @@ class Engine:
             else:
                 confidence = 0.70
 
-        # Resolve `source` + `source_origin`. Three branches per ADR Decision 5:
+        # Resolve `source` + `source_origin` across three provenance branches:
         # `_stamped_source` set → server stamped from MCP clientInfo (trustworthy)
         # caller-overridden `source`  → 'override' (captured but not trusted as
         #                               cross-agent attribution)

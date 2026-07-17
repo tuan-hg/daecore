@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from daecore.doctor.checks._common import DoctorFinding
@@ -53,25 +54,85 @@ def _salience_relay_installed(claude_dir: Path) -> bool:
 
     The relay needs BOTH halves to fire: the hook script on disk
     (``hooks/prompt/prompt-salience-relay.js``) AND its registration in
-    ``settings.json`` under ``/hooks/UserPromptSubmit`` (carrying the Daecore
-    sentinel). A script present but unregistered never runs; a registration
-    pointing at a missing script errors at prompt time. Require both.
+    ``settings.json`` under ``/hooks/UserPromptSubmit``. Ownership metadata is
+    setup-governance evidence, not executable wiring: a missing sentinel is
+    template drift, while a sentinel whose command points elsewhere is not a
+    working relay. Require the actual command to target the script on disk.
     """
     hook_file = claude_dir / 'hooks' / 'prompt' / 'prompt-salience-relay.js'
-    if not hook_file.exists():
+    if not hook_file.is_file():
         return False
     settings = claude_dir / 'settings.json'
     if not settings.exists():
         return False
     try:
-        text = settings.read_text(encoding='utf-8')
-    except OSError:
+        payload = json.loads(settings.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
         return False
-    # Sentinel-substring match: the relay registration carries the Daecore
-    # ownership sentinel (claude.hooks.user-prompt-salience@1). Matching the
-    # sentinel rather than parsing the hook array keeps this read tolerant of
-    # the operator's surrounding hook entries.
-    return 'user-prompt-salience' in text and 'UserPromptSubmit' in text
+    if not isinstance(payload, dict):
+        return False
+    hooks = payload.get('hooks')
+    prompt_entries = hooks.get('UserPromptSubmit') if isinstance(hooks, dict) else None
+    if not isinstance(prompt_entries, list):
+        return False
+
+    targets = {
+        _normalise_hook_command(str(hook_file.resolve())),
+        _normalise_hook_command(
+            '${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt/prompt-salience-relay.js'
+        ),
+    }
+    if claude_dir == Path.home() / '.claude':
+        relative = '.claude/hooks/prompt/prompt-salience-relay.js'
+        targets.update({
+            _normalise_hook_command(f'~/{relative}'),
+            _normalise_hook_command(f'$HOME/{relative}'),
+            _normalise_hook_command(f'${{HOME}}/{relative}'),
+            _normalise_hook_command(f'%USERPROFILE%/{relative}'),
+        })
+    for entry in prompt_entries:
+        entry_hooks = entry.get('hooks') if isinstance(entry, dict) else None
+        if not isinstance(entry_hooks, list):
+            continue
+        for registered in entry_hooks:
+            if not isinstance(registered, dict) or registered.get('type') != 'command':
+                continue
+            command_parts: list[str] = []
+            command = registered.get('command')
+            if isinstance(command, str):
+                command_parts.append(command)
+            args = registered.get('args')
+            if isinstance(args, list):
+                command_parts.extend(arg for arg in args if isinstance(arg, str))
+            if any(
+                _command_part_targets(part, targets)
+                for part in command_parts
+            ):
+                return True
+    return False
+
+
+def _normalise_hook_command(value: str) -> str:
+    return os.path.normcase(value).replace('\\', '/')
+
+
+def _command_part_targets(part: str, targets: set[str]) -> bool:
+    """Match a command path while accepting shell argument punctuation."""
+    text = _normalise_hook_command(part)
+
+    def _is_path_character(value: str) -> bool:
+        return value.isalnum() or value in '._-~$%{}:/\\'
+
+    for target in targets:
+        start = text.find(target)
+        while start >= 0:
+            end = start + len(target)
+            before_ok = start == 0 or not _is_path_character(text[start - 1])
+            after_ok = end == len(text) or not _is_path_character(text[end])
+            if before_ok and after_ok:
+                return True
+            start = text.find(target, start + 1)
+    return False
 
 
 def _check_salience_relay(config, project_root: Path) -> DoctorFinding:
@@ -113,7 +174,8 @@ def _check_salience_relay(config, project_root: Path) -> DoctorFinding:
             'salience firing is enabled but the UserPromptSubmit relay '
             '(prompt-salience-relay.js) is not wired into any configured host '
             f'({", ".join(str(h) for h in hosts)}) — fired memories never reach '
-            'the host. Run `daecore install` to wire the relay.',
+            'the host. Run `daecore setup --host claude --refresh-templates` '
+            'interactively and review the host-settings change.',
         )
     return DoctorFinding(
         'salience-relay', 'OK',
@@ -165,7 +227,7 @@ def _check_reconciler_readback(config) -> DoctorFinding:
     doctor run). ``NOT_OBSERVING`` is evaluated through a separate applicability
     predicate: an applicable-or-unknown monitor with no observation maps to
     ACTIVATION (an expected monitor is silently blind — never IN_SYNC), while
-    positive typed inapplicability (a native phase not yet shipped) maps to SKIP.
+    positive typed inapplicability (the capability is unavailable) maps to SKIP.
     All-IN_SYNC is OK. A missing snapshot is SKIP (the daemon never ran a
     reconciler iteration here); an unreadable snapshot is WARN, never a crash.
     """

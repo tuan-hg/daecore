@@ -1,9 +1,10 @@
 """
 Daecore storage layer — SQLite + sqlite-vec + FTS5.
 
-Single .db file at <repo_root>/.daecore/index.db by default (override via
-`[index].path` in daecore.toml or the `DAECORE_INDEX` env var). Schema is the
-durable contract; indexer/searcher/server all go through this module.
+The logical global-index base defaults to ``~/.daecore/index.db`` (override
+via ``[index].path`` or ``DAECORE_INDEX``). Serving resolves that base to an
+immutable generation through the active pointer. Schema is the durable
+contract; indexer/searcher/server all go through this module.
 
 Tables (production):
   chunks             — full text + metadata, primary table
@@ -166,11 +167,6 @@ def _check_model_allowed(model_id: str, allowed: frozenset, kind: str) -> None:
 # 13.x values never collapse under str()). Any change in the recorded string
 # forces init_schema's cold rebuild.
 SCHEMA_VERSION = 13.1  # v13.1: project_id -> workspace_id column rename (multi-workspace corpus — one global ~/.daecore index tags every row with the absorbed workspace it came from; NULL on single-repo/legacy rows). v13: added the multi-workspace scope column. v12: content_type goes multi-label (content_types JSON set + facet_posteriors + classifier/tau versions); record_kind dropped (content_type is the single routing axis); + memory_class/memory_id (written/imported memory records share this index) + zone + valid_at/invalid_at coordinates. Bump forces init_schema's cold rebuild
-
-# Backward-compat alias for `searcher._load()` which still passes this name
-# to `init_schema()`. Tracks `EMBED_DIM` so a model swap stays consistent.
-PHASE1_EMBED_DIM = EMBED_DIM
-
 
 def _count_rows(conn: sqlite3.Connection, table: str) -> int:
     row = conn.execute(f'SELECT COUNT(*) AS n FROM {table}').fetchone()
@@ -695,6 +691,24 @@ class DriftReport:
     def degraded(self) -> bool:
         """Serving, but not at full fidelity — a WARN the searcher tags."""
         return not self.is_ok and not self.refuse
+
+
+@dataclass(frozen=True)
+class IndexProfile:
+    """Identity and metadata read from one immutable serving generation."""
+
+    index_path: Path
+    resolved_index_path: Path
+    generation: int | None
+    exists: bool
+    chunk_count: int
+    embedder_model: str | None
+    embedder_dim: str | None
+    index_config_hash: str | None
+    schema_version: str | None
+    indexed_at: str | None
+    last_index_duration_ms: str | None
+    source_counts: dict[str, int]
 
 
 _OK_REPORT = DriftReport('ok', 'ok', True, True, False, 'schema current')
@@ -1538,6 +1552,62 @@ def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
     _ensure_meta_table(conn)
     row = conn.execute('SELECT value FROM daecore_meta WHERE key = ?', (key,)).fetchone()
     return row['value'] if row else None
+
+
+def read_index_profile(
+    index_path: str | Path,
+    *,
+    snapshot=None,
+) -> IndexProfile:
+    """Read index identity and common metadata from one stable generation.
+
+    The function is strict once a database exists: open or metadata failures
+    propagate so each operator surface can apply its own error policy without
+    silently presenting a partial profile as healthy.
+    """
+    from daecore.storage.index_generations import capture_generation_snapshot
+
+    base = Path(index_path)
+    bound = snapshot or capture_generation_snapshot(base)
+    resolved = Path(bound.path)
+    if not resolved.exists():
+        return IndexProfile(
+            index_path=base,
+            resolved_index_path=resolved,
+            generation=bound.generation,
+            exists=False,
+            chunk_count=0,
+            embedder_model=None,
+            embedder_dim=None,
+            index_config_hash=None,
+            schema_version=None,
+            indexed_at=None,
+            last_index_duration_ms=None,
+            source_counts={},
+        )
+    # The active generation can receive committed projection writes after
+    # publication. Read it through SQLite's WAL-aware path, then prohibit SQL
+    # mutation on this connection. The stricter evidence-only opener remains
+    # reserved for settled snapshots that must not touch the filesystem.
+    conn = open_db(resolved)
+    conn.execute('PRAGMA query_only=ON')
+    try:
+        return IndexProfile(
+            index_path=base,
+            resolved_index_path=resolved,
+            generation=bound.generation,
+            exists=True,
+            chunk_count=get_chunk_count(conn),
+            embedder_model=get_meta(conn, 'embedder_model'),
+            embedder_dim=get_meta(conn, 'embedder_dim'),
+            index_config_hash=get_meta(conn, 'config_hash'),
+            schema_version=get_meta(conn, 'schema_version'),
+            indexed_at=get_meta(conn, 'indexed_at'),
+            last_index_duration_ms=get_meta(conn, 'last_index_duration_ms'),
+            source_counts=get_chunk_counts_by_source(conn),
+        )
+    finally:
+        conn.close()
 
 
 def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:

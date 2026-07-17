@@ -243,9 +243,8 @@ def retrieve_memory_context(
     activated_ids = [str(item['memory_id']) for item in items]
     if record_activation:
         for memory_id in activated_ids:
-            # Threading `query=` here is what feeds the candidate→active
-            # promotion gate (ADR `2026-05-08-daecore-memory-write-policy.md`
-            # Decision 3 / 2026-05-09 amendment). Normalisation lives in
+            # Threading `query=` here feeds the candidate→active promotion
+            # gate. Normalisation lives in
             # `MemoryStore.activate`; pass the original query unchanged.
             store.activate(memory_id, MemoryEventType.RECALLED, now=now, query=query)
     try:

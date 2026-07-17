@@ -145,6 +145,47 @@ def test_generation_token_changes_across_flip_despite_colliding_stat(tmp_path):
     )
 
 
+def test_capture_generation_snapshot_retries_until_identity_is_stable(
+    tmp_path, monkeypatch,
+):
+    base = tmp_path / 'index.db'
+    generation = _valid_db(generation_path(base, 1))
+    pointer = ig.Pointer(generation=1, path=generation, created_at=1.0)
+    tokens = iter([
+        (1, 1.0, 10),
+        (2, 2.0, 10),
+        (1, 3.0, 10),
+        (1, 3.0, 10),
+    ])
+    monkeypatch.setattr(ig, 'generation_token', lambda _base: next(tokens))
+    monkeypatch.setattr(ig, 'read_pointer', lambda _base: pointer)
+
+    snapshot = ig.capture_generation_snapshot(base)
+
+    assert snapshot.base == base
+    assert snapshot.path == generation
+    assert snapshot.generation == 1
+    assert snapshot.token == (1, 3.0, 10)
+
+
+def test_capture_generation_snapshot_fails_after_bounded_contention(
+    tmp_path, monkeypatch,
+):
+    base = tmp_path / 'index.db'
+    generation = _valid_db(generation_path(base, 1))
+    pointer = ig.Pointer(generation=1, path=generation, created_at=1.0)
+    counter = iter(range(20))
+    monkeypatch.setattr(
+        ig,
+        'generation_token',
+        lambda _base: (next(counter), 0.0, 0),
+    )
+    monkeypatch.setattr(ig, 'read_pointer', lambda _base: pointer)
+
+    with pytest.raises(ig.GenerationSnapshotChangedError):
+        ig.capture_generation_snapshot(base, max_attempts=3)
+
+
 # --- commit_generation: survive a transient Windows sharing violation -------
 
 def test_commit_generation_retries_pointer_replace_on_transient_permission_error(

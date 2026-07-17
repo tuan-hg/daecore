@@ -48,7 +48,7 @@ from pathlib import Path
 from daecore import envconf
 from daecore.inference._locked_session import LockedSession
 from daecore.observability import profile_io as _profile_io
-from daecore.paths import home
+from daecore.paths import models_home
 
 
 def _emit_init(stage: str, dt_ms: float | None = None) -> None:
@@ -68,10 +68,12 @@ def _emit_init(stage: str, dt_ms: float | None = None) -> None:
 
 def _source_tree_models_dir() -> Path:
     """Return `<repo>/models` for source checkouts, else the runtime models dir."""
+    if envconf.get('DAECORE_MODELS_HOME'):
+        return models_home()
     for parent in Path(__file__).resolve().parents:
         if (parent / "pyproject.toml").is_file() and (parent / "src" / "daecore").is_dir():
             return parent / "models"
-    return home() / "models"
+    return models_home()
 
 
 def _resolve_default_onnx_dir() -> Path:
@@ -90,7 +92,7 @@ def _resolve_default_onnx_dir() -> Path:
     explicit = envconf.get('DAECORE_LORA_ONNX_DIR')
     if explicit:
         return Path(explicit)
-    runtime = home() / "models" / "bge-base-lora"
+    runtime = models_home() / "bge-base-lora"
     if runtime.is_dir():
         return runtime
     return _source_tree_models_dir() / "bge-base-lora"

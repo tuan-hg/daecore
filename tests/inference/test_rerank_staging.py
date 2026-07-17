@@ -57,6 +57,15 @@ class RerankStagingTests(unittest.TestCase):
             L._stage_rerank_bundle(self.spec, self.dest)  # second call, already staged
         self.assertEqual(len(self.calls), first)  # no new downloads
 
+    def test_read_only_model_home_refuses_incomplete_bundle(self):
+        with mock.patch.dict(
+            os.environ, {'DAECORE_MODELS_READ_ONLY': '1'}, clear=False,
+        ):
+            with mock.patch('huggingface_hub.hf_hub_download') as download:
+                with self.assertRaisesRegex(RuntimeError, 'read-only model home'):
+                    L._stage_rerank_bundle(self.spec, self.dest)
+            download.assert_not_called()
+
     def test_download_failure_leaves_no_sentinel(self):
         def partial(repo, filename, **kw):
             if filename == "config.json":

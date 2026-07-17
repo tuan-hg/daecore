@@ -163,6 +163,60 @@ class HealthToolTests(unittest.TestCase):
 
         self.assertIn('last_index_duration: 1234 ms (1.23s)', out)
 
+    def test_health_and_index_resource_pin_the_resolved_generation(self):
+        import json
+        from unittest import mock
+
+        from daecore import storage
+        from daecore.retrieval import strategy
+        from daecore.storage.index_generations import begin_generation, commit_generation
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        index_base = Path(tmp.name) / 'index.db'
+        generation = begin_generation(index_base)
+        conn = storage.open_db(generation)
+        try:
+            storage.init_schema(conn, embed_dim=3)
+            storage.set_meta(conn, 'embedder_model', 'BAAI/bge-base-en-v1.5')
+            storage.set_meta(conn, 'embedder_dim', '3')
+            storage.set_meta(conn, 'config_hash', 'build-config-abc123')
+            conn.commit()
+        finally:
+            conn.close()
+        commit_generation(index_base, generation)
+
+        toml = f'[index]\npath = "{index_base.as_posix()}"\n' + _BASIC_TOML
+        server, _ = _load_server_with_config(toml)
+        previous_timeout = os.environ.get('DAECORE_MCP_TOOL_TIMEOUT_SEC')
+        os.environ['DAECORE_MCP_TOOL_TIMEOUT_SEC'] = '0'
+        old_memory_health_block = server._memory_health_block
+        server._memory_health_block = lambda _config: '  memory_path:   test'
+        try:
+            with mock.patch.object(strategy, 'TIER1_SCALE_PROBE_CHUNKS', 0):
+                health = server.health()
+                resource = json.loads(server.resource_index_stats())
+        finally:
+            server._memory_health_block = old_memory_health_block
+            if previous_timeout is None:
+                os.environ.pop('DAECORE_MCP_TOOL_TIMEOUT_SEC', None)
+            else:
+                os.environ['DAECORE_MCP_TOOL_TIMEOUT_SEC'] = previous_timeout
+
+        self.assertIn(f'index_path:    {generation}', health)
+        self.assertIn('generation:    1', health)
+        self.assertIn('index_config_hash: build-config-abc123', health)
+        self.assertIn('scale_status:  evidence_required', health)
+        self.assertIn('Exact scan latency and space are not validated', health)
+        self.assertEqual(resource['index_path'], str(index_base))
+        self.assertEqual(resource['resolved_index_path'], str(generation))
+        self.assertEqual(resource['generation'], 1)
+        self.assertEqual(resource['index_config_hash'], 'build-config-abc123')
+        self.assertEqual(resource['scale_status'], 'evidence_required')
+        self.assertIn('not validated', resource['scale_notice'])
+        self.assertEqual(resource['reranker_model'], server._get_config().reranker_model)
+        self.assertEqual(resource['fusion']['mode'], server._get_config().fusion.mode)
+
 
 class PublicToolInventoryTests(unittest.TestCase):
     def test_registered_tools_match_authoritative_inventory_exactly(self):
