@@ -1,0 +1,200 @@
+"""Runtime-minted operation context and authority capability."""
+from __future__ import annotations
+
+import contextvars
+import secrets
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+
+from daecore.operations.contract import (
+    Authority,
+    Effect,
+    Initiator,
+    OperationDescriptor,
+    OperationPolicyBinding,
+    Posture,
+)
+from daecore.operations.errors import OperationAuthorityError
+from daecore.operations.lease import OperationAdmissionLease
+
+_current_context: contextvars.ContextVar[OperationContext | None] = contextvars.ContextVar(
+    "daecore_operation_context",
+    default=None,
+)
+_MINT_TOKEN = object()
+
+
+@dataclass
+class OperationContext:
+    descriptor: OperationDescriptor
+    initiator: Initiator
+    correlation_id: str
+    registry_generation: str
+    effective_posture: Posture
+    started_monotonic: float = field(default_factory=time.monotonic)
+    deadline_monotonic: float | None = None
+    _capability: object = field(default_factory=object, repr=False)
+    _nonce: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
+    _lease: OperationAdmissionLease | None = field(default=None, repr=False)
+    _active: bool = field(default=True, repr=False)
+    _offline_ready: bool = field(default=False, repr=False)
+    _offline_phase: str | None = field(default=None, repr=False)
+    _mint_token: object | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self._mint_token is not _MINT_TOKEN:
+            raise OperationAuthorityError(
+                "operation contexts may only be minted by central admission"
+            )
+
+    def __reduce__(self):
+        raise TypeError("operation contexts are process-local and cannot be serialized")
+
+    @property
+    def active(self) -> bool:
+        return self._active and (
+            self._lease is None or self._lease.active
+        )
+
+    @property
+    def offline_ready(self) -> bool:
+        return self._offline_ready and self.active
+
+    def bind_admission_lease(self, lease: OperationAdmissionLease) -> None:
+        if not self._active or self._lease is not None:
+            raise OperationAuthorityError("operation context cannot bind another lease")
+        if self.descriptor.minimum_posture is Posture.OFFLINE and not lease.exclusive:
+            raise OperationAuthorityError("offline operation requires an exclusive lease")
+        if self.descriptor.minimum_posture is not Posture.OFFLINE and lease.exclusive:
+            raise OperationAuthorityError("live operation cannot bind an exclusive lease")
+        self._lease = lease
+        self._offline_ready = lease.exclusive
+        if lease.exclusive:
+            self._offline_phase = "entering"
+
+    def release_admission_lease(self) -> None:
+        """Release the bound cross-process lease without forging a new context."""
+        lease, self._lease = self._lease, None
+        self._offline_ready = False
+        self._offline_phase = None
+        if lease is not None:
+            lease.release()
+
+    def _set_offline_phase(self, phase: str) -> None:
+        """Bind mutation authority to the durable maintenance phase.
+
+        The maintenance coordinator calls this only after persisting the
+        matching manifest transition. It is an in-process misuse guard, not a
+        security boundary against hostile package code.
+        """
+        if not self.offline_ready:
+            raise OperationAuthorityError(
+                "offline phase cannot advance without exclusive admission"
+            )
+        normalized = str(phase).strip()
+        if normalized not in {
+            "entering",
+            "fenced",
+            "cutover",
+            "verifying",
+            "rollback",
+            "reopening",
+            "recovery_required",
+        }:
+            raise OperationAuthorityError("offline operation phase is invalid")
+        self._offline_phase = normalized
+
+    def require(self, authority: Authority, effect: Effect) -> None:
+        if not self.active:
+            raise OperationAuthorityError("operation context is inactive or lost its lease")
+        if self.descriptor.minimum_posture is Posture.OFFLINE and not self.offline_ready:
+            raise OperationAuthorityError("offline operation has not entered its exclusive fence")
+        recovery_preparation = (
+            authority is Authority.RECOVERY_ARTIFACT
+            and effect is Effect.MUTATE
+            and self._offline_phase == "fenced"
+        )
+        if (
+            self.descriptor.minimum_posture is Posture.OFFLINE
+            and effect is not Effect.OBSERVE
+            and self._offline_phase not in {"cutover", "rollback"}
+            and not recovery_preparation
+        ):
+            raise OperationAuthorityError(
+                "offline mutation requires a durable cutover or rollback phase"
+            )
+        if not self.descriptor.permits(authority, effect):
+            raise OperationAuthorityError(
+                f"{self.descriptor.operation_type} lacks {authority.value}:{effect.value}"
+            )
+
+    def close(self) -> None:
+        if not self._active:
+            return
+        self._active = False
+        self.release_admission_lease()
+
+    def policy_binding(self) -> OperationPolicyBinding:
+        if not self.active:
+            raise OperationAuthorityError("inactive operation has no usable policy binding")
+        return OperationPolicyBinding(
+            operation_type=self.descriptor.operation_type,
+            descriptor_schema_version=self.descriptor.schema_version,
+            descriptor_hash=self.descriptor.descriptor_hash,
+            registry_generation=self.registry_generation,
+            effective_posture=self.effective_posture,
+            resource_profile=self.descriptor.resource_claim.profile,
+        )
+
+
+def current_operation_context() -> OperationContext | None:
+    return _current_context.get()
+
+
+def _mint_operation_context(
+    *,
+    descriptor: OperationDescriptor,
+    initiator: Initiator,
+    correlation_id: str,
+    registry_generation: str,
+    effective_posture: Posture,
+    deadline_monotonic: float | None,
+) -> OperationContext:
+    return OperationContext(
+        descriptor=descriptor,
+        initiator=initiator,
+        correlation_id=correlation_id,
+        registry_generation=registry_generation,
+        effective_posture=effective_posture,
+        deadline_monotonic=deadline_monotonic,
+        _mint_token=_MINT_TOKEN,
+    )
+
+
+def require_operation_authority(authority: Authority, effect: Effect) -> OperationContext:
+    context = current_operation_context()
+    if context is None:
+        raise OperationAuthorityError("protected mutation requires an admitted operation context")
+    context.require(authority, effect)
+    return context
+
+
+@contextmanager
+def activate_operation_context(context: OperationContext) -> Iterator[OperationContext]:
+    if not context.active:
+        raise OperationAuthorityError("cannot activate an inactive operation context")
+    token = _current_context.set(context)
+    try:
+        yield context
+    finally:
+        _current_context.reset(token)
+
+
+__all__ = [
+    "OperationContext",
+    "activate_operation_context",
+    "current_operation_context",
+    "require_operation_authority",
+]

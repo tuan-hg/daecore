@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore._atomic_file import atomic_write_bytes
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
 
 _QUOTED_PATH_RE = re.compile(r"""["'](?P<path>[^"']+?\.js)["']""")
 
@@ -270,6 +272,7 @@ def apply_project_artifact_migration(
     plan: ProjectArtifactMigrationPlan,
 ) -> tuple[int, int]:
     """Apply one validated migration plan without rediscovery."""
+    require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
     mismatch = validate_project_artifact_migration(plan)
     if mismatch:
         raise OSError(mismatch)
@@ -298,6 +301,7 @@ def scrub_settings_json_orphan_blocks(
     removed_files: list[Path],
 ) -> int:
     """Compatibility wrapper for one immediate settings scrub."""
+    require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
     plan = _plan_settings_json_orphan_blocks(project_root, removed_files)
     if not plan.removed_count:
         return 0
@@ -311,6 +315,7 @@ def scrub_dispatcher_orphan_entries(
     removed_files: list[Path],
 ) -> int:
     """Compatibility wrapper for immediate dispatcher scrubs."""
+    require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
     plans, _members = _plan_dispatcher_orphan_entries(project_root, removed_files)
     total = 0
     for plan in plans:

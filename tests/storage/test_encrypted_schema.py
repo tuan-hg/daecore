@@ -6,6 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:

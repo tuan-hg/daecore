@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -15,6 +17,8 @@ from daecore.setup.fs_probe import (  # noqa: E402
     read_virtualization_ack,
     write_virtualization_ack,
 )
+
+pytestmark = pytest.mark.usefixtures('configuration_authority')
 
 
 def test_detects_windows_onedrive_path_as_cldflt_risk():

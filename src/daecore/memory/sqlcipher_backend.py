@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import threading
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -48,11 +49,42 @@ from daecore.memory.schema import (
     format_time,
     utc_now,
 )
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
+from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.storage.encrypted import (
     EncryptedDbUnavailable,
     open_encrypted_db,
 )
-from daecore.storage.encrypted_schema import init_encrypted_schema
+from daecore.storage.encrypted_schema import (
+    EncryptedSchemaMismatchError,
+    init_encrypted_schema,
+    validate_encrypted_schema,
+)
+
+_DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
+
+
+def _requires_store_effect(effect: Effect):
+    def decorate(method):
+        @wraps(method)
+        def guarded(self, *args, **kwargs):
+            if getattr(self, '_recovery_artifact_peer', False):
+                # A snapshot peer writes a recovery artifact beside the
+                # canonical store; its writes are artifact mutations, never
+                # canonical-store effects, so operations that may take
+                # recovery snapshots (forget, its background sweep) need
+                # only the recovery-artifact claim.
+                require_operation_authority(
+                    Authority.RECOVERY_ARTIFACT, Effect.MUTATE,
+                )
+            else:
+                require_operation_authority(Authority.CANONICAL_STORE, effect)
+            return method(self, *args, **kwargs)
+
+        return guarded
+
+    return decorate
 
 STORE_FILENAME = 'store.enc'
 """Per-project encrypted store filename under <memory_dir>/."""
@@ -106,25 +138,59 @@ class SqlcipherBackend:
         with self._conn_lock:
             if self._conn is not None:
                 return self._conn
-            conn = open_encrypted_db(
-                self.store_path,
-                self._key,
-                mode=self._mode,
-                durability='full',
-            )
-            if self._mode != 'recovery-ro':
-                # A read-only recovery connection must never attempt schema
-                # self-heal / version-stamping — both are writes, and
-                # open_encrypted_db's recovery-ro branch never creates a
-                # path, so a successful recovery-ro open always means the
-                # store was already initialized; there is nothing to heal.
-                try:
-                    init_encrypted_schema(conn)
-                except Exception:
-                    conn.close()
-                    raise
-            self._conn = conn
+            store_existed = self.store_path.exists()
+            if not store_existed and self._mode != 'recovery-ro':
+                # Materializing an empty encrypted store is provisioning,
+                # not a user-data mutation: escalate through the registered
+                # internal store-mutation coordinator so read-only
+                # operations on a fresh encrypted home provision the empty
+                # schema instead of crashing on the authority gate.
+                from daecore.operations.runtime import domain_authority_scope
+
+                with domain_authority_scope(
+                    internal_operation_type=_DIRECT_STORE_MUTATION,
+                    authority=Authority.CANONICAL_STORE,
+                    effect=Effect.MUTATE,
+                ):
+                    self._conn = self._open_validated(store_existed)
+            else:
+                self._conn = self._open_validated(store_existed)
         return self._conn
+
+    def _open_validated(self, store_existed: bool) -> Any:
+        """Open the database and prove (or provision) the exact schema."""
+        conn = open_encrypted_db(
+            self.store_path,
+            self._key,
+            mode=self._mode,
+            durability='full',
+        )
+        try:
+            if not store_existed:
+                init_encrypted_schema(conn)
+            elif self._mode == 'recovery-ro':
+                validate_encrypted_schema(conn)
+            else:
+                try:
+                    validate_encrypted_schema(conn)
+                except EncryptedSchemaMismatchError:
+                    # Interrupted first provisioning or an older additive
+                    # schema: the DDL is idempotent (contract in
+                    # encrypted_schema.py), so heal in place and fail closed
+                    # only on divergence the DDL cannot reconcile.
+                    from daecore.operations.runtime import domain_authority_scope
+
+                    with domain_authority_scope(
+                        internal_operation_type=_DIRECT_STORE_MUTATION,
+                        authority=Authority.CANONICAL_STORE,
+                        effect=Effect.MUTATE,
+                    ):
+                        init_encrypted_schema(conn)
+                    validate_encrypted_schema(conn)
+        except Exception:
+            conn.close()
+            raise
+        return conn
 
     def close(self) -> None:
         with self._conn_lock:
@@ -183,13 +249,17 @@ class SqlcipherBackend:
         """Create a same-key peer for forget recovery snapshots.
 
         Key bytes remain encapsulated by the encrypted backend; callers only
-        choose the snapshot directory and read-only posture.
+        choose the snapshot directory and read-only posture. The peer is
+        marked as a recovery-artifact writer so its guarded methods demand
+        the recovery-artifact claim instead of canonical-store effects.
         """
-        return type(self)(
+        peer = type(self)(
             memory_dir,
             self._key,
             mode='recovery-ro' if recovery_ro else 'active',
         )
+        peer._recovery_artifact_peer = True
+        return peer
 
     # ------------------------------------------------------------------
     # Public API — records
@@ -241,6 +311,7 @@ class SqlcipherBackend:
         ).fetchall()
         return [MemoryRecord.from_dict(json.loads(r['payload'])) for r in rows]
 
+    @_requires_store_effect(Effect.MUTATE)
     def write_records(self, records: dict[str, MemoryRecord]) -> None:
         """Replace the stored records with the supplied mapping.
 
@@ -315,6 +386,7 @@ class SqlcipherBackend:
             _record_row(record),
         )
 
+    @_requires_store_effect(Effect.MUTATE)
     def commit_remember(
         self,
         record: MemoryRecord,
@@ -342,6 +414,7 @@ class SqlcipherBackend:
             conn.rollback()
             raise
 
+    @_requires_store_effect(Effect.MUTATE)
     def commit_activation(
         self,
         record: MemoryRecord,
@@ -393,6 +466,7 @@ class SqlcipherBackend:
             (record_id, op, format_time(utc_now())),
         )
 
+    @_requires_store_effect(Effect.MUTATE)
     def enqueue_projection(self, record_id: str, op: str = 'upsert') -> None:
         conn = self._connection()
         try:
@@ -433,11 +507,13 @@ class SqlcipherBackend:
             for row in rows
         ]
 
+    @_requires_store_effect(Effect.MUTATE)
     def complete_projection(self, seq: int) -> None:
         conn = self._connection()
         conn.execute('DELETE FROM projection_outbox WHERE seq = ?', (seq,))
         conn.commit()
 
+    @_requires_store_effect(Effect.MUTATE)
     def clear_projection_outbox(self) -> int:
         """Clear obligations after a verified full-store projection rebuild."""
         conn = self._connection()
@@ -447,6 +523,7 @@ class SqlcipherBackend:
         conn.commit()
         return count
 
+    @_requires_store_effect(Effect.MUTATE)
     def record_projection_failure(self, seq: int, error: str) -> None:
         conn = self._connection()
         conn.execute(
@@ -476,6 +553,7 @@ class SqlcipherBackend:
             ),
         )
 
+    @_requires_store_effect(Effect.MUTATE)
     def append_stamp_ledger(self, entry: dict[str, Any]) -> None:
         conn = self._connection()
         self._append_stamp_core(conn, entry)
@@ -517,6 +595,7 @@ class SqlcipherBackend:
             out.append(MemoryEvent.from_dict(json.loads(row['payload'])))
         return out
 
+    @_requires_store_effect(Effect.MUTATE)
     def write_events(self, events: list[MemoryEvent]) -> None:
         """Replace stored events with the supplied list.
 
@@ -592,6 +671,7 @@ class SqlcipherBackend:
         out.reverse()
         return out
 
+    @_requires_store_effect(Effect.MUTATE)
     def _append_event_unlocked(self, event: MemoryEvent) -> None:
         """Append a single event without acquiring the store-level lock.
 
@@ -648,6 +728,7 @@ class SqlcipherBackend:
             out[edge.id] = edge
         return out
 
+    @_requires_store_effect(Effect.MUTATE)
     def write_edges(self, edges: dict[str, MemoryEdge]) -> None:
         conn = self._connection()
         try:
@@ -688,6 +769,7 @@ class SqlcipherBackend:
             ).fetchall()
         ]
 
+    @_requires_store_effect(Effect.MUTATE)
     def write_bindings(self, bindings: list[dict[str, Any]]) -> None:
         conn = self._connection()
         try:
@@ -736,6 +818,7 @@ class SqlcipherBackend:
             ).fetchall()
         ]
 
+    @_requires_store_effect(Effect.MUTATE)
     def write_conversations(self, conversations: list[dict[str, Any]]) -> None:
         conn = self._connection()
         try:
@@ -766,6 +849,7 @@ class SqlcipherBackend:
                 ),
             )
 
+    @_requires_store_effect(Effect.REPLACE)
     def commit_portable_import(
         self,
         *,
@@ -813,6 +897,7 @@ class SqlcipherBackend:
     # Public API — archon_per_project audit surface
     # ------------------------------------------------------------------
 
+    @_requires_store_effect(Effect.MUTATE)
     def append_archon_per_project(
         self,
         *,
@@ -942,6 +1027,7 @@ class SqlcipherBackend:
     # Atomic multi-table migration commit (content-rekey crash-safety)
     # ------------------------------------------------------------------
 
+    @_requires_store_effect(Effect.REPLACE)
     def commit_rekey(
         self,
         *,
@@ -982,12 +1068,61 @@ class SqlcipherBackend:
             conn.rollback()
             raise
 
-    def recover_pending_rekey(self) -> bool:
+    @_requires_store_effect(Effect.REPLACE)
+    def commit_snapshot_restore(
+        self,
+        *,
+        records: dict[str, MemoryRecord],
+        events: list[MemoryEvent] | None,
+        edges: dict[str, MemoryEdge],
+        restored_ids: set[str],
+    ) -> None:
+        """Persist a snapshot restore's records+events+edges ATOMICALLY.
+
+        Shares ``commit_rekey``'s single ``BEGIN IMMEDIATE`` (a crash rolls
+        the whole restore back) but NOT its projection-outbox reset. A rekey
+        rewrites every id, so rebuilding the outbox from scratch is correct
+        there; a restore is additive, and clearing the outbox would discard
+        pending obligations for records this restore never touched — a
+        `delete` queued by an earlier forget would be silently dropped and
+        the forgotten content would keep being served from the index. Only
+        the restored ids get an obligation, so an unrelated restore cannot
+        re-project the whole store either.
+
+        ``events=None`` leaves the event history exactly as it is; the
+        caller appends instead. It exists for a caller that could not read
+        the current history and therefore must not rewrite it.
+        """
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            self._write_records_core(conn, records)
+            if events is not None:
+                self._write_events_core(conn, events)
+            self._write_edges_core(conn, edges)
+            for record_id in sorted(restored_ids):
+                self._enqueue_projection_core(conn, record_id, 'upsert')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    @_requires_store_effect(Effect.REPLACE)
+    def recover_pending_rekey(self, *, clear_journal: bool = True) -> bool:
         """No-op on the encrypted backend: the atomic transaction in
         :meth:`commit_rekey` is self-healing (a crash rolls back), so there is
         never a leftover partial state to replay. Returns False (nothing
         recovered) to match :meth:`JsonlBackend.recover_pending_rekey`'s
         signature, which DOES replay a staged journal."""
+        return False
+
+    def pending_rekey_journal_bytes(self) -> None:
+        """Interface parity with the JSONL backend: the encrypted backend
+        never stages a journal, so there is never pending evidence."""
+        return None
+
+    def discard_pending_rekey(self) -> bool:
+        """Interface parity with the JSONL backend: nothing to discard."""
         return False
 
     # ------------------------------------------------------------------
@@ -1006,6 +1141,7 @@ class SqlcipherBackend:
         ).fetchone()
         return row['value'] if row is not None else None
 
+    @_requires_store_effect(Effect.MUTATE)
     def set_meta(self, key: str, value: str) -> None:
         """Upsert one row into the encrypted ``daecore_meta`` table.
 

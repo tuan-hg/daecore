@@ -20,6 +20,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -30,6 +32,22 @@ from daecore.daemon.scheduler import (  # noqa: E402
     Scheduler,
     default_state_path,
 )
+from daecore.operations.contract import Initiator  # noqa: E402
+from daecore.operations.registry import (  # noqa: E402
+    BACKGROUND_ENTRYPOINT_OPERATION_TYPES,
+)
+from daecore.operations.runtime import operation_scope  # noqa: E402
+
+pytestmark = pytest.mark.usefixtures('daemon_scheduler_authority')
+
+
+def _under_scheduler_authority(callback):
+    """Run one thread entry under the same scope used by the daemon loop."""
+    with operation_scope(
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'],
+        initiator=Initiator.SCHEDULER,
+    ):
+        return callback()
 
 
 class TimestampPersistenceTests:
@@ -139,7 +157,9 @@ class ConcurrentBootstrapTests:
         results: list[list[str]] = [[], []]
 
         def runner(idx: int):
-            results[idx] = s.replay_overdue(now=1000.0)
+            results[idx] = _under_scheduler_authority(
+                lambda: s.replay_overdue(now=1000.0),
+            )
 
         t1 = threading.Thread(target=runner, args=(0,))
         t2 = threading.Thread(target=runner, args=(1,))
@@ -162,8 +182,11 @@ class ConcurrentBootstrapTests:
 
         def writer():
             try:
-                for idx in range(100):
-                    s.mark_run('auto_update_poll', ts=float(idx))
+                def write_all():
+                    for idx in range(100):
+                        s.mark_run('auto_update_poll', ts=float(idx))
+
+                _under_scheduler_authority(write_all)
             except BaseException as exc:  # pragma: no cover - asserted via errors
                 errors.append(exc)
 
@@ -278,10 +301,17 @@ class DaemonCommandSchedulerWiringTests:
         calls = []
         stop = threading.Event()
 
+        from daecore.operations.context import current_operation_context
+        from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+        def record_auto_update(*, config):
+            current = current_operation_context()
+            calls.append((config, current.descriptor.operation_type if current else None))
+
         monkeypatch.setattr(
             auto_update,
             'run_auto_update_check',
-            lambda *, config: calls.append(config),
+            record_auto_update,
         )
 
         scheduler = daemon_commands._start_scheduler(
@@ -292,8 +322,41 @@ class DaemonCommandSchedulerWiringTests:
         stop.set()
 
         assert scheduler is not None
-        assert calls == [cfg]
+        assert calls == [(
+            cfg,
+            BACKGROUND_ENTRYPOINT_OPERATION_TYPES['auto-update'],
+        )]
         assert scheduler.last_run('auto_update_poll') is not None
+
+    def test_artifact_prune_runs_under_its_registered_operation(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
+        import daecore.daemon.auto_update as auto_update
+        import daecore.storage.janitor as janitor
+        from daecore.cli import daemon_commands
+        from daecore.operations.context import current_operation_context
+        from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+        observed = []
+        stop = threading.Event()
+        monkeypatch.setattr(auto_update, 'run_auto_update_check', lambda **_kwargs: None)
+        monkeypatch.setattr(janitor, 'plan_prune', lambda _home: [])
+
+        def execute_prune(_actions):
+            current = current_operation_context()
+            observed.append(current.descriptor.operation_type if current else None)
+            return {'deleted': 0, 'skipped': 0, 'bytes_reclaimed': 0}
+
+        monkeypatch.setattr(janitor, 'execute_prune', execute_prune)
+        scheduler = daemon_commands._start_scheduler(
+            config=SimpleNamespace(update=SimpleNamespace(auto=True)),
+            stop_event=stop,
+            wake_sec=9999.0,
+        )
+        stop.set()
+
+        assert scheduler is not None
+        assert observed == [BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune']]
 
 
 class DefaultStatePathTests:

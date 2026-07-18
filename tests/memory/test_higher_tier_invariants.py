@@ -442,3 +442,14 @@ class SchemaVersionStampingTests(unittest.TestCase):
 
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(forget_executor_authority):
+    """Run every test in this module under the registered production
+    capability for the surfaces it drives; direct backend and protocol
+    writes are guarded and refuse without an admitted operation."""
+    yield

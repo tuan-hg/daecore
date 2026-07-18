@@ -221,7 +221,6 @@ def _run_rule(rule: ReconcileRule, args, config=None, *, flow=None) -> int:
     the pass planned. The operator verb passes None and each command resolves
     its own config from `args` as before.
     """
-    from daecore.cli.memory_commands import cmd_reclassify
     from daecore.cli.retrieval_commands import cmd_refresh
     from daecore.cli.schema_commands import NEEDS_REBUILD, cmd_migrate_schema
 
@@ -256,10 +255,9 @@ def _run_rule(rule: ReconcileRule, args, config=None, *, flow=None) -> int:
             flow=flow,
         )
     if rule.name == 'classifier':
-        return cmd_reclassify(
-            _args_for(args, all_workspaces=True, dry_run=False),
-            config_override=config,
-            flow=flow,
+        raise ValueError(
+            'classifier restamp is an explicit offline operation; run '
+            '`daecore memory reclassify --all`'
         )
     raise ValueError(f'unknown reconcile rule: {rule.name}')  # pragma: no cover - registry is closed
 
@@ -384,9 +382,22 @@ def cmd_reconcile(args) -> int:
         )
 
         overall_rc = 0
+        manual_pending = False
         failures = read_rule_failures()
         try:
             for rule in plan:
+                if rule.name == 'classifier':
+                    manual_pending = True
+                    term.step(
+                        'warn',
+                        'classifier',
+                        detail=(
+                            'offline maintenance required; run '
+                            '`daecore memory reclassify --all` explicitly'
+                        ),
+                        stream=sys.stdout,
+                    )
+                    continue
                 flow.stage(
                     'apply',
                     f'Run {rule.name} reconciliation',
@@ -422,19 +433,31 @@ def cmd_reconcile(args) -> int:
             'Verify reconciliation receipts',
             detail=(
                 'all anchors converged'
+                if overall_rc == 0 and not manual_pending
+                else 'classifier restamp remains an explicit operator action'
                 if overall_rc == 0
                 else 'one or more anchors remain stale'
             ),
         )
         flow.finish(
-            'complete' if overall_rc == 0 else 'failed',
+            'complete'
+            if overall_rc == 0 and not manual_pending
+            else 'partial'
+            if overall_rc == 0
+            else 'failed',
             detail=(
                 'all fingerprints match expected state'
+                if overall_rc == 0 and not manual_pending
+                else 'classifier restamp requires offline maintenance'
                 if overall_rc == 0
                 else 'one or more fingerprints still drift'
             ),
         )
-        return overall_rc
+        return (
+            exit_codes.DRIFT
+            if overall_rc == 0 and manual_pending
+            else overall_rc
+        )
 
 
 def _emit_reconcile_deferred(rules: list[str]) -> None:

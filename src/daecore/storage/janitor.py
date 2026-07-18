@@ -112,6 +112,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
 from daecore.paths import home as default_home
 from daecore.time_utils import format_time
 
@@ -686,6 +688,7 @@ def execute_prune(actions: Sequence[PruneAction], *, audit_path: Path | None = N
     *audit_path* is not given; that file is itself append-only and never
     rotated -- see ``_NEVER_TOUCH_NAMES``.
     """
+    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
     resolved_audit_path = (
         Path(audit_path) if audit_path is not None else default_home() / 'prune_audit.jsonl'
     )

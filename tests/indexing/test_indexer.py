@@ -14,6 +14,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures('generation_publication_authority')
+
 
 def _stub_sqlite_vec():
     if 'sqlite_vec' not in sys.modules:

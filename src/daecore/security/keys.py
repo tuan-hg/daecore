@@ -105,12 +105,31 @@ def bootstrap_master_key(config) -> bytes | None:
     # fresh key over a store it never saw — permanently unreadable.
     existing_store = encrypted_artifacts_present_for_config(config)
     try:
-        verdict = _keystore.resolve_key(
-            config=config,
-            encryption_required=required,
-            create=not existing_store,
-            existing_store=existing_store,
-        )
+        if existing_store:
+            verdict = _keystore.resolve_key(
+                config=config,
+                encryption_required=required,
+                create=False,
+                existing_store=True,
+            )
+        else:
+            from daecore.operations.contract import Authority, Effect
+            from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+            from daecore.operations.runtime import domain_authority_scope
+
+            with domain_authority_scope(
+                internal_operation_type=(
+                    INTERNAL_OPERATION_TYPES["key-material-provision"]
+                ),
+                authority=Authority.KEY_MATERIAL,
+                effect=Effect.MUTATE,
+            ):
+                verdict = _keystore.resolve_key(
+                    config=config,
+                    encryption_required=required,
+                    create=True,
+                    existing_store=False,
+                )
     except _keystore.KeystoreUnavailableError as exc:
         if not existing_store:
             raise

@@ -5,6 +5,9 @@ import logging
 import secrets
 from dataclasses import dataclass
 
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
+
 _LOG = logging.getLogger(__name__)
 
 KEYCHAIN_SERVICE = "daecore"
@@ -60,6 +63,8 @@ def resolve_key(
     framework via the keyring bridge). Everything else is treated as a
     programming bug and re-raised so it surfaces in tests.
     """
+    if create:
+        require_operation_authority(Authority.KEY_MATERIAL, Effect.MUTATE)
     try:
         import keyring  # type: ignore
     except ImportError:
@@ -109,6 +114,7 @@ def resolve_key(
 
 def promote_legacy_key(account: str = KEYCHAIN_ACCOUNT_MAIN) -> bool:
     """Copy a validated legacy bare key into this home's namespace."""
+    require_operation_authority(Authority.KEY_MATERIAL, Effect.MUTATE)
     try:
         import keyring  # type: ignore
     except ImportError:
@@ -237,6 +243,7 @@ def delete_all_keys(*, home_id: str | None = None) -> dict[str, str]:
     keychain entry, so every account reports ``absent`` (the sealed-key file
     under ``~/.daecore/.keystore`` is removed by the home wipe instead).
     """
+    require_operation_authority(Authority.KEY_MATERIAL, Effect.DESTROY)
     if home_id is None:
         try:
             from daecore.security.home_identity import load_home_id

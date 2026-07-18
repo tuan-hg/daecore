@@ -90,6 +90,10 @@ def write_virtualization_ack(
     daecore_home: Path | None = None,
 ) -> Path:
     """Persist the operator's virtualized-filesystem acknowledgement."""
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
     path = _ack_path(daecore_home)
     stable_payload = {
         **asdict(finding),

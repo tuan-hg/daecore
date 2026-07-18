@@ -556,3 +556,14 @@ def test_build_index_wrapper_records_duration(tmp_path):
     finally:
         conn.close()
     assert stored is not None
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(index_and_store_write_authority):
+    """Run every test in this module under the registered store+index
+    write capability; index builds and store seeding reach guarded
+    writers that refuse without an admitted operation."""
+    yield

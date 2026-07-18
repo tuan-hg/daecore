@@ -463,7 +463,17 @@ class SupersedeAtomicityTests(unittest.TestCase):
                 except Exception as exc:  # noqa: BLE001
                     errors.append(exc)
 
-            threads = [threading.Thread(target=_annotate), threading.Thread(target=_supersede)]
+            # Fresh threads start with empty contextvars; carry the ambient
+            # operation authority into each worker via a context copy.
+            import contextvars
+            threads = [
+                threading.Thread(
+                    target=contextvars.copy_context().run, args=(_annotate,),
+                ),
+                threading.Thread(
+                    target=contextvars.copy_context().run, args=(_supersede,),
+                ),
+            ]
             for t in threads:
                 t.start()
             for t in threads:
@@ -828,3 +838,14 @@ class RevertRetryPathTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(canonical_store_authority):
+    """Run every test in this module under the registered production
+    capability for the surfaces it drives; direct backend and protocol
+    writes are guarded and refuse without an admitted operation."""
+    yield

@@ -184,6 +184,10 @@ def backup_store(store, out_dir: str | Path) -> list[Path]:
     nothing was copied: a migration must never proceed believing it has a
     backup it does not have.
     """
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     stamp = int(time.time())

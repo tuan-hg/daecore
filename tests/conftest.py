@@ -30,6 +30,268 @@ from pathlib import Path
 
 import pytest
 
+
+@pytest.fixture
+def canonical_store_authority():
+    """Run a storage-focused test under one admitted direct coordinator."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
+        initiator=Initiator.INTERNAL,
+    ):
+        yield
+
+
+@pytest.fixture
+def generation_publication_authority():
+    """Run generation publication tests under the registered refresh policy."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        'daecore.cli.refresh',
+        initiator=Initiator.INTERNAL,
+    ):
+        yield
+
+
+@pytest.fixture
+def absorb_authority():
+    """Run workspace-intake tests under the registered absorb authority."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        'daecore.cli.absorb',
+        initiator=Initiator.CLI,
+    ):
+        yield
+
+
+@pytest.fixture
+def runtime_replacement_authority():
+    """Run runtime-pointer tests under the registered update authority."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        'daecore.cli.update',
+        initiator=Initiator.CLI,
+    ):
+        yield
+
+
+@pytest.fixture
+def key_material_provision_authority():
+    """Run keystore mutation tests under explicit provisioning authority."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES['key-material-provision'],
+        initiator=Initiator.INTERNAL,
+    ):
+        yield
+
+
+@pytest.fixture
+def key_material_management_authority():
+    """Run platform key-management tests under destructive authority."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES['key-material-management'],
+        initiator=Initiator.INTERNAL,
+    ):
+        yield
+
+
+@pytest.fixture
+def host_configuration_authority():
+    """Run host-integration writer tests under explicit authority."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES['host-configuration-mutation'],
+        initiator=Initiator.INTERNAL,
+    ):
+        yield
+
+
+@pytest.fixture
+def configuration_authority():
+    """Run configuration-writer tests under explicit authority."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        initiator=Initiator.INTERNAL,
+    ):
+        yield
+
+
+@pytest.fixture
+def artifact_prune_authority():
+    """Run janitor execution tests under the registered scheduler policy."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'],
+        initiator=Initiator.SCHEDULER,
+    ):
+        yield
+
+
+@pytest.fixture
+def auto_update_authority():
+    """Run auto-update tests under the registered scheduler policy."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['auto-update'],
+        initiator=Initiator.SCHEDULER,
+    ):
+        yield
+
+
+@pytest.fixture
+def daemon_scheduler_authority():
+    """Run scheduler-state tests under the registered scheduler policy."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'],
+        initiator=Initiator.SCHEDULER,
+    ):
+        yield
+
+
+@pytest.fixture
+def control_plane_authority():
+    """Run lifecycle-control writer tests under explicit authority."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        'daecore.cli.disable',
+        initiator=Initiator.CLI,
+    ):
+        yield
+
+
+@pytest.fixture
+def reconcile_authority():
+    """Run reconcile command tests under the registered operator policy."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        'daecore.cli.reconcile',
+        initiator=Initiator.CLI,
+    ):
+        yield
+
+
+@pytest.fixture
+def doctor_fix_authority():
+    """Run doctor inspection/remediation tests under the registered fix policy."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        'daecore.cli.doctor.fix',
+        initiator=Initiator.CLI,
+    ):
+        yield
+
+
+@pytest.fixture
+def index_and_store_write_authority():
+    """Run index-build tests that also seed store rows under one registered
+    policy. The projection-outbox background operation is the production
+    surface that both mutates the canonical store and replaces index
+    generations, so its claims are the exact superset these tests need."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['projection-outbox'],
+        initiator=Initiator.SCHEDULER,
+    ):
+        yield
+
+
+@pytest.fixture
+def forget_executor_authority():
+    """Run forget-protocol tests under the registered forget policy.
+
+    The executor mutates the canonical store AND writes the pre-forget
+    recovery snapshot (a recovery-artifact mutation), so the CLI forget
+    descriptor is the exact production capability set.
+    """
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        'daecore.cli.store.forget',
+        initiator=Initiator.CLI,
+    ):
+        yield
+
+
+@pytest.fixture
+def offline_store_replacement_authority():
+    """Give low-level migration tests an explicit fenced-phase capability."""
+    from daecore.operations.admission import admit_operation
+    from daecore.operations.context import activate_operation_context
+    from daecore.operations.contract import Initiator
+    from daecore.operations.lease import acquire_operation_admission_lease
+
+    context = admit_operation(
+        'daecore.cli.store.rekey.apply',
+        initiator=Initiator.CLI,
+    )
+    lease = acquire_operation_admission_lease(exclusive=True)
+    assert lease is not None
+    context.bind_admission_lease(lease)
+    context._set_offline_phase('cutover')
+    try:
+        with activate_operation_context(context):
+            yield
+    finally:
+        context.close()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_external_control_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep lifecycle and operation-control artifacts out of the live profile."""
+    external = tmp_path.parent / f'{tmp_path.name}-external-control'
+    if os.name == 'nt':
+        monkeypatch.setenv('LOCALAPPDATA', str(external / 'local-app-data'))
+    else:
+        monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
+        monkeypatch.setenv('XDG_STATE_HOME', str(external / 'xdg-state'))
+
 _ROOT = Path(__file__).resolve().parents[1]
 _SRC = str(_ROOT / 'src')
 if _SRC in sys.path:

@@ -288,6 +288,10 @@ def commit_generation(base: str | Path, built_path: Path) -> Pointer:
     pointer or the new one, never a torn file. The previous generation stays
     intact on disk for in-flight readers and one-cycle rollback.
     """
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
     base = Path(base)
     name = built_path.name
     prefix = base.name + '.gen-'

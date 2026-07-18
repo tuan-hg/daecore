@@ -42,6 +42,8 @@ from daecore.daemon.filelock import (
     pid_is_alive,
     read_lock_state,
 )
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
 
 PYPI_JSON_URL = 'https://pypi.org/pypi/daecore/json'
 """PyPI's per-project JSON metadata endpoint for daecore."""
@@ -512,6 +514,7 @@ def _refresh_stable_relay(target_dir: Path) -> None:
     never observes a half-written file, and an interrupted refresh never
     corrupts the relay the just-swapped daemon is still serving through.
     """
+    require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
     site_dirs = [target_dir / 'Lib' / 'site-packages']  # Windows venv layout
     try:
         site_dirs.extend(sorted((target_dir / 'lib').glob('python*/site-packages')))  # POSIX

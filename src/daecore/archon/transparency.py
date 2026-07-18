@@ -396,24 +396,17 @@ def _upsert_merkle_root(
             timestamp=timestamp,
         )
         return
-    # Replace via the connection directly — MetaStore.append uses
-    # plain INSERT which would fail on UNIQUE. Treating REPLACE as the
-    # explicit path keeps the writer surface honest about overwriting
-    # the prior root.
-    conn = meta_store._connection()
-    try:
-        conn.execute(
-            'UPDATE merkle_roots SET '
-            'source_table = ?, project_id = ?, row_count = ?, '
-            'timestamp = ?, merkle_root = ? '
-            'WHERE segment_id = ?',
-            (source_table, project_id, int(row_count),
-             timestamp, merkle_root, segment_id),
-        )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
+    # MetaStore.append uses plain INSERT which would fail on UNIQUE;
+    # replace_merkle_root is the guarded overwrite path, so the
+    # tamper-evidence anchor rewrite stays on the authority surface.
+    meta_store.replace_merkle_root(
+        segment_id=segment_id,
+        source_table=source_table,
+        project_id=project_id,
+        row_count=row_count,
+        merkle_root=merkle_root,
+        timestamp=timestamp,
+    )
 
 
 def _infer_source_table(segment_id: str) -> str:

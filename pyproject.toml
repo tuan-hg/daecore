@@ -310,6 +310,8 @@ markers = [
     "e2e: end-to-end tests that spawn a real daemon; slower than unit, mandatory for production wiring paths",
     "contract: contract tests pinning cross-module discriminators (enums, name registries, action vocabularies)",
     "property: hypothesis-driven property tests over Tier-1 invariants",
+    "own_operation_authority: test sequences its own operation scopes instead of the module's ambient authority fixture",
+    "full_system_uninstall: test drives a full-system uninstall; ambient authority uses the offline system variant",
 ]
 # Suppress DeprecationWarning noise from third-party deps (sentence-
 # transformers, optimum, transformers); those warnings are upstream-owned.

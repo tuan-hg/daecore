@@ -373,8 +373,12 @@ def _build_two_workspace_index(tmp_path):
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
+        from daecore.operations.contract import Initiator
+        from daecore.operations.runtime import operation_scope
+
         os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
-        indexer.build_global_index(cfg, load_registry())
+        with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
+            indexer.build_global_index(cfg, load_registry())
     return cfg
 
 

@@ -1,4 +1,4 @@
-"""Operational maintenance helpers."""
+"""Daecore operation control and host-integration helpers."""
 
 from daecore.operations.host_align import HostAlignReport, HostConfigResult, align_hosts
 

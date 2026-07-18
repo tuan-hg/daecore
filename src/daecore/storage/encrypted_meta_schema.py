@@ -19,6 +19,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
+
 ENCRYPTED_META_SCHEMA_VERSION = 1
 """Schema-version stamp written to ``daecore_meta`` on first init."""
 
@@ -110,9 +113,71 @@ INDEX_DDL = [
     'CREATE INDEX IF NOT EXISTS idx_merkle_roots_project ON merkle_roots(project_id)',
 ]
 
+EXPECTED_ENCRYPTED_META_TABLES = frozenset({
+    'archon_global',
+    'chain_anchors',
+    'checkpoints',
+    'merkle_roots',
+    'daecore_meta',
+})
+
+EXPECTED_ENCRYPTED_META_INDEXES = frozenset({
+    'idx_archon_global_timestamp',
+    'idx_archon_global_kind',
+    'idx_archon_global_correlation',
+    'idx_chain_anchors_timestamp',
+    'idx_checkpoints_timestamp',
+    'idx_merkle_roots_source',
+    'idx_merkle_roots_project',
+})
+
+
+class EncryptedMetaSchemaMismatchError(RuntimeError):
+    """Existing encrypted meta-store does not match this runtime's schema."""
+
+
+def validate_encrypted_meta_schema(conn: Any) -> None:
+    """Validate an existing meta-store without changing durable state."""
+    tables = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+    }
+    missing_tables = sorted(EXPECTED_ENCRYPTED_META_TABLES - tables)
+    if missing_tables:
+        raise EncryptedMetaSchemaMismatchError(
+            'encrypted meta-store is missing required tables: '
+            + ', '.join(missing_tables)
+        )
+    row = conn.execute(
+        "SELECT value FROM daecore_meta "
+        "WHERE key = 'encrypted_meta_schema_version'"
+    ).fetchone()
+    actual_version = None if row is None else str(row[0]).strip()
+    expected_version = str(ENCRYPTED_META_SCHEMA_VERSION)
+    if actual_version != expected_version:
+        raise EncryptedMetaSchemaMismatchError(
+            'encrypted meta-store schema version mismatch: '
+            f"runtime={expected_version}, store={actual_version or 'missing'}"
+        )
+    indexes = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index'"
+        ).fetchall()
+    }
+    missing_indexes = sorted(EXPECTED_ENCRYPTED_META_INDEXES - indexes)
+    if missing_indexes:
+        raise EncryptedMetaSchemaMismatchError(
+            'encrypted meta-store is missing required indexes: '
+            + ', '.join(missing_indexes)
+        )
+
 
 def init_encrypted_meta_schema(conn: Any) -> None:
     """Create all meta-store tables idempotently."""
+    require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
     cur = conn.cursor()
     cur.execute(ARCHON_GLOBAL_DDL)
     cur.execute(CHAIN_ANCHORS_DDL)
@@ -132,9 +197,13 @@ __all__ = [
     'ARCHON_GLOBAL_DDL',
     'CHAIN_ANCHORS_DDL',
     'CHECKPOINTS_DDL',
+    'EXPECTED_ENCRYPTED_META_INDEXES',
+    'EXPECTED_ENCRYPTED_META_TABLES',
+    'EncryptedMetaSchemaMismatchError',
     'ENCRYPTED_META_SCHEMA_VERSION',
     'INDEX_DDL',
     'MERKLE_ROOTS_DDL',
     'META_DDL',
     'init_encrypted_meta_schema',
+    'validate_encrypted_meta_schema',
 ]

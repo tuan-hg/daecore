@@ -146,3 +146,14 @@ def test_scanner_unavailable_error_is_typed_exception():
     """ScannerUnavailableError is a RuntimeError subclass."""
     err = ScannerUnavailableError("test")
     assert isinstance(err, RuntimeError)
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(index_and_store_write_authority):
+    """Run every test in this module under the registered store+index
+    write capability; index builds and store seeding reach guarded
+    writers that refuse without an admitted operation."""
+    yield

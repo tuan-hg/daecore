@@ -244,6 +244,10 @@ def _write_update_marker(
     reuse it instead of defaulting to the unpublished ``daecore`` package name."""
     if not source_hash:
         return
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
     try:
         path = _update_marker_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -387,6 +391,46 @@ def _reconcile_plan_empty(new_exe: str, config, cwd: str) -> bool:
     except OSError:
         return False
     return proc.returncode == 0 and 'nothing to reconcile' in (proc.stdout or '')
+
+
+def _remaining_reconcile_rules(new_exe: str, config, cwd: str) -> list[str] | None:
+    """Names of the rules the NEW runtime still plans, or ``None`` on any
+    probe failure.
+
+    Distinguishes what a DRIFT exit from ``reconcile`` means: the classifier
+    rule can only converge through ``daecore memory reclassify --all`` (an
+    explicit offline operation), so the receipt must not send the operator
+    back to a ``daecore reconcile`` that will return DRIFT forever."""
+    cmd = [new_exe]
+    if config:
+        cmd += ['--config', str(config)]
+    cmd += ['reconcile', '--json']
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', cwd=cwd)
+        payload = json.loads(proc.stdout or '{}')
+        planned = payload.get('planned')
+        if payload.get('ok') is not True or not isinstance(planned, list):
+            return None
+        return [
+            str(rule.get('name'))
+            for rule in planned
+            if isinstance(rule, dict) and rule.get('name')
+        ]
+    except (OSError, ValueError):
+        return None
+
+
+def _pending_reconcile_hint(manual_rules: list[str] | None) -> str:
+    """The command sequence that actually converges the remaining drift."""
+    if manual_rules is not None and manual_rules and set(manual_rules) == {'classifier'}:
+        return 'run `daecore memory reclassify --all`'
+    if manual_rules and 'classifier' in manual_rules:
+        return (
+            'run `daecore reconcile`, then `daecore memory reclassify --all` '
+            'for the classifier anchor'
+        )
+    return 'run `daecore reconcile`'
 
 
 def _stop_daemon() -> bool:
@@ -617,6 +661,7 @@ def _update_receipt(
     restarted: bool,
     ok: bool,
     reconcile_deferred: bool = False,
+    reconcile_hint: str | None = None,
     connected: bool = False,
 ) -> None:
     """One closing summary: version transition, reconcile outcome
@@ -650,7 +695,10 @@ def _update_receipt(
         ver = version_after or version_before or 'unknown'
     rows = [('version', ver)]
     if reconcile_deferred:
-        rows.append(('reconcile', 'pending — run `daecore reconcile`'))
+        rows.append((
+            'reconcile',
+            f"pending — {reconcile_hint or 'run `daecore reconcile`'}",
+        ))
     elif reconcile_rc is not None:
         rows.append(('reconcile', 'ok' if reconcile_rc == 0 else 'see output above'))
     rows.append(('daemon',
@@ -1040,12 +1088,15 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                     env={'DAECORE_CLI_PARENT_FLOW': '1'},
                 )
             if rec_rc == exit_codes.DRIFT:
-                # Deferred, NOT converged: another holder has reconcile.lock, and
-                # the daemon will not auto-heal an expensive rebuild. This is an
-                # owed action, so it exits DRIFT below rather than reading as done.
+                # Deferred, NOT converged: either another holder has
+                # reconcile.lock, or the classifier anchor remains — that one
+                # converges only through its dedicated offline verb, so the
+                # owed action must name a command that can actually succeed.
+                pending_hint = _pending_reconcile_hint(_remaining_reconcile_rules(
+                    daecore_exe_pre, getattr(args, 'config', None), reconcile_cwd,
+                ))
                 term.step('warn', 'reconcile pending',
-                          detail='another process holds the reconcile lock; '
-                                 'run `daecore reconcile` to converge',
+                          detail=f'{pending_hint} to converge',
                           stream=sys.stdout)
         if setup_rc != 0:
             if flow is None:
@@ -1053,9 +1104,9 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             return exit_codes.FAILED
         if rec_rc == exit_codes.DRIFT:
             if flow is not None:
-                flow.finish('partial', detail='reconcile pending; run `daecore reconcile`')
+                flow.finish('partial', detail=f'reconcile pending; {pending_hint}')
             else:
-                term.summary('reconcile pending — run `daecore reconcile`',
+                term.summary(f'reconcile pending — {pending_hint}',
                              ok=True, stream=sys.stdout)
             return exit_codes.DRIFT
         if rec_rc != 0:
@@ -1239,6 +1290,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
 
     host_rc = 0
     reconcile_rc: int | None = None   # None = no reconcile ran (nothing planned / skipped)
+    reconcile_hint: str | None = None
     new_venv: Path | None = None
     try:
         if full_remove is not None:
@@ -1373,12 +1425,18 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                         env={'DAECORE_CLI_PARENT_FLOW': '1'},
                     )
                 if reconcile_rc == exit_codes.DRIFT:
-                    # Deferred, NOT converged: another holder has reconcile.lock
-                    # and the daemon won't auto-heal an expensive rebuild, so
-                    # this is an owed action. `final_rc` becomes DRIFT below.
+                    # Deferred, NOT converged: either another holder has
+                    # reconcile.lock, or a rule remains that only a dedicated
+                    # verb can converge (the classifier anchor). Probe what
+                    # the new runtime still plans so the owed action names a
+                    # command that can actually succeed.
+                    reconcile_hint = _pending_reconcile_hint(
+                        _remaining_reconcile_rules(
+                            new_exe, getattr(args, 'config', None), reconcile_cwd,
+                        )
+                    )
                     term.step('warn', 'reconcile pending',
-                              detail='another process holds the reconcile lock; '
-                                     'run `daecore reconcile` to converge the new runtime',
+                              detail=f'{reconcile_hint} to converge the new runtime',
                               stream=sys.stdout)
                 _touch_lock(lock)
 
@@ -1452,6 +1510,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         reconcile_rc=reconcile_rc, host_rc=host_rc,
         restarted=restarted, ok=(final_rc == exit_codes.OK),
         reconcile_deferred=(final_rc == exit_codes.DRIFT),
+        reconcile_hint=reconcile_hint,
         connected=flow is not None,
     )
     if flow is not None:

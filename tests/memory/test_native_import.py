@@ -15,6 +15,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from daecore.memory.native_import import (
     SOURCE_CLAUDE,
     SOURCE_CODEX,
@@ -28,6 +30,8 @@ from daecore.memory.native_import import (
 )
 from daecore.memory.schema import MemoryState
 from daecore.memory.store import MemoryStore
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 def _wire_home(monkeypatch, tmp_path):

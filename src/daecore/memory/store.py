@@ -6,6 +6,7 @@ import os
 import threading
 import time
 from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 from typing import Any, Literal
 
@@ -42,8 +43,26 @@ from daecore.memory.schema import (
     MemoryTier,
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.operations.contract import Authority, Effect
+from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+from daecore.operations.runtime import domain_authority_scope
 
 _LOG = logging.getLogger(__name__)
+_DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
+
+
+def _canonical_store_mutation(method):
+    """Admit direct facade writes and preserve stricter caller authority."""
+    @wraps(method)
+    def guarded(*args, **kwargs):
+        with domain_authority_scope(
+            internal_operation_type=_DIRECT_STORE_MUTATION,
+            authority=Authority.CANONICAL_STORE,
+            effect=Effect.MUTATE,
+        ):
+            return method(*args, **kwargs)
+
+    return guarded
 
 if os.name == 'nt':
     import msvcrt
@@ -251,12 +270,27 @@ def _load_ecs_marker_and_resolve_key(
         # since it only runs after the resolved key validates against the
         # existing store.
         effective_create = create and not store_exists
-        verdict = _keystore.resolve_key(
-            config=config_or_root,
-            encryption_required=True,
-            create=effective_create,
-            existing_store=store_exists,
-        )
+        if effective_create:
+            with domain_authority_scope(
+                internal_operation_type=(
+                    INTERNAL_OPERATION_TYPES["key-material-provision"]
+                ),
+                authority=Authority.KEY_MATERIAL,
+                effect=Effect.MUTATE,
+            ):
+                verdict = _keystore.resolve_key(
+                    config=config_or_root,
+                    encryption_required=True,
+                    create=True,
+                    existing_store=False,
+                )
+        else:
+            verdict = _keystore.resolve_key(
+                config=config_or_root,
+                encryption_required=True,
+                create=False,
+                existing_store=store_exists,
+            )
     except Exception as exc:
         reason = f"ECS marker present at {marker}" if marker_present else (
             f"encrypted memory enabled for {home}"
@@ -421,12 +455,22 @@ class MemoryStore:
                 # legacy key belongs to the existing store. Promotion is
                 # intentionally after that cryptographic validation. Skipped
                 # under recovery_ro: a read-only open must never write to
-                # the keychain.
+                # the keychain. The keychain write is a one-time namespace
+                # migration, so escalate through the registered key-material
+                # provisioning coordinator — ordinary read/write operations
+                # do not carry a key-material claim of their own.
                 self._backend._connection()
                 try:
                     from daecore.security.keychain_common import promote_legacy_key
 
-                    promoted = promote_legacy_key()
+                    with domain_authority_scope(
+                        internal_operation_type=(
+                            INTERNAL_OPERATION_TYPES["key-material-provision"]
+                        ),
+                        authority=Authority.KEY_MATERIAL,
+                        effect=Effect.MUTATE,
+                    ):
+                        promoted = promote_legacy_key()
                 except Exception as exc:  # noqa: BLE001 — open must still succeed
                     _LOG.warning(
                         'legacy key validated but keychain promotion failed: %s',
@@ -627,10 +671,12 @@ class MemoryStore:
     # Event passthrough
     # ------------------------------------------------------------------
 
+    @_canonical_store_mutation
     def append_event(self, event: MemoryEvent) -> None:
         with self._locked():
             self._backend._append_event_unlocked(event)
 
+    @_canonical_store_mutation
     def append_event_type(
         self,
         record_id: str,
@@ -702,6 +748,7 @@ class MemoryStore:
             now=now, threshold=threshold, window_hours=window_hours,
         )
 
+    @_canonical_store_mutation
     def reinforce_edges(
         self,
         record_ids: list[str],
@@ -714,6 +761,7 @@ class MemoryStore:
             record_ids, now=now, edge_type=edge_type, weight_delta=weight_delta,
         )
 
+    @_canonical_store_mutation
     def save_record(
         self,
         record: MemoryRecord,
@@ -723,6 +771,7 @@ class MemoryStore:
     ) -> MemoryRecord:
         return self._engine.save_record(record, event_type=event_type, reason=reason)
 
+    @_canonical_store_mutation
     def remember(
         self,
         content: str,
@@ -785,6 +834,7 @@ class MemoryStore:
             workspace_id=workspace_id,
         )
 
+    @_canonical_store_mutation
     def activate(
         self,
         record_id: str,
@@ -802,6 +852,7 @@ class MemoryStore:
             metadata=metadata, query=query,
         )
 
+    @_canonical_store_mutation
     def activate_many(
         self,
         record_ids: list[str],
@@ -816,6 +867,7 @@ class MemoryStore:
             now=now, reason=reason, coactivate_all=coactivate_all,
         )
 
+    @_canonical_store_mutation
     def update_many(
         self,
         records_to_update: list[MemoryRecord],
@@ -827,6 +879,7 @@ class MemoryStore:
             records_to_update, event_type=event_type, reason=reason,
         )
 
+    @_canonical_store_mutation
     def patch_matching_under_lock(self, **kwargs) -> dict:
         """Delegate to the engine's atomic predicate-patch (see engine)."""
         return self._engine.patch_matching_under_lock(**kwargs)

@@ -148,6 +148,11 @@ def resolve_key(
     cannot leave a stray key behind. The machine-derived tier is deterministic
     (computed, never stored), so it is unaffected.
     """
+    if create:
+        from daecore.operations.context import require_operation_authority
+        from daecore.operations.contract import Authority, Effect
+
+        require_operation_authority(Authority.KEY_MATERIAL, Effect.MUTATE)
     if not prefer_machine_derived:
         # Call the tier probes with NO args on the default (create=True) path so
         # existing stubs of _try_*_backend (no-arg callables) keep working; only

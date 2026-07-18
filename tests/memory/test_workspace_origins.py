@@ -263,3 +263,13 @@ def test_resolve_history_admits_a_corroborated_predecessor(tmp_path):
         [], 'zebra retired', at, store,
     )
     assert any(item.get('memory_id') == 'm_shared_pred' for item in items)
+
+
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(canonical_store_authority):
+    """Run every test in this module under the registered production
+    capability for the surfaces it drives; direct backend and protocol
+    writes are guarded and refuse without an admitted operation."""
+    yield

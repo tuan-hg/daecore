@@ -1,0 +1,278 @@
+"""Pure admission decision and runtime-context minting."""
+from __future__ import annotations
+
+import time
+import uuid
+
+from daecore.operations.context import OperationContext, _mint_operation_context
+from daecore.operations.contract import Initiator, Posture
+from daecore.operations.errors import OperationRefusal, OperationRefusedError
+from daecore.operations.lease import acquire_operation_admission_lease
+from daecore.operations.registry import descriptor_for, registry_generation
+
+
+def _refuse(
+    code: str,
+    requested_operation: str,
+    *,
+    initiator: Initiator,
+    reason: str,
+    blocked_by: str | None = None,
+    posture: Posture = Posture.LIVE,
+    retryable: bool = False,
+    retry_after_class: str | None = None,
+    recovery_action: str | None = None,
+    correlation_id: str | None = None,
+) -> OperationRefusedError:
+    refusal = OperationRefusal(
+        code=code,
+        requested_operation=requested_operation,
+        blocked_by=blocked_by,
+        posture=posture.value,
+        retryable=retryable,
+        retry_after_class=retry_after_class,
+        recovery_action=recovery_action,
+        correlation_id=correlation_id,
+        reason=reason,
+    )
+    from daecore.operations.trace import emit_operation_refusal
+
+    emit_operation_refusal(refusal, initiator=initiator)
+    return OperationRefusedError(refusal)
+
+
+def _maintenance_refusal(operation_type: str, *, initiator: Initiator):
+    # Durable fence artifacts are the only admission barrier: they are the
+    # authority every surface already agrees on, and reading them costs no
+    # lock. Consulting the lifecycle lease here instead would refuse an
+    # operation's OWN child processes (`update` holds the lease across the
+    # `setup`/`reconcile`/`warm` children it spawns) and would put an
+    # exclusive lock probe on every admission, where it can lose the
+    # single-shot acquire that `update` and `uninstall` depend on.
+    from daecore.daemon.spawn_guard import maintenance_artifact_spawn_refusal
+
+    decision = maintenance_artifact_spawn_refusal()
+    if decision is None:
+        return None
+    return _refuse(
+        "operation.maintenance_active",
+        operation_type,
+        initiator=initiator,
+        reason=decision.reason or "installation maintenance is active",
+        blocked_by=decision.operation,
+        posture=Posture.OFFLINE,
+        retryable=decision.retryable,
+        retry_after_class="after-maintenance" if decision.retryable else None,
+        recovery_action=(
+            "run `daecore maintenance status`; if recovery is required, "
+            "preview `daecore maintenance recover`"
+            if decision.correlation_id
+            else "run `daecore maintenance status` to inspect lifecycle "
+            "control state"
+        ),
+        correlation_id=decision.correlation_id,
+    )
+
+
+_UNINSTALL_OPERATION_TYPES = frozenset({
+    "daecore.cli.uninstall.preview",
+    "daecore.cli.uninstall.host",
+    "daecore.cli.uninstall.system",
+})
+
+
+def _uninstall_transaction_refusal(operation_type: str, *, initiator: Initiator):
+    # A committed-but-incomplete uninstall means the installation is mid-
+    # destruction (or was, when the coordinator died). Ordinary operations
+    # must not run against a half-removed home; only the uninstall command
+    # itself stays admissible so it can converge its own journal. The journal
+    # file does not exist outside that window, so the common-path cost is one
+    # stat miss.
+    if operation_type in _UNINSTALL_OPERATION_TYPES:
+        return None
+    from daecore.daemon.uninstall_transaction import (
+        RecoveryStatus,
+        inspect_uninstall_transaction,
+    )
+
+    result = inspect_uninstall_transaction()
+    if result.status not in {RecoveryStatus.PENDING, RecoveryStatus.FAILED}:
+        return None
+    return _refuse(
+        "operation.uninstall_pending",
+        operation_type,
+        initiator=initiator,
+        reason=result.reason or "an interrupted uninstall requires convergence",
+        blocked_by="uninstall",
+        posture=Posture.OFFLINE,
+        retryable=True,
+        retry_after_class="after-maintenance",
+        recovery_action=(
+            "run `daecore uninstall --dry-run` to inspect the interrupted "
+            "transaction, then `daecore uninstall` to converge it"
+        ),
+    )
+
+
+def admit_operation(
+    operation_type: str,
+    *,
+    initiator: Initiator,
+    correlation_id: str | None = None,
+    timeout_sec: float = 0.0,
+) -> OperationContext:
+    """Validate policy, acquire live exclusion, and mint one local context.
+
+    Offline operations intentionally return before taking the exclusive
+    admission lease. Their maintenance coordinator first publishes durable
+    intent and drains existing shared holders, then binds the exclusive lease
+    before frozen identity capture or authoritative mutation.
+    """
+    descriptor = descriptor_for(operation_type)
+    if descriptor is None:
+        raise _refuse(
+            "operation.unknown",
+            operation_type,
+            initiator=initiator,
+            reason="operation is not registered in this runtime",
+            recovery_action="update the operation registry before invoking this entry point",
+        )
+    if initiator not in descriptor.initiators:
+        raise _refuse(
+            "operation.initiator_refused",
+            operation_type,
+            initiator=initiator,
+            reason=(
+                f"{initiator.value} is not an allowed initiator for "
+                f"{operation_type}"
+            ),
+        )
+    if timeout_sec < 0:
+        raise ValueError("operation admission timeout must be non-negative")
+
+    if not descriptor.safe_during_maintenance:
+        refusal = _maintenance_refusal(operation_type, initiator=initiator)
+        if refusal is None:
+            refusal = _uninstall_transaction_refusal(
+                operation_type,
+                initiator=initiator,
+            )
+        if refusal is not None:
+            raise refusal
+
+    normalized_correlation = str(correlation_id or uuid.uuid4()).strip()
+    if not normalized_correlation:
+        raise ValueError("operation correlation id must be non-empty")
+    deadline = (
+        None
+        if descriptor.deadline_sec is None
+        else time.monotonic() + descriptor.deadline_sec
+    )
+    context = _mint_operation_context(
+        descriptor=descriptor,
+        initiator=initiator,
+        correlation_id=normalized_correlation,
+        registry_generation=registry_generation(),
+        effective_posture=descriptor.minimum_posture,
+        deadline_monotonic=deadline,
+    )
+
+    if descriptor.safe_during_maintenance or descriptor.minimum_posture is Posture.OFFLINE:
+        return context
+
+    lease = acquire_operation_admission_lease(
+        exclusive=False,
+        timeout_sec=timeout_sec,
+    )
+    if lease is None:
+        context.close()
+        raise _refuse(
+            "operation.admission_busy",
+            operation_type,
+            initiator=initiator,
+            reason="installation operation admission is exclusively held",
+            blocked_by="installation maintenance",
+            posture=Posture.OFFLINE,
+            retryable=True,
+            retry_after_class="after-maintenance",
+        )
+    context.bind_admission_lease(lease)
+
+    # The maintenance coordinator publishes intent before waiting for shared
+    # holders. Rechecking under the shared lease closes check-to-lock races:
+    # either this operation is counted as an existing holder or it withdraws.
+    # The uninstall journal commits only AFTER the coordinator binds the
+    # exclusive admission lease, so holding the shared lease here already
+    # proves no committed destructive window is open — rechecking the
+    # maintenance artifacts alone is sufficient.
+    refusal = _maintenance_refusal(operation_type, initiator=initiator)
+    if refusal is not None:
+        context.close()
+        raise refusal
+    return context
+
+
+def admit_recovery_operation(
+    operation_type: str,
+    *,
+    expected_correlation_id: str,
+    allow_intent_only: bool = False,
+) -> OperationContext:
+    """Mint recovery authority only for exact durable maintenance lineage."""
+    descriptor = descriptor_for(operation_type)
+    if (
+        descriptor is None
+        or Initiator.RECOVERY not in descriptor.initiators
+        or descriptor.minimum_posture is not Posture.OFFLINE
+    ):
+        raise _refuse(
+            "operation.recovery_unregistered",
+            operation_type,
+            initiator=Initiator.RECOVERY,
+            reason="operation has no registered offline recovery contract",
+        )
+    from daecore.daemon.maintenance.intent import read_maintenance_intent
+    from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+
+    intent = read_maintenance_intent()
+    manifest = read_maintenance_manifest()
+    if intent is None:
+        raise _refuse(
+            "operation.recovery_lineage_mismatch",
+            operation_type,
+            initiator=Initiator.RECOVERY,
+            reason="maintenance recovery intent is missing",
+        )
+    exact_intent = (
+        intent.operation == operation_type
+        and intent.correlation_id == expected_correlation_id
+    )
+    exact_manifest = (
+        manifest is not None
+        and manifest.operation_type == operation_type
+        and manifest.intent_correlation_id == expected_correlation_id
+        and manifest.intent_hash == intent.intent_hash
+    )
+    if not exact_intent or (manifest is None) != allow_intent_only or (
+        manifest is not None and not exact_manifest
+    ):
+        raise _refuse(
+            "operation.recovery_lineage_mismatch",
+            operation_type,
+            initiator=Initiator.RECOVERY,
+            reason="requested recovery does not match the durable maintenance lineage",
+            blocked_by=intent.operation,
+            posture=Posture.OFFLINE,
+            correlation_id=intent.correlation_id,
+        )
+    return _mint_operation_context(
+        descriptor=descriptor,
+        initiator=Initiator.RECOVERY,
+        correlation_id=str(uuid.uuid4()),
+        registry_generation=registry_generation(),
+        effective_posture=Posture.OFFLINE,
+        deadline_monotonic=None,
+    )
+
+
+__all__ = ["admit_operation", "admit_recovery_operation"]

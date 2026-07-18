@@ -1,0 +1,165 @@
+"""Execution wrapper for admitted operations."""
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+
+from daecore.operations.admission import admit_operation, admit_recovery_operation
+from daecore.operations.context import (
+    OperationContext,
+    activate_operation_context,
+    current_operation_context,
+)
+from daecore.operations.contract import Authority, Effect, Initiator, Posture
+from daecore.operations.errors import OperationAuthorityError
+from daecore.operations.trace import emit_operation_event
+
+
+@dataclass(frozen=True)
+class ActiveOperation:
+    operation_type: str
+    correlation_id: str
+    initiator: str
+    posture: str
+    started_monotonic: float
+
+
+_active_lock = threading.Lock()
+_active_operations: dict[str, ActiveOperation] = {}
+
+
+def active_operations_snapshot() -> tuple[ActiveOperation, ...]:
+    with _active_lock:
+        return tuple(sorted(
+            _active_operations.values(),
+            key=lambda item: (item.started_monotonic, item.correlation_id),
+        ))
+
+
+@contextmanager
+def _activate_scope(context: OperationContext) -> Iterator[OperationContext]:
+    active = ActiveOperation(
+        operation_type=context.descriptor.operation_type,
+        correlation_id=context.correlation_id,
+        initiator=context.initiator.value,
+        posture=context.effective_posture.value,
+        started_monotonic=context.started_monotonic,
+    )
+    with _active_lock:
+        if context.correlation_id in _active_operations:
+            context.close()
+            raise RuntimeError("operation correlation id is already active")
+        _active_operations[context.correlation_id] = active
+    emit_operation_event("operation.started", context)
+    try:
+        with activate_operation_context(context):
+            yield context
+    except BaseException as exc:
+        emit_operation_event(
+            "operation.failed",
+            context,
+            level="error",
+            duration_ms=round((time.monotonic() - context.started_monotonic) * 1000, 1),
+            error_type=type(exc).__name__,
+        )
+        raise
+    else:
+        emit_operation_event(
+            "operation.completed",
+            context,
+            duration_ms=round((time.monotonic() - context.started_monotonic) * 1000, 1),
+            outcome="completed",
+        )
+    finally:
+        with _active_lock:
+            _active_operations.pop(context.correlation_id, None)
+        context.close()
+
+
+@contextmanager
+def operation_scope(
+    operation_type: str,
+    *,
+    initiator: Initiator,
+    correlation_id: str | None = None,
+    timeout_sec: float = 0.0,
+) -> Iterator[OperationContext]:
+    """Admit, activate, trace, and release one operation."""
+    context = admit_operation(
+        operation_type,
+        initiator=initiator,
+        correlation_id=correlation_id,
+        timeout_sec=timeout_sec,
+    )
+    with _activate_scope(context) as activated:
+        yield activated
+
+
+@contextmanager
+def domain_operation_scope(operation_type: str) -> Iterator[OperationContext]:
+    """Reuse an exact caller context or centrally admit a direct domain call."""
+    current = current_operation_context()
+    if current is not None:
+        if current.descriptor.operation_type != operation_type:
+            raise OperationAuthorityError(
+                "domain operation cannot borrow authority from another operation"
+            )
+        yield current
+        return
+    with operation_scope(
+        operation_type,
+        initiator=Initiator.INTERNAL,
+    ) as admitted:
+        yield admitted
+
+
+@contextmanager
+def domain_authority_scope(
+    *,
+    internal_operation_type: str,
+    authority: Authority,
+    effect: Effect,
+) -> Iterator[OperationContext]:
+    """Reuse caller authority or admit one registered direct coordinator."""
+    current = current_operation_context()
+    if current is not None and current.descriptor.permits(authority, effect):
+        current.require(authority, effect)
+        yield current
+        return
+    if current is not None and current.descriptor.minimum_posture is Posture.OFFLINE:
+        current.require(authority, effect)
+    with operation_scope(
+        internal_operation_type,
+        initiator=Initiator.INTERNAL,
+    ) as admitted:
+        admitted.require(authority, effect)
+        yield admitted
+
+
+@contextmanager
+def recovery_operation_scope(
+    operation_type: str,
+    *,
+    expected_correlation_id: str,
+    allow_intent_only: bool = False,
+) -> Iterator[OperationContext]:
+    context = admit_recovery_operation(
+        operation_type,
+        expected_correlation_id=expected_correlation_id,
+        allow_intent_only=allow_intent_only,
+    )
+    with _activate_scope(context) as activated:
+        yield activated
+
+
+__all__ = [
+    "ActiveOperation",
+    "active_operations_snapshot",
+    "domain_operation_scope",
+    "domain_authority_scope",
+    "operation_scope",
+    "recovery_operation_scope",
+]

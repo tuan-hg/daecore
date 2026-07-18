@@ -523,10 +523,20 @@ class SetupSchemaVersionECSTests(_EncstoreSignalsBase):
         project_key = derive_project_key(self._sentinel_master, project_id)
         backend = SqlcipherBackend(project_dir, project_key)
         try:
-            backend.write_records({
-                f'mem_schema_{i:04d}': MemoryRecord.from_dict(_make_record_dict(i))
-                for i in range(2)
-            })
+            from daecore.operations.contract import Initiator
+            from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+            from daecore.operations.runtime import operation_scope
+
+            with operation_scope(
+                INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
+                initiator=Initiator.INTERNAL,
+            ):
+                backend.write_records({
+                    f'mem_schema_{i:04d}': MemoryRecord.from_dict(
+                        _make_record_dict(i),
+                    )
+                    for i in range(2)
+                })
         finally:
             backend.close()
         # Drop the ECS marker so the check routes through the ECS branch.
@@ -604,6 +614,29 @@ class SetupSchemaVersionECSTests(_EncstoreSignalsBase):
         self.assertEqual(finding.status, 'OK')
         self.assertIn('encrypted_schema_version', finding.message)
         self.assertEqual(modes, ['recovery-ro'])
+
+    def test_setup_schema_version_key_probe_is_get_only(self) -> None:
+        """A diagnostic schema probe must never provision key material."""
+        self._seed_ecs_store('proj-schema-get-only')
+        calls: list[dict] = []
+        self._keystore.resolve_key = _make_mint_tracking_resolver(
+            self._home,
+            calls,
+            self._healthy_verdict,
+        )
+
+        import types as _types
+
+        from daecore.doctor.checks import _check_setup_schema_version
+
+        finding = _check_setup_schema_version(_types.SimpleNamespace(
+            memory_root=self._home / 'memory',
+            repo_root=self._home,
+        ))
+
+        self.assertEqual(finding.status, 'OK')
+        self.assertTrue(calls)
+        self.assertIs(calls[0].get('create'), False)
 
     def test_setup_schema_version_reports_guard_refusal_without_crashing(self) -> None:
         self._seed_ecs_store('proj-schema-unsafe')
@@ -1423,3 +1456,14 @@ class PlaintextAtRestTests(unittest.TestCase):
 
 if __name__ == '__main__':  # pragma: no cover — direct-run convenience
     unittest.main()
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(doctor_fix_authority):
+    """Run every test in this module under the registered doctor-fix
+    capability; direct check/remediation calls reach guarded writers that
+    refuse without an admitted operation."""
+    yield

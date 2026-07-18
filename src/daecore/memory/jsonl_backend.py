@@ -6,11 +6,13 @@ all decisions about what to persist.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
 import time
 from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,20 @@ from daecore.memory.schema import (
     ProjectionObligation,
     utc_now,
 )
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
+
+
+def _requires_store_effect(effect: Effect):
+    def decorate(method):
+        @wraps(method)
+        def guarded(*args, **kwargs):
+            require_operation_authority(Authority.CANONICAL_STORE, effect)
+            return method(*args, **kwargs)
+
+        return guarded
+
+    return decorate
 
 if os.name == 'nt':
     import msvcrt
@@ -163,6 +179,7 @@ class JsonlBackend:
                     finally:
                         handle.close()
 
+    @_requires_store_effect(Effect.MUTATE)
     def _atomic_write_text(self, path: Path, text: str) -> None:
         self._ensure_dir()
         tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
@@ -189,6 +206,41 @@ class JsonlBackend:
                 record = MemoryRecord.from_dict(json.loads(line))
                 records[record.id] = record
         return records
+
+    def read_identity_snapshot(self) -> dict[str, object]:
+        """Return a path-free semantic identity for the legacy JSONL store."""
+        from daecore.memory.schema import MEMORY_SCHEMA_VERSION
+
+        records = [
+            record.to_dict()
+            for record in sorted(self._read_records().values(), key=lambda item: item.id)
+        ]
+        events = [event.to_dict() for event in self.list_events()]
+        edges = [
+            edge.to_dict()
+            for edge in sorted(self._read_edges().values(), key=lambda item: item.id)
+        ]
+        payload = json.dumps(
+            {
+                'records': records,
+                'events': events,
+                'edges': edges,
+            },
+            sort_keys=True,
+            separators=(',', ':'),
+            ensure_ascii=False,
+        ).encode('utf-8')
+        pending = self.pending_projection()
+        return {
+            'semantic_sha256': hashlib.sha256(payload).hexdigest(),
+            'schema_version': str(MEMORY_SCHEMA_VERSION),
+            'record_count': len(records),
+            'projection_outbox_count': len(pending),
+            'projection_outbox_max_seq': max(
+                (item.seq for item in pending),
+                default=0,
+            ),
+        }
 
     def get_record(self, record_id: str) -> MemoryRecord | None:
         """Single-record read by id. The JSONL backend has no on-disk index, so
@@ -286,6 +338,7 @@ class JsonlBackend:
             items = items[:max(0, int(limit))]
         return items
 
+    @_requires_store_effect(Effect.MUTATE)
     def complete_projection(self, seq: int) -> None:
         with self._projection_lock:
             for record_id, item in self._projection_pending.items():
@@ -293,6 +346,7 @@ class JsonlBackend:
                     del self._projection_pending[record_id]
                     break
 
+    @_requires_store_effect(Effect.MUTATE)
     def record_projection_failure(self, seq: int, error: str) -> None:
         from dataclasses import replace as _replace
 
@@ -341,6 +395,7 @@ class JsonlBackend:
         instead, never this journal)."""
         return self.memory_dir / '.content-rekey.journal'
 
+    @_requires_store_effect(Effect.REPLACE)
     def commit_rekey(
         self,
         *,
@@ -362,12 +417,54 @@ class JsonlBackend:
 
         """
         self._ensure_dir()
+        self._write_and_apply_journal(
+            records=records, events=events, edges=edges,
+        )
+
+    @_requires_store_effect(Effect.REPLACE)
+    def commit_snapshot_restore(
+        self,
+        *,
+        records: dict[str, MemoryRecord],
+        events: list[MemoryEvent] | None,
+        edges: dict[str, MemoryEdge],
+        restored_ids: set[str],
+    ) -> None:
+        """Persist a snapshot restore's records+events+edges as one unit.
+
+        Same journaled-replace crash safety as :meth:`commit_rekey` — a
+        crash between the journal and the replaces is healed by
+        :meth:`recover_pending_rekey` — but the projection queue is updated
+        additively: only the restored ids get an obligation, and pending
+        obligations for untouched records survive. ``commit_rekey`` enqueues
+        nothing at all here, so a restore routed through it would leave the
+        recovered records absent from the retrieval index.
+
+        ``events=None`` leaves ``events.jsonl`` byte-for-byte untouched; the
+        caller appends instead. It exists for a caller that could not parse
+        the current log and therefore must not rewrite it — replacing a log
+        that failed to load would destroy the readable history it still
+        holds.
+        """
+        self._ensure_dir()
+        self._write_and_apply_journal(
+            records=records, events=events, edges=edges,
+        )
+        for record_id in sorted(restored_ids):
+            self._enqueue_projection(record_id, 'upsert')
+
+    def _write_and_apply_journal(
+        self,
+        *,
+        records: dict[str, MemoryRecord],
+        events: list[MemoryEvent] | None,
+        edges: dict[str, MemoryEdge],
+    ) -> None:
+        """Journal the full target state, then replace. ``events=None``
+        keeps the existing events file out of the replace set."""
         records_text = ''.join(
             json.dumps(r.to_dict(), sort_keys=True) + '\n'
             for r in sorted(records.values(), key=lambda r: (r.created_at, r.id))
-        )
-        events_text = ''.join(
-            json.dumps(e.to_dict(), sort_keys=True) + '\n' for e in events
         )
         edges_text = ''.join(
             json.dumps(e.to_dict(), sort_keys=True) + '\n'
@@ -375,13 +472,17 @@ class JsonlBackend:
         )
         journal = {
             'records': records_text,
-            'events': events_text,
             'edges': edges_text,
         }
+        if events is not None:
+            journal['events'] = ''.join(
+                json.dumps(e.to_dict(), sort_keys=True) + '\n' for e in events
+            )
         self._write_journal(journal)
         self._apply_journal(journal)
         self._clear_journal()
 
+    @_requires_store_effect(Effect.REPLACE)
     def _write_journal(self, journal: dict[str, str]) -> None:
         """Write the rekey journal durably (fsync file AND parent dir) so a
         crash after this returns leaves a replayable manifest on disk."""
@@ -402,13 +503,17 @@ class JsonlBackend:
                     pass
 
     def _apply_journal(self, journal: dict[str, str]) -> None:
-        """Replace records/events/edges with the journaled target state. Each
-        file write is itself atomic (temp + replace); the journal makes the
-        SET of three writes recoverable as a unit."""
+        """Replace the journaled files with their target state. Each file
+        write is itself atomic (temp + replace); the journal makes the SET
+        of writes recoverable as a unit. ``events`` is optional: a restore
+        that could not parse the existing log journals records+edges only,
+        leaving the log untouched."""
         self._atomic_write_text(self.records_path, journal['records'])
-        self._atomic_write_text(self.events_path, journal['events'])
+        if 'events' in journal:
+            self._atomic_write_text(self.events_path, journal['events'])
         self._atomic_write_text(self.edges_path, journal['edges'])
 
+    @_requires_store_effect(Effect.REPLACE)
     def _clear_journal(self) -> None:
         path = self.rekey_journal_path
         try:
@@ -417,7 +522,19 @@ class JsonlBackend:
             return
         self._fsync_parent_dir(path)
 
-    def recover_pending_rekey(self) -> bool:
+    def pending_rekey_journal_bytes(self) -> bytes | None:
+        """Return the raw pending journal, or None when none is staged.
+
+        Read-only: maintenance recovery uses the exact bytes as the sealed
+        evidence it validates before replaying under the fence.
+        """
+        try:
+            return self.rekey_journal_path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    @_requires_store_effect(Effect.REPLACE)
+    def recover_pending_rekey(self, *, clear_journal: bool = True) -> bool:
         """Replay a leftover content-rekey journal, if one exists.
 
         Called at the TOP of ``content_rekey`` (before the census) so a store
@@ -425,6 +542,13 @@ class JsonlBackend:
         census runs -- otherwise the census would see content-keyed records,
         report zero work, and return the early no-op, masking the orphaned
         events/edges forever. Returns True when a journal was replayed.
+
+        ``clear_journal=False`` replays without removing the journal:
+        maintenance recovery replays at its apply boundary but keeps the
+        journal as the durable evidence its finalize boundary re-validates,
+        then discards via :meth:`discard_pending_rekey`. Replaying the same
+        journal twice converges to the same state, so a crash between the
+        two boundaries stays repairable.
 
         A corrupt/unreadable journal is removed rather than crashing the
         migration: the original files are still in a consistent (pre- or
@@ -436,14 +560,25 @@ class JsonlBackend:
             return False
         try:
             journal = json.loads(path.read_text(encoding='utf-8'))
-            if not all(k in journal for k in ('records', 'events', 'edges')):
-                raise ValueError('journal missing one of records/events/edges')
+            # `events` is optional (see `_apply_journal`); records and edges
+            # are always journaled together.
+            if not all(k in journal for k in ('records', 'edges')):
+                raise ValueError('journal missing records or edges')
         except (json.JSONDecodeError, ValueError, OSError):
             self._clear_journal()
             return False
         self._apply_journal(journal)
-        self._clear_journal()
+        if clear_journal:
+            self._clear_journal()
         return True
+
+    @_requires_store_effect(Effect.REPLACE)
+    def discard_pending_rekey(self) -> bool:
+        """Remove a pending journal without applying it. Returns whether one
+        existed. Pairs with ``recover_pending_rekey(clear_journal=False)``."""
+        existed = self.rekey_journal_path.exists()
+        self._clear_journal()
+        return existed
 
     def _read_edges(self) -> dict[str, MemoryEdge]:
         if not self.edges_path.exists():
@@ -462,6 +597,7 @@ class JsonlBackend:
             ''.join(json.dumps(e.to_dict(), sort_keys=True) + '\n' for e in ordered),
         )
 
+    @_requires_store_effect(Effect.MUTATE)
     def _append_event_unlocked(self, event: MemoryEvent) -> None:
         self._ensure_dir()
         with self.events_path.open('a', encoding='utf-8') as f:

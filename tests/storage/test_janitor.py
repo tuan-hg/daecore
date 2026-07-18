@@ -19,6 +19,8 @@ import pytest
 from daecore.storage import janitor
 from daecore.time_utils import format_time
 
+pytestmark = pytest.mark.usefixtures('artifact_prune_authority')
+
 # ---------------------------------------------------------------------------
 # Fixture helpers
 # ---------------------------------------------------------------------------

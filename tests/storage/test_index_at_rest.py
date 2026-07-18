@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures('generation_publication_authority')
+
 
 def _install_key(monkeypatch, home: Path, master: bytes) -> bytes:
     from daecore.security.keys import derive_index_key

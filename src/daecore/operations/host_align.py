@@ -22,7 +22,7 @@ import sys
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -111,35 +111,46 @@ def align_hosts(
             False,
             recovery.reason,
         )])
-    try:
-        attempt = acquire_host_config_lease(operation='hosts-align')
-    except OSError as exc:
-        return HostAlignReport([HostConfigResult(
-            '<host-config-lock>',
-            True,
-            True,
-            False,
-            f'{type(exc).__name__}: {exc}',
-        )])
-    if attempt.lease is None:
-        return HostAlignReport([HostConfigResult(
-            '<host-config-lock>',
-            True,
-            True,
-            False,
-            attempt.decision.reason,
-        )])
-    try:
-        return _align_hosts_locked(
-            config_paths,
-            canonical_command=canonical_command,
-            canonical_args=canonical_args,
-            apply=True,
-            restart_daemon_fn=restart_daemon_fn,
-            write_marker_fn=write_marker_fn,
-        )
-    finally:
-        attempt.lease.release()
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=(
+            INTERNAL_OPERATION_TYPES['host-configuration-mutation']
+        ),
+        authority=Authority.HOST_INTEGRATION,
+        effect=Effect.MUTATE,
+    ):
+        try:
+            attempt = acquire_host_config_lease(operation='hosts-align')
+        except OSError as exc:
+            return HostAlignReport([HostConfigResult(
+                '<host-config-lock>',
+                True,
+                True,
+                False,
+                f'{type(exc).__name__}: {exc}',
+            )])
+        if attempt.lease is None:
+            return HostAlignReport([HostConfigResult(
+                '<host-config-lock>',
+                True,
+                True,
+                False,
+                attempt.decision.reason,
+            )])
+        try:
+            return _align_hosts_locked(
+                config_paths,
+                canonical_command=canonical_command,
+                canonical_args=canonical_args,
+                apply=True,
+                restart_daemon_fn=restart_daemon_fn,
+                write_marker_fn=write_marker_fn,
+            )
+        finally:
+            attempt.lease.release()
 
 
 def _align_hosts_locked(
@@ -152,6 +163,11 @@ def _align_hosts_locked(
     write_marker_fn: Callable[[int, str | None], Path | None] | None = None,
 ) -> HostAlignReport:
     """Align host files after the caller acquired any required writer lease."""
+    if apply:
+        from daecore.operations.context import require_operation_authority
+        from daecore.operations.contract import Authority, Effect
+
+        require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
     results: list[HostConfigResult] = []
     if canonical_command is not None:
         expected_command = canonical_command
@@ -248,7 +264,7 @@ def _write_align_marker(changed: int, fingerprint: str | None) -> Path | None:
         except Exception:  # noqa: BLE001 - fingerprint compute is best-effort
             fingerprint = None
     payload = {
-        "timestamp": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
         "epoch": _utc_epoch(),
         "fingerprint": fingerprint,
         "changed": changed,
@@ -280,8 +296,14 @@ def read_align_marker() -> dict[str, Any] | None:
 
 
 def _utc_epoch() -> int:
-    """Return wall-clock UTC epoch seconds (test-injectable indirectly)."""
-    return int(datetime.utcnow().timestamp())
+    """Return wall-clock UTC epoch seconds (test-injectable indirectly).
+
+    Aware UTC, not `utcnow()`: the naive form carries no offset, so
+    `.timestamp()` reinterprets it as local time and skews the value by the
+    machine's UTC offset — which pushed the doctor freshness window
+    (`0 <= now - epoch <= 86400`) permanently out of range off UTC+0.
+    """
+    return int(datetime.now(UTC).timestamp())
 
 
 def _probe_daemon_restart() -> bool:

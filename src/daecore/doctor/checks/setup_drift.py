@@ -193,7 +193,12 @@ def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
             f'encrypted-store dependency unavailable: {exc}',
         )
     try:
-        verdict = _keystore.resolve_key(config=None, encryption_required=False)
+        verdict = _keystore.resolve_key(
+            config=None,
+            encryption_required=False,
+            create=False,
+            existing_store=True,
+        )
     except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
         return DoctorFinding(
             'setup-schema-version', 'SKIP',

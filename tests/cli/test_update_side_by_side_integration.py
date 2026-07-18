@@ -19,8 +19,12 @@ from argparse import Namespace
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from daecore.cli import update_commands as up
 from daecore.daemon import runtime
+
+pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
 # The shape harness lives under tests/term/; make the `tests` package importable
 # from this (package-less) tests/cli module so glyph assertions ride the shared

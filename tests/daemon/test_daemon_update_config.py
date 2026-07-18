@@ -17,16 +17,22 @@ from daecore.daemon.update_config import get_auto_update, set_auto_update  # noq
 
 
 class SetAutoUpdateTests:
-    def test_disable_writes_auto_false_into_new_file(self, tmp_path):
+    # Config writes are guarded mutations; run under the registered
+    # configuration authority like every production caller.
+    def test_disable_writes_auto_false_into_new_file(
+        self, tmp_path, configuration_authority,
+    ):
         path = set_auto_update(project_root=tmp_path, enabled=False)
         assert path == tmp_path / 'daecore.toml'
         assert get_auto_update(project_root=tmp_path) is False
 
-    def test_enable_writes_auto_true(self, tmp_path):
+    def test_enable_writes_auto_true(self, tmp_path, configuration_authority):
         set_auto_update(project_root=tmp_path, enabled=True)
         assert get_auto_update(project_root=tmp_path) is True
 
-    def test_round_trip_disable_then_enable_then_disable(self, tmp_path):
+    def test_round_trip_disable_then_enable_then_disable(
+        self, tmp_path, configuration_authority,
+    ):
         set_auto_update(project_root=tmp_path, enabled=False)
         assert get_auto_update(project_root=tmp_path) is False
         set_auto_update(project_root=tmp_path, enabled=True)
@@ -34,7 +40,9 @@ class SetAutoUpdateTests:
         set_auto_update(project_root=tmp_path, enabled=False)
         assert get_auto_update(project_root=tmp_path) is False
 
-    def test_preserves_unrelated_tables_and_comments(self, tmp_path):
+    def test_preserves_unrelated_tables_and_comments(
+        self, tmp_path, configuration_authority,
+    ):
         config_path = tmp_path / 'daecore.toml'
         config_path.write_text(
             '# Top comment\n'

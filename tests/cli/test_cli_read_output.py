@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from daecore.cli import align_commands, exit_codes
 from daecore.cli import retrieval_commands as retrieval
 
@@ -325,6 +327,7 @@ def test_report_stats_and_doctor_surface_unvalidated_scale(
     assert "not validated" in finding.message
 
 
+@pytest.mark.usefixtures('generation_publication_authority')
 def test_report_stats_reads_the_same_active_generation_as_doctor_and_storage(
     monkeypatch, tmp_path, capsys,
 ):

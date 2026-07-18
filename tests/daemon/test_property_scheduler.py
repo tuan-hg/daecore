@@ -34,6 +34,24 @@ _BASE = 1_000_000.0  # arbitrary fixed epoch base for deterministic timings
 class SchedulerIntervalInvariantTests(unittest.TestCase):
     """replay_overdue fires exactly on the (now - last_run) >= interval boundary."""
 
+    def setUp(self) -> None:
+        # Scheduler state writes are control-plane mutations; run each
+        # example under the registered scheduler policy like production.
+        from contextlib import ExitStack
+
+        from daecore.operations.contract import Initiator
+        from daecore.operations.registry import (
+            BACKGROUND_ENTRYPOINT_OPERATION_TYPES,
+        )
+        from daecore.operations.runtime import operation_scope
+
+        stack = ExitStack()
+        stack.enter_context(operation_scope(
+            BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'],
+            initiator=Initiator.SCHEDULER,
+        ))
+        self.addCleanup(stack.close)
+
     def _scheduler(self):
         from daecore.daemon.scheduler import Scheduler
         d = Path(tempfile.mkdtemp(prefix='daecore-sched-prop-'))

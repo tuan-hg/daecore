@@ -12,8 +12,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from daecore.cli import update_commands as up
 from daecore.daemon import auto_update
+
+pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 
 
 class VenvDetectionTests(unittest.TestCase):
@@ -597,10 +601,10 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
         child_plan = [
             ReconcileRule(
-                name='classifier',
-                meta_key='classifier_key',
+                name='schema',
+                meta_key='schema_version',
                 package_fp=lambda config=None: 'pkg',
-                command=['memory', 'reclassify', '--all'],
+                command=['refresh', '--all'],
                 cost='cheap',
                 order=0,
             )

@@ -14,10 +14,23 @@ from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_daemon_endpoint(monkeypatch):
+    from daecore.scripts import mcp_launcher
+
+    monkeypatch.setattr(
+        mcp_launcher,
+        'daemon_endpoint_alive',
+        lambda *_args, **_kwargs: False,
+    )
 
 from daecore.memory import MemoryStore  # noqa: E402
 from daecore.memory import schema as _schema  # noqa: E402
@@ -158,6 +171,7 @@ class CorroborationRoundTripTests(unittest.TestCase):
         self.assertEqual(again.corroboration_count, 1)
 
 
+@pytest.mark.usefixtures('offline_store_replacement_authority')
 class ContentRekeyMigrationTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -415,6 +429,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         self.assertNotIn('rekey_mixed_liveness', s.metadata)
 
 
+@pytest.mark.usefixtures('offline_store_replacement_authority')
 class ContentRekeyDeferredMergeTests(unittest.TestCase):
     """``merge_collisions=False``: the automated-drain apply mode. Stranded
     singletons re-key; multi-record collision groups pass through untouched —
@@ -521,6 +536,7 @@ class ContentRekeyDeferredMergeTests(unittest.TestCase):
         self.assertEqual(recs[0].id, memory_id('later merged body'))
 
 
+@pytest.mark.usefixtures('offline_store_replacement_authority')
 class ContentRekeyCrashRecoveryTests(unittest.TestCase):
     """Fault injection: kill the JSONL migration AFTER the records file is
     replaced but BEFORE events/edges, then prove a rerun replays the journal and
@@ -661,11 +677,22 @@ class ContentRekeyCliDispatchTests(unittest.TestCase):
         a.id = 'mem_cli_a'
         b = _record('cli dispatch body', workspace_id='ws-b', idx=5)
         b.id = 'mem_cli_b'
-        with store._locked():
-            existing = store._backend._read_records()
-            existing[a.id] = a
-            existing[b.id] = b
-            store._backend._write_records(existing)
+        from daecore.operations.contract import Authority, Effect
+        from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+        from daecore.operations.runtime import domain_authority_scope
+
+        with domain_authority_scope(
+            internal_operation_type=(
+                INTERNAL_OPERATION_TYPES['canonical-store-mutation']
+            ),
+            authority=Authority.CANONICAL_STORE,
+            effect=Effect.MUTATE,
+        ):
+            with store._locked():
+                existing = store._backend._read_records()
+                existing[a.id] = a
+                existing[b.id] = b
+                store._backend._write_records(existing)
         try:
             store.backend.close()
         except Exception:

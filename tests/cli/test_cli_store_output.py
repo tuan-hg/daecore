@@ -11,6 +11,18 @@ import pytest
 from daecore.backup import BackupRestoreError
 from daecore.cli import exit_codes
 
+
+@pytest.fixture(autouse=True)
+def _isolate_daemon_endpoint(monkeypatch):
+    """Fence-entering leaves must never quiesce or probe the live daemon."""
+    from daecore.scripts import mcp_launcher
+
+    monkeypatch.setattr(
+        mcp_launcher,
+        'daemon_endpoint_alive',
+        lambda *_args, **_kwargs: False,
+    )
+
 _OWNED_MODULES = (
     "backup_commands.py",
     "forget_commands.py",

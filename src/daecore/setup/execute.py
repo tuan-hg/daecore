@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore._atomic_file import atomic_write_bytes
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
 
 from .merge import MergeAction, SetupError
 from .plan import HostPlan, PlanItem
@@ -76,6 +78,10 @@ def apply_plans(
     `skip_customized=True` (the default for non-`--refresh-templates` paths)
     leaves CUSTOMIZED files in place with a status='skipped' record.
     """
+    require_operation_authority(
+        Authority.HOST_INTEGRATION,
+        Effect.OBSERVE if dry_run else Effect.MUTATE,
+    )
     report = ApplyReport()
     for host_plan in plans:
         if not host_plan.enabled:
@@ -267,6 +273,7 @@ def provision_stable_relay(
     never observe a half-written file here, and a failed copy must never
     corrupt whatever relay was already serving those hosts.
     """
+    require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
     if source is None and payload is None:
         try:
             import daecore.scripts.mcp_relay as _relay_module

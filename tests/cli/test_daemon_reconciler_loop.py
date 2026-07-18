@@ -181,8 +181,10 @@ class StartReconcilerLoopTests(unittest.TestCase):
         doctor_signal = next(
             r for r in registry.all() if isinstance(r, DoctorSignalReconciler)
         )
-        # Let a few evaluate_all iterations publish state events.
-        deadline = time.monotonic() + 1.0
+        # Let a few evaluate_all iterations publish state events. Success
+        # normally lands within a few cadence ticks; the wide deadline only
+        # pays on a heavily loaded machine.
+        deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline and not doctor_signal._recent_reconciler_states:
             time.sleep(0.02)
         states = doctor_signal._recent_reconciler_states

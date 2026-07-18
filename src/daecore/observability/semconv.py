@@ -248,6 +248,37 @@ _DAEMON_EVENTS = {
     }, {
         'seed_newer_version': NULLABLE_STR,
     }),
+    'operation.started': _schema({
+        'operation_type': STR,
+        'operation_correlation_id': STR,
+        'operation_initiator': STR,
+        'operation_posture': STR,
+    }),
+    'operation.completed': _schema({
+        'operation_type': STR,
+        'operation_correlation_id': STR,
+        'operation_initiator': STR,
+        'operation_posture': STR,
+        'duration_ms': NUMBER,
+        'outcome': STR,
+    }),
+    'operation.failed': _schema({
+        'operation_type': STR,
+        'operation_correlation_id': STR,
+        'operation_initiator': STR,
+        'operation_posture': STR,
+        'duration_ms': NUMBER,
+        'error_type': STR,
+    }),
+    'operation.refused': _schema({
+        'operation_type': STR,
+        'operation_initiator': STR,
+        'operation_posture': STR,
+        'refusal_code': STR,
+        'retryable': BOOL,
+    }, {
+        'blocked_by': STR,
+    }),
     'maintenance.entered': _schema({
         'operation': STR,
         'posture': STR,

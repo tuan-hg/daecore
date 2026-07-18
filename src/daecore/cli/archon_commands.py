@@ -50,7 +50,7 @@ def _resolve_master_key(home: Path):
     existing_store = encrypted_artifacts_present(home)
     verdict = _keystore.resolve_key(
         encryption_required=True,
-        create=not existing_store,
+        create=False,
         existing_store=existing_store,
     )
     if verdict.key is None:

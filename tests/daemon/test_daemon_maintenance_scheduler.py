@@ -112,13 +112,17 @@ class DecayOnlyTests:
             'MemoryStore',
             lambda cfg: SimpleNamespace(_config=cfg),
         )
-        monkeypatch.setattr(
-            _decay_mod,
-            'apply_decay',
-            lambda store, *, apply=False: decay_calls.append(apply) or {
+        from daecore.operations.context import current_operation_context
+        from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+        def apply_decay(_store, *, apply=False):
+            current = current_operation_context()
+            decay_calls.append((apply, current.descriptor.operation_type if current else None))
+            return {
                 'checked': 0, 'decayed': 0, 'applied': apply,
-            },
-        )
+            }
+
+        monkeypatch.setattr(_decay_mod, 'apply_decay', apply_decay)
 
         cfg = _make_cfg(decay_enabled=True, interval_sec=86400)
         scheduler = daemon_commands._start_scheduler(
@@ -128,7 +132,10 @@ class DecayOnlyTests:
 
         assert scheduler is not None
         assert scheduler.last_run('memory_decay') is not None
-        assert True in decay_calls  # apply=True was passed
+        assert decay_calls == [(
+            True,
+            BACKGROUND_ENTRYPOINT_OPERATION_TYPES['memory-decay'],
+        )]
 
     def test_synthesis_not_registered_when_only_decay_on(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -168,11 +175,18 @@ class SynthesisOnlyTests:
         monkeypatch.setattr(
             _mem_pkg, 'MemoryStore', lambda cfg: SimpleNamespace(_config=cfg),
         )
-        monkeypatch.setattr(
-            _synth_mod,
-            'synthesize_coactivations',
-            lambda store, *, apply=False: synthesis_calls.append(apply) or [],
-        )
+        from daecore.operations.context import current_operation_context
+        from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+        def synthesize(_store, *, apply=False):
+            current = current_operation_context()
+            synthesis_calls.append((
+                apply,
+                current.descriptor.operation_type if current else None,
+            ))
+            return []
+
+        monkeypatch.setattr(_synth_mod, 'synthesize_coactivations', synthesize)
 
         cfg = _make_cfg(synthesis_enabled=True, interval_sec=86400)
         scheduler = daemon_commands._start_scheduler(
@@ -182,7 +196,10 @@ class SynthesisOnlyTests:
 
         assert scheduler is not None
         assert scheduler.last_run('coactivation_synthesis') is not None
-        assert True in synthesis_calls
+        assert synthesis_calls == [(
+            True,
+            BACKGROUND_ENTRYPOINT_OPERATION_TYPES['coactivation-synthesis'],
+        )]
 
     def test_decay_not_registered_when_only_synthesis_on(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

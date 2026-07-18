@@ -72,6 +72,9 @@ from daecore.memory.schema import (
     MemoryTier,
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.operations.contract import Initiator
+from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+from daecore.operations.runtime import operation_scope
 
 memory_dir = Path(sys.argv[1])
 mode = sys.argv[2]
@@ -100,7 +103,11 @@ if mode == 'commit':
         created_at=now,
         reason='created',
     )
-    backend.commit_remember(record, event)
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
+        initiator=Initiator.INTERNAL,
+    ):
+        backend.commit_remember(record, event)
 elif mode == 'uncommitted':
     conn = backend._connection()
     conn.execute('BEGIN IMMEDIATE')
@@ -138,6 +145,7 @@ def test_schema_v3_adds_encrypted_outbox_and_stamp_ledger(tmp_path) -> None:
     assert 'scope' not in record_columns
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
 def test_commit_remember_is_one_record_event_outbox_transaction(tmp_path) -> None:
     backend = _backend(tmp_path)
     record = _record()
@@ -191,6 +199,7 @@ def test_abrupt_exit_cannot_publish_an_uncommitted_partial_write(tmp_path) -> No
     assert reopened.pending_projection() == []
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
 def test_commit_remember_rolls_back_everything_on_fault(tmp_path, monkeypatch) -> None:
     backend = _backend(tmp_path)
     record = _record()
@@ -207,6 +216,7 @@ def test_commit_remember_rolls_back_everything_on_fault(tmp_path, monkeypatch) -
     assert backend.pending_projection() == []
 
 
+@pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_portable_import_replacement_is_one_transaction(tmp_path, monkeypatch) -> None:
     backend = _backend(tmp_path)
     old = _record('old', 'old durable state')
@@ -234,6 +244,7 @@ def test_portable_import_replacement_is_one_transaction(tmp_path, monkeypatch) -
     ]
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
 def test_outbox_coalesces_latest_operation_and_tracks_failure(tmp_path) -> None:
     backend = _backend(tmp_path)
     record = _record()
@@ -257,6 +268,7 @@ def test_outbox_coalesces_latest_operation_and_tracks_failure(tmp_path) -> None:
     assert backend.pending_projection() == []
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
 def test_new_write_during_projection_cannot_be_acknowledged_as_old_work(
     tmp_path,
 ) -> None:
@@ -290,6 +302,7 @@ def test_new_write_during_projection_cannot_be_acknowledged_as_old_work(
     assert backend.pending_projection() == []
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
 def test_outbox_drainer_replay_after_completion_crash_is_idempotent(
     tmp_path, monkeypatch,
 ) -> None:
@@ -323,6 +336,7 @@ def test_outbox_drainer_replay_after_completion_crash_is_idempotent(
     assert backend.pending_projection() == []
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
 def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
     from daecore.store.outbox import OutboxDrainer, ProjectionDeferred
 
@@ -345,6 +359,7 @@ def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
     assert pending[0].last_error is None
 
 
+@pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_commit_rekey_replaces_stale_outbox_with_current_records(tmp_path) -> None:
     backend = _backend(tmp_path)
     old = _record('old', 'old body')
@@ -364,3 +379,46 @@ def test_commit_rekey_replaces_stale_outbox_with_current_records(tmp_path) -> No
         (old.id, 'delete'),
         (new.id, 'upsert'),
     ]
+
+
+@pytest.mark.usefixtures('offline_store_replacement_authority')
+def test_snapshot_restore_keeps_an_undrained_forget_delete_obligation(
+    tmp_path,
+) -> None:
+    """A restore must not cancel an earlier forget's pending delete.
+
+    The forgotten record is already out of the records table, so a
+    rebuild-from-current-records (what `commit_rekey` does) drops its
+    `delete` obligation entirely and the forgotten content keeps being
+    served from the retrieval index.
+    """
+    backend = _backend(tmp_path)
+    forgotten = _record('forgotten', 'forgotten body')
+    survivor = _record('survivor', 'survivor body')
+    backend.commit_remember(forgotten, _event('forgotten'))
+    backend.commit_remember(survivor, _event('survivor'))
+    # Forget `forgotten`: row gone, delete obligation queued and undrained.
+    backend.write_records({survivor.id: survivor})
+    backend.enqueue_projection(forgotten.id, 'delete')
+    # Drain everything the setup queued, so the only pending obligation left
+    # is the forget delete this test is about.
+    for item in backend.pending_projection():
+        if item.record_id != forgotten.id:
+            backend.complete_projection(item.seq)
+
+    restored = _record('restored', 'restored body')
+    backend.commit_snapshot_restore(
+        records={survivor.id: survivor, restored.id: restored},
+        events=backend.list_events(),
+        edges={},
+        restored_ids={restored.id},
+    )
+
+    pending = {item.record_id: item.op for item in backend.pending_projection()}
+    assert pending.get(forgotten.id) == 'delete', (
+        'the undrained forget delete must survive an unrelated restore'
+    )
+    assert pending.get(restored.id) == 'upsert'
+    # An additive restore must not re-project records it never touched.
+    assert survivor.id not in pending
+    assert backend.get_record(restored.id) is not None

@@ -221,6 +221,10 @@ def load_registry() -> Registry:
 def _save_registry_unlocked(registry: Registry) -> Path:
     """Publish a registry while the caller owns the cross-process lock."""
     from daecore._atomic_file import atomic_write_bytes
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
 
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -232,8 +236,17 @@ def _save_registry_unlocked(registry: Registry) -> Path:
 
 def save_registry(registry: Registry) -> Path:
     """Atomically write the registry under the user-wide writer lock."""
-    with _registry_writer_lock():
-        return _save_registry_unlocked(registry)
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        with _registry_writer_lock():
+            return _save_registry_unlocked(registry)
 
 
 def register_workspace(
@@ -244,19 +257,31 @@ def register_workspace(
     """Add or replace `entry` (matched by workspace_id) and persist. Returns the
     updated registry. Idempotent: re-absorbing a workspace updates its row in
     place rather than duplicating it."""
-    with _registry_writer_lock():
-        current = load_registry()
-        if expected_registry is not None and current != expected_registry:
-            raise ValueError(
-                'workspace registry changed after action-plan resolution; '
-                'refusing to overwrite concurrent operator state'
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        with _registry_writer_lock():
+            current = load_registry()
+            if expected_registry is not None and current != expected_registry:
+                raise ValueError(
+                    'workspace registry changed after action-plan resolution; '
+                    'refusing to overwrite concurrent operator state'
+                )
+            kept = tuple(
+                p for p in current.workspaces
+                if p.workspace_id != entry.workspace_id
             )
-        kept = tuple(p for p in current.workspaces if p.workspace_id != entry.workspace_id)
-        updated = Registry(
-            workspaces=(*kept, entry),
-            registry_version=current.registry_version,
-        )
-        _save_registry_unlocked(updated)
+            updated = Registry(
+                workspaces=(*kept, entry),
+                registry_version=current.registry_version,
+            )
+            _save_registry_unlocked(updated)
     return updated
 
 
@@ -319,6 +344,24 @@ def write_active_workspace(workspace_id: str) -> Path:
     responsibility (the `daecore use` CLI and the `set_active_workspace` MCP
     tool both reject unknown ids); this helper is pure persistence.
     """
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        return _write_active_workspace_unlocked(workspace_id)
+
+
+def _write_active_workspace_unlocked(workspace_id: str) -> Path:
+    """Publish the active-workspace pointer under admitted authority."""
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
     path = active_workspace_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(
@@ -357,6 +400,23 @@ def write_active_workspace(workspace_id: str) -> Path:
 
 def clear_active_workspace() -> None:
     """Remove the active-workspace pointer (revert to the all-merged default)."""
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        _clear_active_workspace_unlocked()
+
+
+def _clear_active_workspace_unlocked() -> None:
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
     path = active_workspace_path()
     try:
         path.unlink()

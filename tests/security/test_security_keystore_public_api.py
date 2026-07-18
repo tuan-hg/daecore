@@ -15,6 +15,10 @@ from __future__ import annotations
 
 import unittest
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures('key_material_provision_authority')
+
 
 class SqlcipherKeystorePublicApiTests(unittest.TestCase):
     def test_daemon_static_pepper_not_in_public_api(self):

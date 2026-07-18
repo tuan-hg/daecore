@@ -23,7 +23,13 @@ from pathlib import Path
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.sentinel.marker import parse_marker
 
-from .types import DetectionResult, MergeAction, MergePlan, SetupError
+from .types import (
+    DetectionResult,
+    MergeAction,
+    MergePlan,
+    SetupError,
+    require_setup_write_authority,
+)
 
 SECTION_NAME = 'daecore-memory-layer'
 """Canonical section identifier — stable across versions; bump only on shape change."""
@@ -192,6 +198,7 @@ class MarkdownSectionEngine:
     def apply(self, path: Path, plan: MergePlan) -> None:
         if plan.action == MergeAction.NOOP or plan.payload is None:
             return
+        require_setup_write_authority()
         path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write(path, plan.payload)
 

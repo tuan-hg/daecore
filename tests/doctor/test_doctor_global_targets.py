@@ -430,6 +430,7 @@ class TestPerTargetDispatch:
         assert failures[0].name == 'config'
         assert failures[0].workspace == 'broken'
 
+    @pytest.mark.usefixtures('generation_publication_authority')
     def test_index_checks_share_one_generation_snapshot(self, monkeypatch, tmp_path):
         import sqlite3
 
@@ -478,6 +479,7 @@ class TestPerTargetDispatch:
 
         assert seen == [generation_one, generation_one, generation_one, generation_one]
 
+    @pytest.mark.usefixtures('generation_publication_authority')
     def test_index_checks_keep_legacy_snapshot_during_first_generation_publish(
         self,
         monkeypatch,

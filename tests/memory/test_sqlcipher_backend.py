@@ -1,6 +1,8 @@
 """SqlcipherBackend round-trip and lock-semantics tests."""
 from __future__ import annotations
 
+import contextvars
+import os
 import sys
 import tempfile
 import threading
@@ -77,6 +79,36 @@ class SqlcipherBackendTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
         self.addCleanup(self._cleanup)
+        from unittest.mock import patch
+
+        control_env = {
+            'DAECORE_HOME': str(self._tmp / 'system-home'),
+            'DAECORE_MEMORY_HOME': str(self._tmp / 'memory-home'),
+        }
+        self._control_root = self._tmp.with_name(f'{self._tmp.name}-control')
+        self.addCleanup(
+            __import__('shutil').rmtree,
+            self._control_root,
+            True,
+        )
+        if os.name == 'nt':
+            control_env['LOCALAPPDATA'] = str(self._control_root)
+        else:
+            control_env['XDG_STATE_HOME'] = str(self._control_root)
+        self._env_patch = patch.dict(os.environ, control_env)
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
+
+        from daecore.operations.contract import Initiator
+        from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+        from daecore.operations.runtime import operation_scope
+
+        self._operation_scope = operation_scope(
+            INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
+            initiator=Initiator.INTERNAL,
+        )
+        self._operation_scope.__enter__()
+        self.addCleanup(self._operation_scope.__exit__, None, None, None)
 
     def _cleanup(self) -> None:
         import shutil
@@ -223,8 +255,10 @@ class SqlcipherBackendTests(unittest.TestCase):
             except Exception as exc:  # noqa: BLE001
                 results.append(f'{label}:err:{type(exc).__name__}')
 
-        t1 = threading.Thread(target=writer, args=('A',))
-        t2 = threading.Thread(target=writer, args=('B',))
+        context_a = contextvars.copy_context()
+        context_b = contextvars.copy_context()
+        t1 = threading.Thread(target=context_a.run, args=(writer, 'A'))
+        t2 = threading.Thread(target=context_b.run, args=(writer, 'B'))
         t1.start()
         t2.start()
         t1.join()
@@ -598,6 +632,93 @@ class SqlcipherBackendTests(unittest.TestCase):
         with self.assertRaises(EncryptedDbUnavailable):
             bad = SqlcipherBackend(path.parent, b'b' * 32)
             bad.read_records()
+
+    def test_older_schema_version_heals_in_place_on_open(self) -> None:
+        """A store stamped by an older additive schema (e.g. restored from a
+        pre-upgrade backup) self-heals through the idempotent DDL on open
+        instead of becoming permanently unopenable."""
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+
+        backend = self._backend()
+        backend.write_records({})
+        path = backend.store_path
+        backend.close()
+
+        conn = open_encrypted_db(path, b'k' * 32, durability='full')
+        conn.execute(
+            "UPDATE daecore_meta SET value = '2' "
+            "WHERE key = 'encrypted_schema_version'"
+        )
+        conn.commit()
+        conn.close()
+
+        reopened = SqlcipherBackend(path.parent, b'k' * 32)
+        try:
+            self.assertEqual(reopened.read_records(), {})
+            row = reopened._connection().execute(
+                "SELECT value FROM daecore_meta "
+                "WHERE key = 'encrypted_schema_version'"
+            ).fetchone()
+            self.assertEqual(row[0], str(ENCRYPTED_SCHEMA_VERSION))
+        finally:
+            reopened.close()
+
+    def test_newer_schema_version_is_not_downgraded(self) -> None:
+        """A store written by a NEWER runtime stays refused — the self-heal
+        stamp guard never downgrades, so forward-compat detection holds."""
+        from daecore.memory.sqlcipher_backend import (
+            EncryptedSchemaMismatchError,
+            SqlcipherBackend,
+        )
+        from daecore.storage.encrypted import open_encrypted_db
+
+        backend = self._backend()
+        backend.write_records({})
+        path = backend.store_path
+        backend.close()
+
+        conn = open_encrypted_db(path, b'k' * 32, durability='full')
+        conn.execute(
+            "UPDATE daecore_meta SET value = '99' "
+            "WHERE key = 'encrypted_schema_version'"
+        )
+        conn.commit()
+        conn.close()
+
+        reopened = SqlcipherBackend(path.parent, b'k' * 32)
+        with self.assertRaises(EncryptedSchemaMismatchError):
+            reopened.read_records()
+        reopened.close()
+
+        verify = open_encrypted_db(path, b'k' * 32, mode='recovery-ro')
+        try:
+            row = verify.execute(
+                "SELECT value FROM daecore_meta "
+                "WHERE key = 'encrypted_schema_version'"
+            ).fetchone()
+            self.assertEqual(row[0], '99')
+        finally:
+            verify.close()
+
+    def test_current_schema_open_does_not_run_schema_initializer(self) -> None:
+        from unittest.mock import patch
+
+        backend = self._backend()
+        backend.write_records({})
+        path = backend.store_path
+        backend.close()
+
+        with patch(
+            'daecore.memory.sqlcipher_backend.init_encrypted_schema',
+            side_effect=AssertionError('existing stores must be validated, not initialized'),
+        ):
+            reopened = type(backend)(path.parent, b'k' * 32)
+            try:
+                self.assertEqual(reopened.read_records(), {})
+            finally:
+                reopened.close()
 
 
     def test_recent_events_honors_max_bytes(self) -> None:

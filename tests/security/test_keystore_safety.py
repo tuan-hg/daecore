@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures('key_material_provision_authority')
+
 
 def test_encrypt_at_rest_refuses_machine_derived_without_override(monkeypatch):
     from daecore.security import sqlcipher_keystore as sk

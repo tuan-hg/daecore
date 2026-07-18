@@ -799,7 +799,7 @@ def cmd_serve(args):
         acquire_lifecycle_lease,
     )
     from daecore.daemon.spawn_guard import (
-        maintenance_intent_spawn_refusal,
+        maintenance_artifact_spawn_refusal,
         render_daemon_spawn_refusal,
         user_disabled_spawn_refusal,
     )
@@ -830,7 +830,7 @@ def cmd_serve(args):
             else exit_codes.FAILED
         )
 
-    durable_maintenance = maintenance_intent_spawn_refusal()
+    durable_maintenance = maintenance_artifact_spawn_refusal()
     if durable_maintenance is not None:
         render_daemon_spawn_refusal(durable_maintenance)
         return exit_codes.FAILED
@@ -874,7 +874,7 @@ def cmd_serve(args):
         # left by a dead coordinator has no live lease, so it must be checked
         # again after startup ownership is acquired and before daemon state is
         # touched.
-        durable_maintenance = maintenance_intent_spawn_refusal()
+        durable_maintenance = maintenance_artifact_spawn_refusal()
         if durable_maintenance is not None:
             render_daemon_spawn_refusal(durable_maintenance)
             return exit_codes.FAILED
@@ -1480,11 +1480,25 @@ def _start_scheduler(
     _log = _logging.getLogger(__name__)
     scheduler = Scheduler(default_state_path())
 
+    def _admitted_task(name, callback):
+        def _run():
+            with background_mutation_unit(name) as admitted:
+                if not admitted:
+                    raise RuntimeError(
+                        f"background operation {name!r} was deferred by maintenance"
+                    )
+                return callback()
+
+        return _run
+
     if _au_enabled:
         scheduler.register(
             'auto_update_poll',
             DEFAULT_POLL_INTERVAL_SEC,
-            lambda: run_auto_update_check(config=config),
+            _admitted_task(
+                'auto-update',
+                lambda: run_auto_update_check(config=config),
+            ),
         )
 
     if _decay_enabled:
@@ -1505,7 +1519,11 @@ def _start_scheduler(
                 )
                 raise
 
-        scheduler.register('memory_decay', float(_interval_sec), _decay_task)
+        scheduler.register(
+            'memory_decay',
+            float(_interval_sec),
+            _admitted_task('memory-decay', _decay_task),
+        )
 
     if not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED'):
         def _prune_task():
@@ -1527,7 +1545,11 @@ def _start_scheduler(
                 )
                 raise
 
-        scheduler.register('artifact_prune', 86400.0, _prune_task)
+        scheduler.register(
+            'artifact_prune',
+            86400.0,
+            _admitted_task('artifact-prune', _prune_task),
+        )
 
     if _synthesis_enabled:
         def _synthesis_task():
@@ -1548,7 +1570,9 @@ def _start_scheduler(
                 raise
 
         scheduler.register(
-            'coactivation_synthesis', float(_interval_sec), _synthesis_task
+            'coactivation_synthesis',
+            float(_interval_sec),
+            _admitted_task('coactivation-synthesis', _synthesis_task),
         )
 
     def _replay_overdue() -> None:

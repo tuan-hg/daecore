@@ -28,6 +28,8 @@ from daecore.daemon.drift_state import (
 )
 from daecore.daemon.filelock import acquire_held_lock, lock_is_fresh
 
+pytestmark = pytest.mark.usefixtures("control_plane_authority")
+
 _ARGS = argparse.Namespace(config=None)
 _RULES_BY_NAME = {r.name: r for r in RECONCILE_RULES}
 _TEST_CHEAP_CLASSIFIER = ReconcileRule(

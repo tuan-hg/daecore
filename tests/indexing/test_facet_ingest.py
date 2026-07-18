@@ -845,3 +845,14 @@ class DiscoveryLaneAuthorityTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(index_and_store_write_authority):
+    """Run every test in this module under the registered store+index
+    write capability; index builds and store seeding reach guarded
+    writers that refuse without an admitted operation."""
+    yield

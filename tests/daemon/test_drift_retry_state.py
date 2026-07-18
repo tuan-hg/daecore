@@ -3,7 +3,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from daecore.daemon import drift_state as ds
+
+pytestmark = pytest.mark.usefixtures("control_plane_authority")
 
 
 def test_backoff_is_exponential_and_capped():

@@ -226,3 +226,14 @@ def test_under_threshold_oversized_is_ok(tmp_path):
     f = checks._check_source_quality(_cfg(db, "bulk"))
     assert f.status == "OK"
     assert "oversized" not in f.message
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(doctor_fix_authority):
+    """Run every test in this module under the registered doctor-fix
+    capability; direct check/remediation calls reach guarded writers that
+    refuse without an admitted operation."""
+    yield

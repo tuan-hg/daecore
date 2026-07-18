@@ -4122,3 +4122,17 @@ class SafeCallTests(unittest.TestCase):
         err = buf.getvalue()
         self.assertIn('named_step', err)
         self.assertIn('AttributeError', err)
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority():
+    """Direct handler calls reach guarded host/configuration writers that
+    refuse without the registered operation; run under it like dispatch."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope('daecore.cli.install', initiator=Initiator.CLI):
+        yield

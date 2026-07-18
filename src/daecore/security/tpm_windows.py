@@ -36,6 +36,8 @@ import secrets
 import stat
 from pathlib import Path
 
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
 from daecore.paths import home as daecore_home
 
 _LOG = logging.getLogger(__name__)
@@ -107,6 +109,8 @@ def resolve_key(*, create: bool = True) -> bytes | None:
     partial sealed file would unseal-fail on every subsequent call and
     silently demote the operator to the keychain tier forever.
     """
+    if create:
+        require_operation_authority(Authority.KEY_MATERIAL, Effect.MUTATE)
     sealed_path = _sealed_path()
 
     # Subsequent-call path: unseal existing sealed file.

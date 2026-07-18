@@ -12,10 +12,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 class MetaStoreTests(unittest.TestCase):
@@ -70,6 +74,54 @@ class MetaStoreTests(unittest.TestCase):
             )
         finally:
             store.close()
+
+    def test_existing_schema_version_is_validated_without_self_heal(self) -> None:
+        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.encrypted_meta_schema import (
+            EncryptedMetaSchemaMismatchError,
+        )
+        from daecore.storage.meta_store import (
+            derive_meta_key,
+            open_meta_store,
+        )
+
+        store = open_meta_store(self._tmp, self._master)
+        store.read_archon_global()
+        store.close()
+
+        conn = open_encrypted_db(
+            self._tmp / 'meta.enc',
+            derive_meta_key(self._master),
+        )
+        try:
+            conn.execute(
+                "UPDATE daecore_meta SET value = '99' "
+                "WHERE key = 'encrypted_meta_schema_version'"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        drifted = open_meta_store(self._tmp, self._master)
+        try:
+            with self.assertRaises(EncryptedMetaSchemaMismatchError):
+                drifted.read_archon_global()
+        finally:
+            drifted.close()
+
+        verify = open_encrypted_db(
+            self._tmp / 'meta.enc',
+            derive_meta_key(self._master),
+            mode='recovery-ro',
+        )
+        try:
+            row = verify.execute(
+                "SELECT value FROM daecore_meta "
+                "WHERE key = 'encrypted_meta_schema_version'"
+            ).fetchone()
+            self.assertEqual(str(row[0]), '99')
+        finally:
+            verify.close()
 
     def test_fs_refusal_stays_typed_and_does_not_create_meta_home(self) -> None:
         from daecore.storage import meta_store

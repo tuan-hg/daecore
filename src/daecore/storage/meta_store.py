@@ -19,11 +19,19 @@ from __future__ import annotations
 
 import json
 import threading
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
+from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.storage.encrypted import EncryptedDbUnavailable, open_encrypted_db
-from daecore.storage.encrypted_meta_schema import init_encrypted_meta_schema
+from daecore.storage.encrypted_meta_schema import (
+    EncryptedMetaSchemaMismatchError,
+    init_encrypted_meta_schema,
+    validate_encrypted_meta_schema,
+)
 from daecore.time_utils import format_time, utc_now
 
 META_STORE_FILENAME = 'meta.enc'
@@ -43,6 +51,21 @@ META_KEY_HKDF_INFO = b'daecore-archon-meta-key-v1'
 Pins the protocol version so a future v2 meta-store can derive a
 different key from the same master without re-encrypting the v1 store.
 """
+
+
+_DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
+
+
+def _requires_meta_effect(effect: Effect):
+    def decorate(method):
+        @wraps(method)
+        def guarded(*args, **kwargs):
+            require_operation_authority(Authority.CANONICAL_STORE, effect)
+            return method(*args, **kwargs)
+
+        return guarded
+
+    return decorate
 
 
 def derive_meta_key(master_key: bytes) -> bytes:
@@ -99,18 +122,65 @@ class MetaStore:
             from daecore.storage.fs_safety import StoreFsUnsafeError
 
             try:
-                conn = open_encrypted_db(self.store_path, self._key)
-            except StoreFsUnsafeError as exc:
-                raise StoreFsUnsafeError(
-                    f'Daecore meta-store write refused: {exc}'
-                ) from exc
-            try:
-                init_encrypted_meta_schema(conn)
-            except Exception:
-                conn.close()
-                raise
-            self._conn = conn
+                store_existed = self.store_path.exists()
+            except OSError:
+                store_existed = False
+            if not store_existed:
+                # Materializing an empty meta-store is provisioning, not a
+                # user-data mutation: escalate through the registered
+                # internal store-mutation coordinator so read-only
+                # operations on a fresh home provision the empty schema
+                # instead of crashing on the authority gate.
+                from daecore.operations.runtime import domain_authority_scope
+
+                with domain_authority_scope(
+                    internal_operation_type=_DIRECT_STORE_MUTATION,
+                    authority=Authority.CANONICAL_STORE,
+                    effect=Effect.MUTATE,
+                ):
+                    self._conn = self._open_validated(
+                        store_existed,
+                        wrap_fs_error=StoreFsUnsafeError,
+                    )
+            else:
+                self._conn = self._open_validated(
+                    store_existed,
+                    wrap_fs_error=StoreFsUnsafeError,
+                )
         return self._conn
+
+    def _open_validated(self, store_existed: bool, *, wrap_fs_error) -> Any:
+        """Open ``meta.enc`` and prove (or provision) the exact schema."""
+        try:
+            conn = open_encrypted_db(self.store_path, self._key)
+        except wrap_fs_error as exc:
+            raise wrap_fs_error(
+                f'Daecore meta-store write refused: {exc}'
+            ) from exc
+        try:
+            if not store_existed:
+                init_encrypted_meta_schema(conn)
+            else:
+                try:
+                    validate_encrypted_meta_schema(conn)
+                except EncryptedMetaSchemaMismatchError:
+                    # Interrupted first provisioning or an older additive
+                    # schema: the DDL is idempotent, so heal in place and
+                    # fail closed only on divergence the DDL cannot
+                    # reconcile.
+                    from daecore.operations.runtime import domain_authority_scope
+
+                    with domain_authority_scope(
+                        internal_operation_type=_DIRECT_STORE_MUTATION,
+                        authority=Authority.CANONICAL_STORE,
+                        effect=Effect.MUTATE,
+                    ):
+                        init_encrypted_meta_schema(conn)
+                    validate_encrypted_meta_schema(conn)
+        except Exception:
+            conn.close()
+            raise
+        return conn
 
     def close(self) -> None:
         with self._conn_lock:
@@ -124,6 +194,7 @@ class MetaStore:
     # archon_global — cross-project Archon decision log
     # ------------------------------------------------------------------
 
+    @_requires_meta_effect(Effect.MUTATE)
     def append_archon_global(
         self,
         *,
@@ -236,6 +307,7 @@ class MetaStore:
     # chain_anchors — segment boundary records
     # ------------------------------------------------------------------
 
+    @_requires_meta_effect(Effect.MUTATE)
     def append_chain_anchor(
         self,
         *,
@@ -295,6 +367,7 @@ class MetaStore:
     # checkpoints — signed transparency-log checkpoint records
     # ------------------------------------------------------------------
 
+    @_requires_meta_effect(Effect.MUTATE)
     def append_checkpoint(
         self,
         *,
@@ -376,6 +449,7 @@ class MetaStore:
     # merkle_roots — per-segment Merkle tree roots
     # ------------------------------------------------------------------
 
+    @_requires_meta_effect(Effect.MUTATE)
     def append_merkle_root(
         self,
         *,
@@ -398,6 +472,42 @@ class MetaStore:
                 (
                     segment_id, source_table, project_id,
                     int(row_count), ts, merkle_root, leaf_strategy,
+                ),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    @_requires_meta_effect(Effect.MUTATE)
+    def replace_merkle_root(
+        self,
+        *,
+        segment_id: str,
+        source_table: str,
+        row_count: int,
+        merkle_root: str,
+        project_id: str | None = None,
+        timestamp: str | None = None,
+    ) -> None:
+        """Overwrite the stored root for an existing segment.
+
+        ``merkle_roots`` is UNIQUE(segment_id); successive checkpoints over
+        the same logical segment rewrite the same row with growing counts.
+        The explicit method keeps the overwrite on the guarded writer
+        surface instead of callers reaching through ``_connection()``.
+        """
+        conn = self._connection()
+        ts = timestamp if timestamp is not None else format_time(utc_now())
+        try:
+            conn.execute(
+                'UPDATE merkle_roots SET '
+                'source_table = ?, project_id = ?, row_count = ?, '
+                'timestamp = ?, merkle_root = ? '
+                'WHERE segment_id = ?',
+                (
+                    source_table, project_id, int(row_count),
+                    ts, merkle_root, segment_id,
                 ),
             )
             conn.commit()

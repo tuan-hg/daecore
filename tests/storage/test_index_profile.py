@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures('generation_publication_authority')
+
 
 def test_index_profile_reads_identity_and_metadata_from_one_generation(tmp_path):
     from daecore import storage

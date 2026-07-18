@@ -578,3 +578,13 @@ class SqlcipherOverheadTests(unittest.TestCase):
 
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(canonical_store_authority):
+    """Overhead measurements drive guarded store writers directly; run them
+    under the registered internal coordinator like production callers."""
+    yield

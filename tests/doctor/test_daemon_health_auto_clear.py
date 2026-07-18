@@ -27,7 +27,7 @@ def _seed_marker(home: Path, fingerprint: str, epoch: int) -> Path:
     marker.write_text(
         json.dumps(
             {
-                'timestamp': '2026-05-26T00:00:00Z',
+                'timestamp': '2026-05-26T00:00:00+00:00',
                 'epoch': epoch,
                 'fingerprint': fingerprint,
                 'changed': 1,

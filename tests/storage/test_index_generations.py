@@ -48,6 +48,8 @@ from daecore.storage.index_generations import (
     resolve_index_path,
 )
 
+pytestmark = pytest.mark.usefixtures('generation_publication_authority')
+
 
 def _valid_db(path):
     """Create a minimal valid SQLite database (passes PRAGMA quick_check)."""

@@ -12,6 +12,14 @@ from pathlib import Path
 from typing import Any, Protocol
 
 
+def require_setup_write_authority() -> None:
+    """Refuse host-file publication outside an admitted operation."""
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
+
+
 class SetupError(Exception):
     """Surface failure during detect / plan / apply.
 

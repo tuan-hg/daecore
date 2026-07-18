@@ -21,6 +21,10 @@ def set_auto_update(*, project_root: Path, enabled: bool) -> Path:
     Creates ``daecore.toml`` if it does not exist, otherwise round-trips
     the existing document so comments and unrelated tables survive.
     """
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
     config_path = project_root / 'daecore.toml'
     if config_path.exists():
         doc = tomlkit.parse(config_path.read_text(encoding='utf-8'))

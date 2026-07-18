@@ -23,6 +23,8 @@ from daecore.retrieval import indexer
 from daecore.storage.index_generations import index_exists
 from daecore.workspace.registry import load_registry, read_active_workspace
 
+pytestmark = pytest.mark.usefixtures('absorb_authority')
+
 _DIM = 768
 
 

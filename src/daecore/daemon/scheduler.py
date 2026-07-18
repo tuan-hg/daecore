@@ -38,6 +38,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
+
 logger = logging.getLogger(__name__)
 
 
@@ -166,6 +169,7 @@ class Scheduler:
 
     def _write_state(self, state: dict) -> None:
         """Atomic write — temp file + os.replace.  Caller must hold self._lock."""
+        require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._state_path.with_suffix('.json.tmp')
         tmp.write_text(json.dumps(state, indent=2, sort_keys=True), encoding='utf-8')

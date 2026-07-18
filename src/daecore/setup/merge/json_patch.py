@@ -33,7 +33,13 @@ from typing import Any
 
 from daecore.sentinel.hashing import compute_content_hash
 
-from .types import DetectionResult, MergeAction, MergePlan, SetupError
+from .types import (
+    DetectionResult,
+    MergeAction,
+    MergePlan,
+    SetupError,
+    require_setup_write_authority,
+)
 
 SENTINEL_KEY = '_daecore_owned'
 SETUP_VERSION_KEY = '_daecore_setup_version'
@@ -184,6 +190,7 @@ class JsonPatchEngine:
     def apply(self, path: Path, plan: MergePlan) -> None:
         if plan.action == MergeAction.NOOP or plan.payload is None:
             return
+        require_setup_write_authority()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + '.daecore-tmp')
         tmp.write_text(plan.payload, encoding='utf-8', newline='\n')

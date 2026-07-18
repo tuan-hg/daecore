@@ -1588,3 +1588,17 @@ def test_recovery_receipt_survives_standalone_setup_lifecycle(
     assert 'prior uninstall recovery applied' in rendered
     assert 'staged host changes were restored before setup' in rendered
     assert rendered.count('  Ready —') == 1
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority():
+    """Direct handler calls reach guarded host/configuration writers that
+    refuse without the registered operation; run under it like dispatch."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope('daecore.cli.setup', initiator=Initiator.CLI):
+        yield

@@ -10,6 +10,8 @@ import pytest
 from daecore.cli import reconcile_commands as rc
 from daecore.cli.update_reconcile import ReconcileRule, plan_reconciliations
 
+pytestmark = pytest.mark.usefixtures("reconcile_authority")
+
 
 @pytest.fixture(autouse=True)
 def _isolate_home(tmp_path, monkeypatch):
@@ -67,7 +69,9 @@ def test_check_with_empty_plan_exits_zero():
     run_rule.assert_not_called()
 
 
-def test_planned_rules_run_in_order_and_return_0_on_success():
+def test_classifier_restamp_is_reported_but_not_run_by_generic_reconcile(capsys):
+    from daecore.cli import exit_codes
+
     plan = [_rule('schema', ['refresh', '--all'], order=0), _rule('classifier', ['reclassify', '--all'], order=1)]
     calls = []
     with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
@@ -75,8 +79,11 @@ def test_planned_rules_run_in_order_and_return_0_on_success():
              rc, '_run_rule',
              side_effect=lambda rule, args, **_kw: calls.append(rule.name) or 0,
          ):
-        assert rc.cmd_reconcile(_args()) == 0
-    assert calls == ['schema', 'classifier']
+        assert rc.cmd_reconcile(_args()) == exit_codes.DRIFT
+    assert calls == ['schema']
+    rendered = capsys.readouterr().out
+    assert 'memory reclassify --all' in rendered
+    assert 'offline maintenance' in rendered
 
 
 def test_execution_defers_when_reconcile_lock_is_held():
@@ -103,9 +110,8 @@ def test_execution_defers_when_reconcile_lock_is_held():
     run_rule.assert_not_called()
 
 
-def test_a_failing_rule_does_not_abort_remaining_rules_and_returns_nonzero():
-    """A reconcile failure surfaces loudly but never aborts the run --
-    the remaining planned rules still get a chance to reconcile."""
+def test_a_failing_rule_still_reports_manual_classifier_work():
+    """A reconcile failure does not hide separately-owned offline work."""
     plan = [_rule('schema', ['refresh', '--all'], order=0), _rule('classifier', ['reclassify', '--all'], order=1)]
     calls = []
 
@@ -118,12 +124,12 @@ def test_a_failing_rule_does_not_abort_remaining_rules_and_returns_nonzero():
     with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
          mock.patch.object(rc, '_run_rule', side_effect=_side_effect):
         result = rc.cmd_reconcile(_args())
-    assert calls == ['schema', 'classifier']   # classifier still ran despite schema's crash
+    assert calls == ['schema']
     assert result == 1
 
 
-def test_a_nonzero_exit_from_a_rule_marks_overall_failure():
-    plan = [_rule('classifier', ['reclassify', '--all'])]
+def test_a_nonzero_exit_from_a_live_rule_marks_overall_failure():
+    plan = [_rule('schema', ['refresh', '--all'])]
     with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
          mock.patch.object(rc, '_run_rule', return_value=1):
         assert rc.cmd_reconcile(_args()) == 1
@@ -159,13 +165,9 @@ def test_run_rule_embedder_runs_refresh_all_directly():
     assert called_args.rebuild_global is True
 
 
-def test_run_rule_classifier_runs_reclassify_all():
-    with mock.patch('daecore.cli.memory_commands.cmd_reclassify', return_value=0) as reclassify:
-        result = rc._run_rule(_rule('classifier', ['reclassify', '--all']), _args())
-    assert result == 0
-    called_args = reclassify.call_args[0][0]
-    assert called_args.all_workspaces is True
-    assert called_args.dry_run is False
+def test_run_rule_classifier_refuses_implicit_restamp():
+    with pytest.raises(ValueError, match='explicit offline operation'):
+        rc._run_rule(_rule('classifier', ['reclassify', '--all']), _args())
 
 
 def test_run_rule_unknown_name_raises():

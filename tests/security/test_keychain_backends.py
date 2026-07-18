@@ -32,6 +32,8 @@ from daecore.security import (
     sqlcipher_keystore as sk,
 )
 
+pytestmark = pytest.mark.usefixtures('key_material_management_authority')
+
 
 class _FakeKeyring:
     """In-memory drop-in for the ``keyring`` library.

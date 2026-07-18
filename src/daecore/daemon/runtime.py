@@ -210,6 +210,10 @@ def flip_to(target: Path) -> None:
     Raises ``RuntimeError`` if ``target`` does not exist — fail-fast
     over silent BROKEN state.
     """
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.RUNTIME, Effect.REPLACE)
     if not target.exists():
         raise RuntimeError(f"flip_to: target {target} does not exist")
 
@@ -238,6 +242,10 @@ def rollback() -> Path | None:
     the rollback file is operator-writable, so without that check a
     crafted file could point ``current`` at an arbitrary path.
     """
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.RUNTIME, Effect.REPLACE)
     rollback_path = home() / "runtime" / "current.rollback"
     if not rollback_path.exists():
         return None
@@ -380,6 +388,10 @@ def _flip_pointer(link: Path, target: Path) -> None:
     ``os.replace`` is atomic across both representations — a text file
     replacing a symlink (or vice versa) works transparently.
     """
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.RUNTIME, Effect.REPLACE)
     tmp = link.with_suffix(link.suffix + ".tmp")
     if tmp.exists():
         tmp.unlink()

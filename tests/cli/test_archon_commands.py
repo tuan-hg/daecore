@@ -11,10 +11,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 class _Verdict:
@@ -49,7 +53,7 @@ class ArchonLogCommandTests(unittest.TestCase):
             existing_store=True,
         )
 
-    def test_fresh_home_master_key_resolution_may_create(self) -> None:
+    def test_fresh_home_master_key_resolution_is_get_only(self) -> None:
         from daecore.cli import archon_commands
 
         with patch(
@@ -60,7 +64,7 @@ class ArchonLogCommandTests(unittest.TestCase):
 
         resolve.assert_called_once_with(
             encryption_required=True,
-            create=True,
+            create=False,
             existing_store=False,
         )
 

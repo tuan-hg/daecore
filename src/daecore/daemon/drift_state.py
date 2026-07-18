@@ -135,6 +135,10 @@ def write_snapshot(snapshot: DriftSnapshot, path: Path | None = None) -> bool:
     parent = target.parent
     if not parent.exists():
         return False
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
     tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(
@@ -383,6 +387,10 @@ def write_rule_failures(
     parent = target.parent
     if not parent.exists():
         return False
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
     tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(

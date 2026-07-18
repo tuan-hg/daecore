@@ -16,7 +16,13 @@ from pathlib import Path
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.sentinel.marker import parse_marker
 
-from .types import DetectionResult, MergeAction, MergePlan, SetupError
+from .types import (
+    DetectionResult,
+    MergeAction,
+    MergePlan,
+    SetupError,
+    require_setup_write_authority,
+)
 
 SENTINEL_RE = re.compile(r'^\s*#\s*_daecore_owned:\s*(?P<sentinel>[A-Za-z0-9_.@-]+)\s*$')
 TEMPLATE_MARKER_RE = re.compile(
@@ -240,6 +246,7 @@ class TomlBlockEngine:
     def apply(self, path: Path, plan: MergePlan) -> None:
         if plan.action == MergeAction.NOOP or plan.payload is None:
             return
+        require_setup_write_authority()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + '.daecore-tmp')
         tmp.write_text(plan.payload, encoding='utf-8', newline='\n')

@@ -26,6 +26,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
+
 ENCRYPTED_SCHEMA_VERSION = 3
 """Schema-version stamp written to ``daecore_meta`` on first init.
 
@@ -214,6 +217,75 @@ INDEX_DDL = [
     "WHERE json_extract(payload, '$._archon_meta.decision_id') IS NOT NULL",
 ]
 
+EXPECTED_ENCRYPTED_TABLES = frozenset({
+    'records',
+    'events',
+    'edges',
+    'memory_source_bindings',
+    'conversations',
+    'archon_per_project',
+    'daecore_meta',
+    'projection_outbox',
+    'stamp_ledger',
+})
+EXPECTED_ENCRYPTED_INDEXES = frozenset({
+    'idx_records_lifecycle_state',
+    'idx_records_state',
+    'idx_records_superseded_by',
+    'idx_events_record_id',
+    'idx_events_created_at',
+    'idx_edges_source_id',
+    'idx_edges_target_id',
+    'idx_bindings_record_id',
+    'idx_bindings_source_path',
+    'idx_archon_per_project_timestamp',
+    'idx_projection_outbox_enqueued',
+    'idx_stamp_ledger_record_id',
+    'idx_archon_per_project_decision_id',
+})
+
+
+class EncryptedSchemaMismatchError(RuntimeError):
+    """Existing encrypted store does not match this runtime's exact schema."""
+
+
+def validate_encrypted_schema(conn: Any) -> None:
+    """Validate an existing store without changing schema or metadata."""
+    tables = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+    }
+    missing_tables = sorted(EXPECTED_ENCRYPTED_TABLES - tables)
+    if missing_tables:
+        raise EncryptedSchemaMismatchError(
+            "encrypted store is missing required tables: "
+            + ", ".join(missing_tables)
+        )
+    row = conn.execute(
+        "SELECT value FROM daecore_meta WHERE key = 'encrypted_schema_version'"
+    ).fetchone()
+    actual_version = None if row is None else str(row[0]).strip()
+    expected_version = str(ENCRYPTED_SCHEMA_VERSION)
+    if actual_version != expected_version:
+        raise EncryptedSchemaMismatchError(
+            "encrypted store schema version mismatch: "
+            f"runtime={expected_version}, store={actual_version or 'missing'}"
+        )
+    indexes = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index'"
+        ).fetchall()
+    }
+    missing_indexes = sorted(EXPECTED_ENCRYPTED_INDEXES - indexes)
+    if missing_indexes:
+        raise EncryptedSchemaMismatchError(
+            "encrypted store is missing required indexes: "
+            + ", ".join(missing_indexes)
+        )
+
 
 def init_encrypted_schema(conn: Any) -> None:
     """Create all encrypted-store tables idempotently.
@@ -222,6 +294,7 @@ def init_encrypted_schema(conn: Any) -> None:
     re-runs no-op. Writes the schema-version metadata on every call so
     a freshly-initialized store always reports the current shape.
     """
+    require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
     cur = conn.cursor()
     cur.execute(RECORDS_DDL)
     cur.execute(EVENTS_DDL)
@@ -264,6 +337,9 @@ __all__ = [
     'BINDINGS_DDL',
     'CONVERSATIONS_DDL',
     'EDGES_DDL',
+    'EXPECTED_ENCRYPTED_INDEXES',
+    'EXPECTED_ENCRYPTED_TABLES',
+    'EncryptedSchemaMismatchError',
     'ENCRYPTED_SCHEMA_VERSION',
     'EVENTS_DDL',
     'INDEX_DDL',
@@ -272,4 +348,5 @@ __all__ = [
     'RECORDS_DDL',
     'STAMP_LEDGER_DDL',
     'init_encrypted_schema',
+    'validate_encrypted_schema',
 ]

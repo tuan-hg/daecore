@@ -177,6 +177,10 @@ def disable(
             continue
 
         try:
+            from daecore.operations.context import require_operation_authority
+            from daecore.operations.contract import Authority, Effect
+
+            require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(_sentinel_body(reason), encoding='utf-8')
             results.append(
@@ -241,6 +245,10 @@ def enable(
             continue
 
         try:
+            from daecore.operations.context import require_operation_authority
+            from daecore.operations.contract import Authority, Effect
+
+            require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
             target.unlink()
             results.append(
                 SentinelResult(

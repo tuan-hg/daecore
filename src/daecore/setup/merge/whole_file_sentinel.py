@@ -39,7 +39,13 @@ from daecore.sentinel.marker import parse_marker, render_marker
 from daecore.sentinel.ownership import parse_ownership_line
 from daecore.sentinel.types import SentinelKey
 
-from .types import DetectionResult, MergeAction, MergePlan, SetupError
+from .types import (
+    DetectionResult,
+    MergeAction,
+    MergePlan,
+    SetupError,
+    require_setup_write_authority,
+)
 
 SUFFIX_COMMENT_PREFIX: dict[str, str] = {
     '.js': '//',
@@ -210,6 +216,7 @@ class WholeFileSentinelEngine:
     def apply(self, path: Path, plan: MergePlan) -> None:
         if not plan.is_writable or plan.payload is None:
             return
+        require_setup_write_authority()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + '.daecore-tmp')
         tmp.write_text(plan.payload, encoding='utf-8', newline='\n')
