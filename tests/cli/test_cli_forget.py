@@ -5,6 +5,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from daecore.cli import forget_commands
 from daecore.memory.forget import (
     ForgetError,
@@ -12,6 +14,17 @@ from daecore.memory.forget import (
     ForgetScheduleResult,
     required_confirmation_phrase,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_daemon_endpoint(monkeypatch):
+    from daecore.scripts import mcp_launcher
+
+    monkeypatch.setattr(
+        mcp_launcher,
+        'daemon_endpoint_alive',
+        lambda *_args, **_kwargs: False,
+    )
 
 
 def _plan(record_count: int = 2) -> ForgetPlan:
@@ -142,10 +155,14 @@ def test_cmd_forget_status_cancel_execute_due_and_recover(monkeypatch, capsys, t
     monkeypatch.setattr(
         forget_commands,
         'recover_forget_snapshot',
-        lambda _config, snapshot: SimpleNamespace(
-            snapshot_path=Path(snapshot),
-            records_recovered=4,
-        ),
+        lambda _config, snapshot, before_commit: (
+            before_commit(),
+            SimpleNamespace(
+                snapshot_path=Path(snapshot),
+                records_recovered=4,
+                edges_recovered=0,
+            ),
+        )[1],
     )
 
     assert forget_commands.cmd_forget(SimpleNamespace(

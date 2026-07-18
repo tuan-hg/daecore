@@ -43,13 +43,18 @@ ALLOWED: dict[str, set[str]] = {
     # Discovery walker + config schema feed classify_workspace/build_config_data.
     'admission': {'auto_init', 'config'},
     'agentic': {'observability', 'retrieval'},
-    # Snapshots and restores MemoryStore stores.
-    'backup': {'memory'},
+    # Snapshots and restores MemoryStore stores; operations: the shared
+    # journal-bound rollback-snapshot integrity primitives
+    # (operations.rollback_snapshot) back the restore recovery adapter.
+    'backup': {'memory', 'operations'},
     # Operator plane: the CLI may wire to any subsystem it fronts.
     'cli': {
         'admission', 'backup', 'config', 'daemon', 'memory',
         'observability', 'operations', 'security', 'setup', 'storage', 'store',
     },
+    # Maintenance fence, manifest, adjudication, and background schedulers
+    # bind admitted operation contexts and policy descriptors.
+    'daemon': {'operations'},
     # Operator plane: doctor inspects daemon/inference/setup state; the index
     # check resolves the generational pointer (storage.index_generations)
     # before probing index health.
@@ -61,7 +66,8 @@ ALLOWED: dict[str, set[str]] = {
     # inference: native_import's classifier warmup — the other half of the
     # documented cycle. Both halves import leaf-ward at runtime; breaking the
     # cycle needs the facet constants extracted, tracked as future work.
-    'memory': {'inference', 'observability', 'storage'},
+    # operations: guarded store writers require admitted operation authority.
+    'memory': {'inference', 'observability', 'operations', 'storage'},
     'retrieval': {
         'config', 'inference', 'memory', 'observability', 'parsers', 'storage',
     },
@@ -70,10 +76,14 @@ ALLOWED: dict[str, set[str]] = {
         'agentic', 'config', 'daemon', 'mcp', 'memory', 'observability',
         'retrieval', 'storage', 'workspace',
     },
-    'setup': {'config', 'observability', 'sentinel'},
+    # operations: key-material mutation guards on the keystore writers.
+    'security': {'operations'},
+    # operations: host/configuration mutation guards on setup writers.
+    'setup': {'config', 'observability', 'operations', 'sentinel'},
     # detect.py's MEMORY_SCHEMA_VERSION compat probe ONLY — pinned by
     # test_storage_memory_edge_is_schema_version_only.
-    'storage': {'memory'},
+    # operations: canonical-store and recovery-artifact guards on writers.
+    'storage': {'memory', 'operations'},
     'ui': {'config', 'observability', 'storage'},
 }
 

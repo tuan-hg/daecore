@@ -26,15 +26,70 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
+@pytest.fixture(autouse=True)
+def _isolate_daemon_endpoint(monkeypatch):
+    """Encrypted-import tests must not inspect or stop the live daemon."""
+    from daecore.scripts import mcp_launcher
+
+    monkeypatch.setattr(
+        mcp_launcher,
+        'daemon_endpoint_alive',
+        lambda *_args, **_kwargs: False,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Test fixtures
 # ---------------------------------------------------------------------------
+
+
+@contextmanager
+def _seed_authority():
+    """Scope direct backend seeding under the registered internal writer.
+
+    Only the seeding helpers use this — the import/export flows under test
+    admit their own operations and must not inherit an ambient scope.
+    """
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
+        initiator=Initiator.INTERNAL,
+    ):
+        yield
+
+
+@contextmanager
+def _replace_authority():
+    """Scope direct replacement writes the way the admitted import reaches
+    them: an exclusive offline import context at the cutover phase."""
+    from daecore.operations.admission import admit_operation
+    from daecore.operations.context import activate_operation_context
+    from daecore.operations.contract import Initiator
+    from daecore.operations.lease import acquire_operation_admission_lease
+
+    context = admit_operation(
+        'daecore.cli.store.import', initiator=Initiator.CLI,
+    )
+    lease = acquire_operation_admission_lease(exclusive=True)
+    assert lease is not None
+    context.bind_admission_lease(lease)
+    context._set_offline_phase('cutover')
+    try:
+        with activate_operation_context(context):
+            yield
+    finally:
+        context.close()
 
 
 def _make_record(
@@ -114,43 +169,46 @@ def _seed_project_store(
     project_dir.mkdir(parents=True, exist_ok=True)
     backend = SqlcipherBackend(project_dir, project_key)
     try:
-        records = {
-            f'mem_test_{i:04d}': _make_record(i, project_scope=project_id)
-            for i in range(n_records)
-        }
-        backend.write_records(records)
-        events = [_make_event(f'mem_test_{i:04d}', i) for i in range(n_records)]
-        for ev in events:
-            backend._append_event_unlocked(ev)
-        edges = {}
-        if n_records >= 2:
-            edge = _make_edge('mem_test_0000', 'mem_test_0001')
-            edges = {edge.id: edge}
-            backend.write_edges(edges)
-        bindings = [
-            {
-                'binding_id': f'b{i}',
-                'record_id': f'mem_test_{i:04d}',
-                'source_path': f'/tmp/source_{i}.md',
-                'provider': 'test',
-                'created_at': '2026-05-26T15:00:00+00:00',
-                'updated_at': '2026-05-26T15:00:00+00:00',
-                'schema_version': 1,
+        with _seed_authority():
+            records = {
+                f'mem_test_{i:04d}': _make_record(i, project_scope=project_id)
+                for i in range(n_records)
             }
-            for i in range(n_records)
-        ]
-        backend.write_bindings(bindings)
-        conversations = [
-            {
-                'conversation_id': f'conv_{i}',
-                'created_at': '2026-05-26T16:00:00+00:00',
-                'updated_at': '2026-05-26T16:00:00+00:00',
-                'schema_version': 1,
-                'turns': [{'role': 'user', 'text': f'turn {i}'}],
-            }
-            for i in range(n_conversations)
-        ]
-        backend.write_conversations(conversations)
+            backend.write_records(records)
+            events = [
+                _make_event(f'mem_test_{i:04d}', i) for i in range(n_records)
+            ]
+            for ev in events:
+                backend._append_event_unlocked(ev)
+            edges = {}
+            if n_records >= 2:
+                edge = _make_edge('mem_test_0000', 'mem_test_0001')
+                edges = {edge.id: edge}
+                backend.write_edges(edges)
+            bindings = [
+                {
+                    'binding_id': f'b{i}',
+                    'record_id': f'mem_test_{i:04d}',
+                    'source_path': f'/tmp/source_{i}.md',
+                    'provider': 'test',
+                    'created_at': '2026-05-26T15:00:00+00:00',
+                    'updated_at': '2026-05-26T15:00:00+00:00',
+                    'schema_version': 1,
+                }
+                for i in range(n_records)
+            ]
+            backend.write_bindings(bindings)
+            conversations = [
+                {
+                    'conversation_id': f'conv_{i}',
+                    'created_at': '2026-05-26T16:00:00+00:00',
+                    'updated_at': '2026-05-26T16:00:00+00:00',
+                    'schema_version': 1,
+                    'turns': [{'role': 'user', 'text': f'turn {i}'}],
+                }
+                for i in range(n_conversations)
+            ]
+            backend.write_conversations(conversations)
     finally:
         backend.close()
     return {
@@ -166,6 +224,7 @@ def _config_for(home: Path):
     """Build the SimpleNamespace config the encrypted-path expects."""
     return SimpleNamespace(
         memory_root=home / 'memory',
+        index_path=home / 'index.db',
         repo_root=home,
         security=SimpleNamespace(encrypt_at_rest=True),
     )
@@ -222,18 +281,44 @@ def _patched_stdio(
 
 
 @contextmanager
-def _patched_resolve(master_key: bytes, *, call_log: list[dict] | None = None):
-    """Monkeypatch the module-level resolve_key inside portable_commands."""
+def _patched_resolve(
+    master_key: bytes,
+    *,
+    call_log: list[dict] | None = None,
+    resolve_fn=None,
+):
+    """Patch command and read-only identity key resolution for one test."""
     from daecore.cli import portable_commands
+    from daecore.security import sqlcipher_keystore
 
     original = portable_commands.resolve_key
-    portable_commands.resolve_key = _fake_resolve_key(
-        master_key, call_log=call_log,
+    original_global = sqlcipher_keystore.resolve_key
+    portable_commands.resolve_key = (
+        resolve_fn
+        if resolve_fn is not None
+        else _fake_resolve_key(master_key, call_log=call_log)
     )
+    sqlcipher_keystore.resolve_key = _fake_resolve_key(master_key)
     try:
         yield
     finally:
         portable_commands.resolve_key = original
+        sqlcipher_keystore.resolve_key = original_global
+
+
+class _FakeImportFence:
+    """Minimal phase recorder for unit-testing the owned import adapter."""
+
+    def __init__(self) -> None:
+        self.operation_context = SimpleNamespace(require=lambda *_args: None)
+        self.phases: list[str] = []
+
+    def mark_cutover(self) -> None:
+        self.phases.append('cutover')
+
+    def begin_rollback(self, *, reason: str) -> None:
+        assert reason
+        self.phases.append('rollback')
 
 
 # ---------------------------------------------------------------------------
@@ -643,13 +728,14 @@ class PortableEncryptedExportTests(unittest.TestCase):
         dest_dir = dest_home / 'projects' / 'default'
         _seed_project_store(dest_dir, self.MASTER_KEY, 'default', n_records=2)
 
-        restored, flagged, unavailable = portable_commands._restore_projects(
-            staging=staging,
-            daecore_home=dest_home,
-            dest_master=self.MASTER_KEY,
-            manifest={'projects': []},
-            force=True,
-        )
+        with _replace_authority():
+            restored, flagged, unavailable = portable_commands._restore_projects(
+                staging=staging,
+                daecore_home=dest_home,
+                dest_master=self.MASTER_KEY,
+                manifest={'projects': []},
+                force=True,
+            )
 
         self.assertEqual((restored, flagged, unavailable), (0, 0, 0))
         backend = SqlcipherBackend(dest_dir, derive_memory_key(self.MASTER_KEY))
@@ -685,6 +771,10 @@ class PortableEncryptedExportTests(unittest.TestCase):
             raise KeyboardInterrupt
 
         flow = SimpleNamespace(stage=lambda *_args, **_kwargs: None)
+        journal_id = '1' * 32
+        snapshot_root = dest_home / f'import-{journal_id}.rollback'
+        self.addCleanup(shutil.rmtree, snapshot_root, ignore_errors=True)
+        fence = _FakeImportFence()
         with (
             patch.object(portable_commands, '_safe_extract', return_value=None),
             patch.object(
@@ -695,7 +785,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
             patch.object(portable_commands, '_verify_checksums', return_value=None),
             patch.object(portable_commands, '_restore_projects', _clear_then_interrupt),
         ):
-            with self.assertRaises(KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt), _replace_authority():
                 portable_commands._apply_encrypted_import(
                     args=SimpleNamespace(allow_unscanned=False),
                     config=_config_for(dest_home),
@@ -704,8 +794,11 @@ class PortableEncryptedExportTests(unittest.TestCase):
                     daecore_home=dest_home,
                     force=True,
                     dest_master=self.MASTER_KEY,
+                    journal_id=journal_id,
+                    fence=fence,
                 )
 
+        self.assertEqual(fence.phases, ['cutover', 'rollback'])
         backend = SqlcipherBackend(dest_dir, derive_memory_key(self.MASTER_KEY))
         try:
             self.assertEqual(len(backend.read_records()), 2)
@@ -726,12 +819,14 @@ class PortableEncryptedExportTests(unittest.TestCase):
         captured: dict[str, object] = {}
         original_snapshot = portable_commands._snapshot_import_targets
 
-        def _capture_snapshot(home: Path):
-            snapshot = original_snapshot(home)
+        def _capture_snapshot(home: Path, *, journal_id: str):
+            snapshot = original_snapshot(home, journal_id=journal_id)
             captured.update(snapshot)
             return snapshot
 
         flow = SimpleNamespace(stage=lambda *_args, **_kwargs: None)
+        journal_id = '2' * 32
+        fence = _FakeImportFence()
         with (
             patch.object(
                 portable_commands,
@@ -768,12 +863,15 @@ class PortableEncryptedExportTests(unittest.TestCase):
                     daecore_home=dest_home,
                     force=True,
                     dest_master=self.MASTER_KEY,
+                    journal_id=journal_id,
+                    fence=fence,
                 )
 
         snapshot_root = Path(captured['root'])
         self.addCleanup(shutil.rmtree, snapshot_root, ignore_errors=True)
         self.assertIn(str(snapshot_root), str(raised.exception))
         self.assertTrue(snapshot_root.is_dir())
+        self.assertEqual(fence.phases, ['cutover', 'rollback'])
 
     def test_import_refuses_non_empty_without_force(self) -> None:
         """Destination with existing global store.enc → refuse; force proceeds."""
@@ -1077,7 +1175,7 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
 
     def _run_import(
         self, args, dest_config, *, stdin_text='', stdin_isatty=True,
-        resolve_calls=None,
+        resolve_calls=None, resolve_fn=None,
     ):
         from daecore.cli import portable_commands
         orig_load = portable_commands._load_config
@@ -1086,7 +1184,11 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
         portable_commands.cmd_refresh = lambda _a: 0
         try:
             with patch.dict(os.environ, {'DAECORE_HOME': str(dest_config.memory_root.parent)}):
-                with _patched_resolve(self.MASTER_KEY, call_log=resolve_calls):
+                with _patched_resolve(
+                    self.MASTER_KEY,
+                    call_log=resolve_calls,
+                    resolve_fn=resolve_fn,
+                ):
                     with _patched_stdio(
                         stdin_text=stdin_text,
                         stdout_isatty=stdin_isatty,
@@ -1188,6 +1290,11 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
         )
 
     def test_fresh_import_explicitly_allows_destination_key_creation(self) -> None:
+        from daecore.security.sqlcipher_keystore import (
+            KeystoreBackend,
+            KeystoreVerdict,
+        )
+
         dest_home, dest_config = self._fresh_dest()
         args = self._import_args(
             dest_home,
@@ -1196,18 +1303,34 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
         )
         resolve_calls: list[dict] = []
 
+        def keyless_until_created(**kwargs):
+            # A fresh destination has no provisioned key: get-only
+            # resolution misses; only the explicit create call mints.
+            resolve_calls.append(kwargs)
+            return KeystoreVerdict(
+                backend=KeystoreBackend.OS_KEYCHAIN,
+                key=self.MASTER_KEY if kwargs.get('create') else None,
+            )
+
         rc = self._run_import(
             args,
             dest_config,
             stdin_text='',
             stdin_isatty=False,
-            resolve_calls=resolve_calls,
+            resolve_fn=keyless_until_created,
         )
 
         self.assertEqual(rc, 0)
-        self.assertEqual(len(resolve_calls), 1)
-        self.assertTrue(resolve_calls[0]['create'])
+        self.assertEqual(len(resolve_calls), 2)
+        # Pre-flight resolution is get-only: a locked keystore must refuse
+        # the import before any destructive step, and observation never
+        # mints material.
+        self.assertFalse(resolve_calls[0]['create'])
         self.assertFalse(resolve_calls[0]['existing_store'])
+        # Creation happens inside the cutover window, where a fresh
+        # destination has nothing of value to roll back.
+        self.assertTrue(resolve_calls[1]['create'])
+        self.assertFalse(resolve_calls[1]['existing_store'])
 
     def test_unsafe_destination_refuses_before_force_removes_existing_store(self) -> None:
         from daecore.storage.fs_safety import StoreFsUnsafeError
@@ -1294,7 +1417,7 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
         probe: dict[str, bool] = {}
         original_snapshot = portable_commands._snapshot_import_targets
 
-        def _probing_snapshot(home: Path):
+        def _probing_snapshot(home: Path, *, journal_id: str):
             lock_path = access_lock.store_access_lock_path(home)
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             handle = lock_path.open('a+b')
@@ -1308,7 +1431,7 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
                     access_lock._unlock(handle)
             finally:
                 handle.close()
-            return original_snapshot(home)
+            return original_snapshot(home, journal_id=journal_id)
 
         with patch.object(
             portable_commands, '_snapshot_import_targets', _probing_snapshot,
@@ -1381,6 +1504,44 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
             'import must not write the destination while another process '
             'holds the access lease',
         )
+
+    def test_failed_automatic_rollback_leaves_durable_maintenance_barrier(self) -> None:
+        """A failed rollback must preserve both its journal and the outer fence."""
+        from daecore.cli import portable_commands
+        from daecore.daemon.spawn_guard import maintenance_artifact_spawn_refusal
+
+        dest_home, dest_config = self._fresh_dest()
+        args = self._import_args(
+            dest_home,
+            non_interactive=True,
+            confirm_decrypt_import=True,
+        )
+
+        with (
+            patch.object(
+                portable_commands,
+                '_restore_projects',
+                side_effect=OSError('import publish failed'),
+            ),
+            patch.object(
+                portable_commands,
+                '_restore_import_targets',
+                side_effect=OSError('automatic rollback failed'),
+            ),
+        ):
+            rc = self._run_import(
+                args,
+                dest_config,
+                stdin_text='',
+                stdin_isatty=False,
+            )
+
+        self.assertEqual(rc, 1)
+        refusal = maintenance_artifact_spawn_refusal()
+        self.assertIsNotNone(refusal)
+        self.assertEqual(refusal.operation, 'daecore.cli.store.import')
+        journals = list(dest_home.glob('import-*.rollback/manifest.json'))
+        self.assertEqual(len(journals), 1)
 
 
 class SafeExtractSecurityTests(unittest.TestCase):
@@ -1472,7 +1633,8 @@ class PortableEncryptedScannerMediationTests(unittest.TestCase):
         self._project_dir.mkdir(parents=True, exist_ok=True)
         backend = SqlcipherBackend(self._project_dir, project_key)
         try:
-            backend.write_records({record.id: record for record in records})
+            with _seed_authority():
+                backend.write_records({record.id: record for record in records})
         finally:
             backend.close()
 

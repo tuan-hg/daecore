@@ -23,6 +23,17 @@ def _config(home: Path):
     )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_daemon_endpoint(monkeypatch):
+    from daecore.scripts import mcp_launcher
+
+    monkeypatch.setattr(
+        mcp_launcher,
+        'daemon_endpoint_alive',
+        lambda *_args, **_kwargs: False,
+    )
+
+
 def _install_key(monkeypatch, home: Path, master: bytes = b'm' * 32) -> None:
     from daecore.storage import index_key
 
@@ -151,7 +162,7 @@ def test_apply_runs_complete_cutover_and_emits_flat_verdict(
     assert 'lifecycle:' not in rendered
 
 
-def test_cutover_uses_installation_daemon_lock_when_store_is_relocated(
+def test_preview_does_not_enter_offline_maintenance_when_store_is_relocated(
     monkeypatch, tmp_path,
 ) -> None:
     system_home = tmp_path / 'system-home'
@@ -173,21 +184,10 @@ def test_cutover_uses_installation_daemon_lock_when_store_is_relocated(
         generation_files=(),
         outbox_pending=0,
     )
-    operations: list[str] = []
-
-    @contextmanager
-    def _capture_maintenance(*, operation):
-        operations.append(operation)
-        yield
-
     monkeypatch.setenv('DAECORE_HOME', str(system_home))
     monkeypatch.setattr(migrate, '_migration_config', lambda _args: config)
     monkeypatch.setattr(migrate, 'inventory_index_migration', lambda _cfg: inv)
     monkeypatch.setattr(migrate, '_assert_preconditions', lambda *_args: None)
-    monkeypatch.setattr(
-        'daecore.daemon.lifecycle_gate.acquire_exclusive_maintenance',
-        _capture_maintenance,
-    )
 
     rc = migrate.cmd_encrypt_index(SimpleNamespace(
         config=None,
@@ -196,9 +196,12 @@ def test_cutover_uses_installation_daemon_lock_when_store_is_relocated(
     ))
 
     assert rc == exit_codes.OK
-    assert operations == ['store encrypt-index']
+    from daecore.daemon.maintenance.intent import read_maintenance_intent
+
+    assert read_maintenance_intent() is None
 
 
+@pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_real_encrypted_projection_verification(tmp_path, monkeypatch) -> None:
     from daecore import storage
     from daecore.memory.index_projection import project_record
@@ -251,6 +254,7 @@ def test_cutover_rebuild_passes_an_explicit_index_key(monkeypatch, tmp_path) -> 
     assert seen['target_encryption_key'] == key
 
 
+@pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_plaintext_forget_snapshot_is_converted_not_supported_forever(
     tmp_path, monkeypatch,
 ) -> None:
@@ -311,6 +315,7 @@ def test_plaintext_forget_snapshot_is_converted_not_supported_forever(
     ]
 
 
+@pytest.mark.usefixtures('generation_publication_authority')
 def test_plaintext_index_backup_is_removed_after_verified_cutover(
     tmp_path, monkeypatch,
 ) -> None:
@@ -337,6 +342,7 @@ def test_plaintext_index_backup_is_removed_after_verified_cutover(
     assert not legacy_backup.exists()
 
 
+@pytest.mark.usefixtures('generation_publication_authority')
 def test_purge_removes_sidecars_before_the_database(tmp_path, monkeypatch) -> None:
     """A crash between the two unlinks must never orphan a plaintext WAL.
 
@@ -386,6 +392,7 @@ def test_purge_removes_sidecars_before_the_database(tmp_path, monkeypatch) -> No
     assert unlink_order.index(shm.name) < db_index
 
 
+@pytest.mark.usefixtures('generation_publication_authority')
 def test_purge_deletes_an_orphan_sidecar_whose_database_is_already_gone(
     tmp_path, monkeypatch,
 ) -> None:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import uuid
 from pathlib import Path
 
 from daecore import term
@@ -257,17 +258,22 @@ def cmd_recover(args) -> int:
             detail='lock-protected merge and rewrite',
         )
         try:
-            with term.task('recovering snapshot', stream=sys.stdout) as t:
-                result = recover_forget_snapshot(config, Path(args.snapshot))
-                t.stop(detail=f'{result.records_recovered} record(s)')
-        except (ForgetError, OSError) as exc:
+            result, rc = _recover_snapshot_fenced(
+                config,
+                Path(args.snapshot),
+                flow=flow,
+            )
+        except (ForgetError, OSError, RuntimeError) as exc:
             _render_failure(
                 'forget recovery failed',
                 exc,
-                fix='daecore store forget --status',
+                fix='daecore status',
             )
             flow.finish('failed', detail='recovery did not produce a receipt')
             return exit_codes.FAILED
+        if rc != exit_codes.OK or result is None:
+            flow.finish('failed', detail='recovery did not produce a receipt')
+            return rc
         flow.stage(
             'verify',
             'Verify recovery receipt',
@@ -288,3 +294,60 @@ def cmd_recover(args) -> int:
             detail=f'forget snapshot recovered · {record_label}',
         )
         return exit_codes.OK
+
+
+def _recover_snapshot_fenced(config, snapshot: Path, *, flow):
+    from daecore.daemon.maintenance.fence import enter_offline_maintenance
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.operations.runtime import domain_operation_scope
+
+    operation_type = 'daecore.cli.store.recover'
+    journal_id = uuid.uuid4().hex
+    with domain_operation_scope(operation_type) as operation:
+        fence = enter_offline_maintenance(
+            config,
+            operation_context=operation,
+            operation_journal_kind='forget-snapshot-recovery-v1',
+            operation_journal_id=journal_id,
+        )
+        with fence:
+            cutover_started = False
+
+            def before_commit() -> None:
+                nonlocal cutover_started
+                fence.mark_cutover()
+                from daecore.operations.contract import Authority, Effect
+
+                fence.operation_context.require(
+                    Authority.CANONICAL_STORE,
+                    Effect.REPLACE,
+                )
+                cutover_started = True
+
+            try:
+                with term.task('recovering snapshot', stream=sys.stdout) as task:
+                    result = recover_forget_snapshot(
+                        config,
+                        snapshot,
+                        before_commit=before_commit,
+                    )
+                    task.stop(detail=f'{result.records_recovered} record(s)')
+            except BaseException as exc:
+                if not cutover_started and fence.manifest.phase is MaintenancePhase.FENCED:
+                    fence.verify_frozen_and_reopen(evidence={
+                        'schema_version': 1,
+                        'operation_type': operation_type,
+                        'journal_id': journal_id,
+                        'outcome': 'preflight-refused',
+                        'error_type': type(exc).__name__,
+                    })
+                raise
+            fence.verify_current_and_reopen(evidence={
+                'schema_version': 1,
+                'operation_type': operation_type,
+                'journal_id': journal_id,
+                'outcome': 'forget-snapshot-recovered',
+                'records_recovered': result.records_recovered,
+                'edges_recovered': result.edges_recovered,
+            })
+            return result, exit_codes.OK

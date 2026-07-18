@@ -22,6 +22,10 @@ from daecore import cli  # noqa: E402
 from daecore.cli.parser import build_parser  # noqa: E402
 from daecore.memory.schema import MemoryTier  # noqa: E402
 
+# Direct handler invocations reach guarded store writers without the parser's
+# admission step; run the module under the registered internal coordinator.
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
 
 @pytest.mark.parametrize('argv', [
     ['remember', 'a note', '--tier', 'working'],

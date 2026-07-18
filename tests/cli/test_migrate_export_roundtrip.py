@@ -45,10 +45,23 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_daemon_endpoint(monkeypatch):
+    from daecore.scripts import mcp_launcher
+
+    monkeypatch.setattr(
+        mcp_launcher,
+        'daemon_endpoint_alive',
+        lambda *_args, **_kwargs: False,
+    )
 
 
 # ---------------------------------------------------------------------------

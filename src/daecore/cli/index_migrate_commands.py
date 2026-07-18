@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -547,94 +548,166 @@ def _post_migration_gaps(config, store: MemoryStore) -> list[str]:
 
 
 def cmd_encrypt_index(args) -> int:
-    """Dry-run or apply the plaintext-index to encrypted-generation cutover."""
+    """Preview or apply the encrypted-generation cutover."""
     config = _migration_config(args)
-    from daecore.daemon.lifecycle_gate import (
-        MaintenanceBusyError,
-        acquire_exclusive_maintenance,
-    )
-
     try:
-        # The external lifecycle lease prevents a startup race; the nested
-        # installation daemon lock refuses a daemon already serving writes.
-        with acquire_exclusive_maintenance(operation='store encrypt-index'):
+        if not args.no_dry_run:
             inv = inventory_index_migration(config)
             _assert_preconditions(config, inv)
-            term.header('daecore store encrypt-index', 'apply' if args.no_dry_run else 'dry-run')
+            term.header('daecore store encrypt-index', 'dry-run')
             _render_inventory(inv)
-            if not args.no_dry_run:
-                term.fix_hint('daecore store encrypt-index --no-dry-run', stream=sys.stdout)
-                term.summary('index encryption preview ready · no changes applied', stream=sys.stdout)
-                return exit_codes.OK
-            if inv.deadletters and not args.ingest_deadletter:
-                raise IndexMigrationError(
-                    f'{inv.deadletters} dead-letter row(s) require --ingest-deadletter'
-                )
-            store = MemoryStore(config, create=False)
-            ingested, dead_ingested = _ingest_legacy_queue(
-                config, store, ingest_deadletter=args.ingest_deadletter,
-            )
-            stamps = _import_stamp_ledger(config, store)
-            snapshots = _encrypt_plaintext_forget_snapshots(config, store)
-            removed_plaintext = _remove_plaintext_queue_and_ledger(config, store)
+            term.fix_hint('daecore store encrypt-index --no-dry-run', stream=sys.stdout)
+            term.summary('index encryption preview ready · no changes applied', stream=sys.stdout)
+            return exit_codes.OK
 
-            from daecore.storage.index_generations import resolve_index_path
-            from daecore.storage.index_key import (
-                index_activation_marker,
-                is_plaintext_sqlite,
-            )
+        return _apply_index_encryption(args, config)
+    except Exception as exc:  # noqa: BLE001 -- CLI boundary renders all failures
+        term.step(
+            'fail',
+            'index encryption migration refused',
+            detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore status', stream=sys.stderr)
+        return exit_codes.FAILED
 
-            active = resolve_index_path(config.index_path)
-            needs_rebuild = (
-                not active.is_file()
-                or is_plaintext_sqlite(active)
-                or not index_activation_marker(config.index_path).is_file()
-                or bool(inv.outbox_pending or ingested or dead_ingested)
-            )
-            result = _rebuild_encrypted_index(config, store) if needs_rebuild else {}
-            with store._locked():
-                verified_path, memory_rows = _verify_encrypted_index(config, store)
-                clear = getattr(store.backend, 'clear_projection_outbox', None)
-                cleared_outbox = clear() if callable(clear) else 0
-            purged = _purge_plaintext_index_artifacts(config)
-            gaps = _post_migration_gaps(config, store)
-            term.step(
-                'ok', 'legacy durability state absorbed',
-                detail=(
-                    f'wal_ingested={ingested} deadletters_ingested={dead_ingested} '
-                    f'stamps={stamps} snapshots_encrypted={snapshots} '
-                    f'plaintext_removed={removed_plaintext}'
+
+def _apply_index_encryption(args, config) -> int:
+    from daecore.daemon.maintenance.fence import enter_offline_maintenance
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.operations.runtime import domain_operation_scope
+
+    operation_type = 'daecore.cli.store.encrypt_index.apply'
+    journal_id = uuid.uuid4().hex
+    with domain_operation_scope(operation_type) as operation:
+        fence = enter_offline_maintenance(
+            config,
+            operation_context=operation,
+            operation_journal_kind='encrypted-index-cutover-v1',
+            operation_journal_id=journal_id,
+        )
+        with fence:
+            try:
+                result, gaps = _apply_index_encryption_owned(args, config, fence)
+            except BaseException as exc:
+                if fence.manifest.phase in {
+                    MaintenancePhase.FENCED,
+                    MaintenancePhase.ROLLBACK,
+                }:
+                    fence.verify_frozen_and_reopen(evidence={
+                        'schema_version': 1,
+                        'operation_type': operation_type,
+                        'journal_id': journal_id,
+                        'outcome': (
+                            'preflight-refused'
+                            if fence.manifest.phase is MaintenancePhase.FENCED
+                            else 'rolled-back'
+                        ),
+                        'error_type': type(exc).__name__,
+                    })
+                raise
+            # Residual gaps are an advisory verdict on a migration that DID
+            # commit: the encrypted index is live and verified, so reopen
+            # under the migrated identity and report the open gate as a
+            # non-fatal failure code instead of fencing the installation.
+            fence.verify_current_and_reopen(evidence={
+                'schema_version': 1,
+                'operation_type': operation_type,
+                'journal_id': journal_id,
+                'outcome': (
+                    'encrypted-index-active-with-gaps'
+                    if gaps
+                    else 'encrypted-index-active'
                 ),
-                stream=sys.stdout,
-            )
-            term.step(
-                'ok', 'encrypted index verified',
-                detail=(
-                    f'{verified_path} · memory_rows={memory_rows} '
-                    f'outbox_cleared={cleared_outbox} plaintext_index_files_purged={purged} '
-                    f'build_chunks={result.get("chunk_count", "unchanged")}'
-                ),
-                stream=sys.stdout,
-            )
+                'residual_gaps': len(gaps),
+                **result,
+            })
             if gaps:
                 term.step(
-                    'fail', 'whole-at-rest gate remains open',
-                    detail='; '.join(gaps), stream=sys.stderr,
+                    'fail',
+                    'whole-at-rest gate remains open',
+                    detail='; '.join(gaps),
+                    stream=sys.stderr,
                 )
                 return exit_codes.FAILED
             term.summary('whole-at-rest index migration complete', stream=sys.stdout)
             return exit_codes.OK
-    except MaintenanceBusyError as exc:
-        term.step(
-            'fail', 'index encryption migration refused',
-            detail=str(exc),
-            stream=sys.stderr,
+
+
+def _apply_index_encryption_owned(
+    args, config, fence,
+) -> tuple[dict[str, int], list[str]]:
+    inv = inventory_index_migration(config)
+    _assert_preconditions(config, inv)
+    term.header('daecore store encrypt-index', 'apply')
+    _render_inventory(inv)
+    if inv.deadletters and not args.ingest_deadletter:
+        raise IndexMigrationError(
+            f'{inv.deadletters} dead-letter row(s) require --ingest-deadletter'
         )
-        return exit_codes.FAILED
-    except Exception as exc:  # noqa: BLE001 -- CLI boundary renders all failures
-        term.step('fail', 'index encryption migration refused', detail=str(exc), stream=sys.stderr)
-        term.fix_hint('daecore doctor', stream=sys.stderr)
-        return exit_codes.FAILED
+    store = MemoryStore(config, create=False)
+    fence.mark_cutover()
+    from daecore.operations.contract import Authority, Effect
+
+    for authority, effect in (
+        (Authority.CANONICAL_STORE, Effect.REPLACE),
+        (Authority.INDEX_GENERATION, Effect.REPLACE),
+        (Authority.KEY_MATERIAL, Effect.MUTATE),
+    ):
+        fence.operation_context.require(authority, effect)
+
+    ingested, dead_ingested = _ingest_legacy_queue(
+        config,
+        store,
+        ingest_deadletter=args.ingest_deadletter,
+    )
+    stamps = _import_stamp_ledger(config, store)
+    snapshots = _encrypt_plaintext_forget_snapshots(config, store)
+    removed_plaintext = _remove_plaintext_queue_and_ledger(config, store)
+
+    from daecore.storage.index_generations import resolve_index_path
+    from daecore.storage.index_key import index_activation_marker, is_plaintext_sqlite
+
+    active = resolve_index_path(config.index_path)
+    needs_rebuild = (
+        not active.is_file()
+        or is_plaintext_sqlite(active)
+        or not index_activation_marker(config.index_path).is_file()
+        or bool(inv.outbox_pending or ingested or dead_ingested)
+    )
+    build_result = _rebuild_encrypted_index(config, store) if needs_rebuild else {}
+    with store._locked():
+        verified_path, memory_rows = _verify_encrypted_index(config, store)
+        clear = getattr(store.backend, 'clear_projection_outbox', None)
+        cleared_outbox = clear() if callable(clear) else 0
+    purged = _purge_plaintext_index_artifacts(config)
+    gaps = _post_migration_gaps(config, store)
+    term.step(
+        'ok',
+        'legacy durability state absorbed',
+        detail=(
+            f'wal_ingested={ingested} deadletters_ingested={dead_ingested} '
+            f'stamps={stamps} snapshots_encrypted={snapshots} '
+            f'plaintext_removed={removed_plaintext}'
+        ),
+        stream=sys.stdout,
+    )
+    term.step(
+        'ok',
+        'encrypted index verified',
+        detail=(
+            f'{verified_path} · memory_rows={memory_rows} '
+            f'outbox_cleared={cleared_outbox} '
+            f'plaintext_index_files_purged={purged} '
+            f'build_chunks={build_result.get("chunk_count", "unchanged")}'
+        ),
+        stream=sys.stdout,
+    )
+    return {
+        'memory_rows': memory_rows,
+        'outbox_cleared': cleared_outbox,
+        'plaintext_index_files_purged': purged,
+    }, gaps
 
 
 __all__ = [

@@ -31,7 +31,9 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import uuid
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -46,11 +48,21 @@ from daecore.memory.portable import (
     export_portable_archive,
     import_portable_archive,
 )
+from daecore.operations.rollback_snapshot import (
+    RollbackSnapshotFamily,
+    rollback_journal_hash,
+)
 from daecore.paths import home
 from daecore.security.sqlcipher_keystore import (
     KeystoreUnavailableError,
     encryption_enabled,
     resolve_key,
+)
+
+_IMPORT_ROLLBACK_FAMILY = RollbackSnapshotFamily(
+    label='import',
+    operation_type='daecore.cli.store.import',
+    error=PortableImportError,
 )
 
 # Confirmation sentence the operator must type verbatim to authorize the
@@ -179,10 +191,17 @@ def _post_import_refresh(args) -> int:
         return 0
     term.step('info', 'refreshing index', stream=sys.stdout)
     args.rebuild_global = True
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
     # Refresh/indexer internals retain direct stderr progress. Keep it outside
     # any active portable-import rail row.
-    with term.suspend_live_output(stream=sys.stderr):
-        return int(cmd_refresh(args, connected=True))
+    with operation_scope(
+        'daecore.cli.refresh',
+        initiator=Initiator.INTERNAL,
+    ):
+        with term.suspend_live_output(stream=sys.stderr):
+            return int(cmd_refresh(args, connected=True))
 
 
 def cmd_import(args) -> int:
@@ -762,6 +781,17 @@ def _read_confirmation_line() -> str:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class _EncryptedImportReceipt:
+    records_imported: int
+    scanner_flagged: int
+    scanner_unavailable: int
+
+
+class _EncryptedImportRecoveryRequired(PortableImportError):
+    """The durable import rollback snapshot requires exact recovery."""
+
+
 def _cmd_import_encrypted(args, config, *, flow) -> int:
     """Import a portable encrypted archive into the destination home.
 
@@ -910,28 +940,132 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
         ),
     )
 
-    from daecore.daemon.lifecycle_gate import (
-        MaintenanceBusyError,
-        acquire_exclusive_maintenance,
+    from daecore.daemon.maintenance.fence import (
+        MaintenanceFenceError,
+        enter_offline_maintenance,
     )
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.operations.errors import (
+        OperationAuthorityError,
+        OperationRefusedError,
+    )
+    from daecore.operations.runtime import domain_operation_scope
+
+    operation_type = 'daecore.cli.store.import'
+    journal_id = uuid.uuid4().hex
+    snapshot_root = _import_rollback_dir_path(daecore_home, journal_id)
     try:
-        with acquire_exclusive_maintenance(operation='store import'):
-            return _apply_encrypted_import(
-                args=args,
-                config=config,
-                flow=flow,
-                archive_path=archive_path,
-                daecore_home=daecore_home,
-                force=force,
-                dest_master=dest_master,
+        with domain_operation_scope(operation_type) as operation:
+            fence = enter_offline_maintenance(
+                config,
+                operation_context=operation,
+                operation_journal_kind='portable-encrypted-import-v1',
+                operation_journal_id=journal_id,
             )
-    except MaintenanceBusyError as exc:
+            with fence:
+                try:
+                    receipt = _apply_encrypted_import(
+                        args=args,
+                        config=config,
+                        flow=flow,
+                        archive_path=archive_path,
+                        daecore_home=daecore_home,
+                        force=force,
+                        dest_master=dest_master,
+                        journal_id=journal_id,
+                        fence=fence,
+                    )
+                except _EncryptedImportRecoveryRequired:
+                    raise
+                except BaseException as exc:
+                    if fence.manifest.phase in {
+                        MaintenancePhase.FENCED,
+                        MaintenancePhase.ROLLBACK,
+                    }:
+                        # finalize= runs the snapshot cleanup inside the
+                        # fenced window (between verification and reopen),
+                        # matching store restore: a crash after reopen can
+                        # no longer leak the full pre-import rollback copy.
+                        fence.verify_frozen_and_reopen(
+                            evidence={
+                                'schema_version': 1,
+                                'operation_type': operation_type,
+                                'journal_id': journal_id,
+                                'outcome': (
+                                    'preflight-refused'
+                                    if fence.manifest.phase is MaintenancePhase.FENCED
+                                    else 'rolled-back'
+                                ),
+                                'error_type': type(exc).__name__,
+                            },
+                            finalize=lambda: _cleanup_import_snapshot_path(
+                                snapshot_root
+                            ),
+                        )
+                    raise
+                fence.verify_current_and_reopen(
+                    evidence={
+                        'schema_version': 1,
+                        'operation_type': operation_type,
+                        'journal_id': journal_id,
+                        'outcome': 'imported',
+                        'records_imported': receipt.records_imported,
+                        'scanner_flagged': receipt.scanner_flagged,
+                        'scanner_unavailable': receipt.scanner_unavailable,
+                    },
+                    finalize=lambda: _cleanup_import_snapshot_path(snapshot_root),
+                )
+    except _EncryptedImportRecoveryRequired as exc:
+        _render_failure(
+            'encrypted import recovery required',
+            str(exc),
+            fix='daecore status',
+        )
+        return exit_codes.FAILED
+    except PortableImportError as exc:
+        _render_failure(
+            'encrypted import failed; destination restored',
+            str(exc),
+            fix='daecore store import --help',
+        )
+        return exit_codes.FAILED
+    except (
+        MaintenanceFenceError,
+        OperationAuthorityError,
+        OperationRefusedError,
+    ) as exc:
         _render_failure(
             'encrypted import refused',
             str(exc),
-            fix='stop the daemon and retry the import',
+            fix='daecore status',
         )
         return exit_codes.FAILED
+
+    flow.stage(
+        'verify',
+        'Project imported memory',
+        detail=f'{receipt.records_imported} record(s)',
+    )
+    if receipt.scanner_flagged or receipt.scanner_unavailable:
+        term.step(
+            'warn', 'scanner',
+            detail=(
+                f'{receipt.scanner_flagged} flagged, '
+                f'{receipt.scanner_unavailable} admitted unscanned'
+            ),
+            stream=sys.stdout,
+        )
+    # Projection is a separate live operation after the canonical-store fence
+    # has verified and reopened. It must never extend the destructive window.
+    refresh_rc = _post_import_refresh(args)
+    if refresh_rc != exit_codes.OK:
+        flow.finish(
+            'failed',
+            detail=f'imported from {archive_path}; corpus projection is unavailable',
+        )
+        return refresh_rc
+    flow.finish('complete', detail=f'imported from {archive_path}')
+    return exit_codes.OK
 
 
 def _apply_encrypted_import(
@@ -943,7 +1077,9 @@ def _apply_encrypted_import(
     daecore_home: Path,
     force: bool,
     dest_master: bytes | None,
-) -> int:
+    journal_id: str,
+    fence,
+) -> _EncryptedImportReceipt:
     """Apply an approved import while both installation gates are held.
 
     The rollback snapshot, the destination replacement, and any automatic
@@ -961,42 +1097,39 @@ def _apply_encrypted_import(
     # check cannot authorize replacing a store that appeared while an operator
     # was reading or typing the confirmation.
     if _global_memory_store_exists(daecore_home) and not force:
-        _render_failure(
-            'encrypted import refused',
-            'destination gained global memory data; --force is required',
-            fix='daecore store import --force --help',
+        raise PortableImportError(
+            'destination gained global memory data; --force is required'
         )
-        return exit_codes.FAILED
 
-    from daecore.security.keys import encrypted_artifacts_present
-
-    existing_now = encrypted_artifacts_present(daecore_home)
+    # Pre-flight key access, BEFORE the rollback snapshot and the durable
+    # cutover: a locked or unavailable keystore must refuse the import while
+    # nothing has been touched, not drive a full cutover-and-rollback cycle.
+    # Resolution here is get-only (no authority escalation, never mints); a
+    # fresh destination with no key yet defers creation to the cutover
+    # window below, where a failure has nothing of value to roll back.
     if dest_master is None:
+        from daecore.security.keys import encrypted_artifacts_present
+
+        existing_preflight = encrypted_artifacts_present(daecore_home)
         try:
             verdict = resolve_key(
                 config=config,
                 encryption_required=True,
-                create=not existing_now,
-                existing_store=existing_now,
+                create=False,
+                existing_store=existing_preflight,
             )
         except KeystoreUnavailableError as exc:
-            _render_failure(
-                'encrypted import key access failed',
-                str(exc),
-                fix='daecore doctor',
+            raise PortableImportError(
+                f'encrypted import key access failed: {exc}'
+            ) from exc
+        if verdict.key is not None:
+            dest_master = bytes(verdict.key)
+        elif existing_preflight:
+            raise PortableImportError(
+                'keychain returned no key for destination home'
             )
-            return exit_codes.FAILED
-        if verdict.key is None:
-            _render_failure(
-                'encrypted import key access failed',
-                'keychain returned no key for destination home',
-                fix='daecore doctor',
-            )
-            return exit_codes.FAILED
-        dest_master = bytes(verdict.key)
 
     staging = Path(tempfile.mkdtemp(prefix='daecore-import-stage-'))
-    cleanup_snapshot = False
     snapshot: dict[str, Any] | None = None
     from daecore.memory.access_lock import StoreAccessBusyError, store_access
 
@@ -1006,12 +1139,45 @@ def _apply_encrypted_import(
         # open: a separate process could commit and acknowledge a record after
         # the rollback snapshot is taken and before the store is replaced, and
         # that record then survives in neither the replaced data nor the
-        # snapshot meant to recover it. A live daemon is already excluded (the
-        # maintenance lease above refuses while daemon.lock is held), so the
-        # writer this closes over is a standalone process.
+        # snapshot meant to recover it. The outer fence has already quiesced
+        # the daemon, so the writer this closes over is a standalone process.
         with store_access(daecore_home, operation='store import'):
-            snapshot = _snapshot_import_targets(daecore_home)
+            snapshot = _snapshot_import_targets(
+                daecore_home,
+                journal_id=journal_id,
+            )
             try:
+                fence.mark_cutover()
+                from daecore.operations.contract import Authority, Effect
+
+                fence.operation_context.require(
+                    Authority.CANONICAL_STORE,
+                    Effect.REPLACE,
+                )
+                fence.operation_context.require(
+                    Authority.KEY_MATERIAL,
+                    Effect.MUTATE,
+                )
+                from daecore.security.keys import encrypted_artifacts_present
+
+                existing_now = encrypted_artifacts_present(daecore_home)
+                if dest_master is None:
+                    try:
+                        verdict = resolve_key(
+                            config=config,
+                            encryption_required=True,
+                            create=not existing_now,
+                            existing_store=existing_now,
+                        )
+                    except KeystoreUnavailableError as exc:
+                        raise PortableImportError(
+                            f'encrypted import key access failed: {exc}'
+                        ) from exc
+                    if verdict.key is None:
+                        raise PortableImportError(
+                            'keychain returned no key for destination home'
+                        )
+                    dest_master = bytes(verdict.key)
                 # Extract, checksum-verify, and re-encrypt every project under
                 # the destination key — minutes on a large archive, one
                 # indeterminate blocking op, so a live spinner. A raise inside
@@ -1038,74 +1204,40 @@ def _apply_encrypted_import(
                     from daecore.cli.migrate_commands import _write_marker
                     _write_marker(daecore_home)
                     t.stop(detail=f'{record_count} record(s)')
-                cleanup_snapshot = True
-            except PortableImportError as exc:
-                _restore_import_targets_or_preserve(daecore_home, snapshot, failure=exc)
-                cleanup_snapshot = True
-                _render_failure(
-                    'encrypted import failed; destination restored',
-                    str(exc),
-                    fix='daecore store import --help',
-                )
-                return exit_codes.FAILED
-            except OSError as exc:
-                _restore_import_targets_or_preserve(daecore_home, snapshot, failure=exc)
-                cleanup_snapshot = True
-                _render_failure(
-                    'encrypted import commit failed; destination restored',
-                    str(exc),
-                    fix='daecore doctor',
-                )
-                return exit_codes.FAILED
-            except Exception as exc:
-                _restore_import_targets_or_preserve(daecore_home, snapshot, failure=exc)
-                cleanup_snapshot = True
-                _render_failure(
-                    'encrypted import failed; destination restored',
-                    str(exc),
-                    fix='daecore doctor',
-                )
-                return exit_codes.FAILED
             except BaseException as exc:
-                # KeyboardInterrupt/SystemExit still cross the CLI boundary, but
-                # only after restoring the exact destination snapshot. The
-                # finally block must not discard the sole rollback copy first.
-                _restore_import_targets_or_preserve(daecore_home, snapshot, failure=exc)
-                cleanup_snapshot = True
-                raise
+                try:
+                    fence.begin_rollback(
+                        reason=f'{type(exc).__name__}: import did not commit'
+                    )
+                    _restore_import_targets(
+                        daecore_home,
+                        snapshot,
+                        journal_id=journal_id,
+                    )
+                except BaseException as rollback_exc:
+                    from daecore.storage.recovery import rollback_preserved_message
+
+                    raise _EncryptedImportRecoveryRequired(
+                        rollback_preserved_message(
+                            'import', exc, rollback_exc, Path(snapshot['root']),
+                        )
+                    ) from rollback_exc
+                if not isinstance(exc, Exception):
+                    raise
+                raise PortableImportError(
+                    f'encrypted import failed and rolled back: {exc}'
+                ) from exc
     except StoreAccessBusyError as exc:
-        _render_failure(
-            'encrypted import refused',
-            str(exc),
-            fix='stop other daecore processes and retry the import',
-        )
-        return exit_codes.FAILED
+        raise PortableImportError(
+            f'encrypted import refused: {exc}'
+        ) from exc
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-        if cleanup_snapshot:
-            _cleanup_import_snapshot(snapshot)
-
-    flow.stage(
-        'verify',
-        'Project imported memory',
-        detail=f'{record_count} record(s)',
+    return _EncryptedImportReceipt(
+        records_imported=record_count,
+        scanner_flagged=scanner_flagged,
+        scanner_unavailable=scanner_unavailable,
     )
-    if scanner_flagged or scanner_unavailable:
-        term.step(
-            'warn', 'scanner',
-            detail=f'{scanner_flagged} flagged, {scanner_unavailable} admitted unscanned',
-            stream=sys.stdout,
-        )
-    # Post-import projection of the global index, not an intake of cwd.
-    refresh_rc = _post_import_refresh(args)
-    if refresh_rc != exit_codes.OK:
-        flow.finish(
-            'failed',
-            detail=f'imported from {archive_path}; corpus projection is unavailable',
-        )
-        return refresh_rc
-    flow.finish('complete', detail=f'imported from {archive_path}')
-    return exit_codes.OK
 
 
 def _has_existing_projects(daecore_home: Path) -> bool:
@@ -1128,61 +1260,199 @@ def _global_memory_store_exists(daecore_home: Path) -> bool:
     ).is_file()
 
 
-def _snapshot_import_targets(daecore_home: Path) -> dict[str, Any]:
-    """Snapshot project stores + ECS marker so failed imports can roll back."""
+def _import_rollback_dir_path(daecore_home: Path, journal_id: str) -> Path:
+    return _IMPORT_ROLLBACK_FAMILY.rollback_dir_path(daecore_home, journal_id)
+
+
+def _snapshot_import_targets(
+    daecore_home: Path,
+    *,
+    journal_id: str,
+) -> dict[str, Any]:
+    """Publish a durable snapshot of every encrypted-import target."""
     from daecore.memory.store import ECS_MARKER_FILENAME
 
-    snapshot_root = Path(tempfile.mkdtemp(prefix='daecore-import-rollback-'))
+    snapshot_root = _import_rollback_dir_path(daecore_home, journal_id)
+    if snapshot_root.exists():
+        raise PortableImportError('import recovery snapshot already exists')
+    snapshot_root.mkdir(parents=True)
     projects = daecore_home / 'projects'
+    projects_existed = projects.exists()
     if projects.exists():
         shutil.copytree(projects, snapshot_root / 'projects')
     marker = daecore_home / ECS_MARKER_FILENAME
     marker_existed = marker.exists()
     if marker_existed:
         shutil.copy2(marker, snapshot_root / ECS_MARKER_FILENAME)
-    return {'root': snapshot_root, 'marker_existed': marker_existed}
+    manifest: dict[str, Any] = {
+        'schema_version': 1,
+        'operation_type': 'daecore.cli.store.import',
+        'journal_id': journal_id,
+        'projects_existed': projects_existed,
+        'marker_existed': marker_existed,
+    }
+    manifest['journal_hash'] = rollback_journal_hash(manifest)
+    from daecore._atomic_file import atomic_write_bytes
+
+    payload = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode('utf-8')
+    if not atomic_write_bytes(snapshot_root / 'manifest.json', payload):
+        shutil.rmtree(snapshot_root, ignore_errors=True)
+        raise PortableImportError('import recovery journal could not be published')
+    return {'root': snapshot_root, **manifest}
 
 
-def _restore_import_targets(daecore_home: Path, snapshot: dict[str, Any]) -> None:
+def _load_import_rollback_manifest(
+    snapshot_root: Path,
+    *,
+    journal_id: str,
+) -> dict[str, Any]:
+    """Read and strictly validate one journal-bound import rollback manifest."""
+    manifest = _IMPORT_ROLLBACK_FAMILY.load_manifest_header(
+        snapshot_root,
+        journal_id=journal_id,
+    )
+    if manifest.get('projects_existed') and not (snapshot_root / 'projects').is_dir():
+        raise PortableImportError('import recovery project snapshot is missing')
+    from daecore.memory.store import ECS_MARKER_FILENAME
+
+    if manifest.get('marker_existed') and not (
+        snapshot_root / ECS_MARKER_FILENAME
+    ).is_file():
+        raise PortableImportError('import recovery marker snapshot is missing')
+    return manifest
+
+
+def _import_snapshot_sha256(snapshot_root: Path) -> str:
+    return _IMPORT_ROLLBACK_FAMILY.snapshot_sha256(snapshot_root)
+
+
+def _restore_import_targets(
+    daecore_home: Path,
+    snapshot: dict[str, Any],
+    *,
+    journal_id: str,
+) -> None:
     """Restore project stores + ECS marker from an import rollback snapshot."""
     from daecore.memory.store import ECS_MARKER_FILENAME
 
     snapshot_root = Path(snapshot['root'])
+    manifest = _load_import_rollback_manifest(
+        snapshot_root,
+        journal_id=journal_id,
+    )
     projects = daecore_home / 'projects'
     if projects.exists():
         shutil.rmtree(projects)
     snapshot_projects = snapshot_root / 'projects'
-    if snapshot_projects.exists():
+    if manifest.get('projects_existed'):
+        if not snapshot_projects.is_dir():
+            raise PortableImportError('import recovery project snapshot is missing')
         shutil.copytree(snapshot_projects, projects)
 
     marker = daecore_home / ECS_MARKER_FILENAME
     marker_snapshot = snapshot_root / ECS_MARKER_FILENAME
-    if snapshot.get('marker_existed') and marker_snapshot.exists():
+    if manifest.get('marker_existed'):
+        if not marker_snapshot.is_file():
+            raise PortableImportError('import recovery marker snapshot is missing')
         marker.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(marker_snapshot, marker)
     else:
         marker.unlink(missing_ok=True)
 
 
-def _restore_import_targets_or_preserve(
-    daecore_home: Path,
-    snapshot: dict[str, Any],
-    *,
-    failure: BaseException,
-) -> None:
-    """Roll back or preserve the sole recovery snapshot with a usable path."""
-    from daecore.storage.recovery import rollback_preserved_message
-
-    try:
-        _restore_import_targets(daecore_home, snapshot)
-    except BaseException as rollback_exc:
-        raise PortableImportError(rollback_preserved_message(
-            'import', failure, rollback_exc, Path(snapshot['root']),
-        )) from rollback_exc
+def _cleanup_import_snapshot_path(snapshot_root: Path) -> None:
+    shutil.rmtree(snapshot_root, ignore_errors=True)
 
 
-def _cleanup_import_snapshot(snapshot: dict[str, Any]) -> None:
-    shutil.rmtree(Path(snapshot['root']), ignore_errors=True)
+class _EncryptedImportRecoveryAdapter:
+    """Interpret and apply only the rollback snapshot bound to one import."""
+
+    @staticmethod
+    def inspect(config, request):
+        from daecore.operations.recovery import (
+            OperationRecoveryError,
+            OperationRecoveryPlan,
+        )
+
+        if (
+            request.operation_type != 'daecore.cli.store.import'
+            or request.journal_kind != 'portable-encrypted-import-v1'
+        ):
+            raise OperationRecoveryError('import recovery lineage is invalid')
+        daecore_home = _daecore_home_dir(config)
+        try:
+            snapshot_root = _import_rollback_dir_path(
+                daecore_home, request.journal_id,
+            )
+            _load_import_rollback_manifest(
+                snapshot_root,
+                journal_id=request.journal_id,
+            )
+            artifact_sha256 = _import_snapshot_sha256(snapshot_root)
+        except PortableImportError as exc:
+            raise OperationRecoveryError(str(exc)) from exc
+        return OperationRecoveryPlan(
+            request=request,
+            disposition='roll_back',
+            resume_phase='rollback',
+            expected_identity_sha256=request.frozen_identity_sha256,
+            artifact_sha256=artifact_sha256,
+            reason='the bound import predecessor snapshot is complete',
+        )
+
+    @staticmethod
+    def apply(config, plan, *, operation_context) -> None:
+        from daecore.operations.contract import Authority, Effect
+        from daecore.operations.errors import OperationAuthorityError
+        from daecore.operations.recovery import OperationRecoveryError
+
+        if operation_context.descriptor.operation_type != plan.request.operation_type:
+            raise OperationRecoveryError(
+                'import recovery context belongs to another operation'
+            )
+        try:
+            operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
+            operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
+            daecore_home = _daecore_home_dir(config)
+            snapshot_root = _import_rollback_dir_path(
+                daecore_home, plan.request.journal_id,
+            )
+            from daecore.memory.access_lock import store_access
+
+            with store_access(daecore_home, operation='store import recovery'):
+                _restore_import_targets(
+                    daecore_home,
+                    {'root': snapshot_root},
+                    journal_id=plan.request.journal_id,
+                )
+        except (PortableImportError, OperationAuthorityError, OSError) as exc:
+            raise OperationRecoveryError(
+                f'import rollback could not be applied: {exc}'
+            ) from exc
+
+    @staticmethod
+    def finalize(config, plan, *, operation_context) -> None:
+        from daecore.operations.contract import Authority, Effect
+        from daecore.operations.errors import OperationAuthorityError
+        from daecore.operations.recovery import OperationRecoveryError
+
+        if operation_context.descriptor.operation_type != plan.request.operation_type:
+            raise OperationRecoveryError(
+                'import recovery context belongs to another operation'
+            )
+        try:
+            operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+            daecore_home = _daecore_home_dir(config)
+            shutil.rmtree(
+                _import_rollback_dir_path(daecore_home, plan.request.journal_id)
+            )
+        except (PortableImportError, OperationAuthorityError, OSError) as exc:
+            raise OperationRecoveryError(
+                f'import recovery snapshot could not be finalized: {exc}'
+            ) from exc
+
+
+ENCRYPTED_IMPORT_RECOVERY_ADAPTER = _EncryptedImportRecoveryAdapter()
 
 
 def _safe_extract(tar: tarfile.TarFile, dest: Path) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+import uuid
 from datetime import UTC
 from pathlib import Path
 
@@ -514,7 +515,7 @@ def cmd_reclassify(args, *, config_override=None, flow=None) -> int:
     all_ws = getattr(args, 'all_workspaces', False)
     dry_run = bool(getattr(args, 'dry_run', False))
 
-    def _run(flow=None, *, finish_flow: bool = True) -> int:
+    def _run(flow=None, *, finish_flow: bool = True, fence=None) -> int:
         config = config_override if config_override is not None else _load_config(args)
         store = _memory_store(args, config)
         lock_path = store.memory_dir / 'reclassify.lock'
@@ -540,34 +541,124 @@ def cmd_reclassify(args, *, config_override=None, flow=None) -> int:
                 store_override=store,
                 flow=flow,
                 finish_flow=finish_flow,
+                fence=fence,
             )
 
     if dry_run:
         return _run()
-    if flow is not None:
-        return _run(flow, finish_flow=False)
-    with term.lifecycle('daecore memory reclassify', stream=sys.stdout) as flow:
-        flow.stage(
-            'resolved',
-            'Resolve reclassification request',
-            detail='all workspaces' if all_ws else 'current workspace',
-        )
-        rc = _run(flow)
-        if not flow.finished:
-            status = (
-                'complete'
-                if rc == exit_codes.OK
-                else 'interrupted'
-                if rc == exit_codes.INTERRUPTED
-                else 'failed'
+    config = config_override if config_override is not None else _load_config(args)
+    from daecore.daemon.maintenance.fence import enter_offline_maintenance
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.operations.runtime import domain_operation_scope
+
+    operation_type = 'daecore.cli.memory.reclassify.apply'
+    journal_id = uuid.uuid4().hex
+
+    def _run_fenced(active_flow, *, finish_flow: bool) -> int:
+        with domain_operation_scope(operation_type) as operation:
+            fence = enter_offline_maintenance(
+                config,
+                operation_context=operation,
+                operation_journal_kind='classifier-restamp-v1',
+                operation_journal_id=journal_id,
             )
-            flow.finish(status, detail='reclassification did not reach a verified receipt')
-        return rc
+            with fence:
+                try:
+                    rc = _run(
+                        active_flow,
+                        finish_flow=finish_flow,
+                        fence=fence,
+                    )
+                except BaseException as exc:
+                    if fence.manifest.phase in {
+                        MaintenancePhase.FENCED,
+                        MaintenancePhase.ROLLBACK,
+                    }:
+                        fence.verify_frozen_and_reopen(evidence={
+                            'schema_version': 1,
+                            'operation_type': operation_type,
+                            'journal_id': journal_id,
+                            'outcome': (
+                                'preflight-refused'
+                                if fence.manifest.phase is MaintenancePhase.FENCED
+                                else 'rolled-back'
+                            ),
+                            'error_type': type(exc).__name__,
+                        })
+                    raise
+                if rc == exit_codes.OK:
+                    evidence = {
+                        'schema_version': 1,
+                        'operation_type': operation_type,
+                        'journal_id': journal_id,
+                        'outcome': 'classifier-restamp-complete',
+                        'all_workspaces': bool(all_ws),
+                    }
+                    if fence.manifest.phase is MaintenancePhase.FENCED:
+                        fence.verify_frozen_and_reopen(evidence=evidence)
+                    else:
+                        fence.verify_current_and_reopen(evidence=evidence)
+                elif fence.manifest.phase is MaintenancePhase.FENCED:
+                    fence.verify_frozen_and_reopen(evidence={
+                        'schema_version': 1,
+                        'operation_type': operation_type,
+                        'journal_id': journal_id,
+                        'outcome': 'preflight-refused',
+                        'return_code': rc,
+                    })
+                else:
+                    # A clean non-OK return after cutover reports incomplete
+                    # work, not an unknown store state: the restamp is
+                    # idempotent per record, so a partially restamped store is
+                    # a valid current state and a rerun completes it. Reopen
+                    # under that identity instead of arming recovery and
+                    # fencing the whole installation behind exit 1.
+                    fence.verify_current_and_reopen(evidence={
+                        'schema_version': 1,
+                        'operation_type': operation_type,
+                        'journal_id': journal_id,
+                        'outcome': 'partial-restamp',
+                        'return_code': rc,
+                    })
+                return rc
+
+    try:
+        if flow is not None:
+            return _run_fenced(flow, finish_flow=False)
+        with term.lifecycle('daecore memory reclassify', stream=sys.stdout) as flow:
+            flow.stage(
+                'resolved',
+                'Resolve reclassification request',
+                detail='all workspaces' if all_ws else 'current workspace',
+            )
+            rc = _run_fenced(flow, finish_flow=True)
+            if not flow.finished:
+                status = (
+                    'complete'
+                    if rc == exit_codes.OK
+                    else 'interrupted'
+                    if rc == exit_codes.INTERRUPTED
+                    else 'failed'
+                )
+                flow.finish(
+                    status,
+                    detail='reclassification did not reach a verified receipt',
+                )
+            return rc
+    except Exception as exc:  # noqa: BLE001 -- CLI boundary
+        term.step(
+            'fail',
+            'memory reclassification refused',
+            detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore status', stream=sys.stderr)
+        return exit_codes.FAILED
 
 
 def _cmd_reclassify_locked(
     args, *, config_override=None, store_override=None, flow=None,
-    finish_flow: bool = True,
+    finish_flow: bool = True, fence=None,
 ) -> int:
     """Re-stamp memory records AND corpus chunks in scope through the
     comprehension classifier, then (on an `--all` run) anchor the classifier
@@ -614,6 +705,22 @@ def _cmd_reclassify_locked(
     config = config_override if config_override is not None else _load_config(args)
     store = store_override if store_override is not None else _memory_store(args, config)
     records = store.list_records(include_inactive=True)
+    cutover_started = False
+
+    def begin_authoritative_restamp() -> None:
+        nonlocal cutover_started
+        if fence is None or cutover_started:
+            return
+        fence.mark_cutover()
+        from daecore.operations.contract import Authority, Effect
+
+        for authority, effect in (
+            (Authority.CANONICAL_STORE, Effect.REPLACE),
+            (Authority.INDEX_GENERATION, Effect.REPLACE),
+            (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
+        ):
+            fence.operation_context.require(authority, effect)
+        cutover_started = True
 
     # Store-owned memory is installation-global. Reclassification must never
     # interpret provenance workspace_id as a membership boundary, or a bare
@@ -677,6 +784,7 @@ def _cmd_reclassify_locked(
             # classifier version. Anchor now so the reconcile registry does
             # not re-plan `reclassify --all` forever on an empty/new project.
             try:
+                begin_authoritative_restamp()
                 if flow is not None:
                     flow.stage(
                         'apply',
@@ -838,6 +946,7 @@ def _cmd_reclassify_locked(
             detail=f'{len(memory_records) + len(corpus_rows)} item(s)',
         )
     try:
+        begin_authoritative_restamp()
         if memory_records:
             with term.Progress('reclassify', len(memory_records)) as bar:
                 # Batched: one classifier pass over all contents + one store write,

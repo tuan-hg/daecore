@@ -6,12 +6,17 @@ import os
 import platform
 import shutil
 import sys
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from daecore.memory.store import ECS_MARKER_FILENAME, MemoryStore
+from daecore.operations.rollback_snapshot import (
+    RollbackSnapshotFamily,
+    rollback_journal_hash,
+)
 from daecore.paths import home as default_home
 from daecore.sqlite_identity import semantic_database_digest
 
@@ -41,6 +46,13 @@ class FullRestoreResult:
 
 class BackupRestoreError(RuntimeError):
     """Raised when a full backup or restore cannot be completed safely."""
+
+
+_RESTORE_ROLLBACK_FAMILY = RollbackSnapshotFamily(
+    label='restore',
+    operation_type='daecore.cli.store.restore',
+    error=BackupRestoreError,
+)
 
 
 def _utc_now_text() -> str:
@@ -119,6 +131,19 @@ def _stage_backup_dir(target: Path) -> Path:
 def _remove_dir(path: Path) -> None:
     if path.exists():
         shutil.rmtree(path)
+
+
+def _discard_rollback_dir(path: Path) -> None:
+    """Drop a rollback snapshot without ever failing the caller.
+
+    Runs as the fence's ``finalize`` callback, i.e. after verification and
+    before reopen: raising there aborts the reopen and arms an
+    installation-wide RECOVERY_REQUIRED fence over a restore that already
+    succeeded. On Windows a lingering handle on a copied `store.enc` or
+    `index.db-wal` makes `rmtree` raise exactly that way. A leaked snapshot
+    directory is a disk-space cost; a stranded fence stops every command.
+    """
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def _copy_existing(source: Path, target: Path) -> bool:
@@ -446,15 +471,87 @@ def _index_sidecars(path: Path) -> list[Path]:
     return [path, path.with_name(path.name + '-wal'), path.with_name(path.name + '-shm')]
 
 
-def _restore_rollback_dir(config) -> Path:
+def _restore_rollback_dir(config, journal_id: str | None = None) -> Path:
     root = _daecore_home(config)
     root.mkdir(parents=True, exist_ok=True)
-    path = _unused_sibling(root / 'restore', 'rollback')
+    if journal_id is None:
+        path = _unused_sibling(root / 'restore', 'rollback')
+    else:
+        normalized = str(journal_id).strip()
+        if not normalized or any(ch not in '0123456789abcdef' for ch in normalized):
+            raise BackupRestoreError('restore journal id is invalid')
+        path = _restore_rollback_dir_path(config, normalized)
+        if path.exists():
+            raise BackupRestoreError('restore recovery snapshot already exists')
     path.mkdir()
     return path
 
 
-def _snapshot_restore_targets(config, rollback_dir: Path) -> Path:
+def _restore_rollback_dir_path(config, journal_id: str) -> Path:
+    return _RESTORE_ROLLBACK_FAMILY.rollback_dir_path(
+        _daecore_home(config), journal_id,
+    )
+
+
+def _restore_snapshot_sha256(rollback_dir: Path) -> str:
+    return _RESTORE_ROLLBACK_FAMILY.snapshot_sha256(rollback_dir)
+
+
+def _load_restore_rollback_manifest(
+    rollback_dir: Path,
+    *,
+    journal_id: str,
+) -> dict[str, Any]:
+    manifest = _RESTORE_ROLLBACK_FAMILY.load_manifest_header(
+        rollback_dir,
+        journal_id=journal_id,
+    )
+    for section in ('index', 'index_control', 'memory'):
+        rows = manifest.get(section)
+        if not isinstance(rows, list):
+            raise BackupRestoreError(
+                f'restore recovery journal section {section} is invalid'
+            )
+        for row in rows:
+            if (
+                not isinstance(row, dict)
+                or not isinstance(row.get('name'), str)
+                or not isinstance(row.get('target'), str)
+                or type(row.get('existed')) is not bool
+            ):
+                raise BackupRestoreError(
+                    f'restore recovery journal section {section} is invalid'
+                )
+            if row['existed']:
+                source = rollback_dir / section.replace('_', '-') / row['name']
+                if not source.is_file() or source.is_symlink():
+                    raise BackupRestoreError(
+                        f'restore recovery snapshot is incomplete: {source}'
+                    )
+    projects = manifest.get('projects')
+    marker = manifest.get('ecs_marker')
+    if (
+        not isinstance(projects, dict)
+        or not isinstance(projects.get('target'), str)
+        or type(projects.get('existed')) is not bool
+        or not isinstance(marker, dict)
+        or not isinstance(marker.get('target'), str)
+        or type(marker.get('existed')) is not bool
+    ):
+        raise BackupRestoreError('restore recovery journal target metadata is invalid')
+    if projects['existed'] and not (rollback_dir / 'projects').is_dir():
+        raise BackupRestoreError('restore recovery projects snapshot is incomplete')
+    if marker['existed'] and not (rollback_dir / ECS_MARKER_FILENAME).is_file():
+        raise BackupRestoreError('restore recovery marker snapshot is incomplete')
+    return manifest
+
+
+def _snapshot_restore_targets(
+    config,
+    rollback_dir: Path,
+    *,
+    journal_id: str,
+) -> Path:
     """Snapshot destination files so a failed restore can be rolled back."""
 
     from daecore.storage.index_generations import (
@@ -464,7 +561,14 @@ def _snapshot_restore_targets(config, rollback_dir: Path) -> Path:
     )
     from daecore.storage.index_key import index_activation_marker
 
-    manifest: dict[str, Any] = {'index': [], 'index_control': [], 'memory': []}
+    manifest: dict[str, Any] = {
+        'schema_version': 1,
+        'operation_type': 'daecore.cli.store.restore',
+        'journal_id': journal_id,
+        'index': [],
+        'index_control': [],
+        'memory': [],
+    }
 
     index_base = _config_path(config, 'index_path')
     if index_base is not None:
@@ -522,17 +626,21 @@ def _snapshot_restore_targets(config, rollback_dir: Path) -> Path:
         'existed': marker_existed,
     }
 
+    manifest['journal_hash'] = rollback_journal_hash(manifest)
     manifest_path = rollback_dir / 'manifest.json'
-    manifest_path.write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + '\n',
-        encoding='utf-8',
-        newline='\n',
-    )
+    from daecore._atomic_file import atomic_write_bytes
+
+    payload = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode('utf-8')
+    if not atomic_write_bytes(manifest_path, payload):
+        raise BackupRestoreError('restore recovery journal could not be published')
     return manifest_path
 
 
-def _restore_rollback(config, rollback_dir: Path) -> None:
-    manifest = json.loads((rollback_dir / 'manifest.json').read_text(encoding='utf-8'))
+def _restore_rollback(config, rollback_dir: Path, *, journal_id: str) -> None:
+    manifest = _load_restore_rollback_manifest(
+        rollback_dir,
+        journal_id=journal_id,
+    )
 
     for item in manifest.get('index', []):
         target = Path(item['target'])
@@ -578,6 +686,92 @@ def _restore_rollback(config, rollback_dir: Path) -> None:
             shutil.copy2(source, target)
         else:
             target.unlink(missing_ok=True)
+
+
+class _StoreRestoreRecoveryAdapter:
+    """Interpret and apply only the rollback snapshot bound to one restore."""
+
+    @staticmethod
+    def inspect(config, request):
+        from daecore.operations.recovery import (
+            OperationRecoveryError,
+            OperationRecoveryPlan,
+        )
+
+        if (
+            request.operation_type != 'daecore.cli.store.restore'
+            or request.journal_kind != 'store-restore-v1'
+        ):
+            raise OperationRecoveryError('restore recovery lineage is invalid')
+        rollback_dir = _restore_rollback_dir_path(config, request.journal_id)
+        try:
+            _load_restore_rollback_manifest(
+                rollback_dir,
+                journal_id=request.journal_id,
+            )
+            artifact_sha256 = _restore_snapshot_sha256(rollback_dir)
+        except BackupRestoreError as exc:
+            raise OperationRecoveryError(str(exc)) from exc
+        return OperationRecoveryPlan(
+            request=request,
+            disposition='roll_back',
+            resume_phase='rollback',
+            expected_identity_sha256=request.frozen_identity_sha256,
+            artifact_sha256=artifact_sha256,
+            reason='the bound restore predecessor snapshot is complete',
+        )
+
+    @staticmethod
+    def apply(config, plan, *, operation_context) -> None:
+        from daecore.operations.contract import Authority, Effect
+        from daecore.operations.errors import OperationAuthorityError
+        from daecore.operations.recovery import OperationRecoveryError
+
+        if operation_context.descriptor.operation_type != plan.request.operation_type:
+            raise OperationRecoveryError(
+                'restore recovery context belongs to another operation'
+            )
+        try:
+            operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
+            operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
+            operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
+            rollback_dir = _restore_rollback_dir_path(
+                config,
+                plan.request.journal_id,
+            )
+            with _store_access_for(config, operation='store restore recovery'):
+                _restore_rollback(
+                    config,
+                    rollback_dir,
+                    journal_id=plan.request.journal_id,
+                )
+        except (BackupRestoreError, OperationAuthorityError, OSError) as exc:
+            raise OperationRecoveryError(
+                f'restore rollback could not be applied: {exc}'
+            ) from exc
+
+    @staticmethod
+    def finalize(config, plan, *, operation_context) -> None:
+        from daecore.operations.contract import Authority, Effect
+        from daecore.operations.errors import OperationAuthorityError
+        from daecore.operations.recovery import OperationRecoveryError
+
+        if operation_context.descriptor.operation_type != plan.request.operation_type:
+            raise OperationRecoveryError(
+                'restore recovery context belongs to another operation'
+            )
+        try:
+            operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+            _remove_dir(
+                _restore_rollback_dir_path(config, plan.request.journal_id)
+            )
+        except (BackupRestoreError, OperationAuthorityError, OSError) as exc:
+            raise OperationRecoveryError(
+                f'restore recovery snapshot could not be finalized: {exc}'
+            ) from exc
+
+
+STORE_RESTORE_RECOVERY_ADAPTER = _StoreRestoreRecoveryAdapter()
 
 
 def _restore_sqlite_index(config, backup_dir: Path, manifest: dict[str, Any]) -> bool:
@@ -853,6 +1047,8 @@ def restore_encrypted_store(
     Raises :class:`BackupRestoreError` if the backup file does not exist or the
     restored copy fails integrity verification.
     """
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
     from daecore.setup.fs_probe import read_virtualization_ack
     from daecore.storage.encrypted import (
         open_encrypted_db,
@@ -861,6 +1057,7 @@ def restore_encrypted_store(
     )
     from daecore.storage.fs_safety import ensure_active_store_fs
 
+    require_operation_authority(Authority.CANONICAL_STORE, Effect.REPLACE)
     backup_path = Path(backup_path)
     dest_path = Path(dest_path)
 
@@ -930,22 +1127,97 @@ def restore_full_backup(
     force: bool = False,
     confirm_key_migration: bool = False,
 ) -> FullRestoreResult:
-    """Restore a full backup under exclusive installation ownership."""
-    from daecore.daemon.lifecycle_gate import (
-        MaintenanceBusyError,
-        acquire_exclusive_maintenance,
+    """Restore a full backup through the installation operation fence."""
+    from daecore.daemon.maintenance.fence import MaintenanceFenceError
+    from daecore.operations.errors import (
+        OperationAuthorityError,
+        OperationRefusedError,
     )
 
     try:
-        with acquire_exclusive_maintenance(operation='store restore'):
-            return _restore_full_backup_owned(
-                config,
-                path,
-                force=force,
-                confirm_key_migration=confirm_key_migration,
-            )
-    except MaintenanceBusyError as exc:
+        return _restore_full_backup_fenced(
+            config,
+            path,
+            force=force,
+            confirm_key_migration=confirm_key_migration,
+        )
+    except (
+        MaintenanceFenceError,
+        OperationAuthorityError,
+        OperationRefusedError,
+    ) as exc:
         raise BackupRestoreError(str(exc)) from exc
+
+
+def _restore_full_backup_fenced(
+    config,
+    path: str | Path,
+    *,
+    force: bool = False,
+    confirm_key_migration: bool = False,
+) -> FullRestoreResult:
+    """Restore a full backup through the installation operation fence."""
+    from daecore.daemon.maintenance.fence import enter_offline_maintenance
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.operations.runtime import domain_operation_scope
+
+    operation_type = 'daecore.cli.store.restore'
+    journal_id = uuid.uuid4().hex
+    rollback_dir = _restore_rollback_dir_path(config, journal_id)
+    with domain_operation_scope(operation_type) as operation:
+        fence = enter_offline_maintenance(
+            config,
+            operation_context=operation,
+            operation_journal_kind='store-restore-v1',
+            operation_journal_id=journal_id,
+        )
+        with fence:
+            try:
+                result = _restore_full_backup_owned(
+                    config,
+                    path,
+                    force=force,
+                    confirm_key_migration=confirm_key_migration,
+                    journal_id=journal_id,
+                    fence=fence,
+                )
+            except BaseException as exc:
+                if fence.manifest.phase in {
+                    MaintenancePhase.FENCED,
+                    MaintenancePhase.ROLLBACK,
+                } and not isinstance(exc, _RestoreRecoveryRequired):
+                    fence.verify_frozen_and_reopen(
+                        evidence={
+                            'schema_version': 1,
+                            'operation_type': operation_type,
+                            'journal_id': journal_id,
+                            'outcome': (
+                                'preflight-refused'
+                                if fence.manifest.phase is MaintenancePhase.FENCED
+                                else 'rolled-back'
+                            ),
+                            'error_type': type(exc).__name__,
+                        },
+                        finalize=lambda: _discard_rollback_dir(rollback_dir),
+                    )
+                raise
+            fence.verify_current_and_reopen(
+                evidence={
+                    'schema_version': 1,
+                    'operation_type': operation_type,
+                    'journal_id': journal_id,
+                    'outcome': 'restored',
+                    'index_restored': result.index_restored,
+                    'memory_restored': result.memory_restored,
+                    'replaced_existing': result.replaced_existing,
+                },
+                finalize=lambda: _discard_rollback_dir(rollback_dir),
+            )
+            return result
+
+
+class _RestoreRecoveryRequired(BackupRestoreError):
+    """The rollback snapshot must remain for operation-specific recovery."""
 
 
 def _restore_full_backup_owned(
@@ -954,8 +1226,10 @@ def _restore_full_backup_owned(
     *,
     force: bool = False,
     confirm_key_migration: bool = False,
+    journal_id: str,
+    fence,
 ) -> FullRestoreResult:
-    """Restore after the caller owns the maintenance lease and daemon lock."""
+    """Restore after the domain adapter owns the offline fence."""
     backup_dir = Path(path)
     manifest_path, manifest = _load_manifest(backup_dir)
     key_required = _key_migration_required(manifest)
@@ -976,8 +1250,7 @@ def _restore_full_backup_owned(
         if candidate not in guarded_homes:
             guarded_homes.append(candidate)
             ensure_active_store_fs(candidate, ack_present=ack_present)
-    rollback_dir = _restore_rollback_dir(config)
-    cleanup_rollback = True
+    rollback_dir = _restore_rollback_dir(config, journal_id)
     # The lease spans snapshot -> replace -> rollback as one unit. The daemon
     # is already excluded (maintenance refuses while it holds daemon.lock), so
     # the writer this closes over is a standalone process: without the lease it
@@ -989,7 +1262,22 @@ def _restore_full_backup_owned(
     try:
         with _store_access_for(config, operation='store restore'):
             try:
-                _snapshot_restore_targets(config, rollback_dir)
+                _snapshot_restore_targets(
+                    config,
+                    rollback_dir,
+                    journal_id=journal_id,
+                )
+                fence.mark_cutover()
+                from daecore.operations.contract import Authority, Effect
+
+                fence.operation_context.require(
+                    Authority.CANONICAL_STORE,
+                    Effect.REPLACE,
+                )
+                fence.operation_context.require(
+                    Authority.INDEX_GENERATION,
+                    Effect.REPLACE,
+                )
                 memory_restored, replaced_existing = _restore_memory_store(
                     config,
                     backup_dir,
@@ -999,26 +1287,27 @@ def _restore_full_backup_owned(
             except BaseException as exc:
                 try:
                     if (rollback_dir / 'manifest.json').exists():
-                        _restore_rollback(config, rollback_dir)
+                        fence.begin_rollback(
+                            reason=f'{type(exc).__name__}: restore did not commit'
+                        )
+                        _restore_rollback(
+                            config,
+                            rollback_dir,
+                            journal_id=journal_id,
+                        )
                 except BaseException as rollback_exc:
                     from daecore.storage.recovery import rollback_preserved_message
 
-                    cleanup_rollback = False
-                    raise BackupRestoreError(rollback_preserved_message(
+                    raise _RestoreRecoveryRequired(rollback_preserved_message(
                         'restore', exc, rollback_exc, rollback_dir,
                     )) from rollback_exc
                 if not isinstance(exc, Exception):
                     raise
-                if isinstance(exc, BackupRestoreError):
-                    raise
-                raise BackupRestoreError(f'restore failed: {exc}') from exc
+                raise BackupRestoreError(f'restore failed and rolled back: {exc}') from exc
     except StoreAccessBusyError as exc:
         raise BackupRestoreError(
             f'restore refused: {exc}. Stop other daecore processes and retry.'
         ) from exc
-    finally:
-        if cleanup_rollback:
-            _remove_dir(rollback_dir)
     return FullRestoreResult(
         path=backup_dir,
         manifest=manifest_path,

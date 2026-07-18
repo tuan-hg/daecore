@@ -135,7 +135,11 @@ def test_encrypted_backup_verifies_partial_in_recovery_ro(monkeypatch, tmp_path)
     ]
 
 
-def test_encrypted_restore_verifies_partial_in_recovery_ro(monkeypatch, tmp_path):
+def test_encrypted_restore_verifies_partial_in_recovery_ro(
+    monkeypatch,
+    tmp_path,
+    offline_store_replacement_authority,
+):
     from daecore.backup import core
     from daecore.storage import encrypted
 

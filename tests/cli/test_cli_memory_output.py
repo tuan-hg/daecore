@@ -16,6 +16,24 @@ from daecore import cli
 from daecore.cli import exit_codes
 from daecore.cli import memory_commands as memory
 
+# Tests whose seeding or direct handler calls reach guarded store writers
+# without the parser's admission step opt into this ambient coordinator
+# per-test. A module-wide mark would break the reclassify tests below —
+# their fenced flow admits its own offline operation and cannot borrow an
+# ambient one.
+_STORE_WRITE_AUTHORITY = pytest.mark.usefixtures('canonical_store_authority')
+
+
+@pytest.fixture(autouse=True)
+def _isolate_daemon_endpoint(monkeypatch):
+    from daecore.scripts import mcp_launcher
+
+    monkeypatch.setattr(
+        mcp_launcher,
+        'daemon_endpoint_alive',
+        lambda *_args, **_kwargs: False,
+    )
+
 
 def _sync_report(*, errors=()):
     return SimpleNamespace(
@@ -405,6 +423,7 @@ def test_activate_command_concurrent_updates_are_serialized(
     ) == 2
 
 
+@_STORE_WRITE_AUTHORITY
 def test_clear_flag_command_concurrent_calls_clear_the_flag_once(
     monkeypatch, tmp_path,
 ):
@@ -579,6 +598,7 @@ def test_resolve_conflicts_command_concurrent_apply_supersedes_once(
     ) == 1
 
 
+@_STORE_WRITE_AUTHORITY
 def test_revert_correction_command_concurrent_revert_has_one_winner(
     monkeypatch, tmp_path,
 ):
@@ -596,8 +616,18 @@ def test_revert_correction_command_concurrent_revert_has_one_winner(
         correction_id=correction["correction_id"], reason="concurrent revert",
     )
 
+    # The correction writers commit through the backend directly (no
+    # self-escalating facade), and pool threads start with empty
+    # contextvars — copy the ambient authority here, in the creating
+    # thread, and run each worker under its own copy.
+    import contextvars
+
+    contexts = [contextvars.copy_context() for _ in range(2)]
+
     with ThreadPoolExecutor(max_workers=2) as pool:
-        codes = list(pool.map(lambda _index: memory.cmd_correction_revert(args), range(2)))
+        codes = list(pool.map(
+            lambda ctx: ctx.run(memory.cmd_correction_revert, args), contexts,
+        ))
 
     assert sorted(codes) == [exit_codes.OK, exit_codes.FAILED]
     assert store.get(target.id).state == MemoryState.ACTIVE
@@ -1491,6 +1521,7 @@ def test_sync_native_command_no_sources_is_zero_state(monkeypatch, capsys):
     assert captured.err == ""
 
 
+@_STORE_WRITE_AUTHORITY
 def test_sync_native_command_concurrent_reruns_are_idempotent(
     monkeypatch, tmp_path,
 ):

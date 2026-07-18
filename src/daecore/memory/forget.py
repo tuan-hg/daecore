@@ -920,25 +920,84 @@ def recover_forget_snapshot(
     snapshot: str | Path,
     *,
     now: datetime | None = None,
+    before_commit: Callable[[], None] | None = None,
 ) -> ForgetRecoveryResult:
     at = now or _utc_now()
     snapshot_path = Path(snapshot)
     manifest, records, events, edges = _load_snapshot(config, snapshot_path)
-    expires_at = parse_time(manifest.get('expires_at'))
+    # The retention window is the whole safety story of forget, so an
+    # unevaluable window refuses rather than defaults. `parse_time` here
+    # substitutes "now" for a missing value, which would silently place the
+    # expiry in the future and admit every snapshot whose manifest lost the
+    # field — so absence is refused BEFORE the parse, and a present-but-
+    # garbage value refuses with the typed error instead of leaking a
+    # ValueError.
+    raw_expires_at = manifest.get('expires_at')
+    if not raw_expires_at:
+        raise ForgetError('snapshot manifest has no expiry; refusing to restore')
+    try:
+        expires_at = parse_time(raw_expires_at)
+    except (TypeError, ValueError) as exc:
+        raise ForgetError(
+            'snapshot manifest expiry is unreadable; refusing to restore'
+        ) from exc
     if at > expires_at:
         raise ForgetError(f'snapshot expired at {format_time(expires_at)}')
     store = MemoryStore(config)
+    if before_commit is not None:
+        before_commit()
     with store._locked():
         existing = store._backend._read_records()
         for record in records:
             existing[record.id] = record
-        store._backend._write_records(existing)
         existing_edges = store._backend._read_edges()
         for edge in edges:
             existing_edges[edge.id] = edge
-        store._backend._write_edges(existing_edges)
-        for event in events:
-            store._backend._append_event_unlocked(event)
+        # Events carry no id, so convergence keys on the full serialized
+        # payload: a rerun after a crash re-merges instead of double-
+        # appending. The full-state commit is journaled on JSONL and a single
+        # transaction on the encrypted backend, so a kill mid-restore can
+        # never leave records, edges, and events torn across files.
+        #
+        # A torn tail in the event log is exactly the state recovery is
+        # invoked for, so an unreadable line must not make the restore
+        # impossible. ``events=None`` preserves the existing bytes and selects
+        # append-only recovery. Rewriting an incompletely parsed log would
+        # destroy the readable history it still holds.
+        events_unreadable: Exception | None = None
+        try:
+            current_events = store._backend.list_events()
+        except (ValueError, KeyError, TypeError) as exc:
+            current_events = None
+            events_unreadable = exc
+        merged_events = None
+        if current_events is not None:
+            seen = {
+                json.dumps(event.to_dict(), sort_keys=True)
+                for event in current_events
+            }
+            merged_events = current_events + [
+                event
+                for event in events
+                if json.dumps(event.to_dict(), sort_keys=True) not in seen
+            ]
+        store._backend.commit_snapshot_restore(
+            records=existing,
+            events=merged_events,
+            edges=existing_edges,
+            restored_ids={record.id for record in records},
+        )
+        if events_unreadable is not None:
+            for event in events:
+                store._backend._append_event_unlocked(event)
+    if events_unreadable is not None:
+        _append_archon_event(
+            config,
+            'forget_recovery_event_log_unreadable',
+            now=at,
+            snapshot_path=str(snapshot_path),
+            detail=f'{type(events_unreadable).__name__}: {events_unreadable}',
+        )
     _append_archon_event(
         config,
         'forget_recovered',

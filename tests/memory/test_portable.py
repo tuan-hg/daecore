@@ -21,6 +21,18 @@ def _config(root):
     return SimpleNamespace(
         repo_root=root / 'project',
         memory_root=root / 'home' / 'memory',
+        index_path=root / 'project' / '.daecore' / 'index.db',
+    )
+
+
+@pytest.fixture(autouse=True)
+def _offline_daemon_probe(monkeypatch):
+    from daecore.scripts import mcp_launcher
+
+    monkeypatch.setattr(
+        mcp_launcher,
+        'daemon_endpoint_alive',
+        lambda *_args, **_kwargs: False,
     )
 
 
@@ -233,14 +245,10 @@ def test_import_allow_unscanned_admits_records_stamped_unavailable(tmp_path, mon
     assert not records[0].metadata.get('scanner_flagged')
 
 
-def test_import_refuses_while_a_live_daemon_holds_the_lifecycle_lock(
+def test_import_uses_the_central_fence_instead_of_the_legacy_daemon_probe(
     tmp_path, monkeypatch,
 ):
-    """A live daemon may commit records while an import replaces the store.
-
-    The lifecycle lock prevents replacement from racing content writes or the
-    projection-outbox worker.
-    """
+    """The old preflight probe is not an independent admission authority."""
     from daecore.memory import portable as portable_mod
 
     source = _config(tmp_path / 'source')
@@ -253,22 +261,21 @@ def test_import_refuses_while_a_live_daemon_holds_the_lifecycle_lock(
         portable_mod, '_daemon_holds_lifecycle_lock', lambda _cfg: True,
     )
 
-    with pytest.raises(PortableImportError, match='daemon'):
-        import_portable_archive(dest, archive)
+    result = import_portable_archive(dest, archive)
 
-    assert MemoryStore(dest).list_records(include_inactive=True) == []
+    assert result.records_imported == 1
 
 
-def test_crashed_import_leaves_replayable_journal_and_rerun_heals(tmp_path, monkeypatch):
+def test_crashed_import_leaves_journal_and_requires_exact_recovery(tmp_path, monkeypatch):
     """The replacement commits through the backend's journaled multi-file
     unit: a crash between the file replaces leaves a durable journal, and the
-    next import replays it to the FULL target state instead of leaving new
-    records beside stale events/edges."""
+    the maintenance barrier blocks a fresh invocation until exact recovery
+    adopts that journal lineage."""
     from daecore.memory.jsonl_backend import JsonlBackend
 
     source = _config(tmp_path / 'source')
     dest = _config(tmp_path / 'dest')
-    source_record = MemoryStore(source).remember('portable replacement memory')
+    MemoryStore(source).remember('portable replacement memory')
     dest_store = MemoryStore(dest)
     existing = dest_store.remember('existing destination memory')
     dest_store.append_event_type(existing.id, MemoryEventType.USED, reason='old event')
@@ -293,16 +300,10 @@ def test_crashed_import_leaves_replayable_journal_and_rerun_heals(tmp_path, monk
     journal = MemoryStore(dest).backend.rekey_journal_path
     assert journal.exists()
 
-    # A rerun heals to the FULL target state before committing again.
-    result = import_portable_archive(dest, archive, force=True)
+    with pytest.raises(PortableImportError, match='maintenance intent'):
+        import_portable_archive(dest, archive, force=True)
 
-    assert result.records_imported == 1
-    healed = MemoryStore(dest)
-    records = healed.list_records(include_inactive=True)
-    assert [r.id for r in records] == [source_record.id]
-    assert healed.events_path.read_text(encoding='utf-8') == ''
-    assert healed.edges_path.read_text(encoding='utf-8') == ''
-    assert not journal.exists()
+    assert journal.exists()
 
 
 def test_import_preserves_existing_scanner_flag_when_rescan_is_clean(tmp_path):

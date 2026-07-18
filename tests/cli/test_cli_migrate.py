@@ -31,10 +31,23 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_daemon_endpoint(monkeypatch):
+    from daecore.scripts import mcp_launcher
+
+    monkeypatch.setattr(
+        mcp_launcher,
+        'daemon_endpoint_alive',
+        lambda *_args, **_kwargs: False,
+    )
 
 
 def _make_record_dict(idx: int) -> dict:
@@ -233,9 +246,9 @@ class MigrateDryRunDefaultTests(MigrateVerbTestsBase):
             )
 
         self.assertEqual(rc, 0)
-        self.assertEqual(len(self._resolve_calls), 1)
-        self.assertTrue(self._resolve_calls[0]['create'])
-        self.assertFalse(self._resolve_calls[0]['existing_store'])
+        create_calls = [call for call in self._resolve_calls if call.get('create')]
+        self.assertEqual(len(create_calls), 1)
+        self.assertFalse(create_calls[0]['existing_store'])
 
 
 class MigrateMutateTests(MigrateVerbTestsBase):
@@ -584,6 +597,35 @@ class MigrateEmitsEventTests(MigrateVerbTestsBase):
 
 
 class MigrateVirtualizedFsTests(MigrateVerbTestsBase):
+    def test_forced_preview_does_not_persist_filesystem_ack(self) -> None:
+        """A preview may assess risk but must remain write-free."""
+        self._seed_plaintext(n_records=1, n_events=0)
+        from daecore.cli import migrate_commands as _mod
+        from daecore.setup.fs_probe import FsVirtualizationFinding
+
+        synthetic_finding = FsVirtualizationFinding(
+            kind='onedrive-cldflt',
+            path=self._memory_dir,
+            detail='synthetic OneDrive detection for test',
+            action_hint='pass --force-virtualized-fs to acknowledge risk',
+        )
+        with patch.object(
+            _mod,
+            '_detect_virtualized',
+            return_value=synthetic_finding,
+        ), patch(
+            'daecore.setup.fs_probe.write_virtualization_ack',
+        ) as write_ack, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            rc = _mod.cmd_migrate_to_encrypted(
+                self._build_args(
+                    no_dry_run=False,
+                    force_virtualized_fs=True,
+                ),
+            )
+
+        self.assertEqual(rc, 0)
+        write_ack.assert_not_called()
+
     def test_migrate_refuses_on_virtualized_fs(self) -> None:
         """detect_virtualized_path → finding → refuse unless --force."""
         self._seed_plaintext(n_records=1, n_events=0)

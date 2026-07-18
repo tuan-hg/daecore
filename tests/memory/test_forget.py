@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -37,6 +38,42 @@ def _remember(store: MemoryStore, content: str, *, now: datetime, workspace_id=N
         workspace_id=workspace_id,
         now=now,
     )
+
+
+@contextmanager
+def _forget_authority():
+    """The production capability for scheduling/executing a forget."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope('daecore.cli.store.forget', initiator=Initiator.CLI):
+        yield
+
+
+@contextmanager
+def _recover_authority():
+    """Snapshot recovery ships as the fenced `store recover` verb: an
+    offline cutover-phase REPLACE capability, exclusive admission held.
+    Recovery tests mirror that exactly — it cannot nest inside a live
+    shared-lease scope, which is why these tests manage their own scopes."""
+    from daecore.operations.admission import admit_operation
+    from daecore.operations.context import activate_operation_context
+    from daecore.operations.contract import Initiator
+    from daecore.operations.lease import acquire_operation_admission_lease
+
+    context = admit_operation(
+        'daecore.cli.store.recover',
+        initiator=Initiator.CLI,
+    )
+    lease = acquire_operation_admission_lease(exclusive=True)
+    assert lease is not None
+    context.bind_admission_lease(lease)
+    context._set_offline_phase('cutover')
+    try:
+        with activate_operation_context(context):
+            yield
+    finally:
+        context.close()
 
 
 def _register(tmp_path, workspace_id: str, name: str) -> None:
@@ -182,46 +219,51 @@ def test_cancel_forget_marks_pending_operation_canceled(tmp_path):
     assert list_forgets(config, include_completed=True)[0].status == 'canceled'
 
 
+@pytest.mark.own_operation_authority
 def test_execute_due_forgets_creates_snapshot_removes_records_and_recover_restores(tmp_path):
     config = _config(tmp_path)
-    store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    first = _remember(store, 'forget first', now=now)
-    second = _remember(store, 'forget second', now=now)
-    keep = _remember(store, 'keep me', now=now + timedelta(minutes=5))
-    store.reinforce_edges([first.id, second.id])
-    scheduled = schedule_forget(
-        config,
-        ForgetSelector(before=now + timedelta(minutes=1)),
-        confirmation=required_confirmation_phrase(2),
-        now=now,
-        delay_hours=1,
-    )
+    with _forget_authority():
+        store = MemoryStore(config)
+        first = _remember(store, 'forget first', now=now)
+        second = _remember(store, 'forget second', now=now)
+        keep = _remember(store, 'keep me', now=now + timedelta(minutes=5))
+        store.reinforce_edges([first.id, second.id])
+        scheduled = schedule_forget(
+            config,
+            ForgetSelector(before=now + timedelta(minutes=1)),
+            confirmation=required_confirmation_phrase(2),
+            now=now,
+            delay_hours=1,
+        )
 
-    early = execute_due_forgets(config, now=now + timedelta(minutes=30))
-    assert early == []
-    assert store.get(first.id) is not None
+        early = execute_due_forgets(config, now=now + timedelta(minutes=30))
+        assert early == []
+        assert store.get(first.id) is not None
 
-    executed = execute_due_forgets(config, now=now + timedelta(hours=1, seconds=1))
+        executed = execute_due_forgets(config, now=now + timedelta(hours=1, seconds=1))
 
-    assert [item.forget_id for item in executed] == [scheduled.forget_id]
-    snapshot = executed[0].snapshot_path
-    assert snapshot is not None
-    assert (snapshot / 'manifest.json').exists()
-    assert store.get(first.id) is None
-    assert store.get(second.id) is None
-    assert store.get(keep.id) is not None
-    assert store.list_edges() == []
+        assert [item.forget_id for item in executed] == [scheduled.forget_id]
+        snapshot = executed[0].snapshot_path
+        assert snapshot is not None
+        assert (snapshot / 'manifest.json').exists()
+        assert store.get(first.id) is None
+        assert store.get(second.id) is None
+        assert store.get(keep.id) is not None
+        assert store.list_edges() == []
 
-    recovered = recover_forget_snapshot(config, snapshot, now=now + timedelta(days=10))
+    with _recover_authority():
+        recovered = recover_forget_snapshot(config, snapshot, now=now + timedelta(days=10))
 
     assert recovered.records_recovered == 2
-    assert MemoryStore(config).get(first.id) is not None
-    assert MemoryStore(config).get(second.id) is not None
-    assert MemoryStore(config).get(keep.id) is not None
-    assert len(MemoryStore(config).list_edges()) == 1
+    with _forget_authority():
+        assert MemoryStore(config).get(first.id) is not None
+        assert MemoryStore(config).get(second.id) is not None
+        assert MemoryStore(config).get(keep.id) is not None
+        assert len(MemoryStore(config).list_edges()) == 1
 
 
+@pytest.mark.own_operation_authority
 def test_encrypted_store_forget_snapshot_is_ciphertext_and_recovers(
     tmp_path, monkeypatch,
 ):
@@ -241,20 +283,21 @@ def test_encrypted_store_forget_snapshot_is_ciphertext_and_recovers(
             key=b'f' * 32,
         ),
     )
-    store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    target = _remember(store, 'encrypted recovery body', now=now)
-    schedule_forget(
-        config,
-        ForgetSelector(before=now + timedelta(minutes=1)),
-        confirmation=required_confirmation_phrase(1),
-        now=now,
-        delay_hours=1,
-    )
+    with _forget_authority():
+        store = MemoryStore(config)
+        target = _remember(store, 'encrypted recovery body', now=now)
+        schedule_forget(
+            config,
+            ForgetSelector(before=now + timedelta(minutes=1)),
+            confirmation=required_confirmation_phrase(1),
+            now=now,
+            delay_hours=1,
+        )
 
-    executed = execute_due_forgets(config, now=now + timedelta(hours=2))[0]
-    snapshot = executed.snapshot_path
-    assert snapshot is not None
+        executed = execute_due_forgets(config, now=now + timedelta(hours=2))[0]
+        snapshot = executed.snapshot_path
+        assert snapshot is not None
     manifest = json.loads((snapshot / 'manifest.json').read_text(encoding='utf-8'))
     snapshot_store = snapshot / 'memory' / 'store.enc'
     assert manifest['snapshot_backend'] == 'sqlcipher'
@@ -263,30 +306,37 @@ def test_encrypted_store_forget_snapshot_is_ciphertext_and_recovers(
     assert b'encrypted recovery body' not in snapshot_store.read_bytes()
     assert not (snapshot / 'memory' / 'records.jsonl').exists()
 
-    recovered = recover_forget_snapshot(
-        config, snapshot, now=now + timedelta(days=1),
-    )
+    with _recover_authority():
+        recovered = recover_forget_snapshot(
+            config, snapshot, now=now + timedelta(days=1),
+        )
     assert recovered.records_recovered == 1
-    assert MemoryStore(config).get(target.id).content == 'encrypted recovery body'
+    with _forget_authority():
+        assert MemoryStore(config).get(target.id).content == 'encrypted recovery body'
 
 
 def _forget_snapshot_with_scope_value(tmp_path, scope_value):
     """Run a real forget, then forge the retired `scope` key onto the
     snapshot's record rows — reproducing a snapshot written before workspace
-    attribution (no supported write path can produce the key anymore)."""
+    attribution (no supported write path can produce the key anymore).
+
+    Runs under its own forget scope: callers are ``own_operation_authority``
+    tests, so no ambient scope exists.
+    """
     config = _config(tmp_path)
-    store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
-    target = _remember(store, 'legacy snapshot body', now=now)
-    schedule_forget(
-        config,
-        ForgetSelector(before=now + timedelta(minutes=1)),
-        confirmation=required_confirmation_phrase(1),
-        now=now,
-        delay_hours=1,
-    )
-    executed = execute_due_forgets(config, now=now + timedelta(hours=2))
-    snapshot = executed[0].snapshot_path
+    with _forget_authority():
+        store = MemoryStore(config)
+        target = _remember(store, 'legacy snapshot body', now=now)
+        schedule_forget(
+            config,
+            ForgetSelector(before=now + timedelta(minutes=1)),
+            confirmation=required_confirmation_phrase(1),
+            now=now,
+            delay_hours=1,
+        )
+        executed = execute_due_forgets(config, now=now + timedelta(hours=2))
+        snapshot = executed[0].snapshot_path
     records_file = snapshot / 'memory' / 'records.jsonl'
     rows = [
         json.loads(line)
@@ -300,6 +350,7 @@ def _forget_snapshot_with_scope_value(tmp_path, scope_value):
     return config, snapshot, target, now
 
 
+@pytest.mark.own_operation_authority
 def test_recover_restores_snapshot_rows_that_predate_workspace_attribution(tmp_path):
     # The retired free-text scope NEVER contributed to a record id: `memory_id`
     # hashed normalized content alone, in this schema and the one before it. So
@@ -310,9 +361,11 @@ def test_recover_restores_snapshot_rows_that_predate_workspace_attribution(tmp_p
     config, snapshot, target, now = _forget_snapshot_with_scope_value(
         tmp_path, 'agentaugment',
     )
-    recovered = recover_forget_snapshot(config, snapshot, now=now + timedelta(days=1))
+    with _recover_authority():
+        recovered = recover_forget_snapshot(config, snapshot, now=now + timedelta(days=1))
     assert recovered.records_recovered == 1
-    restored = MemoryStore(config).get(target.id)
+    with _forget_authority():
+        restored = MemoryStore(config).get(target.id)
     assert restored is not None
     assert restored.content == target.content
     # The id-integrity claim, asserted rather than assumed: the restored id is
@@ -323,15 +376,18 @@ def test_recover_restores_snapshot_rows_that_predate_workspace_attribution(tmp_p
     assert restored.workspace_id is None
 
 
+@pytest.mark.own_operation_authority
 def test_recover_accepts_rows_whose_scope_key_is_null(tmp_path):
     # A null scope key (the old serializer emitted it unset) is content-keyed
     # and fully compatible — refusing it would be over-refusal.
     config, snapshot, target, now = _forget_snapshot_with_scope_value(
         tmp_path, None,
     )
-    recovered = recover_forget_snapshot(config, snapshot, now=now + timedelta(days=1))
+    with _recover_authority():
+        recovered = recover_forget_snapshot(config, snapshot, now=now + timedelta(days=1))
     assert recovered.records_recovered == 1
-    assert MemoryStore(config).get(target.id) is not None
+    with _forget_authority():
+        assert MemoryStore(config).get(target.id) is not None
 
 
 def test_execute_due_forgets_does_not_delete_until_executing_state_is_persisted(
@@ -434,6 +490,33 @@ def test_recover_refuses_expired_snapshot(tmp_path):
         )
 
 
+def test_recover_refuses_unreadable_expiry_with_forget_error(tmp_path):
+    """A present-but-garbage expiry is as unevaluable as a missing one: the
+    refusal must be the typed ForgetError, not a TypeError from comparing
+    against None."""
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    _remember(store, 'garbage expiry snapshot', now=now)
+    schedule_forget(
+        config,
+        ForgetSelector(before='2026-06-01'),
+        confirmation=required_confirmation_phrase(1),
+        now=now,
+        delay_hours=1,
+    )
+    executed = execute_due_forgets(config, now=now + timedelta(hours=2))[0]
+    snapshot = executed.snapshot_path
+    assert snapshot is not None
+    manifest_path = snapshot / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    manifest['expires_at'] = 'not-a-timestamp'
+    manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+
+    with pytest.raises(ForgetError, match='expiry is unreadable'):
+        recover_forget_snapshot(config, snapshot, now=now + timedelta(days=1))
+
+
 def test_recover_refuses_snapshot_member_outside_snapshot_directory(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
@@ -459,3 +542,22 @@ def test_recover_refuses_snapshot_member_outside_snapshot_directory(tmp_path):
 
     with pytest.raises(ForgetError, match='must stay within the snapshot directory'):
         recover_forget_snapshot(config, snapshot, now=now + timedelta(days=1))
+
+
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(request):
+    """Run every test in this module under the registered production
+    capability for the surfaces it drives; direct backend and protocol
+    writes are guarded and refuse without an admitted operation.
+
+    Tests marked ``own_operation_authority`` sequence their own scopes
+    instead: snapshot recovery needs the fenced exclusive capability,
+    which by design cannot nest inside this fixture's live shared lease.
+    """
+    if request.node.get_closest_marker('own_operation_authority'):
+        yield
+        return
+    with _forget_authority():
+        yield

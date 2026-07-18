@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -281,6 +282,51 @@ def import_portable_archive(
     active requests or the projection outbox worker. The encrypted backend's
     replacement transaction clears and rebuilds projection obligations.
     """
+    from daecore.daemon.maintenance.fence import (
+        MaintenanceFenceError,
+    )
+    from daecore.operations.errors import (
+        OperationAuthorityError,
+        OperationRefusedError,
+    )
+    from daecore.operations.runtime import domain_operation_scope
+
+    operation_type = 'daecore.cli.store.import'
+    journal_id = uuid.uuid4().hex
+    try:
+        with domain_operation_scope(operation_type) as operation:
+            return _import_portable_archive_admitted(
+                config,
+                archive,
+                force=force,
+                allow_unscanned=allow_unscanned,
+                operation=operation,
+                operation_type=operation_type,
+                journal_id=journal_id,
+            )
+    except (
+        MaintenanceFenceError,
+        OperationAuthorityError,
+        OperationRefusedError,
+    ) as exc:
+        raise PortableImportError(str(exc)) from exc
+
+
+def _import_portable_archive_admitted(
+    config,
+    archive: str | Path,
+    *,
+    force: bool,
+    allow_unscanned: bool,
+    operation,
+    operation_type: str,
+    journal_id: str,
+) -> PortableImportResult:
+    """Apply one plaintext portable import under its admitted fence."""
+    from daecore.daemon.maintenance.fence import enter_offline_maintenance
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.operations.contract import Authority, Effect
+
     archive_path = Path(archive)
     records = _read_portable_records(config, archive_path)
     # Membrane mediation: scan + stamp every record while it is still a
@@ -291,42 +337,88 @@ def import_portable_archive(
     scanner_flagged, scanner_unavailable = _scan_and_stamp_records(
         records, allow_unscanned=allow_unscanned,
     )
-    if _daemon_holds_lifecycle_lock(config):
-        raise PortableImportError(
-            'a running daemon holds the lifecycle lock and cannot be '
-            'coordinated with a store replacement. Stop it '
-            '(`daecore stop`) and re-run the import.'
-        )
-    store = MemoryStore(config)
-    with store._locked():
-        backend = store._backend
-        # Heal a prior crashed replacement/rekey before reading: the JSONL
-        # journal replay is idempotent and the encrypted backend's recover is
-        # a no-op (its commit is transactional).
-        recover = getattr(backend, 'recover_pending_rekey', None)
-        if callable(recover):
-            recover()
-        existing = backend._read_records()
-        if existing and not force:
-            raise PortableImportError(
-                'memory store is non-empty; pass --force to replace it'
-            )
-        # Bindings: [] clears the encrypted backend's table (old bindings
-        # reference replaced record ids); None on the JSONL backend, which
-        # has no bindings table to clear.
-        bindings: list | None = (
-            [] if callable(getattr(backend, 'read_bindings', None)) else None
-        )
-        backend.commit_rekey(
-            records={record.id: record for record in records},
-            events=[],
-            edges={},
-            bindings=bindings,
-        )
-    return PortableImportResult(
-        archive=archive_path,
-        records_imported=len(records),
-        replaced_existing=bool(existing),
-        scanner_flagged=scanner_flagged,
-        scanner_unavailable=scanner_unavailable,
+    fence = enter_offline_maintenance(
+        config,
+        operation_context=operation,
+        operation_journal_kind='portable-jsonl-import-v1',
+        operation_journal_id=journal_id,
     )
+    with fence:
+        try:
+            store = MemoryStore(config)
+            with store._locked():
+                backend = store._backend
+                existing = backend._read_records()
+                # A replayable rekey journal means the store is LOGICALLY
+                # non-empty even when records.jsonl reads empty (a prior
+                # content-rekey crashed between journal and replace); the
+                # post-cutover replay below would resurrect those records
+                # only for the import to overwrite them, so the --force
+                # confirmation must gate this state too.
+                journal_path = getattr(backend, 'rekey_journal_path', None)
+                pending_rekey = journal_path is not None and journal_path.exists()
+                if (existing or pending_rekey) and not force:
+                    raise PortableImportError(
+                        'memory store is non-empty'
+                        + (
+                            ' (a crashed content-rekey left a replayable journal)'
+                            if not existing
+                            else ''
+                        )
+                        + '; pass --force to replace it'
+                    )
+                fence.mark_cutover()
+                operation.require(Authority.CANONICAL_STORE, Effect.REPLACE)
+                # Replay a prior crashed replacement/rekey journal now that
+                # mutation authority is durable (the fence forbids mutating
+                # before cutover): the JSONL replay is idempotent and the
+                # encrypted backend's recover is a no-op (its commit is
+                # transactional). The --force gate above already counted the
+                # journal as existing data.
+                recover = getattr(backend, 'recover_pending_rekey', None)
+                if callable(recover):
+                    recover()
+                bindings: list | None = (
+                    [] if callable(getattr(backend, 'read_bindings', None)) else None
+                )
+                backend.commit_rekey(
+                    records={record.id: record for record in records},
+                    events=[],
+                    edges={},
+                    bindings=bindings,
+                )
+            result = PortableImportResult(
+                archive=archive_path,
+                records_imported=len(records),
+                replaced_existing=bool(existing) or pending_rekey,
+                scanner_flagged=scanner_flagged,
+                scanner_unavailable=scanner_unavailable,
+            )
+        except BaseException as exc:
+            if fence.manifest.phase in {
+                MaintenancePhase.FENCED,
+                MaintenancePhase.ROLLBACK,
+            }:
+                fence.verify_frozen_and_reopen(evidence={
+                    'schema_version': 1,
+                    'operation_type': operation_type,
+                    'journal_id': journal_id,
+                    'outcome': (
+                        'preflight-refused'
+                        if fence.manifest.phase is MaintenancePhase.FENCED
+                        else 'rolled-back'
+                    ),
+                    'error_type': type(exc).__name__,
+                })
+            raise
+        fence.verify_current_and_reopen(evidence={
+            'schema_version': 1,
+            'operation_type': operation_type,
+            'journal_id': journal_id,
+            'outcome': 'imported',
+            'records_imported': result.records_imported,
+            'replaced_existing': result.replaced_existing,
+            'scanner_flagged': result.scanner_flagged,
+            'scanner_unavailable': result.scanner_unavailable,
+        })
+        return result

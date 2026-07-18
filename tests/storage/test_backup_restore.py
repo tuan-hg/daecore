@@ -15,6 +15,13 @@ from daecore.memory import MemoryStore
 def _isolate_installation_lock(tmp_path, monkeypatch):
     """Restore tests must never contend with or create the operator's live lock."""
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    from daecore.scripts import mcp_launcher
+
+    monkeypatch.setattr(
+        mcp_launcher,
+        'daemon_endpoint_alive',
+        lambda *_args, **_kwargs: False,
+    )
 
 
 def _config(root):
@@ -92,7 +99,7 @@ def test_restore_refuses_a_live_daemon_before_mutating_destination(tmp_path):
     existing = MemoryStore(dest).remember('destination must survive refusal')
     lock_path = tmp_path / 'home' / 'daemon.lock'
     with acquire_exclusive(lock_path):
-        with pytest.raises(BackupRestoreError, match='daemon is running'):
+        with pytest.raises(BackupRestoreError, match='daemon.lock held'):
             restore_full_backup(dest, backup, force=True)
 
     assert MemoryStore(dest).get(existing.id) is not None
@@ -229,7 +236,7 @@ def test_restore_preserves_snapshot_when_automatic_rollback_fails(
     MemoryStore(dest).remember('destination memory')
     recovery = tmp_path / 'preserved-restore-rollback'
 
-    def _fixed_recovery_dir(_config):
+    def _fixed_recovery_dir(_config, _journal_id=None):
         recovery.mkdir()
         return recovery
 
@@ -253,6 +260,66 @@ def test_restore_preserves_snapshot_when_automatic_rollback_fails(
 
     assert str(recovery) in str(raised.value)
     assert (recovery / 'manifest.json').is_file()
+
+
+def test_restore_recovery_adapter_restores_only_its_bound_snapshot(
+    tmp_path,
+):
+    from daecore.backup import core as backup_mod
+    from daecore.operations.recovery import OperationRecoveryRequest
+
+    config = _config(tmp_path / 'adapter')
+    config.memory_root.mkdir(parents=True)
+    records = config.memory_root / 'records.jsonl'
+    records.write_text('before\n', encoding='utf-8')
+    journal_id = 'a' * 32
+    rollback = backup_mod._restore_rollback_dir(config, journal_id)
+    backup_mod._snapshot_restore_targets(
+        config,
+        rollback,
+        journal_id=journal_id,
+    )
+    request = OperationRecoveryRequest(
+        operation_type='daecore.cli.store.restore',
+        journal_kind='store-restore-v1',
+        journal_id=journal_id,
+        manifest_hash='b' * 64,
+        manifest_phase='cutover',
+        frozen_identity_sha256='c' * 64,
+    )
+
+    plan = backup_mod.STORE_RESTORE_RECOVERY_ADAPTER.inspect(config, request)
+    records.write_text('after\n', encoding='utf-8')
+
+    from daecore.operations.admission import admit_operation
+    from daecore.operations.context import activate_operation_context
+    from daecore.operations.contract import Initiator
+    from daecore.operations.lease import acquire_operation_admission_lease
+
+    operation = admit_operation(
+        'daecore.cli.store.restore',
+        initiator=Initiator.RECOVERY,
+    )
+    lease = acquire_operation_admission_lease(exclusive=True)
+    assert lease is not None
+    operation.bind_admission_lease(lease)
+    operation._set_offline_phase('rollback')
+    try:
+        with activate_operation_context(operation):
+            backup_mod.STORE_RESTORE_RECOVERY_ADAPTER.apply(
+                config,
+                plan,
+                operation_context=operation,
+            )
+            assert records.read_text(encoding='utf-8') == 'before\n'
+            backup_mod.STORE_RESTORE_RECOVERY_ADAPTER.finalize(
+                config,
+                plan,
+                operation_context=operation,
+            )
+    finally:
+        operation.close()
+    assert not rollback.exists()
 
 
 def test_restore_refuses_unsafe_destination_before_creating_rollback(
@@ -280,7 +347,10 @@ def test_restore_refuses_unsafe_destination_before_creating_rollback(
         restore_full_backup(dest, backup)
 
     assert calls
-    assert sorted(path.name for path in system_home.iterdir()) == ['daemon.lock']
+    assert sorted(path.name for path in system_home.iterdir()) == [
+        'daemon.lock',
+        'daemon_events.jsonl',
+    ]
     assert not dest.memory_root.parent.exists()
     assert not (dest.memory_root.parent / 'restore').exists()
 
@@ -288,6 +358,7 @@ def test_restore_refuses_unsafe_destination_before_creating_rollback(
 def test_direct_encrypted_restore_refuses_before_creating_destination_parent(
     monkeypatch,
     tmp_path,
+    offline_store_replacement_authority,
 ):
     from daecore.backup import core
     from daecore.storage.fs_safety import StoreFsUnsafeError

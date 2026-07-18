@@ -73,7 +73,11 @@ def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
         detail='dry-run; no files moved',
     )
     monkeypatch.setattr(relocate_commands, 'plan_relocate_home', lambda *_a: plan)
-    monkeypatch.setattr(relocate_commands, 'relocate_home', lambda *_a, **_kw: result)
+    monkeypatch.setattr(
+        relocate_commands,
+        '_relocate_home_fenced',
+        lambda *_a, **_kw: result,
+    )
 
     code = relocate_commands.cmd_relocate_home(
         SimpleNamespace(
@@ -111,7 +115,11 @@ def test_relocate_live_move_persists_unmodified_profile_guidance(
         detail=f'moved DAECORE_HOME to {target}',
     )
     monkeypatch.setattr(relocate_commands, 'plan_relocate_home', lambda *_a: plan)
-    monkeypatch.setattr(relocate_commands, 'relocate_home', lambda *_a, **_kw: result)
+    monkeypatch.setattr(
+        relocate_commands,
+        '_relocate_home_fenced',
+        lambda *_a, **_kw: result,
+    )
 
     code = relocate_commands.cmd_relocate_home(
         SimpleNamespace(
@@ -275,6 +283,54 @@ def test_relocate_home_live_move_stops_and_restarts_daemon(tmp_path):
     assert retired["reason"] == "relocate-backup"
     assert retired["source"] == str(source)
     assert retired["retired_at"].endswith("Z")
+
+
+def test_fenced_relocation_moves_active_home_and_clears_barrier(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+    from daecore.daemon.maintenance.intent import read_maintenance_intent
+    from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+    from daecore.scripts import mcp_launcher
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    source = tmp_path / "source-home"
+    source.mkdir()
+    (source / "operator-note.txt").write_text("preserve\n", encoding="utf-8")
+    target = tmp_path / "local" / "daecore"
+    monkeypatch.setenv("DAECORE_HOME", str(source))
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+    monkeypatch.setattr(
+        relocate_commands,
+        "restart_daemon",
+        lambda _target: pytest.fail("an inactive daemon must not be started"),
+    )
+    monkeypatch.setattr(
+        mcp_launcher,
+        "daemon_endpoint_alive",
+        lambda _host, _port: False,
+    )
+
+    result = relocate_commands._relocate_home_fenced(
+        source,
+        target,
+        update_profile=False,
+    )
+
+    assert result.moved is True
+    assert result.daemon_stopped is False
+    assert result.daemon_restarted is False
+    assert not source.exists()
+    assert (target / "operator-note.txt").read_text(encoding="utf-8") == "preserve\n"
+    assert result.backup is not None
+    assert result.backup.exists()
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
 
 
 def test_relocate_moves_source_from_unsafe_named_path(monkeypatch, tmp_path):

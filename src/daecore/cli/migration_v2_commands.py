@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import uuid
 
 from daecore import term
 from daecore.cli import exit_codes
@@ -19,11 +20,83 @@ def cmd_migrate_content_rekey(args: argparse.Namespace) -> int:
     chunk ids) via `daecore refresh`.
     """
     from daecore.cli.common import _load_config
+
+    config = _load_config(args)
+    if not args.apply:
+        return _run_content_rekey(args, config=config)
+
+    from daecore.daemon.maintenance.fence import enter_offline_maintenance
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.operations.runtime import domain_operation_scope
+
+    operation_type = 'daecore.cli.store.rekey.apply'
+    journal_id = uuid.uuid4().hex
+    try:
+        with domain_operation_scope(operation_type) as operation:
+            fence = enter_offline_maintenance(
+                config,
+                operation_context=operation,
+                operation_journal_kind='content-id-rekey-v1',
+                operation_journal_id=journal_id,
+            )
+            with fence:
+                try:
+                    rc, result = _run_content_rekey(
+                        args,
+                        config=config,
+                        fence=fence,
+                        return_result=True,
+                    )
+                except BaseException as exc:
+                    if fence.manifest.phase in {
+                        MaintenancePhase.FENCED,
+                        MaintenancePhase.ROLLBACK,
+                    }:
+                        fence.verify_frozen_and_reopen(evidence={
+                            'schema_version': 1,
+                            'operation_type': operation_type,
+                            'journal_id': journal_id,
+                            'outcome': (
+                                'preflight-refused'
+                                if fence.manifest.phase is MaintenancePhase.FENCED
+                                else 'rolled-back'
+                            ),
+                            'error_type': type(exc).__name__,
+                        })
+                    raise
+                fence.verify_current_and_reopen(evidence={
+                    'schema_version': 1,
+                    'operation_type': operation_type,
+                    'journal_id': journal_id,
+                    'outcome': 'content-ids-rekeyed',
+                    'merge_groups': int(result['merge_groups']),
+                    'records_removed': int(result['records_removed']),
+                    'records_rekeyed': int(result['records_rekeyed']),
+                })
+                return rc
+    except Exception as exc:  # noqa: BLE001 -- CLI boundary
+        term.step(
+            'fail',
+            'content rekey refused',
+            detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore status', stream=sys.stderr)
+        return exit_codes.FAILED
+
+
+def _run_content_rekey(
+    args: argparse.Namespace,
+    *,
+    config,
+    fence=None,
+    return_result: bool = False,
+):
     from daecore.memory import MemoryStore
     from daecore.memory.migrations.content_migration import backup_store
     from daecore.memory.migrations.content_rekey import content_rekey
 
-    store = MemoryStore(_load_config(args))
+    store = MemoryStore(config)
     with term.lifecycle('daecore store rekey', stream=sys.stdout) as flow:
         flow.stage(
             'resolved',
@@ -50,6 +123,18 @@ def cmd_migrate_content_rekey(args: argparse.Namespace) -> int:
                 persistent=True,
                 stream=sys.stdout,
             )
+            if fence is not None:
+                fence.mark_cutover()
+                from daecore.operations.contract import Authority, Effect
+
+                fence.operation_context.require(
+                    Authority.CANONICAL_STORE,
+                    Effect.REPLACE,
+                )
+                fence.operation_context.require(
+                    Authority.RECOVERY_ARTIFACT,
+                    Effect.MUTATE,
+                )
         result = content_rekey(store, apply=args.apply)
         mode = 'applied' if result['applied'] else 'dry-run'
         flow.stage(
@@ -102,6 +187,8 @@ def cmd_migrate_content_rekey(args: argparse.Namespace) -> int:
                 else 'preview only; no changes applied'
             ),
         )
+    if return_result:
+        return exit_codes.OK, result
     return exit_codes.OK
 
 

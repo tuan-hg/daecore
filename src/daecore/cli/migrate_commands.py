@@ -50,6 +50,7 @@ import os
 import shutil
 import sys
 import types
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -129,9 +130,12 @@ def _detect_virtualized(memory_dir: Path) -> Any:
     return detect_virtualized_path(memory_dir)
 
 
-def _run_active_fs_preflight(home: Path, *, force: bool) -> int | None:
-    """Authorize migration only on a filesystem permitted for active use."""
-    from daecore.setup.fs_probe import write_virtualization_ack
+def _run_active_fs_preflight(
+    home: Path,
+    *,
+    force: bool,
+) -> tuple[int | None, Any | None]:
+    """Validate active use and return any acknowledgement to persist later."""
     from daecore.storage.fs_safety import probe_path_safety
 
     verdict = probe_path_safety(home)
@@ -147,27 +151,26 @@ def _run_active_fs_preflight(home: Path, *, force: bool) -> int | None:
             ),
             fix='daecore store relocate --to <local-path>',
         )
-        return exit_codes.USAGE
+        return exit_codes.USAGE, None
 
     finding = _detect_virtualized(verdict.final_path)
     if verdict.status == 'safe' and finding is None:
-        return None
+        return None, None
     if finding is None:
         _render_failure(
             'daecore store encrypt refused',
             f'rule={verdict.rule}; {verdict.detail}',
             fix='daecore doctor',
         )
-        return exit_codes.USAGE
+        return exit_codes.USAGE, None
     if not force:
         _render_failure(
             'daecore store encrypt refused',
             f'{finding.detail} {finding.action_hint}',
             fix='daecore store encrypt --force-virtualized-fs',
         )
-        return exit_codes.USAGE
-    write_virtualization_ack(finding)
-    return None
+        return exit_codes.USAGE, None
+    return None, finding
 
 
 def _read_plaintext_payload(memory_dir: Path) -> dict[str, Any]:
@@ -485,7 +488,13 @@ def _write_marker(home: Path) -> Path:
     return marker
 
 
-def _confirm_cleanup(memory_dir: Path, *, now: datetime, flow=None) -> int:
+def _confirm_cleanup(
+    memory_dir: Path,
+    *,
+    now: datetime,
+    flow=None,
+    fence=None,
+) -> int:
     """`--confirm-cleanup` mode: gated rmtree of ``.migrated_plaintext/``."""
     migrated_dir = memory_dir / MIGRATED_SUBDIR
     if flow is not None:
@@ -547,6 +556,14 @@ def _confirm_cleanup(memory_dir: Path, *, now: datetime, flow=None) -> int:
         return exit_codes.FAILED
     if flow is not None:
         flow.stage('apply', 'Remove preserved plaintext', detail=str(migrated_dir))
+    if fence is not None:
+        fence.mark_cutover()
+        from daecore.operations.contract import Authority, Effect
+
+        fence.operation_context.require(
+            Authority.RECOVERY_ARTIFACT,
+            Effect.DESTROY,
+        )
     shutil.rmtree(migrated_dir, ignore_errors=False)
     if flow is not None:
         flow.stage('verify', 'Verify plaintext cleanup', detail='migration receipt retained')
@@ -582,7 +599,15 @@ def cmd_migrate_to_encrypted(args) -> int:
             'Resolve encrypted-store operation',
             detail='plaintext cleanup' if getattr(args, 'confirm_cleanup', False) else 'migration',
         )
-        rc = _cmd_migrate_to_encrypted(args, flow=flow)
+        try:
+            rc = _run_fenced_encryption_operation(args, flow=flow)
+        except Exception as exc:  # noqa: BLE001 -- CLI boundary
+            _render_failure(
+                'encrypted-store operation refused',
+                str(exc),
+                fix='daecore status',
+            )
+            rc = exit_codes.FAILED
         if not flow.finished:
             flow.finish(
                 'complete' if rc == exit_codes.OK else 'failed',
@@ -591,17 +616,100 @@ def cmd_migrate_to_encrypted(args) -> int:
         return rc
 
 
-def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
-    """`daecore store encrypt` entry point — top-level CLI dispatch."""
+class _EncryptedStoreRecoveryRequired(RuntimeError):
+    """The encrypted-store operation cannot safely reopen automatically."""
+
+
+def _run_fenced_encryption_operation(args, *, flow) -> int:
+    from daecore.daemon.maintenance.fence import enter_offline_maintenance
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.operations.runtime import domain_operation_scope
+
+    cleanup = bool(getattr(args, 'confirm_cleanup', False))
+    operation_type = (
+        'daecore.cli.store.encrypt.cleanup'
+        if cleanup
+        else 'daecore.cli.store.encrypt.apply'
+    )
+    journal_id = uuid.uuid4().hex
     config = _load_config(args)
+    with domain_operation_scope(operation_type) as operation:
+        fence = enter_offline_maintenance(
+            config,
+            operation_context=operation,
+            operation_journal_kind=(
+                'plaintext-cleanup-v1' if cleanup else 'encrypted-store-cutover-v1'
+            ),
+            operation_journal_id=journal_id,
+        )
+        with fence:
+            try:
+                rc = _cmd_migrate_to_encrypted(
+                    args,
+                    flow=flow,
+                    config_override=config,
+                    fence=fence,
+                )
+            except _EncryptedStoreRecoveryRequired:
+                raise
+            except BaseException as exc:
+                if fence.manifest.phase is MaintenancePhase.FENCED:
+                    fence.verify_frozen_and_reopen(evidence={
+                        'schema_version': 1,
+                        'operation_type': operation_type,
+                        'journal_id': journal_id,
+                        'outcome': 'preflight-refused',
+                        'error_type': type(exc).__name__,
+                    })
+                raise
+
+            if rc == exit_codes.OK:
+                evidence = {
+                    'schema_version': 1,
+                    'operation_type': operation_type,
+                    'journal_id': journal_id,
+                    'outcome': 'cleanup-complete' if cleanup else 'encrypted-store-active',
+                }
+                if fence.manifest.phase is MaintenancePhase.FENCED:
+                    fence.verify_frozen_and_reopen(evidence=evidence)
+                else:
+                    fence.verify_current_and_reopen(evidence=evidence)
+            elif fence.manifest.phase in {
+                MaintenancePhase.FENCED,
+                MaintenancePhase.ROLLBACK,
+            }:
+                fence.verify_frozen_and_reopen(evidence={
+                    'schema_version': 1,
+                    'operation_type': operation_type,
+                    'journal_id': journal_id,
+                    'outcome': (
+                        'preflight-refused'
+                        if fence.manifest.phase is MaintenancePhase.FENCED
+                        else 'rolled-back'
+                    ),
+                    'return_code': rc,
+                })
+            return rc
+
+
+def _cmd_migrate_to_encrypted(
+    args,
+    *,
+    flow=None,
+    config_override=None,
+    fence=None,
+) -> int:
+    """`daecore store encrypt` entry point — top-level CLI dispatch."""
+    config = config_override if config_override is not None else _load_config(args)
     memory_dir = _resolve_memory_dir(config)
     home = _resolve_home(memory_dir)
     now = datetime.now(UTC)
+    dry_run = not getattr(args, 'no_dry_run', False)
 
     # --confirm-cleanup is a separate verb mode; branch before the
     # migrate state machine so both modes cannot run accidentally.
     if getattr(args, 'confirm_cleanup', False):
-        return _confirm_cleanup(memory_dir, now=now, flow=flow)
+        return _confirm_cleanup(memory_dir, now=now, flow=flow, fence=fence)
 
     if flow is not None:
         flow.stage(
@@ -609,14 +717,12 @@ def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
             'Validate active filesystem',
             detail=str(home),
         )
-    fs_rc = _run_active_fs_preflight(
+    fs_rc, virtualization_ack = _run_active_fs_preflight(
         home,
         force=bool(getattr(args, 'force_virtualized_fs', False)),
     )
     if fs_rc is not None:
         return fs_rc
-
-    dry_run = not getattr(args, 'no_dry_run', False)
 
     # Read plaintext payload BEFORE deciding dry-run vs mutate, so the
     # operator gets a real per-table count in both modes.
@@ -694,6 +800,22 @@ def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
     # Mutate path — fail-fast on key resolution, then build encrypted
     # peer, write, verify, commit-by-marker.
     # ------------------------------------------------------------------
+    if fence is not None:
+        fence.mark_cutover()
+        from daecore.operations.contract import Authority, Effect
+
+        fence.operation_context.require(
+            Authority.CANONICAL_STORE,
+            Effect.REPLACE,
+        )
+        fence.operation_context.require(
+            Authority.KEY_MATERIAL,
+            Effect.MUTATE,
+        )
+    if virtualization_ack is not None:
+        from daecore.setup.fs_probe import write_virtualization_ack
+
+        write_virtualization_ack(virtualization_ack)
     try:
         from daecore.security import sqlcipher_keystore as _keystore
         from daecore.security.keys import derive_memory_key, encrypted_artifacts_present
@@ -715,6 +837,8 @@ def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
             existing_store=existing_store,
         )
     except Exception as exc:
+        if fence is not None:
+            fence.begin_rollback(reason='encryption key resolution failed')
         _render_failure(
             'keystore unavailable',
             str(exc),
@@ -722,6 +846,8 @@ def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
         )
         return exit_codes.USAGE
     if verdict.key is None:
+        if fence is not None:
+            fence.begin_rollback(reason='encryption key was unavailable')
         _render_failure(
             'keystore returned no key',
             (
@@ -813,6 +939,10 @@ def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
 
         if verify_problems:
             joined = '; '.join(verify_problems)
+            if fence is not None:
+                fence.begin_rollback(
+                    reason='encrypted peer verification did not match plaintext'
+                )
             # Route the failure event to plaintext events.jsonl BEFORE
             # tearing down the encrypted store — writing into store.enc
             # would be a dead-write because it is unlinked on the next
@@ -869,21 +999,19 @@ def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
             pass
         sqlcipher_path.unlink(missing_ok=True)
         try:
+            if fence is not None:
+                fence.begin_rollback(
+                    reason=f'{type(exc).__name__}: encrypted cutover did not commit'
+                )
             restored = _restore_plaintext_after_failure(memory_dir, home)
         except Exception as rollback_exc:
             # Rollback itself failed. Surface both errors so the operator
             # knows where plaintext currently lives ("`.migrated_plaintext/`").
-            _render_failure(
-                'encrypted migration and rollback failed',
-                (
-                    f'{exc}; rollback of moved plaintext also failed: '
-                    f'{rollback_exc}; plaintext may still live under '
-                    f'{memory_dir / MIGRATED_SUBDIR}; restore manually before '
-                    'reopening the home'
-                ),
-                fix='daecore doctor',
-            )
-            return exit_codes.FAILED
+            raise _EncryptedStoreRecoveryRequired(
+                'encrypted migration failed and rollback of moved plaintext '
+                f'also failed: {exc}; rollback error: {rollback_exc}; '
+                f'recovery data may remain under {memory_dir / MIGRATED_SUBDIR}'
+            ) from rollback_exc
         if restored:
             _render_failure(
                 'encrypted migration failed; plaintext restored',
@@ -945,6 +1073,114 @@ def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
             stream=sys.stdout,
         )
     return exit_codes.OK
+
+
+class _EncryptedStoreCutoverRecoveryAdapter:
+    """Roll back an interrupted plaintext-to-encrypted cutover.
+
+    The migration is commit-by-marker, but the commit window is wider than
+    the marker write alone: after verification the plaintext JSONLs move
+    into ``.migrated_plaintext/`` BEFORE ``.daecore_ecs_enabled`` is
+    published. The in-process rollback covers a raised exception; a hard
+    kill inside that window durably leaves the plaintext displaced with the
+    marker either absent (moved-but-uncommitted) or present (committed but
+    never reopen-verified). Both states roll back the same way: restore
+    every displaced plaintext file to its original path and remove the
+    marker, which is exactly the sealed frozen identity. Encrypted
+    artifacts written by the interrupted run stay in place as inert
+    residue; rerunning the migration overwrites them.
+    """
+
+    @staticmethod
+    def inspect(config, request):
+        from daecore.operations.recovery import (
+            OperationRecoveryError,
+            OperationRecoveryPlan,
+        )
+
+        if (
+            request.operation_type != 'daecore.cli.store.encrypt.apply'
+            or request.journal_kind != 'encrypted-store-cutover-v1'
+        ):
+            raise OperationRecoveryError(
+                'encrypted-store cutover recovery lineage is invalid'
+            )
+        try:
+            _resolve_home(_resolve_memory_dir(config))
+        except Exception as exc:
+            raise OperationRecoveryError(
+                f'encrypted-store cutover recovery cannot resolve the home: {exc}'
+            ) from exc
+        # Evidence identifies the recovery LINEAGE only — never the mutable
+        # state this rollback repairs. The framework re-inspects before
+        # apply and again before finalize and requires identical evidence,
+        # so folding in the marker (which `apply` unlinks) would abort every
+        # recovery immediately after its rollback succeeded, stranding the
+        # manifest in VERIFYING with the daemon still stopped. The frozen
+        # identity carries the state binding and is verified separately.
+        lineage = json.dumps(
+            {
+                'schema_version': 1,
+                'operation_type': request.operation_type,
+                'journal_kind': request.journal_kind,
+                'journal_id': request.journal_id,
+            },
+            sort_keys=True,
+            separators=(',', ':'),
+            ensure_ascii=True,
+        ).encode('ascii')
+        return OperationRecoveryPlan(
+            request=request,
+            disposition='roll_back',
+            resume_phase='rollback',
+            expected_identity_sha256=request.frozen_identity_sha256,
+            artifact_sha256=hashlib.sha256(lineage).hexdigest(),
+            reason=(
+                'the plaintext canon is authoritative; restoring displaced '
+                'plaintext and removing the cutover marker recreates it — '
+                'rerun `daecore store encrypt --no-dry-run` to redo the '
+                'migration'
+            ),
+        )
+
+    @staticmethod
+    def apply(config, plan, *, operation_context) -> None:
+        from daecore.memory.store import ECS_MARKER_FILENAME
+        from daecore.operations.contract import Authority, Effect
+        from daecore.operations.errors import OperationAuthorityError
+        from daecore.operations.recovery import OperationRecoveryError
+
+        if operation_context.descriptor.operation_type != plan.request.operation_type:
+            raise OperationRecoveryError(
+                'encrypted-store cutover recovery context belongs to another operation'
+            )
+        try:
+            operation_context.require(Authority.CONFIGURATION, Effect.MUTATE)
+            operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
+            memory_dir = _resolve_memory_dir(config)
+            home = _resolve_home(memory_dir)
+            from daecore.memory.access_lock import store_access
+
+            with store_access(home, operation='store encrypt recovery'):
+                # Restore-if-absent per file: idempotent across retries and
+                # safe on a partial move — only files still displaced under
+                # `.migrated_plaintext/` come back.
+                _restore_plaintext_after_failure(memory_dir, home)
+                (home / ECS_MARKER_FILENAME).unlink(missing_ok=True)
+        except (OperationAuthorityError, OSError, RuntimeError) as exc:
+            raise OperationRecoveryError(
+                f'encrypted-store cutover rollback could not be applied: {exc}'
+            ) from exc
+
+    @staticmethod
+    def finalize(config, plan, *, operation_context) -> None:
+        # Encrypted artifacts from the interrupted run are left as inert
+        # residue on purpose: they may be a pre-existing store this adapter
+        # cannot distinguish, and the rerun migration overwrites them.
+        return None
+
+
+ENCRYPTED_STORE_CUTOVER_RECOVERY_ADAPTER = _EncryptedStoreCutoverRecoveryAdapter()
 
 
 __all__ = [

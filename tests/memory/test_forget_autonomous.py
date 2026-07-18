@@ -11,6 +11,7 @@ isolation is needed (the forget path loads no model).
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import threading
 from datetime import UTC, datetime, timedelta
@@ -28,6 +29,16 @@ from daecore.memory.forget import (
     required_confirmation_phrase,
     schedule_forget,
 )
+
+
+def _authority_thread(target) -> threading.Thread:
+    """Worker thread carrying the test's ambient operation authority.
+
+    A fresh thread starts with empty contextvars, so the admitted operation
+    context the autouse fixture installed would not reach the guarded store
+    writers; each thread runs under its own copy of the creating context.
+    """
+    return threading.Thread(target=contextvars.copy_context().run, args=(target,))
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
@@ -258,7 +269,7 @@ def test_concurrent_sweeps_single_effect(tmp_path):
         except BaseException as exc:  # noqa: BLE001 — surfaced via errors list
             errors.append(exc)
 
-    threads = [threading.Thread(target=_worker) for _ in range(2)]
+    threads = [_authority_thread(_worker) for _ in range(2)]
     for t in threads:
         t.start()
     for t in threads:
@@ -326,7 +337,7 @@ def test_cancel_vs_sweep_consistent(tmp_path):
         except BaseException as exc:  # noqa: BLE001 — surfaced via errors
             errors.append(exc)
 
-    threads = [threading.Thread(target=_sweep), threading.Thread(target=_cancel)]
+    threads = [_authority_thread(_sweep), _authority_thread(_cancel)]
     for t in threads:
         t.start()
     for t in threads:
@@ -407,7 +418,7 @@ def test_schedule_vs_sweep_no_resurrection(tmp_path):
         except BaseException as exc:  # noqa: BLE001 — surfaced via errors
             errors.append(exc)
 
-    threads = [threading.Thread(target=_sweep), threading.Thread(target=_schedule_b)]
+    threads = [_authority_thread(_sweep), _authority_thread(_schedule_b)]
     for t in threads:
         t.start()
     for t in threads:
@@ -461,3 +472,14 @@ def list_forgets_status(config, forget_id: str) -> str:
         if op.forget_id == forget_id:
             return op.status
     raise AssertionError(f'forget {forget_id} not found')
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(forget_executor_authority):
+    """Run every test in this module under the registered production
+    capability for the surfaces it drives; direct backend and protocol
+    writes are guarded and refuse without an admitted operation."""
+    yield

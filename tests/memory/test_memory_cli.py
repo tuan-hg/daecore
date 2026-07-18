@@ -18,6 +18,17 @@ from daecore.memory import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_daemon_endpoint(monkeypatch):
+    from daecore.scripts import mcp_launcher
+
+    monkeypatch.setattr(
+        mcp_launcher,
+        'daemon_endpoint_alive',
+        lambda *_args, **_kwargs: False,
+    )
+
+
 def _config(root: Path):
     return types.SimpleNamespace(repo_root=root)
 
@@ -142,6 +153,8 @@ class MemoryCliTests(unittest.TestCase):
             self.assertEqual(MemoryStore(_config(root)).get(old.id).state, MemoryState.SUPERSEDED)
 
     def test_memory_cli_outputs_budget_and_graph_json(self):
+        import os
+
         from daecore import cli
 
         with tempfile.TemporaryDirectory() as td:
@@ -150,11 +163,16 @@ class MemoryCliTests(unittest.TestCase):
             cfg.write_text(
                 "[daecore]\n"
                 "repo_root = \".\"\n"
+                "[security]\n"
+                "encrypt_at_rest = false\n"
                 "[[sources]]\n"
                 "name = \"docs\"\n"
                 "path_glob = \"docs/**/*.md\"\n",
                 encoding="utf-8",
             )
+            memory_home = root / ".daecore" / "memory"
+            os.environ["DAECORE_MEMORY_HOME"] = str(memory_home)
+            self.addCleanup(os.environ.pop, "DAECORE_MEMORY_HOME", None)
             store = MemoryStore(_config(root))
             a = store.remember("Mirror Daecore changes.", tier=MemoryTier.SHORT)
             b = store.remember("Run sync_to_public.py --check.", tier=MemoryTier.SHORT)
