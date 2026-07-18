@@ -6,6 +6,18 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: dangerous operations now share an installation-wide control plane (2026-07-18).**
+  Mutating CLI commands declare their authority and availability posture in one validated
+  registry. Operations that replace or remove canonical state enter offline maintenance,
+  drain admitted work, stop background mutation, and publish a durable barrier before the
+  destructive window. Store restore, portable import, content-id rekey, index-encryption
+  migration, store relocation, classifier restamping, forget-snapshot recovery, and full
+  uninstall now use operation-specific rollback or continuation evidence. A crash leaves the
+  installation refused rather than silently reopening uncertain state; `daecore maintenance
+  status` reports the barrier and `daecore maintenance recover` previews the evidence-bound
+  disposition before `--apply`. Operation start, completion, failure, refusal, and maintenance
+  recovery outcomes are recorded as content-free lifecycle events.
+
 - **Fixed: runtime-conformance evidence is stable and independently grounded (2026-07-16).**
   Expected-red hashing now normalizes absolute Windows and POSIX paths that contain spaces,
   so private scratch-directory names cannot make an approved finding change identity between

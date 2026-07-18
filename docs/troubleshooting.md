@@ -339,6 +339,35 @@ count, drain state, connected MCP clients, last index duration, and the
 last auto-update/check signal without requiring direct log inspection
 for the common case.
 
+## Installation maintenance
+
+### Commands refuse because maintenance is active
+
+**Cause:** an offline operation is running, or a previous operation stopped
+before it could safely reopen the installation. The durable barrier prevents
+new writes, daemon background mutation, and content serving from racing a
+partially completed restore, import, migration, relocation, or uninstall.
+
+**Fix:** inspect the sealed state first:
+
+```bash
+daecore maintenance status
+daecore maintenance recover
+```
+
+The recovery command is a preview unless `--apply` is supplied. Apply only the
+reported evidence-bound action:
+
+```bash
+daecore maintenance recover --apply
+```
+
+If recovery refuses because an artifact is corrupt or belongs to an
+incompatible runtime, preserve the reported files and recover through the
+owning operation's journal, backup, and compatible runtime. Do not delete the
+barrier merely to make commands run; that can expose a partially cut-over
+installation.
+
 ## "Everything seems to work but retrieval feels off"
 
 In rough order of effectiveness for typical corpora:

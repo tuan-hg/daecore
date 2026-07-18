@@ -53,6 +53,12 @@ root leaves   paths · envconf · sqlite_identity · time_utils · term · _vers
               · _atomic_file
               (import zero daecore code; freely importable by anyone)
 
+control       operations               (operation registry, admission,
+                                        authority contexts, recovery adapters)
+              daemon · memory · security · setup · storage ─→ operations
+                                        (guarded writers bind admitted
+                                        operation authority)
+
 data plane    storage ─→ memory        (detect.py schema-version probe ONLY)
               store   ─→ memory        (projection outbox drains MemoryRecords)
 
@@ -218,6 +224,31 @@ master key is missing or rejects an existing encrypted artifact, the daemon
 starts a locked health/control plane and refuses all content-bearing tools and
 resources.
 
+## Operation control and maintenance
+
+Every mutating CLI command enters through a validated operation registry. Its
+descriptor states which installation authorities it may change and whether it
+can run alongside normal use. Live operations share an admission lane. An
+offline operation waits for admitted work to finish, acquires the exclusive
+lane, pauses daemon mutation, and publishes a durable maintenance barrier before
+it changes canonical state. Conflicting CLI commands, daemon workers, MCP
+content requests, and daemon spawn paths then refuse with a maintenance status
+instead of racing the operation.
+
+The barrier records identity and ownership, not a generic promise that any
+recovery is safe. Each dangerous operation owns the evidence needed to continue
+or roll back: a verified snapshot, a replayable journal, or an idempotent
+continuation. After a crash, Daecore keeps the installation closed until that
+evidence proves one disposition. `daecore maintenance status` reports the
+current state. `daecore maintenance recover` previews the proven action, and
+`--apply` executes it. There is no force-clear path.
+
+Ordinary index refresh remains live. It builds an immutable generation beside
+the served one and publishes it with an atomic pointer change, so readers keep
+using the previous generation and canonical memory writes continue through the
+projection outbox. The outer offline fence is reserved for operations that
+replace canonical state or its serving contract.
+
 ## CLI surface
 
 | Command | Purpose |
@@ -230,6 +261,8 @@ resources.
 | `daecore store import FILE [--force] [--allow-unscanned]` | Restore a portable generated-memory archive and refresh the index |
 | `daecore store backup DIR [--force]` | Create a coherent same-host backup directory |
 | `daecore store restore DIR [--force] [--confirm-key-migration]` | Restore a full backup directory |
+| `daecore maintenance status [--json]` | Inspect an active or interrupted installation-maintenance barrier |
+| `daecore maintenance recover [--apply] [--json]` | Preview, then apply, a recovery action proven by sealed operation evidence |
 | `daecore report inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
 | `daecore store forget --workspace WORKSPACE \| --before DATE \| --all` | Schedule generated-memory deletion after exact typed confirmation and a 24-hour delay |
 | `daecore store forget --status [ID]` / `daecore store forget --cancel ID` | List or cancel pending forget operations |

@@ -247,6 +247,8 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore store import FILE [--force]` | Restore a portable generated-memory archive and refresh the index |
 | `daecore store backup DIR [--force]` | Create a coherent same-host backup directory |
 | `daecore store restore DIR [--force] [--confirm-key-migration]` | Restore a full backup directory |
+| `daecore maintenance status [--json]` | Inspect an active or interrupted installation-maintenance barrier |
+| `daecore maintenance recover [--apply] [--json]` | Preview, then apply, a recovery action proven by sealed operation evidence |
 | `daecore report inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
 | `daecore memory sync-native [--confirm-detected]` | Resynchronize consented Claude/Codex native-memory files into generated memory |
 | `daecore store forget --workspace WORKSPACE \| --before DATE \| --all` | Schedule generated-memory deletion after exact typed confirmation and a 24-hour delay |
