@@ -41,7 +41,15 @@ _ROOT_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     )),
 )
 _GROUP_SECTION = 'command groups'
-_GROUP_ORDER = ('memory', 'store', 'report', 'runtime', 'verify', 'archon')
+_GROUP_ORDER = (
+    'memory',
+    'store',
+    'report',
+    'runtime',
+    'maintenance',
+    'verify',
+    'archon',
+)
 
 # Front-door layout: the short list a first glance needs, not the full map.
 _FRONT_DOOR_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (

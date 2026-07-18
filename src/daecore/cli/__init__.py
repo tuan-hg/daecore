@@ -59,6 +59,11 @@ from daecore.cli.event_commands import cmd_verify_events
 from daecore.cli.forget_commands import cmd_forget, cmd_recover
 from daecore.cli.info_commands import cmd_info
 from daecore.cli.inspect_commands import cmd_inspect
+from daecore.cli.maintenance_commands import (
+    cmd_maintenance,
+    cmd_maintenance_recover,
+    cmd_maintenance_status,
+)
 from daecore.cli.memory_commands import (
     _memory_store,
     _record_json,

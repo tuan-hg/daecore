@@ -1186,6 +1186,198 @@
         }
       }
     },
+    "maintenance recover": {
+      "handler": "daecore.cli.maintenance_commands.cmd_maintenance_recover",
+      "output_variants": {
+        "default": {
+          "mode": "human_chrome",
+          "grammar": "flat",
+          "predicate": {
+            "argv": [
+              "maintenance",
+              "recover"
+            ],
+            "required_state": "maintenance recover: decision panel or refusal branch selected",
+            "assertion": "recovery decision panel with final timed verdict and no lifecycle rail"
+          },
+          "handler_tests": [
+            "tests/cli/test_maintenance_commands.py::test_recovery_preview_is_non_mutating_and_returns_drift"
+          ],
+          "tty_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_flat_real_handler_tty"
+          ],
+          "captured_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_flat_real_handler_captured"
+          ]
+        },
+        "json": {
+          "mode": "machine_data",
+          "grammar": "machine",
+          "predicate": {
+            "argv": [
+              "maintenance",
+              "recover",
+              "--json"
+            ],
+            "required_state": "maintenance recover: machine decision branch selected",
+            "assertion": "one parseable JSON decision object with no ANSI or command chrome"
+          },
+          "handler_tests": [
+            "tests/cli/test_maintenance_commands.py::test_recovery_apply_reports_verified_completion"
+          ],
+          "tty_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_machine_real_handler_tty"
+          ],
+          "captured_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_machine_real_handler_captured"
+          ]
+        }
+      },
+      "dimensions": {
+        "zero_state": {
+          "expectation": "With no maintenance intent active, recovery refuses as a normal failure and points at maintenance status.",
+          "tests": [
+            "tests/cli/test_maintenance_commands.py::test_recovery_ambiguity_is_a_normal_refusal"
+          ]
+        },
+        "partial_state": {
+          "expectation": "A dead owner's sealed evidence yields exactly one proven disposition; preview never mutates and apply resumes only the adopted phase.",
+          "tests": [
+            "tests/cli/test_maintenance_commands.py::test_recovery_preview_is_non_mutating_and_returns_drift",
+            "tests/daemon/test_maintenance_recovery.py::test_recovery_resumes_only_adopted_phase"
+          ]
+        },
+        "drift": {
+          "expectation": "Recovery adjudicates sealed maintenance evidence, not versioned configuration or index fingerprints.",
+          "not_applicable": "No fingerprint-drift refusal branch exists for evidence-bound recovery."
+        },
+        "locked_busy": {
+          "expectation": "A concurrent lifecycle owner blocks recovery until it completes.",
+          "tests": [
+            "tests/daemon/test_maintenance_recovery.py::test_recovery_blocked_event_reports_the_actual_failure"
+          ]
+        },
+        "concurrency": {
+          "expectation": "Adoption binds the exclusive admission lease and outer controls so only one recovery coordinator can act.",
+          "tests": [
+            "tests/daemon/test_maintenance_recovery.py::test_recovery_adopts_exact_journal_and_holds_outer_controls"
+          ]
+        },
+        "dependency_chain": {
+          "expectation": "A decision that no longer matches the sealed manifest lineage is refused before any mutation.",
+          "tests": [
+            "tests/daemon/test_maintenance_recovery.py::test_recovery_refuses_identity_not_sealed_by_the_manifest"
+          ]
+        },
+        "external_failure": {
+          "expectation": "Fence, intent, manifest, or adjudication failures render a refusal step and exit 1.",
+          "tests": [
+            "tests/cli/test_maintenance_commands.py::test_recovery_ambiguity_is_a_normal_refusal"
+          ]
+        },
+        "interrupt": {
+          "expectation": "Ctrl-C exits 130; durable barriers stay armed and the command is rerun to adjudicate again.",
+          "tests": [
+            "tests/cli/test_dispatch_boundary.py::test_each_parser_leaf_keyboard_interrupt_exits_130[maintenance__recover]"
+          ]
+        }
+      }
+    },
+    "maintenance status": {
+      "handler": "daecore.cli.maintenance_commands.cmd_maintenance_status",
+      "output_variants": {
+        "default": {
+          "mode": "human_chrome",
+          "grammar": "flat",
+          "predicate": {
+            "argv": [
+              "maintenance",
+              "status"
+            ],
+            "required_state": "maintenance status: barrier panel branch selected",
+            "assertion": "maintenance panel with final timed verdict and no lifecycle rail"
+          },
+          "handler_tests": [
+            "tests/daemon/test_maintenance_status.py::test_open_installation_has_inactive_status"
+          ],
+          "tty_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_flat_real_handler_tty"
+          ],
+          "captured_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_flat_real_handler_captured"
+          ]
+        },
+        "json": {
+          "mode": "machine_data",
+          "grammar": "machine",
+          "predicate": {
+            "argv": [
+              "maintenance",
+              "status",
+              "--json"
+            ],
+            "required_state": "maintenance status: machine status branch selected",
+            "assertion": "one parseable JSON status object with no ANSI or command chrome"
+          },
+          "handler_tests": [
+            "tests/daemon/test_maintenance_status.py::test_intent_and_manifest_report_operation_phase_and_age"
+          ],
+          "tty_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_machine_real_handler_tty"
+          ],
+          "captured_tests": [
+            "tests/cli/test_cli_leaf_output_modes.py::test_machine_real_handler_captured"
+          ]
+        }
+      },
+      "dimensions": {
+        "zero_state": {
+          "expectation": "An open installation with no maintenance artifacts reports inactive status and exits 0.",
+          "tests": [
+            "tests/daemon/test_maintenance_status.py::test_open_installation_has_inactive_status"
+          ]
+        },
+        "partial_state": {
+          "expectation": "A dead owner's intent or manifest reports recovery-required without rewriting the durable phase.",
+          "tests": [
+            "tests/daemon/test_maintenance_status.py::test_dead_manifest_owner_requires_recovery_without_rewriting_phase",
+            "tests/daemon/test_maintenance_status.py::test_dead_intent_only_owner_requires_recovery"
+          ]
+        },
+        "drift": {
+          "expectation": "Status reads sealed maintenance artifacts, not versioned configuration or index fingerprints.",
+          "not_applicable": "No fingerprint-drift branch exists for the read-only barrier report."
+        },
+        "locked_busy": {
+          "expectation": "Status is a maintenance-safe read that never contends for operation or store locks.",
+          "not_applicable": "The read-only status probe takes no lock and has no busy branch."
+        },
+        "concurrency": {
+          "expectation": "A live owner with the wrong correlation is reported as not the live coordinator rather than racing it.",
+          "tests": [
+            "tests/daemon/test_maintenance_status.py::test_same_process_with_wrong_correlation_is_not_the_live_owner"
+          ]
+        },
+        "dependency_chain": {
+          "expectation": "An orphan manifest without its intent is an integrity failure, not an active operation.",
+          "tests": [
+            "tests/daemon/test_maintenance_status.py::test_orphan_manifest_is_integrity_failure"
+          ]
+        },
+        "external_failure": {
+          "expectation": "A corrupt intent is reported as an integrity finding and never rewritten by the status read.",
+          "tests": [
+            "tests/daemon/test_maintenance_status.py::test_corrupt_intent_is_visible_and_never_rewritten"
+          ]
+        },
+        "interrupt": {
+          "expectation": "Ctrl-C exits 130; the read-only probe leaves no partial state and is simply rerun.",
+          "tests": [
+            "tests/cli/test_dispatch_boundary.py::test_each_parser_leaf_keyboard_interrupt_exits_130[maintenance__status]"
+          ]
+        }
+      }
+    },
     "memory activate": {
       "handler": "daecore.cli.memory_commands.cmd_memory_activate",
       "output_variants": {
@@ -3307,7 +3499,7 @@
         "partial_state": {
           "expectation": "All planned rules continue in order even when one fails, and the overall result remains nonzero.",
           "tests": [
-            "tests/cli/test_reconcile_command.py::test_a_failing_rule_does_not_abort_remaining_rules_and_returns_nonzero"
+            "tests/cli/test_reconcile_command.py::test_a_failing_rule_still_reports_manual_classifier_work"
           ]
         },
         "drift": {
@@ -3332,7 +3524,7 @@
         "dependency_chain": {
           "expectation": "Rules execute in dependency order and an empty home legitimately has no rule prerequisites.",
           "tests": [
-            "tests/cli/test_reconcile_command.py::test_planned_rules_run_in_order_and_return_0_on_success",
+            "tests/cli/test_reconcile_command.py::test_reconcile_composes_real_refresh_under_one_ordered_terminal_verdict",
             "tests/cli/test_reconcile_command.py::test_cmd_reconcile_empty_home_plans_nothing_and_creates_nothing"
           ]
         },
@@ -3340,7 +3532,7 @@
           "expectation": "Planning failure emits a structured error envelope and exits 1; rule failures do not become false success.",
           "tests": [
             "tests/cli/test_reconcile_json_contract.py::test_planning_failure_emits_error_envelope_and_exit_one",
-            "tests/cli/test_reconcile_command.py::test_a_failing_rule_does_not_abort_remaining_rules_and_returns_nonzero"
+            "tests/cli/test_reconcile_command.py::test_a_failing_rule_still_reports_manual_classifier_work"
           ]
         },
         "interrupt": {
@@ -5164,7 +5356,7 @@
         "locked_busy": {
           "expectation": "The command owns the external maintenance lease and installation daemon lock, including when the content store is relocated.",
           "tests": [
-            "tests/cli/test_encrypt_index_migration.py::test_cutover_uses_installation_daemon_lock_when_store_is_relocated"
+            "tests/cli/test_encrypt_index_migration.py::test_preview_does_not_enter_offline_maintenance_when_store_is_relocated"
           ]
         },
         "concurrency": {

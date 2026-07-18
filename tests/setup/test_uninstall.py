@@ -673,6 +673,7 @@ def test_cmd_uninstall_purge_declined_keeps_home(fake_home, tmp_path, monkeypatc
     assert (fake_home / '.daecore').exists()
 
 
+@pytest.mark.full_system_uninstall
 def test_cmd_uninstall_purge_confirmed_wipes_home(fake_home, tmp_path, monkeypatch):
     project = tmp_path / 'project'
     project.mkdir()
@@ -765,6 +766,7 @@ def test_cmd_uninstall_purge_wrong_composite_token_refuses_before_mutation(
     assert (fake_home / '.daecore').exists()
 
 
+@pytest.mark.full_system_uninstall
 def test_cmd_uninstall_purge_composite_confirmation_wipes_home(
     fake_home, tmp_path, monkeypatch,
 ):
@@ -844,3 +846,43 @@ def test_cmd_uninstall_self_delete_failure_degrades_to_warning(
     assert runtime_dir.exists()
     out = capsys.readouterr().out
     assert 'pipx uninstall daecore' in out
+
+
+import pytest  # noqa: E402
+
+
+def test_parser_maps_uninstall_variants_to_distinct_operations():
+    """Dry runs are read-only, scoped runs stay live, full removal is the
+    offline destructive variant — the parser must route each precisely."""
+    from daecore.cli.parser import build_parser
+    from daecore.operations.registry import operation_type_for_cli
+
+    parser = build_parser()
+    preview = parser.parse_args(['uninstall', '--dry-run'])
+    scoped = parser.parse_args(['uninstall', '--scope', 'user'])
+    system = parser.parse_args(['uninstall'])
+
+    assert operation_type_for_cli(preview).endswith('uninstall.preview')
+    assert operation_type_for_cli(scoped).endswith('uninstall.host')
+    assert operation_type_for_cli(system).endswith('uninstall.system')
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(request):
+    """Direct handler calls reach guarded host/configuration writers that
+    refuse without the registered operation; run under it like dispatch.
+    The host variant carries the mutation claims those writers require.
+    Tests marked `full_system_uninstall` run under the offline system
+    variant instead — exactly what CLI dispatch admits for a full removal —
+    so `_cmd_uninstall` binds its exclusive admission lease to it and the
+    destroy-claim gates open at the committed cutover boundary."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    operation = (
+        'daecore.cli.uninstall.system'
+        if request.node.get_closest_marker('full_system_uninstall')
+        else 'daecore.cli.uninstall.host'
+    )
+    with operation_scope(operation, initiator=Initiator.CLI):
+        yield

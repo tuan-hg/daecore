@@ -22,6 +22,22 @@ from daecore.cli import (
 )
 
 
+def _store_scope(operation_type: str | None = None):
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    operation_type = operation_type or INTERNAL_OPERATION_TYPES[
+        'canonical-store-mutation'
+    ]
+    initiator = (
+        Initiator.CLI
+        if operation_type.startswith('daecore.cli.')
+        else Initiator.INTERNAL
+    )
+    return operation_scope(operation_type, initiator=initiator)
+
+
 def _assert_data_channel(rendered: str, *, fmt: str, title: str) -> None:
     assert rendered
     assert "\x1b[" not in rendered
@@ -81,22 +97,24 @@ def test_archon_feedback_submit_success_uses_exact_data_channel(
     from daecore.storage.meta_store import open_meta_store
 
     master = b"\xa5" * 32
-    meta = open_meta_store(tmp_path, master)
-    meta.read_archon_global()
-    meta.close()
+    with _store_scope():
+        meta = open_meta_store(tmp_path, master)
+        meta.read_archon_global()
+        meta.close()
     monkeypatch.setattr(archon_commands, "_resolve_master_key", lambda _home: master)
 
-    code = archon_commands.cmd_feedback_submit(
-        SimpleNamespace(
-            home=str(tmp_path),
-            kind="general",
-            source="operator",
-            content="The retrieval receipt needs a clearer source label.",
-            target_memory_id=None,
-            project_id=None,
-            format=fmt,
+    with _store_scope('daecore.cli.archon.feedback.submit'):
+        code = archon_commands.cmd_feedback_submit(
+            SimpleNamespace(
+                home=str(tmp_path),
+                kind="general",
+                source="operator",
+                content="The retrieval receipt needs a clearer source label.",
+                target_memory_id=None,
+                project_id=None,
+                format=fmt,
+            )
         )
-    )
 
     captured = capsys.readouterr()
     assert code == exit_codes.OK
@@ -114,21 +132,23 @@ def test_archon_acknowledge_success_uses_exact_requested_channel(
     master = b"\xa4" * 32
     watcher = BreachWatcher(tmp_path)
     watcher.check_page_checksum(conn=None, verifier=lambda _conn: False)
-    meta = open_meta_store(tmp_path, master)
-    meta.read_archon_global()
-    meta.close()
+    with _store_scope():
+        meta = open_meta_store(tmp_path, master)
+        meta.read_archon_global()
+        meta.close()
     monkeypatch.setattr(archon_commands, "_resolve_master_key", lambda _home: master)
 
-    code = archon_commands.cmd_breach_acknowledge(
-        SimpleNamespace(
-            home=str(tmp_path),
-            reason="operator verified the restored chain",
-            acknowledge_breach=True,
-            non_interactive=True,
-            confirm_sentence=archon_commands.BREACH_ACKNOWLEDGE_SENTENCE,
-            format=fmt,
+    with _store_scope('daecore.cli.archon.acknowledge'):
+        code = archon_commands.cmd_breach_acknowledge(
+            SimpleNamespace(
+                home=str(tmp_path),
+                reason="operator verified the restored chain",
+                acknowledge_breach=True,
+                non_interactive=True,
+                confirm_sentence=archon_commands.BREACH_ACKNOWLEDGE_SENTENCE,
+                format=fmt,
+            )
         )
-    )
 
     captured = capsys.readouterr()
     assert code == exit_codes.OK
@@ -175,24 +195,25 @@ def _seed_checkpoint(home, master: bytes):
     )
     from daecore.storage.meta_store import open_meta_store
 
-    meta = open_meta_store(home, master)
-    rows = [
-        ChainRow(
-            i,
-            f"AD-{i}",
-            f"2026-07-13T12:0{i}:00Z",
-            "0" * 64,
-            f"{i:064d}",
-            {"i": i},
+    with _store_scope():
+        meta = open_meta_store(home, master)
+        rows = [
+            ChainRow(
+                i,
+                f"AD-{i}",
+                f"2026-07-13T12:0{i}:00Z",
+                "0" * 64,
+                f"{i:064d}",
+                {"i": i},
+            )
+            for i in range(3)
+        ]
+        write_checkpoint_over_streams(
+            meta_store=meta,
+            signing_seed=derive_signing_seed(master),
+            streams={"archon_global.seg-001": rows},
         )
-        for i in range(3)
-    ]
-    write_checkpoint_over_streams(
-        meta_store=meta,
-        signing_seed=derive_signing_seed(master),
-        streams={"archon_global.seg-001": rows},
-    )
-    meta.close()
+        meta.close()
 
 
 @pytest.mark.parametrize("fmt", ["markdown", "json"])
@@ -230,21 +251,22 @@ def test_verify_inclusion_success_uses_exact_data_channel(
     from daecore.storage.meta_store import open_meta_store
 
     master = b"\xa7" * 32
-    meta = open_meta_store(tmp_path, master)
-    log = DecisionLog(meta)
-    decisions = [
-        make_decision(action=ArchonAction.REPAIR_LAYER, rationale=f"repair-{i}")
-        for i in range(3)
-    ]
-    for decision in decisions:
-        log.record(decision)
-    rows = read_global_chain(meta)
-    write_checkpoint_over_streams(
-        meta_store=meta,
-        signing_seed=derive_signing_seed(master),
-        streams={"archon_global.seg-001": rows},
-    )
-    meta.close()
+    with _store_scope():
+        meta = open_meta_store(tmp_path, master)
+        log = DecisionLog(meta)
+        decisions = [
+            make_decision(action=ArchonAction.REPAIR_LAYER, rationale=f"repair-{i}")
+            for i in range(3)
+        ]
+        for decision in decisions:
+            log.record(decision)
+        rows = read_global_chain(meta)
+        write_checkpoint_over_streams(
+            meta_store=meta,
+            signing_seed=derive_signing_seed(master),
+            streams={"archon_global.seg-001": rows},
+        )
+        meta.close()
     monkeypatch.setattr(verify_commands, "_resolve_master_key", lambda _home: master)
 
     code = verify_commands.cmd_verify_inclusion(
@@ -884,8 +906,15 @@ def test_memory_reclassify_apply_uses_one_connected_lifecycle_verdict(
 ):
     from contextlib import nullcontext
 
+    from daecore.scripts import mcp_launcher
+
     store = SimpleNamespace(memory_dir=tmp_path / "memory")
     monkeypatch.setattr(memory_commands, "_load_config", lambda _args: object())
+    monkeypatch.setattr(
+        mcp_launcher,
+        "daemon_endpoint_alive",
+        lambda *_args, **_kwargs: False,
+    )
     monkeypatch.setattr(
         memory_commands, "_memory_store", lambda _args, _config: store
     )

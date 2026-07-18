@@ -32,6 +32,18 @@ from daecore.setup import uninstall  # noqa: E402
 # Fixtures / helpers
 # --------------------------------------------------------------------------
 
+@pytest.fixture
+def _uninstall_authority():
+    """Run direct uninstall-handler tests under the registered destroy policy."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        'daecore.cli.uninstall.system', initiator=Initiator.CLI,
+    ):
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _isolate_legacy_keychain_probe(monkeypatch):
     """Keep uninstall tests away from the real OS credential manager."""
@@ -733,7 +745,9 @@ def test_remove_bundle_default_path_gates_foreign_shaped_keystore_and_manifest(t
     assert (target / 'orphaned.json').read_text(encoding='utf-8') == '{"note": "not daecore"}'
 
 
-def test_delete_all_keys_covers_every_account(monkeypatch):
+def test_delete_all_keys_covers_every_account(
+    monkeypatch, key_material_management_authority,
+):
     from daecore.security import keychain_common
     deleted = []
     fake = types.SimpleNamespace(
@@ -755,7 +769,9 @@ def test_delete_all_keys_covers_every_account(monkeypatch):
     }
 
 
-def test_delete_all_keys_best_effort_on_error(monkeypatch):
+def test_delete_all_keys_best_effort_on_error(
+    monkeypatch, key_material_management_authority,
+):
     # A backend that refuses deletion reports 'failed' — never a raise (uninstall
     # must finish), never a silent empty result. Deletion STOPS at the first
     # failure, so the primary key (attempted last) is left 'skipped'.
@@ -776,7 +792,9 @@ def test_delete_all_keys_best_effort_on_error(monkeypatch):
     assert outcomes[keychain_common.KEYCHAIN_ACCOUNT_MAIN] == 'skipped'
 
 
-def test_delete_all_keys_preserves_main_when_an_auxiliary_delete_fails(monkeypatch):
+def test_delete_all_keys_preserves_main_when_an_auxiliary_delete_fails(
+    monkeypatch, key_material_management_authority,
+):
     # The mixed-outcome data-loss path: if an auxiliary key deletion fails AFTER
     # another succeeded, MAIN must NOT be removed — else the on-disk store
     # the caller preserves is undecryptable while the receipt calls it
@@ -807,7 +825,9 @@ def test_delete_all_keys_preserves_main_when_an_auxiliary_delete_fails(monkeypat
     assert outcomes[keychain_common.KEYCHAIN_ACCOUNT_MAIN] == 'skipped'
 
 
-def test_delete_all_keys_absent_entries_never_delete(monkeypatch):
+def test_delete_all_keys_absent_entries_never_delete(
+    monkeypatch, key_material_management_authority,
+):
     from daecore.security import keychain_common
     calls = []
     fake = types.SimpleNamespace(
@@ -820,7 +840,9 @@ def test_delete_all_keys_absent_entries_never_delete(monkeypatch):
     assert calls == []  # no delete attempted for entries that do not exist
 
 
-def test_delete_all_keys_backend_unavailable(monkeypatch):
+def test_delete_all_keys_backend_unavailable(
+    monkeypatch, key_material_management_authority,
+):
     from daecore.security import keychain_common
     # None in sys.modules makes `import keyring` raise ImportError.
     monkeypatch.setitem(sys.modules, 'keyring', None)
@@ -1099,6 +1121,7 @@ def test_cmd_uninstall_purge_corrupt_home_identity_still_writes_receipt(
     tmp_path,
     monkeypatch,
     capsys,
+    _uninstall_authority,
 ):
     from daecore.cli import setup_commands
 

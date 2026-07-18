@@ -61,6 +61,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'store': VisibilityClass.OPERATOR,
     'report': VisibilityClass.OPERATOR,
     'runtime': VisibilityClass.OPERATOR,
+    'maintenance': VisibilityClass.OPERATOR,
     # Hidden (DEV_ONLY): serve is launcher-spawned (name FROZEN); migrate-schema
     # is the reconcile registry's escape hatch; verify/archon are governance
     # groups an operator never drives directly.
@@ -99,6 +100,11 @@ _RUNTIME_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'versions': VisibilityClass.OPERATOR,
     'warm': VisibilityClass.OPERATOR,
     'hosts': VisibilityClass.OPERATOR,
+}
+
+_MAINTENANCE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'status': VisibilityClass.OPERATOR,
+    'recover': VisibilityClass.OPERATOR,
 }
 
 _VERIFY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -346,6 +352,43 @@ def build_parser() -> argparse.ArgumentParser:
         help='Manage side-by-side runtime targets, warm models, and align MCP hosts',
     )
     runtime_sub = runtime_p.add_subparsers(dest='runtime_cmd', required=True)
+    maintenance_p = sub.add_parser(
+        'maintenance',
+        help='Inspect or recover an installation maintenance barrier',
+    )
+    maintenance_sub = maintenance_p.add_subparsers(
+        dest='maintenance_cmd',
+        required=True,
+    )
+    maintenance_status_p = maintenance_sub.add_parser(
+        'status',
+        help='Inspect the durable maintenance barrier',
+    )
+    maintenance_status_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit a machine-readable maintenance status object',
+    )
+    maintenance_status_p.set_defaults(
+        maintenance_func=_cli.cmd_maintenance_status,
+    )
+    maintenance_recover_p = maintenance_sub.add_parser(
+        'recover',
+        help='Derive a recovery action from sealed maintenance evidence',
+    )
+    maintenance_recover_p.add_argument(
+        '--apply',
+        action='store_true',
+        help='Apply the proven action (default only previews it)',
+    )
+    maintenance_recover_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit a machine-readable recovery result',
+    )
+    maintenance_recover_p.set_defaults(
+        maintenance_func=_cli.cmd_maintenance_recover,
+    )
     runtime_rollback_p = runtime_sub.add_parser(
         'rollback',
         help='Flip the active runtime back to the previously-installed target',
@@ -1670,6 +1713,11 @@ def build_parser() -> argparse.ArgumentParser:
     _finalize_help_surface(store_sub, show_dev, _STORE_COMMAND_VISIBILITY)
     _finalize_help_surface(report_sub, show_dev, _REPORT_COMMAND_VISIBILITY)
     _finalize_help_surface(runtime_sub, show_dev, _RUNTIME_COMMAND_VISIBILITY)
+    _finalize_help_surface(
+        maintenance_sub,
+        show_dev,
+        _MAINTENANCE_COMMAND_VISIBILITY,
+    )
     _finalize_help_surface(verify_sub, show_dev, _VERIFY_COMMAND_VISIBILITY)
     _finalize_help_surface(archon_sub, show_dev, _ARCHON_COMMAND_VISIBILITY)
     _finalize_help_surface(sub, show_dev, _TOP_LEVEL_VISIBILITY)
@@ -1696,6 +1744,10 @@ def _cmd_store(args) -> int:
 
 def _cmd_report(args) -> int:
     return args.report_func(args)
+
+
+def _cmd_maintenance(args) -> int:
+    return args.maintenance_func(args)
 
 
 def _cmd_verify(args) -> int:
@@ -1758,6 +1810,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'store': _cmd_store,
         'report': _cmd_report,
         'runtime': _cmd_runtime,
+        'maintenance': _cmd_maintenance,
         # Hidden (DEV_ONLY)
         'serve': _cli.cmd_serve,
         'migrate-schema': _cmd_migrate_schema,
@@ -1778,6 +1831,7 @@ def main():
     """
     from daecore.cli import exit_codes
     from daecore.memory.store import EcsRequiredButUnavailableError
+    from daecore.operations.errors import OperationRefusedError
     from daecore.security.lock_state import StoreLockedError
     from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
     from daecore.storage.fs_safety import StoreFsUnsafeError
@@ -1850,6 +1904,24 @@ def main():
         )
         term.fix_hint('daecore doctor', stream=sys.stderr)
         rc = exit_codes.FAILED
+    except OperationRefusedError as exc:
+        from daecore import term
+
+        refusal = exc.refusal
+        blocked = refusal.blocked_by or 'operation control policy'
+        term.step(
+            'fail',
+            'operation refused',
+            detail=(
+                f'code={refusal.code}; operation={refusal.requested_operation}; '
+                f'blocked_by={blocked}; posture={refusal.posture}; '
+                f'retryable={str(refusal.retryable).lower()}; {refusal.reason}'
+            ),
+            stream=sys.stderr,
+        )
+        if refusal.recovery_action:
+            term.fix_hint(refusal.recovery_action, stream=sys.stderr)
+        rc = exit_codes.FAILED
     except Exception as exc:  # noqa: BLE001 — the boundary this exists to be
         from daecore import term
         term.crash_frame(exc, log_pointer=_write_crash_log(exc), stream=sys.stderr)
@@ -1887,31 +1959,38 @@ def _write_crash_log(exc: BaseException) -> str | None:
 
 def _dispatch() -> int:
     from daecore import cli as _cli
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import operation_type_for_cli
+    from daecore.operations.runtime import operation_scope
     # `setup` and `install` own their own argparse surface (in
     # `daecore.setup.cli` and `daecore.setup.install`). Short-circuit before the
     # top-level parser so their flags can't be eaten as unknown args.
     delegated = _cli._delegated_subcommand_from_argv(sys.argv[1:])
     if delegated is not None:
         command, config_path = delegated
-        delegated_args = argparse.Namespace(config=config_path)
+        delegated_args = argparse.Namespace(cmd=command, config=config_path)
         # setup/install are daecore activities too: fire the same due-forget
         # sweep the generic path runs below, so a forget that came due while the
         # daemon was down executes on the next invocation of ANY kind (the
         # delegated early-return would otherwise skip it). Watermark-gated +
         # fail-soft, so it is a swallowed no-op on a storeless fresh install.
-        _maybe_autonomous_forget_sweep(delegated_args)
-        if command == 'setup':
-            return _cli.cmd_setup(delegated_args)
-        return _cli.cmd_install(delegated_args)
+        operation_type = operation_type_for_cli(delegated_args)
+        with operation_scope(operation_type, initiator=Initiator.CLI):
+            _maybe_autonomous_forget_sweep(delegated_args)
+            if command == 'setup':
+                return _cli.cmd_setup(delegated_args)
+            return _cli.cmd_install(delegated_args)
     parser = build_parser()
     bare_rc = _designed_bare_screens(parser, sys.argv[1:])
     if bare_rc is not None:
         return bare_rc
     args = parser.parse_args()
-    _maybe_autonomous_forget_sweep(args)
-    _maybe_capture_drift(args)
-    handler = _build_command_handlers()[args.cmd]
-    return handler(args)
+    operation_type = operation_type_for_cli(args)
+    with operation_scope(operation_type, initiator=Initiator.CLI):
+        _maybe_autonomous_forget_sweep(args)
+        _maybe_capture_drift(args)
+        handler = _build_command_handlers()[args.cmd]
+        return handler(args)
 
 
 def _designed_bare_screens(parser, argv) -> int | None:
@@ -1958,9 +2037,12 @@ def _maybe_autonomous_forget_sweep(args) -> None:
         return
     try:
         from daecore.cli.common import _load_config
+        from daecore.daemon.maintenance.quiescence import background_mutation_unit
         from daecore.memory.forget import maybe_sweep_due
 
-        maybe_sweep_due(_load_config(args), trigger='autonomous')
+        with background_mutation_unit('due-forget-sweep') as admitted:
+            if admitted:
+                maybe_sweep_due(_load_config(args), trigger='autonomous')
     except Exception:  # noqa: BLE001 — CLI dispatch must survive a forget hiccup
         pass
 
@@ -1986,7 +2068,10 @@ def _maybe_capture_drift(args) -> None:
     try:
         from daecore.cli.common import _load_config
         from daecore.daemon.drift_state import capture_cli_preamble
+        from daecore.daemon.maintenance.quiescence import background_mutation_unit
 
-        capture_cli_preamble(_load_config(args))
+        with background_mutation_unit('cli-activation-drift-capture') as admitted:
+            if admitted:
+                capture_cli_preamble(_load_config(args))
     except Exception:  # noqa: BLE001 — CLI dispatch must survive a drift hiccup
         pass

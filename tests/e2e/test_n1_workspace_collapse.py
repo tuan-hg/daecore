@@ -230,3 +230,12 @@ def test_n1_absorb_then_refresh_tags_chunks(tmp_path):
         f"every corpus chunk must carry the absorbed workspace_id; "
         f"got distinct workspace_ids={wsids!r}, expected [{expected_wsid!r}]"
     )
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(index_and_store_write_authority):
+    """Absorb-then-refresh drives guarded index and store writers directly."""
+    yield

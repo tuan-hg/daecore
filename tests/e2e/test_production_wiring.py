@@ -31,7 +31,7 @@ class ChainTamperRefusesRecallTests(unittest.TestCase):
         with spawn_daemon() as daemon:
             daemon.seed_breach()
 
-            @mcp_tool_guard('synthetic_recall', breach_check=True)
+            @mcp_tool_guard('recall_memory', breach_check=True)
             def _recall(query: str) -> str:
                 return f'hit:{query}'
 
@@ -218,3 +218,13 @@ class DoctorFindingRoutesCorrectlyTests(unittest.TestCase):
 
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(canonical_store_authority):
+    """Breach-acknowledge wiring writes meta-store anchors through guarded
+    writers that refuse without an admitted operation."""
+    yield

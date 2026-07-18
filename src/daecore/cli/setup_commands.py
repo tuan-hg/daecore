@@ -629,7 +629,56 @@ def _cmd_uninstall(args, *, flow):
         flow.finish('failed', detail='another host writer owns the control plane')
         return exit_codes.FAILED
     transaction = None
+    operation_context = None
+    held_admission_lease = None
+    bound_admission = False
     try:
+        if system_removal:
+            # Full-system removal is an OFFLINE operation: hold the exclusive
+            # admission lease across the destructive window so no new store,
+            # index, or host operation is admitted while the home is being
+            # taken apart. Live holders finish first (the acquire waits for
+            # them); afterwards ordinary admissions refuse with a retryable
+            # after-maintenance decision until this process completes or the
+            # journal-led recovery converges. Under CLI dispatch the admitted
+            # `uninstall.system` context is offline-postured and the lease is
+            # bound to it; a direct handler call without that context still
+            # gets the identical cross-process exclusion.
+            from daecore.operations.context import current_operation_context
+            from daecore.operations.contract import Posture as _Posture
+            from daecore.operations.lease import (
+                acquire_operation_admission_lease,
+            )
+
+            operation_context = current_operation_context()
+            held_admission_lease = acquire_operation_admission_lease(
+                exclusive=True,
+                timeout_sec=30.0,
+            )
+            if held_admission_lease is None:
+                flow.finish(
+                    'failed',
+                    detail=(
+                        'active installation operations did not release '
+                        'admission for uninstall'
+                    ),
+                )
+                return exit_codes.FAILED
+            if (
+                operation_context is not None
+                and operation_context.descriptor.minimum_posture
+                is _Posture.OFFLINE
+            ):
+                try:
+                    operation_context.bind_admission_lease(
+                        held_admission_lease,
+                    )
+                except Exception:
+                    held_admission_lease.release()
+                    held_admission_lease = None
+                    raise
+                held_admission_lease = None
+                bound_admission = True
         # The leases close the last plan/apply race. Revalidate once more
         # under authority, then durably publish prepared -> committed before
         # the daemon stop or first host write.
@@ -670,6 +719,10 @@ def _cmd_uninstall(args, *, flow):
             return exit_codes.FAILED
         transaction = begin_uninstall_transaction(transaction_intent)
         transaction = commit_uninstall_transaction(transaction)
+        if bound_admission:
+            # The durably committed journal is this operation's cutover
+            # boundary: authoritative destruction is now sanctioned.
+            operation_context._set_offline_phase('cutover')
 
         def checkpoint(step: str) -> None:
             assert transaction is not None
@@ -749,6 +802,10 @@ def _cmd_uninstall(args, *, flow):
         flow.finish('failed', detail='committed uninstall requires recovery')
         return exit_codes.FAILED
     finally:
+        if bound_admission:
+            operation_context.release_admission_lease()
+        elif held_admission_lease is not None:
+            held_admission_lease.release()
         if host_lease is not None:
             host_lease.release()
         if lifecycle_lease is not None:
