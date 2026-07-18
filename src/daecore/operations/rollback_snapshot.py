@@ -8,6 +8,7 @@ hex-validated journal id in the directory name, a manifest whose
 trusts the manifest. Keeping that surface in one place keeps every family's
 guarantee identical — a hardening fix lands for all owners at once.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -18,16 +19,151 @@ from pathlib import Path
 from typing import Any
 
 
+@dataclass(frozen=True)
+class TreeSnapshotEntry:
+    relative_path: str
+    kind: str
+    size: int | None = None
+    content_sha256: str | None = None
+    symlink_target: str | None = None
+
+
+def tree_snapshot_entries(
+    snapshot_root: Path,
+    *,
+    label: str,
+    error: type[Exception] = RuntimeError,
+    excluded_relative_paths: set[str] | frozenset[str] = frozenset(),
+    allow_empty: bool = False,
+) -> tuple[TreeSnapshotEntry, ...]:
+    """Describe a complete tree without following symlinks."""
+    root = Path(snapshot_root)
+    if root.is_symlink() or not root.is_dir():
+        raise error(f"{label} root is not a real directory")
+
+    excluded: set[str] = set()
+    for value in excluded_relative_paths:
+        normalized = Path(value).as_posix()
+        if (
+            not normalized
+            or normalized.startswith("/")
+            or normalized in {".", ".."}
+            or any(part in {"", ".", ".."} for part in normalized.split("/"))
+        ):
+            raise error(f"{label} exclusion is invalid")
+        excluded.add(normalized)
+
+    entries: list[TreeSnapshotEntry] = []
+
+    def walk(directory: Path, relative_parent: Path) -> None:
+        try:
+            children = sorted(os.scandir(directory), key=lambda item: item.name)
+        except OSError as exc:
+            raise error(f"{label} could not be read: {exc}") from exc
+        for child in children:
+            relative_path = relative_parent / child.name
+            relative = relative_path.as_posix()
+            if relative in excluded:
+                continue
+            path = Path(child.path)
+            try:
+                is_link = child.is_symlink()
+                is_directory = child.is_dir(follow_symlinks=False)
+                is_file = child.is_file(follow_symlinks=False)
+            except OSError as exc:
+                raise error(f"{label} contains an unreadable path") from exc
+            if is_link:
+                try:
+                    target = os.readlink(path)
+                except OSError as exc:
+                    raise error(f"{label} contains an unreadable symlink") from exc
+                entries.append(TreeSnapshotEntry(relative, "symlink", symlink_target=target))
+            elif is_directory:
+                entries.append(TreeSnapshotEntry(relative, "directory"))
+                walk(path, relative_path)
+            elif is_file:
+                try:
+                    size = child.stat(follow_symlinks=False).st_size
+                    file_digest = hashlib.sha256()
+                    with path.open("rb") as stream:
+                        for block in iter(lambda: stream.read(1024 * 1024), b""):
+                            file_digest.update(block)
+                except OSError as exc:
+                    raise error(f"{label} contains an unreadable file") from exc
+                entries.append(
+                    TreeSnapshotEntry(
+                        relative,
+                        "file",
+                        size=size,
+                        content_sha256=file_digest.hexdigest(),
+                    )
+                )
+            else:
+                raise error(f"{label} contains an unsupported path")
+
+    walk(root, Path())
+    if not entries and not allow_empty:
+        raise error(f"{label} is empty")
+    return tuple(entries)
+
+
+def tree_snapshot_sha256(
+    snapshot_root: Path,
+    *,
+    label: str,
+    error: type[Exception] = RuntimeError,
+    excluded_relative_paths: set[str] | frozenset[str] = frozenset(),
+    allow_empty: bool = False,
+) -> str:
+    """Digest a complete directory tree without following symlinks.
+
+    Relative path, entry kind, empty directories, symlink targets, file size,
+    and file content are bound. Timestamps and other host-specific metadata are
+    deliberately excluded. Exclusions are exact POSIX-style relative paths;
+    excluding a directory excludes its complete subtree.
+    """
+    entries = tree_snapshot_entries(
+        snapshot_root,
+        label=label,
+        error=error,
+        excluded_relative_paths=excluded_relative_paths,
+        allow_empty=allow_empty,
+    )
+
+    digest = hashlib.sha256()
+    for entry in entries:
+        relative = entry.relative_path.encode("utf-8")
+        digest.update(len(relative).to_bytes(8, "big"))
+        digest.update(relative)
+        if entry.kind == "symlink":
+            digest.update(b"L")
+            target = os.fsencode(entry.symlink_target or "")
+            digest.update(len(target).to_bytes(8, "big"))
+            digest.update(target)
+        elif entry.kind == "directory":
+            digest.update(b"D")
+        elif entry.kind == "file":
+            digest.update(b"F")
+            size = entry.size
+            if size is None or entry.content_sha256 is None:
+                raise error(f"{label} contains an invalid file record")
+            digest.update(size.to_bytes(8, "big"))
+            digest.update(bytes.fromhex(entry.content_sha256))
+        else:
+            raise error(f"{label} contains an unsupported path")
+    return digest.hexdigest()
+
+
 def rollback_journal_hash(manifest: dict[str, Any]) -> str:
     """Seal every manifest field except the hash slot itself."""
     fields = dict(manifest)
-    fields.pop('journal_hash', None)
+    fields.pop("journal_hash", None)
     payload = json.dumps(
         fields,
         sort_keys=True,
-        separators=(',', ':'),
+        separators=(",", ":"),
         ensure_ascii=False,
-    ).encode('utf-8')
+    ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -41,52 +177,17 @@ class RollbackSnapshotFamily:
 
     def rollback_dir_path(self, root: Path, journal_id: str) -> Path:
         normalized = str(journal_id).strip()
-        if not normalized or any(
-            ch not in '0123456789abcdef' for ch in normalized
-        ):
-            raise self.error(f'{self.label} journal id is invalid')
-        return root / f'{self.label}-{normalized}.rollback'
+        if not normalized or any(ch not in "0123456789abcdef" for ch in normalized):
+            raise self.error(f"{self.label} journal id is invalid")
+        return root / f"{self.label}-{normalized}.rollback"
 
     def snapshot_sha256(self, snapshot_root: Path) -> str:
         """Digest the complete snapshot tree without following symlinks."""
-        if snapshot_root.is_symlink() or not snapshot_root.is_dir():
-            raise self.error(
-                f'{self.label} recovery snapshot root is not a real directory'
-            )
-        digest = hashlib.sha256()
-        entries = sorted(
-            snapshot_root.rglob('*'),
-            key=lambda path: path.relative_to(snapshot_root).as_posix(),
+        return tree_snapshot_sha256(
+            snapshot_root,
+            label=f"{self.label} recovery snapshot",
+            error=self.error,
         )
-        if not entries:
-            raise self.error(f'{self.label} recovery snapshot is empty')
-        for path in entries:
-            relative = path.relative_to(snapshot_root).as_posix().encode('utf-8')
-            digest.update(len(relative).to_bytes(8, 'big'))
-            digest.update(relative)
-            if path.is_symlink():
-                digest.update(b'L')
-                target = os.fsencode(os.readlink(path))
-                digest.update(len(target).to_bytes(8, 'big'))
-                digest.update(target)
-            elif path.is_dir():
-                # Directory markers bind empty directories and distinguish a
-                # real directory from a link or file at the same path.
-                digest.update(b'D')
-            elif path.is_file():
-                digest.update(b'F')
-                size = path.stat().st_size
-                digest.update(size.to_bytes(8, 'big'))
-                file_digest = hashlib.sha256()
-                with path.open('rb') as stream:
-                    for block in iter(lambda: stream.read(1024 * 1024), b''):
-                        file_digest.update(block)
-                digest.update(file_digest.digest())
-            else:
-                raise self.error(
-                    f'{self.label} recovery snapshot contains an unsupported path'
-                )
-        return digest.hexdigest()
 
     def load_manifest_header(
         self,
@@ -100,25 +201,26 @@ class RollbackSnapshotFamily:
         the shell every family shares: parseable JSON object, schema
         version, operation binding, journal id, and the sealed hash.
         """
-        manifest_path = snapshot_root / 'manifest.json'
+        manifest_path = snapshot_root / "manifest.json"
         try:
-            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise self.error(
-                f'{self.label} recovery journal is unreadable'
-            ) from exc
+            raise self.error(f"{self.label} recovery journal is unreadable") from exc
         if (
             not isinstance(manifest, dict)
-            or manifest.get('schema_version') != 1
-            or manifest.get('operation_type') != self.operation_type
-            or manifest.get('journal_id') != journal_id
-            or manifest.get('journal_hash') != rollback_journal_hash(manifest)
+            or manifest.get("schema_version") != 1
+            or manifest.get("operation_type") != self.operation_type
+            or manifest.get("journal_id") != journal_id
+            or manifest.get("journal_hash") != rollback_journal_hash(manifest)
         ):
-            raise self.error(f'{self.label} recovery journal is invalid')
+            raise self.error(f"{self.label} recovery journal is invalid")
         return manifest
 
 
 __all__ = [
-    'RollbackSnapshotFamily',
-    'rollback_journal_hash',
+    "RollbackSnapshotFamily",
+    "TreeSnapshotEntry",
+    "rollback_journal_hash",
+    "tree_snapshot_entries",
+    "tree_snapshot_sha256",
 ]

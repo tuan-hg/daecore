@@ -50,7 +50,7 @@ dependencies.
 
 ```
 root leaves   paths · envconf · sqlite_identity · time_utils · term · _version · _branding
-              · _atomic_file
+              · _atomic_file · _integrity
               (import zero daecore code; freely importable by anyone)
 
 control       operations               (operation registry, admission,
@@ -248,6 +248,16 @@ the served one and publishes it with an atomic pointer change, so readers keep
 using the previous generation and canonical memory writes continue through the
 projection outbox. The outer offline fence is reserved for operations that
 replace canonical state or its serving contract.
+
+Home relocation uses that fence with a sealed sibling staging directory.
+Cross-filesystem moves copy and compare the complete path/type/content
+identity; same-filesystem moves mark the source inert and rename it into staging
+to avoid a second payload copy. The verified staging directory is renamed into
+place and activated only after a sealed final receipt is durable. A repeat
+refuses a missing source and removes only an exact owned residual or an empty
+pre-marker staging shell. Recovery compares target-side content with the sealed
+backup: redundant subsets are removed, while unmatched or unreadable state is
+moved intact to a journal-bound preserved path before the source is restored.
 
 ## CLI surface
 

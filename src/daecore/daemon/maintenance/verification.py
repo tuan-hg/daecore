@@ -7,8 +7,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from daecore._integrity import (
+    canonical_json_bytes as _canonical_bytes,
+)
+from daecore._integrity import (
+    is_lower_hex as _is_lower_hex,
+)
 from daecore.daemon.maintenance.identity import capture_installation_identity
-from daecore.daemon.maintenance.intent import _canonical_bytes, _is_lower_hex
 from daecore.daemon.maintenance.manifest import InstallationIdentity
 
 
@@ -53,15 +58,11 @@ def verify_reopen_state(
             "expected installation identity must be an exact SHA-256 digest"
         )
     if not _is_sha256(operation_verification_sha256):
-        raise MaintenanceVerificationError(
-            "operation verification must be an exact SHA-256 digest"
-        )
+        raise MaintenanceVerificationError("operation verification must be an exact SHA-256 digest")
     selected = capture_installation_identity(config)
     selected_sha256 = installation_identity_sha256(selected)
     if selected_sha256 != expected_identity_sha256:
-        raise MaintenanceVerificationError(
-            "selected installation identity mismatch"
-        )
+        raise MaintenanceVerificationError("selected installation identity mismatch")
     if entry_identity is not None:
         # A raw byte hash proves only stability, never health or availability.
         # A candidate may remain in the same degraded state observed at entry
@@ -82,10 +83,7 @@ def verify_reopen_state(
                 entry_identity.index_schema_version,
             ),
         ):
-            if (
-                selected_schema in {"unreadable", "locked"}
-                and entry_schema != selected_schema
-            ):
+            if selected_schema in {"unreadable", "locked"} and entry_schema != selected_schema:
                 raise MaintenanceVerificationError(
                     f"maintenance left the {surface} {selected_schema} although "
                     f"it was {entry_schema or 'absent'} at entry; refusing to "

@@ -11,14 +11,20 @@ from pathlib import Path
 from typing import Any, Final
 
 from daecore._atomic_file import atomic_write_bytes
+from daecore._integrity import (
+    canonical_json_bytes as _canonical_bytes,
+)
+from daecore._integrity import (
+    is_lower_hex as _is_lower_hex,
+)
+from daecore._integrity import (
+    is_unicode_scalar_text as _is_unicode_scalar_text,
+)
 from daecore.daemon.lifecycle_gate import LifecycleLease, lifecycle_state_dir
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntent,
-    _canonical_bytes,
     _fsync_parent,
     _hash_fields,
-    _is_lower_hex,
-    _is_unicode_scalar_text,
     _read_path,
     _unlink_path,
     maintenance_intent_path,
@@ -87,10 +93,7 @@ class InstallationIdentity:
     captured_at: str
 
     def as_dict(self) -> dict[str, Any]:
-        return {
-            name: getattr(self, name)
-            for name in self.__dataclass_fields__
-        }
+        return {name: getattr(self, name) for name in self.__dataclass_fields__}
 
 
 @dataclass(frozen=True)
@@ -170,9 +173,7 @@ class MaintenanceManifest:
                 None if self.frozen_identity is None else self.frozen_identity.as_dict()
             ),
             "selected_identity": (
-                None
-                if self.selected_identity is None
-                else self.selected_identity.as_dict()
+                None if self.selected_identity is None else self.selected_identity.as_dict()
             ),
             "reopen_verification_sha256": self.reopen_verification_sha256,
             "created_at": self.created_at,
@@ -192,29 +193,21 @@ def maintenance_manifest_path() -> Path:
 
 
 def _nonblank(value: object) -> bool:
-    return (
-        _is_unicode_scalar_text(value)
-        and bool(value.strip())
-        and value == value.strip()
-    )
+    return _is_unicode_scalar_text(value) and bool(value.strip()) and value == value.strip()
 
 
 def _parse_enum(enum_type: type[Enum], value: object, label: str) -> Any:
     try:
         return enum_type(value)
     except (TypeError, ValueError) as exc:
-        raise MaintenanceManifestIntegrityError(
-            f"maintenance manifest {label} is invalid"
-        ) from exc
+        raise MaintenanceManifestIntegrityError(f"maintenance manifest {label} is invalid") from exc
 
 
 def _optional_hex(value: object, length: int, label: str) -> str | None:
     if value is None:
         return None
     if not _is_lower_hex(value, length):
-        raise MaintenanceManifestIntegrityError(
-            f"maintenance manifest {label} is invalid"
-        )
+        raise MaintenanceManifestIntegrityError(f"maintenance manifest {label} is invalid")
     return value
 
 
@@ -228,9 +221,7 @@ def _identity_from_dict(value: Any) -> InstallationIdentity:
             "maintenance manifest runtime fingerprint is invalid"
         )
     if not _is_lower_hex(value["store_semantic_sha256"], 64):
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest store identity is invalid"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest store identity is invalid")
     if not _nonblank(value["store_schema_version"]):
         raise MaintenanceManifestIntegrityError(
             "maintenance manifest store schema version is invalid"
@@ -247,23 +238,15 @@ def _identity_from_dict(value: Any) -> InstallationIdentity:
             )
     generation = value["index_generation"]
     if type(generation) is not int or generation < -1:
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest index generation is invalid"
-        )
-    pointer_sha = _optional_hex(
-        value["index_pointer_sha256"], 64, "index pointer identity"
-    )
-    index_sha = _optional_hex(
-        value["index_semantic_sha256"], 64, "index semantic identity"
-    )
+        raise MaintenanceManifestIntegrityError("maintenance manifest index generation is invalid")
+    pointer_sha = _optional_hex(value["index_pointer_sha256"], 64, "index pointer identity")
+    index_sha = _optional_hex(value["index_semantic_sha256"], 64, "index semantic identity")
     index_schema = value["index_schema_version"]
     if index_schema is not None and not _nonblank(index_schema):
         raise MaintenanceManifestIntegrityError(
             "maintenance manifest index schema version is invalid"
         )
-    index_config = _optional_hex(
-        value["index_config_hash"], 16, "index config identity"
-    )
+    index_config = _optional_hex(value["index_config_hash"], 16, "index config identity")
     source_watermark = value["source_indexed_at_micro"]
     if source_watermark is not None:
         if not _nonblank(source_watermark):
@@ -281,19 +264,17 @@ def _identity_from_dict(value: Any) -> InstallationIdentity:
                 "maintenance manifest source watermark is invalid"
             )
     config_sha = _optional_hex(value["config_sha256"], 64, "config identity")
-    config_signature = _optional_hex(
-        value["config_index_signature"], 16, "config index signature"
-    )
+    config_signature = _optional_hex(value["config_index_signature"], 16, "config index signature")
     captured_at = value["captured_at"]
     if parse_time(captured_at) is None:
         raise MaintenanceManifestIntegrityError(
             "maintenance manifest identity capture time is invalid"
         )
     if generation == -1:
-        if any(
-            item is not None
-            for item in (pointer_sha, index_sha, index_schema, index_config)
-        ) or value["index_chunk_count"] != 0:
+        if (
+            any(item is not None for item in (pointer_sha, index_sha, index_schema, index_config))
+            or value["index_chunk_count"] != 0
+        ):
             raise MaintenanceManifestIntegrityError(
                 "maintenance manifest absent-index identity is inconsistent"
             )
@@ -334,24 +315,16 @@ def _optional_identity(value: Any) -> InstallationIdentity | None:
 
 def _adoption_from_dict(value: Any, expected_sequence: int) -> RecoveryAdoption:
     if not isinstance(value, dict) or set(value) != _ADOPTION_KEYS:
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest recovery lineage is invalid"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest recovery lineage is invalid")
     sequence = value["sequence"]
     if type(sequence) is not int or sequence != expected_sequence:
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest recovery sequence is invalid"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest recovery sequence is invalid")
     adopter_pid = value["adopter_pid"]
     if type(adopter_pid) is not int or adopter_pid <= 0:
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest adopter PID is invalid"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest adopter PID is invalid")
     adopter_start = value["adopter_start_identity"]
     if not _nonblank(adopter_start):
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest adopter identity is invalid"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest adopter identity is invalid")
     correlation_id = value["correlation_id"]
     if not _is_lower_hex(correlation_id, 32):
         raise MaintenanceManifestIntegrityError(
@@ -359,14 +332,10 @@ def _adoption_from_dict(value: Any, expected_sequence: int) -> RecoveryAdoption:
         )
     evidence_sha256 = value["evidence_sha256"]
     if not _is_lower_hex(evidence_sha256, 64):
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest recovery evidence is invalid"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest recovery evidence is invalid")
     adopted_at = value["adopted_at"]
     if parse_time(adopted_at) is None:
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest adoption time is invalid"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest adoption time is invalid")
     return RecoveryAdoption(
         sequence=sequence,
         prior_phase=_parse_enum(
@@ -394,29 +363,20 @@ def _adoption_from_dict(value: Any, expected_sequence: int) -> RecoveryAdoption:
 
 def _manifest_from_dict(value: Any) -> MaintenanceManifest:
     if not isinstance(value, dict):
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest root is not an object"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest root is not an object")
     # Version first, key set second: an artifact written by a different
     # runtime build must fail with the version diagnostic, not read as
     # field-level corruption.
     schema_version = value.get("schema_version")
-    if (
-        type(schema_version) is not int
-        or schema_version != MAINTENANCE_MANIFEST_SCHEMA_VERSION
-    ):
-        raise MaintenanceManifestIntegrityError(
-            "unsupported maintenance manifest schema"
-        )
+    if type(schema_version) is not int or schema_version != MAINTENANCE_MANIFEST_SCHEMA_VERSION:
+        raise MaintenanceManifestIntegrityError("unsupported maintenance manifest schema")
     if set(value) != _MANIFEST_KEYS:
         raise MaintenanceManifestIntegrityError(
             "maintenance manifest fields do not match the supported schema"
         )
     operation_id = value["operation_id"]
     if not _is_lower_hex(operation_id, 32):
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest operation id is invalid"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest operation id is invalid")
     for key in (
         "operation",
         "operation_type",
@@ -440,9 +400,7 @@ def _manifest_from_dict(value: Any) -> MaintenanceManifest:
                 f"maintenance manifest {key.replace('_', ' ')} is invalid"
             )
     if value["posture"] != "offline":
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest posture is unsupported"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest posture is unsupported")
     # Reads stay purely structural: no cross-check against the CURRENT
     # runtime's registry. A manifest written by a different build must remain
     # readable by status, spawn refusal, and recovery — otherwise a runtime
@@ -459,9 +417,7 @@ def _manifest_from_dict(value: Any) -> MaintenanceManifest:
             "maintenance manifest daemon service state is invalid"
         )
     if not _is_lower_hex(value["intent_hash"], 64):
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest intent hash is invalid"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest intent hash is invalid")
     if not _is_lower_hex(value["intent_correlation_id"], 32):
         raise MaintenanceManifestIntegrityError(
             "maintenance manifest intent correlation is invalid"
@@ -473,35 +429,24 @@ def _manifest_from_dict(value: Any) -> MaintenanceManifest:
         )
     lineage_value = value["recovery_lineage"]
     if not isinstance(lineage_value, list):
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest recovery lineage is invalid"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest recovery lineage is invalid")
     lineage = tuple(
-        _adoption_from_dict(item, sequence)
-        for sequence, item in enumerate(lineage_value, start=1)
+        _adoption_from_dict(item, sequence) for sequence, item in enumerate(lineage_value, start=1)
     )
     created_at = value["created_at"]
     updated_at = value["updated_at"]
     created = parse_time(created_at)
     updated = parse_time(updated_at)
     if created is None or updated is None or updated < created:
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest timestamps are invalid"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest timestamps are invalid")
     manifest_hash = value["manifest_hash"]
     if not _is_lower_hex(manifest_hash, 64):
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest hash is invalid"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest hash is invalid")
     fields = {key: value[key] for key in _MANIFEST_KEYS if key != "manifest_hash"}
     if manifest_hash != _hash_fields(fields):
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest hash mismatch"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest hash mismatch")
     reopen_verification = value["reopen_verification_sha256"]
-    if reopen_verification is not None and not _is_lower_hex(
-        reopen_verification, 64
-    ):
+    if reopen_verification is not None and not _is_lower_hex(reopen_verification, 64):
         raise MaintenanceManifestIntegrityError(
             "maintenance manifest reopen verification is invalid"
         )
@@ -547,9 +492,7 @@ def read_maintenance_manifest() -> MaintenanceManifest | None:
     try:
         value = json.loads(raw.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError) as exc:
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest is not valid JSON"
-        ) from exc
+        raise MaintenanceManifestIntegrityError("maintenance manifest is not valid JSON") from exc
     try:
         return _manifest_from_dict(value)
     except UnicodeError as exc:
@@ -596,8 +539,7 @@ def _same_initial_manifest(
         and not manifest.recovery_lineage
         and manifest.operation == intent.operation
         and manifest.operation_type == operation_binding.operation_type
-        and manifest.descriptor_schema_version
-        == operation_binding.descriptor_schema_version
+        and manifest.descriptor_schema_version == operation_binding.descriptor_schema_version
         and manifest.descriptor_hash == operation_binding.descriptor_hash
         and manifest.registry_generation == operation_binding.registry_generation
         and manifest.posture == operation_binding.effective_posture.value
@@ -639,9 +581,7 @@ def begin_maintenance_manifest(
             "maintenance intent is not owned by the live coordinator"
         )
     if operation_binding.effective_posture is not Posture.OFFLINE:
-        raise MaintenanceManifestConflictError(
-            "maintenance operation binding is not offline"
-        )
+        raise MaintenanceManifestConflictError("maintenance operation binding is not offline")
     try:
         from daecore.operations.registry import descriptor_for, registry_generation
 
@@ -663,13 +603,9 @@ def begin_maintenance_manifest(
             "maintenance operation binding does not match this runtime"
         )
     if not _nonblank(operation_journal_kind) or not _nonblank(operation_journal_id):
-        raise MaintenanceManifestConflictError(
-            "operation journal identity is invalid"
-        )
+        raise MaintenanceManifestConflictError("operation journal identity is invalid")
     if type(daemon_was_running) is not bool:
-        raise MaintenanceManifestConflictError(
-            "daemon service state is invalid"
-        )
+        raise MaintenanceManifestConflictError("daemon service state is invalid")
     existing = read_maintenance_manifest()
     if existing is not None:
         if _same_initial_manifest(
@@ -769,10 +705,8 @@ def adopt_maintenance_manifest(
                     and decision.operation_type == intent.operation
                     and decision.expected_intent_hash == intent.intent_hash
                     and decision.expected_correlation_id == intent.correlation_id
-                    and decision.operation_journal_kind
-                    == manifest.operation_journal_kind
-                    and decision.operation_journal_id
-                    == manifest.operation_journal_id
+                    and decision.operation_journal_kind == manifest.operation_journal_kind
+                    and decision.operation_journal_id == manifest.operation_journal_id
                     and isinstance(decision.disposition, RecoveryDisposition)
                     and isinstance(decision.resume_phase, MaintenancePhase)
                     and _adoption_matches(
@@ -807,9 +741,7 @@ def adopt_maintenance_manifest(
             "recovery lease operation does not match the manifest"
         )
     if not isinstance(disposition, RecoveryDisposition):
-        raise MaintenanceManifestConflictError(
-            "recovery disposition is invalid"
-        )
+        raise MaintenanceManifestConflictError("recovery disposition is invalid")
     allowed_resumes = {
         RecoveryDisposition.ROLL_FORWARD: frozenset(
             {
@@ -835,16 +767,9 @@ def adopt_maintenance_manifest(
             "recovery disposition does not authorize the requested resume phase"
         )
     if not _is_lower_hex(evidence_sha256, 64):
-        raise MaintenanceManifestConflictError(
-            "recovery evidence hash is invalid"
-        )
-    if (
-        disposition is RecoveryDisposition.ROLL_FORWARD
-        and manifest.frozen_identity is None
-    ):
-        raise MaintenanceManifestConflictError(
-            "roll-forward recovery requires a frozen identity"
-        )
+        raise MaintenanceManifestConflictError("recovery evidence hash is invalid")
+    if disposition is RecoveryDisposition.ROLL_FORWARD and manifest.frozen_identity is None:
+        raise MaintenanceManifestConflictError("roll-forward recovery requires a frozen identity")
     now = format_time(utc_now())
     entry = RecoveryAdoption(
         sequence=len(manifest.recovery_lineage) + 1,
@@ -895,9 +820,7 @@ def _authorized_manifest(
         or manifest.intent_correlation_id != intent.correlation_id
         or lease.operation != manifest.operation
     ):
-        raise MaintenanceManifestConflictError(
-            "maintenance coordinator authority is inconsistent"
-        )
+        raise MaintenanceManifestConflictError("maintenance coordinator authority is inconsistent")
     if manifest.recovery_lineage:
         owner = manifest.recovery_lineage[-1]
         authorized = (
@@ -981,9 +904,7 @@ def _advance_manifest(
         selected_identity = _identity_from_dict(installation_identity.as_dict())
     if target_phase is MaintenancePhase.REOPENING:
         if not _is_lower_hex(verification_sha256, 64):
-            raise MaintenanceManifestConflictError(
-                "reopening requires exact verification evidence"
-            )
+            raise MaintenanceManifestConflictError("reopening requires exact verification evidence")
         reopen_verification = verification_sha256
     else:
         if verification_sha256 is not None:
@@ -1050,13 +971,9 @@ def resume_adopted_maintenance(
         expected_manifest_hash=expected_manifest_hash,
     )
     if manifest.phase is not MaintenancePhase.RECOVERY_REQUIRED:
-        raise MaintenanceManifestConflictError(
-            "maintenance operation is not awaiting recovery"
-        )
+        raise MaintenanceManifestConflictError("maintenance operation is not awaiting recovery")
     if not manifest.recovery_lineage:
-        raise MaintenanceManifestConflictError(
-            "maintenance recovery has no adopted coordinator"
-        )
+        raise MaintenanceManifestConflictError("maintenance recovery has no adopted coordinator")
     target_phase = manifest.recovery_lineage[-1].resume_phase
     resumed = _advance_manifest(
         manifest,
@@ -1080,13 +997,9 @@ def complete_maintenance_reopen(
         expected_manifest_hash=expected_manifest_hash,
     )
     if manifest.phase is not MaintenancePhase.REOPENING:
-        raise MaintenanceManifestConflictError(
-            "maintenance operation has not reached reopening"
-        )
+        raise MaintenanceManifestConflictError("maintenance operation has not reached reopening")
     if manifest.reopen_verification_sha256 is None:
-        raise MaintenanceManifestConflictError(
-            "maintenance reopening has no verification evidence"
-        )
+        raise MaintenanceManifestConflictError("maintenance reopening has no verification evidence")
     if intent.intent_hash != expected_intent_hash:
         raise MaintenanceManifestConflictError("maintenance intent hash mismatch")
     manifest_path = maintenance_manifest_path()
@@ -1099,9 +1012,7 @@ def complete_maintenance_reopen(
             f"cannot remove maintenance manifest: {type(exc).__name__}: {exc}"
         ) from exc
     if read_maintenance_manifest() is not None:
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest remained after reopening"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance manifest remained after reopening")
     try:
         _unlink_path(intent_path)
         _fsync_parent(intent_path)
@@ -1110,9 +1021,7 @@ def complete_maintenance_reopen(
             f"cannot remove maintenance intent: {type(exc).__name__}: {exc}"
         ) from exc
     if read_maintenance_intent() is not None:
-        raise MaintenanceManifestIntegrityError(
-            "maintenance intent remained after reopening"
-        )
+        raise MaintenanceManifestIntegrityError("maintenance intent remained after reopening")
     return True
 
 
@@ -1251,8 +1160,7 @@ def abort_provisional_maintenance_recovery(
         _fsync_parent(manifest_path)
     except OSError as exc:
         raise MaintenanceManifestError(
-            "cannot remove provisional maintenance manifest: "
-            f"{type(exc).__name__}: {exc}"
+            f"cannot remove provisional maintenance manifest: {type(exc).__name__}: {exc}"
         ) from exc
     if read_maintenance_manifest() is not None:
         raise MaintenanceManifestIntegrityError(
@@ -1263,8 +1171,7 @@ def abort_provisional_maintenance_recovery(
         _fsync_parent(intent_path)
     except OSError as exc:
         raise MaintenanceManifestError(
-            "cannot remove provisional maintenance intent: "
-            f"{type(exc).__name__}: {exc}"
+            f"cannot remove provisional maintenance intent: {type(exc).__name__}: {exc}"
         ) from exc
     if read_maintenance_intent() is not None:
         raise MaintenanceManifestIntegrityError(

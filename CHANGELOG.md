@@ -6,6 +6,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: interrupted home relocation can restart without blind overwrite (2026-07-18).**
+  `daecore store relocate` now prepares a sealed inert staging directory beside the target,
+  verifies the complete payload, and atomically promotes it before activation. Same-filesystem
+  moves rename the source into staging instead of allocating a third full payload copy;
+  cross-filesystem moves retain the verified copy path. A rerun refuses a missing source and
+  discards only an exact Daecore-owned residual or an empty pre-marker staging shell. Recovery
+  compares every target-side payload with the journal-bound backup: exact subsets can be
+  removed, while extra, divergent, corrupt, or unreadable state is moved intact to a
+  journal-bound preserved path before the source is restored. Persistent profile changes occur
+  only after the relocated identity passes reopen verification.
+
 - **Added: dangerous operations now share an installation-wide control plane (2026-07-18).**
   Mutating CLI commands declare their authority and availability posture in one validated
   registry. Operations that replace or remove canonical state enter offline maintenance,

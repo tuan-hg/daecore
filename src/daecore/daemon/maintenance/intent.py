@@ -10,6 +10,11 @@ from pathlib import Path
 from typing import Any, Final
 
 from daecore._atomic_file import atomic_write_bytes
+from daecore._integrity import (
+    canonical_json_bytes,
+    is_lower_hex,
+    is_unicode_scalar_text,
+)
 from daecore.daemon.lifecycle_gate import (
     LifecycleLease,
     LifecycleMode,
@@ -76,34 +81,8 @@ def maintenance_intent_path() -> Path:
     return lifecycle_state_dir() / "maintenance-intent.json"
 
 
-def _canonical_bytes(value: Any) -> bytes:
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-
-
-def _is_lower_hex(value: object, length: int) -> bool:
-    return (
-        isinstance(value, str)
-        and len(value) == length
-        and value == value.lower()
-        and all(char in "0123456789abcdef" for char in value)
-    )
-
-
-def _is_unicode_scalar_text(value: object) -> bool:
-    """Return whether *value* can be represented as canonical UTF-8 JSON."""
-    return isinstance(value, str) and all(
-        not 0xD800 <= ord(char) <= 0xDFFF
-        for char in value
-    )
-
-
 def _hash_fields(fields: dict[str, Any]) -> str:
-    return hashlib.sha256(_canonical_bytes(fields)).hexdigest()
+    return hashlib.sha256(canonical_json_bytes(fields)).hexdigest()
 
 
 def _record_from_dict(value: Any) -> MaintenanceIntent:
@@ -118,7 +97,7 @@ def _record_from_dict(value: Any) -> MaintenanceIntent:
         raise MaintenanceIntentIntegrityError("unsupported maintenance intent schema")
     operation = value["operation"]
     if (
-        not _is_unicode_scalar_text(operation)
+        not is_unicode_scalar_text(operation)
         or not operation.strip()
         or operation != operation.strip()
     ):
@@ -128,13 +107,13 @@ def _record_from_dict(value: Any) -> MaintenanceIntent:
         raise MaintenanceIntentIntegrityError("maintenance intent owner PID is invalid")
     owner_start = value["owner_start_identity"]
     if (
-        not _is_unicode_scalar_text(owner_start)
+        not is_unicode_scalar_text(owner_start)
         or not owner_start.strip()
         or owner_start != owner_start.strip()
     ):
         raise MaintenanceIntentIntegrityError("maintenance intent owner identity is invalid")
     correlation_id = value["correlation_id"]
-    if not _is_lower_hex(correlation_id, 32):
+    if not is_lower_hex(correlation_id, 32):
         raise MaintenanceIntentIntegrityError("maintenance intent correlation id is invalid")
     prior_disabled = value["preexisting_user_disabled"]
     if type(prior_disabled) is not bool:
@@ -143,7 +122,7 @@ def _record_from_dict(value: Any) -> MaintenanceIntent:
     if parse_time(created_at) is None:
         raise MaintenanceIntentIntegrityError("maintenance intent creation time is invalid")
     intent_hash = value["intent_hash"]
-    if not _is_lower_hex(intent_hash, 64):
+    if not is_lower_hex(intent_hash, 64):
         raise MaintenanceIntentIntegrityError("maintenance intent hash is invalid")
     fields = {key: value[key] for key in _RECORD_KEYS if key != "intent_hash"}
     if intent_hash != _hash_fields(fields):
@@ -210,12 +189,12 @@ def validate_maintenance_lease(lease: LifecycleLease) -> tuple[int, str]:
             "maintenance lease does not use the installation lifecycle authority"
         )
     if (
-        not _is_unicode_scalar_text(lease.operation)
+        not is_unicode_scalar_text(lease.operation)
         or not lease.operation.strip()
         or lease.operation != lease.operation.strip()
     ):
         raise MaintenanceIntentError("maintenance lease operation is invalid")
-    if not _is_lower_hex(lease.correlation_id, 32):
+    if not is_lower_hex(lease.correlation_id, 32):
         raise MaintenanceIntentError("maintenance lease correlation id is invalid")
     owner_pid = os.getpid()
     owner_start = process_start_identity(owner_pid)
@@ -282,7 +261,7 @@ def begin_maintenance_intent(*, lease: LifecycleLease) -> MaintenanceIntent:
         raise MaintenanceIntentError(
             f"cannot prepare maintenance intent storage: {type(exc).__name__}: {exc}"
         ) from exc
-    if not atomic_write_bytes(path, _canonical_bytes(record.as_dict()) + b"\n"):
+    if not atomic_write_bytes(path, canonical_json_bytes(record.as_dict()) + b"\n"):
         raise MaintenanceIntentError("cannot durably publish maintenance intent")
     published = read_maintenance_intent()
     if published != record:

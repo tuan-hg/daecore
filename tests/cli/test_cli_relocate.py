@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,54 +16,58 @@ def test_disallowed_relocation_never_enters_apply_stage(
 ):
     from daecore.cli import relocate_commands
 
-    source = tmp_path / 'source'
-    target = tmp_path / 'target'
+    source = tmp_path / "source"
+    target = tmp_path / "target"
     refusal = relocate_commands.RelocatePlan(
         source=source,
         target=target,
         allowed=False,
-        reason='target filesystem refused (drive-remote)',
-        action_hint='choose a local target',
+        reason="target filesystem refused (drive-remote)",
+        action_hint="choose a local target",
     )
     monkeypatch.setattr(
         relocate_commands,
-        'plan_relocate_home',
+        "plan_relocate_home",
         lambda _source, _target: refusal,
     )
     monkeypatch.setattr(
         relocate_commands,
-        'relocate_home',
-        lambda *_args, **_kwargs: pytest.fail('apply must not run'),
+        "relocate_home",
+        lambda *_args, **_kwargs: pytest.fail("apply must not run"),
     )
 
-    rc = relocate_commands.cmd_relocate_home(SimpleNamespace(
-        from_path=str(source),
-        to=str(target),
-        update_profile=False,
-        dry_run=False,
-        format='text',
-    ))
+    rc = relocate_commands.cmd_relocate_home(
+        SimpleNamespace(
+            from_path=str(source),
+            to=str(target),
+            update_profile=False,
+            dry_run=False,
+            format="text",
+        )
+    )
 
     captured = capsys.readouterr()
     assert rc == 1
-    assert 'relocation preflight refused' in captured.err
-    assert 'apply:' not in captured.out
-    assert 'Failed — target filesystem refused' in captured.out
+    assert "relocation preflight refused" in captured.err
+    assert "apply:" not in captured.out
+    assert "Failed — target filesystem refused" in captured.out
 
 
 def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
-    monkeypatch, tmp_path, capsys,
+    monkeypatch,
+    tmp_path,
+    capsys,
 ):
     from daecore.cli import relocate_commands
 
-    source = tmp_path / 'source'
-    target = tmp_path / 'target'
+    source = tmp_path / "source"
+    target = tmp_path / "target"
     source.mkdir()
     plan = relocate_commands.RelocatePlan(
         source=source,
         target=target,
         allowed=True,
-        reason='local filesystem accepted',
+        reason="local filesystem accepted",
         action_hint=None,
     )
     result = relocate_commands.RelocateResult(
@@ -70,41 +75,46 @@ def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
         target=target,
         moved=False,
         dry_run=True,
-        detail='dry-run; no files moved',
+        detail="dry-run; no files moved",
     )
-    monkeypatch.setattr(relocate_commands, 'plan_relocate_home', lambda *_a: plan)
+    monkeypatch.setattr(relocate_commands, "plan_relocate_home", lambda *_a: plan)
     monkeypatch.setattr(
         relocate_commands,
-        '_relocate_home_fenced',
+        "_relocate_home_fenced",
         lambda *_a, **_kw: result,
     )
 
     code = relocate_commands.cmd_relocate_home(
         SimpleNamespace(
-            from_path=str(source), to=str(target), update_profile=False,
-            dry_run=True, format='text',
+            from_path=str(source),
+            to=str(target),
+            update_profile=False,
+            dry_run=True,
+            format="text",
         )
     )
 
     rendered = capsys.readouterr().out
     assert code == 0
-    assert rendered.count('lifecycle: daecore store relocate') == 1
-    assert rendered.count('  Success! —') == 1
+    assert rendered.count("lifecycle: daecore store relocate") == 1
+    assert rendered.count("  Success! —") == 1
 
 
 def test_relocate_live_move_persists_unmodified_profile_guidance(
-    monkeypatch, tmp_path, capsys,
+    monkeypatch,
+    tmp_path,
+    capsys,
 ):
     from daecore.cli import relocate_commands
 
-    source = tmp_path / 'source'
-    target = tmp_path / 'target'
+    source = tmp_path / "source"
+    target = tmp_path / "target"
     source.mkdir()
     plan = relocate_commands.RelocatePlan(
         source=source,
         target=target,
         allowed=True,
-        reason='local filesystem accepted',
+        reason="local filesystem accepted",
         action_hint=None,
     )
     result = relocate_commands.RelocateResult(
@@ -112,12 +122,12 @@ def test_relocate_live_move_persists_unmodified_profile_guidance(
         target=target,
         moved=True,
         dry_run=False,
-        detail=f'moved DAECORE_HOME to {target}',
+        detail=f"moved DAECORE_HOME to {target}",
     )
-    monkeypatch.setattr(relocate_commands, 'plan_relocate_home', lambda *_a: plan)
+    monkeypatch.setattr(relocate_commands, "plan_relocate_home", lambda *_a: plan)
     monkeypatch.setattr(
         relocate_commands,
-        '_relocate_home_fenced',
+        "_relocate_home_fenced",
         lambda *_a, **_kw: result,
     )
 
@@ -127,15 +137,15 @@ def test_relocate_live_move_persists_unmodified_profile_guidance(
             to=str(target),
             update_profile=False,
             dry_run=False,
-            format='text',
+            format="text",
         )
     )
 
     rendered = capsys.readouterr().out
     assert code == 0
-    assert 'profile not modified' in rendered
-    assert '--update-profile' in rendered
-    assert rendered.count('  Success! —') == 1
+    assert "profile not modified" in rendered
+    assert "--update-profile" in rendered
+    assert rendered.count("  Success! —") == 1
 
 
 def test_relocate_home_refuses_virtualized_target(tmp_path):
@@ -202,6 +212,163 @@ def test_relocate_plan_refuses_indeterminate_target(monkeypatch, tmp_path):
     assert "resolve-failed" in plan.reason
 
 
+def test_relocate_plan_reports_exact_sealed_residual_without_deleting_it(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+    from daecore.cli.relocation_state import (
+        publish_relocation_marker,
+        relocation_staging_path,
+    )
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    source = tmp_path / "source"
+    source.mkdir()
+    target = tmp_path / "target"
+    staging = relocation_staging_path(target)
+    staging.mkdir()
+    publish_relocation_marker(
+        staging,
+        source=source,
+        target=target,
+        journal_id="a" * 32,
+        state="copying",
+        payload_sha256=None,
+    )
+    (staging / "partial.bin").write_bytes(b"partial")
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+
+    plan = relocate_commands.plan_relocate_home(source, target)
+
+    assert plan.allowed is True
+    assert plan.residual is not None
+    assert plan.residual.path == staging
+    assert "restart" in plan.reason
+    assert (staging / "partial.bin").is_file()
+
+
+def test_relocate_rerun_refuses_when_promoted_target_is_the_only_live_copy(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+    from daecore.cli.relocation_state import (
+        payload_tree_sha256,
+        publish_relocation_marker,
+    )
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    target.mkdir()
+    live_payload = target / "memory" / "records.jsonl"
+    live_payload.parent.mkdir()
+    live_payload.write_text('{"id":"only-copy"}\n', encoding="utf-8")
+    publish_relocation_marker(
+        target,
+        source=source,
+        target=target,
+        journal_id="a" * 32,
+        state="verified",
+        payload_sha256=payload_tree_sha256(target),
+    )
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+
+    plan = relocate_commands.plan_relocate_home(source, target)
+    result = relocate_commands.relocate_home(
+        source,
+        target,
+        before_move=lambda: None,
+        stop_daemon_fn=lambda _source: False,
+        restart_daemon_fn=lambda _target: False,
+    )
+
+    assert plan.allowed is False
+    assert "source" in plan.reason
+    assert result.moved is False
+    assert live_payload.read_text(encoding="utf-8") == '{"id":"only-copy"}\n'
+
+
+def test_relocate_plan_refuses_overlapping_source_and_target(monkeypatch, tmp_path):
+    from daecore.cli import relocate_commands
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    source = tmp_path / "source"
+    source.mkdir()
+    target = source / "nested-target"
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+
+    plan = relocate_commands.plan_relocate_home(source, target)
+
+    assert plan.allowed is False
+    assert "overlap" in plan.reason
+
+
+def test_relocate_plan_refuses_an_inert_source_home(monkeypatch, tmp_path):
+    from daecore.cli import relocate_commands
+    from daecore.cli.relocation_state import publish_relocation_marker
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    source.mkdir()
+    (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
+    publish_relocation_marker(
+        source,
+        source=source,
+        target=target,
+        journal_id="a" * 32,
+        state="copying",
+        payload_sha256=None,
+        reason="relocate-staging",
+    )
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+
+    plan = relocate_commands.plan_relocate_home(source, target)
+
+    assert plan.allowed is False
+    assert "inert" in plan.reason
+
+
+def test_relocate_plan_normalizes_relative_paths_before_sealing(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    monkeypatch.chdir(tmp_path)
+    Path("source").mkdir()
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+
+    plan = relocate_commands.plan_relocate_home(Path("source"), Path("target"))
+
+    assert plan.allowed is True
+    assert plan.source == tmp_path / "source"
+    assert plan.target == tmp_path / "target"
+
+
 def test_relocate_home_dry_run_still_plans(tmp_path):
     from daecore.cli.relocate_commands import relocate_home
 
@@ -223,9 +390,7 @@ def test_relocate_home_live_move_stops_and_restarts_daemon(tmp_path):
     source = tmp_path / "source-home"
     source.mkdir()
     (source / "memory").mkdir()
-    (source / "memory" / "records.jsonl").write_text(
-        '{"id":"m1"}\n', encoding="utf-8"
-    )
+    (source / "memory" / "records.jsonl").write_text('{"id":"m1"}\n', encoding="utf-8")
     # Mock a running daemon by writing a pidfile.
     (source / "daemon.pid").write_text("12345", encoding="utf-8")
 
@@ -270,19 +435,322 @@ def test_relocate_home_live_move_stops_and_restarts_daemon(tmp_path):
     assert marker_data["target"] == str(target)
     assert marker_data["set_env"] is False
     assert "DAECORE_HOME" in marker_data["instruction"]
+    assert len(marker_data["receipt_hash"]) == 64
+    assert not (target / "daecore.retired.json").exists()
+    from daecore.cli.relocation_state import relocation_staging_path
+
+    assert not relocation_staging_path(target).exists()
 
     # Backup created next to original source.
     assert result.backup is not None
     assert result.backup.exists()
     assert result.backup.name.startswith("source-home.backup-")
     assert (result.backup / "memory" / "records.jsonl").exists()
-    retired = json.loads(
-        (result.backup / "daecore.retired.json").read_text(encoding="utf-8")
-    )
+    retired = json.loads((result.backup / "daecore.retired.json").read_text(encoding="utf-8"))
     assert retired["retired"] is True
     assert retired["reason"] == "relocate-backup"
     assert retired["source"] == str(source)
     assert retired["retired_at"].endswith("Z")
+
+
+def test_same_filesystem_relocation_renames_source_into_staging(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+
+    source = tmp_path / "source-home"
+    source.mkdir()
+    (source / "records.jsonl").write_text('{"id":"m1"}\n', encoding="utf-8")
+    target = tmp_path / "target-home"
+    monkeypatch.setattr(
+        relocate_commands,
+        "copy_relocation_payload",
+        lambda *_args: pytest.fail("same-filesystem relocation must not copy staging"),
+    )
+
+    result = relocate_commands.relocate_home(
+        source,
+        target,
+        stop_daemon_fn=lambda _source: False,
+        restart_daemon_fn=lambda _target: False,
+    )
+
+    assert result.moved is True
+    assert not source.exists()
+    assert (target / "records.jsonl").read_text(encoding="utf-8") == '{"id":"m1"}\n'
+    assert result.backup is not None
+    assert (result.backup / "records.jsonl").is_file()
+
+
+def test_cross_filesystem_relocation_keeps_the_sealed_copy_path(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+
+    source = tmp_path / "source-home"
+    source.mkdir()
+    (source / "records.jsonl").write_text('{"id":"m1"}\n', encoding="utf-8")
+    target = tmp_path / "target-home"
+    copied: list[tuple[Path, Path]] = []
+    real_copy = relocate_commands.copy_relocation_payload
+    monkeypatch.setattr(relocate_commands, "_same_filesystem", lambda *_args: False)
+
+    def observe_copy(copy_source: Path, staging: Path) -> None:
+        copied.append((copy_source, staging))
+        real_copy(copy_source, staging)
+
+    monkeypatch.setattr(relocate_commands, "copy_relocation_payload", observe_copy)
+
+    result = relocate_commands.relocate_home(
+        source,
+        target,
+        stop_daemon_fn=lambda _source: False,
+        restart_daemon_fn=lambda _target: False,
+    )
+
+    assert result.moved is True
+    assert copied == [(source, relocate_commands.relocation_staging_path(target))]
+    assert (target / "records.jsonl").is_file()
+
+
+def test_sealed_residual_cleanup_runs_after_cutover_callback(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+    from daecore.cli.relocation_state import publish_relocation_marker
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
+    target = tmp_path / "target"
+    target.mkdir()
+    publish_relocation_marker(
+        target,
+        source=source,
+        target=target,
+        journal_id="a" * 32,
+        state="copying",
+        payload_sha256=None,
+    )
+    (target / "partial.bin").write_bytes(b"partial")
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+    events: list[str] = []
+    real_remove = relocate_commands.remove_relocation_residual
+
+    def remove_after_cutover(*args, **kwargs):
+        assert events == ["cutover"]
+        events.append("cleanup")
+        return real_remove(*args, **kwargs)
+
+    monkeypatch.setattr(
+        relocate_commands,
+        "remove_relocation_residual",
+        remove_after_cutover,
+    )
+
+    result = relocate_commands.relocate_home(
+        source,
+        target,
+        before_move=lambda: events.append("cutover"),
+        journal_id="b" * 32,
+        stop_daemon_fn=lambda _source: False,
+        restart_daemon_fn=lambda _target: False,
+    )
+
+    assert result.moved is True
+    assert result.superseded_journal_id == "a" * 32
+    assert events == ["cutover", "cleanup"]
+    assert (target / "records.jsonl").is_file()
+    assert not (target / "partial.bin").exists()
+
+
+def test_relative_target_rerun_uses_the_normalized_plan_path(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+    from daecore.cli.relocation_state import (
+        publish_relocation_marker,
+        relocation_staging_path,
+    )
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    monkeypatch.chdir(tmp_path)
+    source = Path("source")
+    target = Path("target")
+    source.mkdir()
+    (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
+    staging = relocation_staging_path(target)
+    staging.mkdir()
+    publish_relocation_marker(
+        staging,
+        source=source,
+        target=target,
+        journal_id="a" * 32,
+        state="copying",
+        payload_sha256=None,
+    )
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+
+    result = relocate_commands.relocate_home(
+        source,
+        target,
+        before_move=lambda: None,
+        journal_id="b" * 32,
+        stop_daemon_fn=lambda _source: False,
+        restart_daemon_fn=lambda _target: False,
+    )
+
+    assert result.moved is True
+    assert result.source == tmp_path / "source"
+    assert result.target == tmp_path / "target"
+    assert (result.target / "records.jsonl").is_file()
+
+
+def test_staging_residual_rerun_removes_an_allowed_empty_target_shell(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+    from daecore.cli.relocation_state import (
+        publish_relocation_marker,
+        relocation_staging_path,
+    )
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    staging = relocation_staging_path(target)
+    source.mkdir()
+    (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
+    target.mkdir()
+    staging.mkdir()
+    publish_relocation_marker(
+        staging,
+        source=source,
+        target=target,
+        journal_id="a" * 32,
+        state="copying",
+        payload_sha256=None,
+    )
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+
+    result = relocate_commands.relocate_home(
+        source,
+        target,
+        before_move=lambda: None,
+        journal_id="b" * 32,
+        stop_daemon_fn=lambda _source: False,
+        restart_daemon_fn=lambda _target: False,
+    )
+
+    assert result.moved is True
+    assert (target / "records.jsonl").is_file()
+
+
+def test_empty_markerless_staging_rerun_completes_without_a_superseded_journal(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+    from daecore.cli.relocation_state import relocation_staging_path
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    source.mkdir()
+    (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
+    relocation_staging_path(target).mkdir()
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+
+    result = relocate_commands.relocate_home(
+        source,
+        target,
+        before_move=lambda: None,
+        journal_id="b" * 32,
+        stop_daemon_fn=lambda _source: False,
+        restart_daemon_fn=lambda _target: False,
+    )
+
+    assert result.moved is True
+    assert result.superseded_journal_id is None
+    assert (target / "records.jsonl").is_file()
+
+
+def test_sealed_residual_changed_at_cutover_is_preserved(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+    from daecore.cli.relocation_state import (
+        RelocationStateError,
+        publish_relocation_marker,
+    )
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
+    target = tmp_path / "target"
+    target.mkdir()
+    publish_relocation_marker(
+        target,
+        source=source,
+        target=target,
+        journal_id="a" * 32,
+        state="copying",
+        payload_sha256=None,
+    )
+    partial = target / "partial.bin"
+    partial.write_bytes(b"partial")
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+
+    def change_marker() -> None:
+        publish_relocation_marker(
+            target,
+            source=source,
+            target=target,
+            journal_id="c" * 32,
+            state="copying",
+            payload_sha256=None,
+        )
+
+    with pytest.raises(RelocationStateError, match="changed"):
+        relocate_commands.relocate_home(
+            source,
+            target,
+            before_move=change_marker,
+            journal_id="b" * 32,
+            stop_daemon_fn=lambda _source: False,
+            restart_daemon_fn=lambda _target: False,
+        )
+
+    assert source.is_dir()
+    assert partial.is_file()
 
 
 def test_fenced_relocation_moves_active_home_and_clears_barrier(
@@ -331,6 +799,154 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     assert result.backup.exists()
     assert read_maintenance_intent() is None
     assert read_maintenance_manifest() is None
+
+
+def test_fenced_relocation_does_not_update_profile_before_reopen_verifies(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+    from daecore.daemon.maintenance import fence as fence_module
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    source = tmp_path / "source-home"
+    source.mkdir()
+    (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
+    target = tmp_path / "target-home"
+    monkeypatch.setenv("DAECORE_HOME", str(source))
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+    profile_calls: list[Path] = []
+    monkeypatch.setattr(
+        relocate_commands,
+        "_update_shell_profile",
+        lambda path: profile_calls.append(path) or True,
+    )
+
+    class FakeFence:
+        def __init__(self, config, operation_context):
+            from daecore.operations.lease import acquire_operation_admission_lease
+
+            self.config = config
+            self.operation_context = operation_context
+            admission_lease = acquire_operation_admission_lease(exclusive=True)
+            assert admission_lease is not None
+            operation_context.bind_admission_lease(admission_lease)
+            operation_context._set_offline_phase("fenced")
+            self.manifest = SimpleNamespace(phase=MaintenancePhase.FENCED)
+            self.daemon_was_running = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+        def mark_cutover(self):
+            self.manifest.phase = MaintenancePhase.CUTOVER
+            self.operation_context._set_offline_phase("cutover")
+
+        def release_home_local_daemon_lock(self):
+            return None
+
+        def verify_current_and_reopen(self, *, evidence):
+            raise RuntimeError("injected verification failure")
+
+    monkeypatch.setattr(
+        fence_module,
+        "enter_offline_maintenance",
+        lambda config, *, operation_context, **_kwargs: FakeFence(
+            config,
+            operation_context,
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="verification failure"):
+        relocate_commands._relocate_home_fenced(
+            source,
+            target,
+            update_profile=True,
+        )
+
+    assert profile_calls == []
+
+
+def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+    from daecore.daemon.maintenance import fence as fence_module
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.operations.lease import acquire_operation_admission_lease
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "source-home"
+    source.mkdir()
+    (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
+    target = Path("target-home")
+    normalized_target = tmp_path / target
+    monkeypatch.setenv("DAECORE_HOME", str(source))
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
+    )
+    observed: dict[str, Path | str] = {}
+
+    class FakeFence:
+        def __init__(self, config, operation_context):
+            self.config = config
+            self.operation_context = operation_context
+            admission_lease = acquire_operation_admission_lease(exclusive=True)
+            assert admission_lease is not None
+            operation_context.bind_admission_lease(admission_lease)
+            operation_context._set_offline_phase("fenced")
+            self.manifest = SimpleNamespace(phase=MaintenancePhase.FENCED)
+            self.daemon_was_running = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+        def mark_cutover(self):
+            self.manifest.phase = MaintenancePhase.CUTOVER
+            self.operation_context._set_offline_phase("cutover")
+
+        def release_home_local_daemon_lock(self):
+            return None
+
+        def verify_current_and_reopen(self, *, evidence):
+            observed["env"] = os.environ["DAECORE_HOME"]
+            observed["config"] = self.config.repo_root
+
+    monkeypatch.setattr(
+        fence_module,
+        "enter_offline_maintenance",
+        lambda config, *, operation_context, **_kwargs: FakeFence(
+            config,
+            operation_context,
+        ),
+    )
+
+    result = relocate_commands._relocate_home_fenced(
+        source,
+        target,
+        update_profile=False,
+    )
+
+    assert result.target == normalized_target
+    assert observed == {
+        "env": str(normalized_target),
+        "config": normalized_target,
+    }
 
 
 def test_relocate_moves_source_from_unsafe_named_path(monkeypatch, tmp_path):
@@ -521,7 +1137,8 @@ def test_relocate_backup_with_corrupted_marker_refused_for_active_use(tmp_path):
     backup.mkdir()
     (backup / "records.jsonl").write_text("{}\n", encoding="utf-8")
     fs_safety.retired_marker_path(backup).write_text(
-        '{"retired": tr', encoding="utf-8",
+        '{"retired": tr',
+        encoding="utf-8",
     )
 
     verdict = fs_safety.probe_path_safety(backup)
