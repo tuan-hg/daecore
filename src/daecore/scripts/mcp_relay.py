@@ -1140,6 +1140,11 @@ def _maintenance_intent_path() -> Path:
     return _uninstall_journal_path().with_name('maintenance-intent.json')
 
 
+def _maintenance_manifest_path() -> Path:
+    """Mirror the durable maintenance operation record without imports."""
+    return _uninstall_journal_path().with_name('maintenance-operation.json')
+
+
 def _native_maintenance_failure(reason: str) -> dict:
     return {
         'kind': 'daecore.lifecycle.maintenance',
@@ -1200,12 +1205,17 @@ def _native_maintenance_intent_refusal() -> dict | None:
             'maintenance intent fields do not match the supported schema',
         )
     fields = {key: payload[key] for key in keys if key != 'intent_hash'}
-    actual_hash = hashlib.sha256(json.dumps(
-        fields,
-        sort_keys=True,
-        separators=(',', ':'),
-        ensure_ascii=False,
-    ).encode('utf-8')).hexdigest()
+    try:
+        actual_hash = hashlib.sha256(json.dumps(
+            fields,
+            sort_keys=True,
+            separators=(',', ':'),
+            ensure_ascii=False,
+        ).encode('utf-8')).hexdigest()
+    except UnicodeError:
+        return _native_maintenance_failure(
+            'maintenance intent contains invalid Unicode',
+        )
     operation = payload['operation']
     owner_pid = payload['owner_pid']
     owner_start = payload['owner_start_identity']
@@ -1241,6 +1251,34 @@ def _native_maintenance_intent_refusal() -> dict | None:
         'correlation_id': correlation_id,
         'reason': 'durable maintenance intent is active',
     }
+
+
+def _native_maintenance_manifest_refusal() -> dict | None:
+    """Treat any independently present operation manifest as a spawn barrier."""
+    path = _maintenance_manifest_path()
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        return _native_maintenance_failure(
+            f'maintenance manifest unavailable: {type(exc).__name__}: {exc}',
+        )
+    operation = payload.get('operation') if isinstance(payload, dict) else None
+    refusal = _native_maintenance_failure(
+        'durable maintenance manifest exists without a usable intent',
+    )
+    if isinstance(operation, str) and operation.strip() == operation and operation:
+        refusal['operation'] = operation
+    return refusal
+
+
+def _native_maintenance_artifact_refusal() -> dict | None:
+    """Refuse when either language-neutral maintenance artifact is present."""
+    intent = _native_maintenance_intent_refusal()
+    if intent is not None:
+        return intent
+    return _native_maintenance_manifest_refusal()
 
 
 def _native_uninstall_failure(reason: str) -> dict:
@@ -1498,7 +1536,7 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     if refusal is not None:
         print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
         return False
-    refusal = _native_maintenance_intent_refusal()
+    refusal = _native_maintenance_artifact_refusal()
     if refusal is not None:
         print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
         return False

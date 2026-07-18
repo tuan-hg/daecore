@@ -31,7 +31,9 @@ def _check_maintenance_fence() -> DoctorFinding:
     if status.frozen_at:
         parts.append(f"frozen at {status.frozen_at}")
     if status.recovery_required:
-        parts.append("operation-journal recovery required")
+        parts.append(
+            "recovery required; preview with `daecore maintenance recover`"
+        )
     return DoctorFinding(
         "maintenance-fence",
         "WARN",

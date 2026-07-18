@@ -34,9 +34,9 @@ def daemon_spawn_refusal(
     )
     if recovery is not None:
         return recovery
-    intent = maintenance_intent_spawn_refusal()
-    if intent is not None:
-        return intent
+    maintenance = maintenance_artifact_spawn_refusal()
+    if maintenance is not None:
+        return maintenance
     disabled = user_disabled_spawn_refusal()
     if disabled is not None:
         return disabled
@@ -51,11 +51,15 @@ def daemon_spawn_refusal(
     return decision if decision.active else None
 
 
-def maintenance_intent_spawn_refusal() -> MaintenanceDecision | None:
-    """Return the durable installation-maintenance spawn barrier."""
+def maintenance_artifact_spawn_refusal() -> MaintenanceDecision | None:
+    """Return the durable barrier represented by either maintenance artifact."""
     from daecore.daemon.maintenance.intent import (
         MaintenanceIntentError,
         read_maintenance_intent,
+    )
+    from daecore.daemon.maintenance.manifest import (
+        MaintenanceManifestError,
+        read_maintenance_manifest,
     )
 
     try:
@@ -70,8 +74,49 @@ def maintenance_intent_spawn_refusal() -> MaintenanceDecision | None:
                 f"{type(exc).__name__}: {exc}"
             ),
         )
-    if intent is None:
+    try:
+        manifest = read_maintenance_manifest()
+    except (MaintenanceManifestError, OSError) as exc:
+        return MaintenanceDecision(
+            active=True,
+            mode=LifecycleMode.MAINTENANCE,
+            retryable=True,
+            reason=(
+                "maintenance manifest unavailable: "
+                f"{type(exc).__name__}: {exc}"
+            ),
+        )
+    if intent is None and manifest is None:
         return None
+    if intent is None:
+        assert manifest is not None
+        return MaintenanceDecision(
+            active=True,
+            mode=LifecycleMode.MAINTENANCE,
+            operation=manifest.operation,
+            retryable=True,
+            owner_pid=manifest.original_owner_pid,
+            owner_start_identity=manifest.original_owner_start_identity,
+            correlation_id=manifest.intent_correlation_id,
+            reason="durable maintenance manifest is orphaned from its intent",
+        )
+    if manifest is not None and (
+        manifest.operation != intent.operation
+        or manifest.intent_hash != intent.intent_hash
+        or manifest.intent_correlation_id != intent.correlation_id
+        or manifest.original_owner_pid != intent.owner_pid
+        or manifest.original_owner_start_identity != intent.owner_start_identity
+    ):
+        return MaintenanceDecision(
+            active=True,
+            mode=LifecycleMode.MAINTENANCE,
+            operation=intent.operation,
+            retryable=True,
+            owner_pid=intent.owner_pid,
+            owner_start_identity=intent.owner_start_identity,
+            correlation_id=intent.correlation_id,
+            reason="durable maintenance intent and manifest conflict",
+        )
     return MaintenanceDecision(
         active=True,
         mode=LifecycleMode.MAINTENANCE,
@@ -145,7 +190,7 @@ def render_daemon_spawn_refusal(
 
 __all__ = [
     'daemon_spawn_refusal',
-    'maintenance_intent_spawn_refusal',
+    'maintenance_artifact_spawn_refusal',
     'render_daemon_spawn_refusal',
     'uninstall_spawn_refusal',
     'user_disabled_spawn_refusal',

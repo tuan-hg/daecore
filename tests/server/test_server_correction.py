@@ -504,6 +504,11 @@ class SupersedeOrphanGuardTests(unittest.TestCase):
             ]
             self.assertEqual(len(events), 1)
             self.assertTrue(events[0].metadata.get('winner_activated'))
+            # Windows: collect cycles so any store handle pending GC closes
+            # before TemporaryDirectory removes the files it points at.
+            import gc
+
+            gc.collect()
 
 
 class MergeToolTests(unittest.TestCase):
@@ -779,3 +784,13 @@ class AsOfReadOnlyTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(canonical_store_authority):
+    """Direct store/index writes in this module reach guarded writers that
+    refuse without an admitted operation."""
+    yield

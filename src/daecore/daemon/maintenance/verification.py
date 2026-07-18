@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,22 +27,9 @@ def installation_identity_sha256(identity: InstallationIdentity) -> str:
     return hashlib.sha256(_canonical_bytes(fields)).hexdigest()
 
 
-def detect_convergence_drift(config: Any) -> tuple[str, ...]:
-    """Return the live, read-only reconciliation plan without executing it."""
-    from daecore.cli.reconcile_commands import (
-        _eligible_rules,
-        _package_fingerprints,
-        _stored_fingerprints_for,
-    )
-    from daecore.cli.update_reconcile import plan_reconciliations
-
-    rules = _eligible_rules(config)
-    if not rules:
-        return ()
-    stored = _stored_fingerprints_for(config)
-    package = _package_fingerprints(rules, config)
-    planned = plan_reconciliations(stored, package, rules=rules)
-    return tuple(rule.name for rule in planned)
+def operation_evidence_sha256(fields: Mapping[str, Any]) -> str:
+    """Hash a domain-owned verification receipt for manifest binding."""
+    return hashlib.sha256(_canonical_bytes(dict(fields))).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -49,7 +37,6 @@ class MaintenanceVerification:
     selected_identity: InstallationIdentity
     selected_identity_sha256: str
     operation_verification_sha256: str
-    convergence_drift: tuple[str, ...]
     verification_sha256: str
 
 
@@ -58,8 +45,9 @@ def verify_reopen_state(
     *,
     expected_identity_sha256: str,
     operation_verification_sha256: str,
+    entry_identity: InstallationIdentity | None = None,
 ) -> MaintenanceVerification:
-    """Prove selected identity and clean convergence, then bind the evidence."""
+    """Prove the selected identity and bind operation-owned evidence."""
     if not _is_sha256(expected_identity_sha256):
         raise MaintenanceVerificationError(
             "expected installation identity must be an exact SHA-256 digest"
@@ -74,22 +62,44 @@ def verify_reopen_state(
         raise MaintenanceVerificationError(
             "selected installation identity mismatch"
         )
-    drift = detect_convergence_drift(config)
-    if drift:
-        raise MaintenanceVerificationError(
-            "selected installation still requires convergence: " + ", ".join(drift)
-        )
+    if entry_identity is not None:
+        # A raw byte hash proves only stability, never health or availability.
+        # A candidate may remain in the same degraded state observed at entry
+        # so a repair verb can restore byte-identical evidence. It may also
+        # improve from degraded to readable. It may not newly become either
+        # unreadable (corruption-shaped) or locked (key-plane-unavailable),
+        # because that would present operation-induced degradation as a
+        # verified reopen.
+        for surface, selected_schema, entry_schema in (
+            (
+                "store",
+                selected.store_schema_version,
+                entry_identity.store_schema_version,
+            ),
+            (
+                "index",
+                selected.index_schema_version,
+                entry_identity.index_schema_version,
+            ),
+        ):
+            if (
+                selected_schema in {"unreadable", "locked"}
+                and entry_schema != selected_schema
+            ):
+                raise MaintenanceVerificationError(
+                    f"maintenance left the {surface} {selected_schema} although "
+                    f"it was {entry_schema or 'absent'} at entry; refusing to "
+                    "present a raw byte hash as a verified reopen"
+                )
     fields = {
         "schema_version": 1,
         "selected_identity_sha256": selected_sha256,
         "operation_verification_sha256": operation_verification_sha256,
-        "convergence_drift": list(drift),
     }
     return MaintenanceVerification(
         selected_identity=selected,
         selected_identity_sha256=selected_sha256,
         operation_verification_sha256=operation_verification_sha256,
-        convergence_drift=drift,
         verification_sha256=hashlib.sha256(_canonical_bytes(fields)).hexdigest(),
     )
 
@@ -97,7 +107,7 @@ def verify_reopen_state(
 __all__ = [
     "MaintenanceVerification",
     "MaintenanceVerificationError",
-    "detect_convergence_drift",
     "installation_identity_sha256",
+    "operation_evidence_sha256",
     "verify_reopen_state",
 ]

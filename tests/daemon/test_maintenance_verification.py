@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -51,12 +52,6 @@ def test_verify_reopen_binds_selected_identity_operation_evidence_and_clean_drif
         "capture_installation_identity",
         lambda _config: selected,
     )
-    monkeypatch.setattr(
-        verification_module,
-        "detect_convergence_drift",
-        lambda _config: (),
-    )
-
     result = verify_reopen_state(
         SimpleNamespace(),
         expected_identity_sha256=installation_identity_sha256(selected),
@@ -66,7 +61,6 @@ def test_verify_reopen_binds_selected_identity_operation_evidence_and_clean_drif
     assert result.selected_identity == selected
     assert result.selected_identity_sha256 == installation_identity_sha256(selected)
     assert result.operation_verification_sha256 == "c" * 64
-    assert result.convergence_drift == ()
     assert len(result.verification_sha256) == 64
 
 
@@ -87,24 +81,129 @@ def test_verify_reopen_rejects_selected_identity_mismatch(
         )
 
 
-def test_verify_reopen_rejects_convergence_drift(
+def test_reopen_verification_does_not_depend_on_cli_reconciliation() -> None:
+    source = Path(verification_module.__file__).read_text(encoding="utf-8")
+
+    assert "daecore.cli" not in source
+
+
+def _unreadable(identity: InstallationIdentity, *, surface: str):
+    from dataclasses import replace
+
+    if surface == "store":
+        return replace(identity, store_schema_version="unreadable")
+    return replace(identity, index_schema_version="unreadable")
+
+
+@pytest.mark.parametrize("surface", ["store", "index"])
+def test_verify_reopen_refuses_a_surface_the_operation_left_unreadable(
     monkeypatch: pytest.MonkeyPatch,
+    surface: str,
 ) -> None:
-    selected = _identity("b")
+    """A raw byte hash proves stability, not health: when entry was readable,
+    an unreadable reopen candidate is operation-induced degradation and must
+    fail closed instead of presenting itself as a verified reopen."""
+    selected = _unreadable(_identity("b"), surface=surface)
     monkeypatch.setattr(
         verification_module,
         "capture_installation_identity",
         lambda _config: selected,
     )
-    monkeypatch.setattr(
-        verification_module,
-        "detect_convergence_drift",
-        lambda _config: ("classifier",),
-    )
 
-    with pytest.raises(MaintenanceVerificationError, match="classifier"):
+    with pytest.raises(MaintenanceVerificationError, match="unreadable"):
         verify_reopen_state(
             SimpleNamespace(),
             expected_identity_sha256=installation_identity_sha256(selected),
-            operation_verification_sha256="d" * 64,
+            operation_verification_sha256="c" * 64,
+            entry_identity=_identity("a"),
         )
+
+
+@pytest.mark.parametrize("surface", ["store", "index"])
+def test_verify_reopen_refuses_a_surface_that_became_locked(
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+) -> None:
+    """A newly unavailable key plane is still an availability regression.
+
+    The bytes may be healthy, but maintenance cannot claim a verified reopen
+    when a surface that was readable at entry can no longer be opened.
+    """
+    from dataclasses import replace
+
+    selected = (
+        replace(_identity("b"), store_schema_version="locked")
+        if surface == "store"
+        else replace(_identity("b"), index_schema_version="locked")
+    )
+    monkeypatch.setattr(
+        verification_module,
+        "capture_installation_identity",
+        lambda _config: selected,
+    )
+
+    with pytest.raises(MaintenanceVerificationError, match="locked"):
+        verify_reopen_state(
+            SimpleNamespace(),
+            expected_identity_sha256=installation_identity_sha256(selected),
+            operation_verification_sha256="c" * 64,
+            entry_identity=_identity("a"),
+        )
+
+
+@pytest.mark.parametrize("surface", ["store", "index"])
+def test_verify_reopen_allows_byte_stability_when_entry_was_locked(
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+) -> None:
+    from dataclasses import replace
+
+    entry = (
+        replace(_identity("a"), store_schema_version="locked")
+        if surface == "store"
+        else replace(_identity("a"), index_schema_version="locked")
+    )
+    selected = (
+        replace(_identity("b"), store_schema_version="locked")
+        if surface == "store"
+        else replace(_identity("b"), index_schema_version="locked")
+    )
+    monkeypatch.setattr(
+        verification_module,
+        "capture_installation_identity",
+        lambda _config: selected,
+    )
+
+    result = verify_reopen_state(
+        SimpleNamespace(),
+        expected_identity_sha256=installation_identity_sha256(selected),
+        operation_verification_sha256="c" * 64,
+        entry_identity=entry,
+    )
+
+    assert result.selected_identity == selected
+
+
+@pytest.mark.parametrize("surface", ["store", "index"])
+def test_verify_reopen_allows_byte_stability_when_entry_was_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+) -> None:
+    """When the surface was already unreadable at entry, byte-identical
+    restoration is the strongest provable claim — refusing here would strand
+    exactly the repair verbs maintenance exists for."""
+    selected = _unreadable(_identity("b"), surface=surface)
+    monkeypatch.setattr(
+        verification_module,
+        "capture_installation_identity",
+        lambda _config: selected,
+    )
+
+    result = verify_reopen_state(
+        SimpleNamespace(),
+        expected_identity_sha256=installation_identity_sha256(selected),
+        operation_verification_sha256="c" * 64,
+        entry_identity=_unreadable(_identity("a"), surface=surface),
+    )
+
+    assert result.selected_identity == selected

@@ -39,6 +39,8 @@ MCP_TOOL_BUSY_ERROR_CODE = -32031
 MCP_TOOL_CONFIG_ERROR_CODE = -32032
 MCP_TOOL_STORE_LOCKED_ERROR_CODE = -32033
 MCP_TOOL_MIGRATION_REQUIRED_ERROR_CODE = -32034
+MCP_TOOL_MAINTENANCE_ERROR_CODE = -32035
+MCP_TOOL_OPERATION_REFUSED_ERROR_CODE = -32036
 MCP_TOOL_TIMEOUT_HARD_EXIT_CODE = 124
 _DEFAULT_TIMEOUT_SEC = 30.0
 _DEFAULT_TIMEOUT_HARD_EXIT_SEC = 5.0
@@ -91,10 +93,12 @@ def mcp_tool_guard(
         @functools.wraps(fn)
         def _wrapped(*args: Any, **kwargs: Any) -> _T:
             ctx = _extract_ctx(args, kwargs)
-            _assert_tool_store_unlocked(tool_name)
-            if breach_check:
-                _assert_recall_breach_gate(tool_name)
-            return run_mcp_tool(tool_name, ctx, lambda: fn(*args, **kwargs))
+            return run_mcp_tool(
+                tool_name,
+                ctx,
+                lambda: fn(*args, **kwargs),
+                breach_check=breach_check,
+            )
 
         return _wrapped
 
@@ -246,43 +250,86 @@ def _pending_legacy_entries_cached(home) -> list:
     return pending
 
 
-def run_mcp_tool(tool_name: str, ctx: Any | None, fn: Callable[[], _T]) -> _T:
+def run_mcp_tool(
+    tool_name: str,
+    ctx: Any | None,
+    fn: Callable[[], _T],
+    *,
+    breach_check: bool = False,
+) -> _T:
     """Run ``fn`` under the configured native MCP tool deadline."""
     def _run_guarded() -> _T:
-        if tool_name != 'health':
-            _assert_tool_store_unlocked(tool_name)
-            import daecore.server as _server
-            from daecore.storage.fs_safety import ensure_active_config_filesystems
+        from daecore.operations.contract import Initiator
+        from daecore.operations.errors import OperationRefusedError
+        from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
+        from daecore.operations.runtime import operation_scope
 
-            config = _server._get_config()
-            ensure_active_config_filesystems(config)
-            if tool_name == 'remember':
-                from pathlib import Path
+        operation_type = MCP_ENTRYPOINT_OPERATION_TYPES.get(
+            tool_name,
+            f'daecore.mcp.unknown.{tool_name}',
+        )
+        try:
+            with operation_scope(operation_type, initiator=Initiator.MCP):
+                if tool_name == 'health':
+                    return fn()
 
-                memory_root = getattr(config, 'memory_root', None)
-                if memory_root is not None:
-                    pending = _pending_legacy_entries_cached(
-                        Path(memory_root).parent,
-                    )
-                    if pending:
+                from daecore.daemon.maintenance.quiescence import (
+                    background_mutation_unit,
+                )
+
+                with background_mutation_unit("mcp-tool-execution") as admitted:
+                    if not admitted:
                         raise McpError(ErrorData(
-                            code=MCP_TOOL_MIGRATION_REQUIRED_ERROR_CODE,
+                            code=MCP_TOOL_MAINTENANCE_ERROR_CODE,
                             message=(
-                                'remember refused: retired acknowledged writes '
-                                'must be absorbed before new writes are accepted'
+                                'Daecore content work is paused for '
+                                'installation maintenance'
                             ),
                             data={
-                                'migration_required': True,
-                                'pending_legacy_writes': len(pending),
-                                'action_hint': (
-                                    'Stop the daemon, run `daecore store '
-                                    'encrypt-index` to review, then apply with '
-                                    '`--no-dry-run`.'
-                                ),
+                                'maintenance_active': True,
+                                'retryable': True,
                             },
                         ))
-            _dispatch_autonomous_forget_sweep()
-        return fn()
+                    _assert_tool_store_unlocked(tool_name)
+                    if breach_check:
+                        _assert_recall_breach_gate(tool_name)
+                    import daecore.server as _server
+                    from daecore.storage.fs_safety import (
+                        ensure_active_config_filesystems,
+                    )
+
+                    config = _server._get_config()
+                    ensure_active_config_filesystems(config)
+                    if tool_name == 'remember':
+                        from pathlib import Path
+
+                        memory_root = getattr(config, 'memory_root', None)
+                        if memory_root is not None:
+                            pending = _pending_legacy_entries_cached(
+                                Path(memory_root).parent,
+                            )
+                            if pending:
+                                raise McpError(ErrorData(
+                                    code=MCP_TOOL_MIGRATION_REQUIRED_ERROR_CODE,
+                                    message=(
+                                        'remember refused: retired acknowledged '
+                                        'writes must be absorbed before new writes '
+                                        'are accepted'
+                                    ),
+                                    data={
+                                        'migration_required': True,
+                                        'pending_legacy_writes': len(pending),
+                                        'action_hint': (
+                                            'Stop the daemon, run `daecore store '
+                                            'encrypt-index` to review, then apply '
+                                            'with `--no-dry-run`.'
+                                        ),
+                                    },
+                                ))
+                    _dispatch_autonomous_forget_sweep()
+                    return fn()
+        except OperationRefusedError as exc:
+            raise _operation_refusal_error(exc) from exc
 
     timeout_sec = _resolve_timeout_seconds()
     client_id = _client_id(ctx)
@@ -351,6 +398,20 @@ def run_mcp_tool(tool_name: str, ctx: Any | None, fn: Callable[[], _T]) -> _T:
     executor.shutdown(wait=False, cancel_futures=True)
     _release_worker_slot()
     return result
+
+
+def _operation_refusal_error(exc) -> McpError:
+    refusal = exc.refusal
+    code = (
+        MCP_TOOL_MAINTENANCE_ERROR_CODE
+        if refusal.code in {"operation.maintenance_active", "operation.admission_busy"}
+        else MCP_TOOL_OPERATION_REFUSED_ERROR_CODE
+    )
+    return McpError(ErrorData(
+        code=code,
+        message=refusal.reason,
+        data=refusal.as_dict(),
+    ))
 
 
 def _resolve_timeout_seconds() -> float:
@@ -699,6 +760,8 @@ def _reset_tool_runtime_for_tests() -> None:
 __all__ = [
     'MCP_TOOL_BUSY_ERROR_CODE',
     'MCP_TOOL_CONFIG_ERROR_CODE',
+    'MCP_TOOL_MAINTENANCE_ERROR_CODE',
+    'MCP_TOOL_OPERATION_REFUSED_ERROR_CODE',
     'MCP_TOOL_TIMEOUT_HARD_EXIT_CODE',
     'MCP_TOOL_TIMEOUT_ERROR_CODE',
     'mcp_tool_guard',

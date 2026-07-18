@@ -51,6 +51,50 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _raw_index_family_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    for candidate in (
+        path,
+        path.with_name(path.name + "-wal"),
+        path.with_name(path.name + "-shm"),
+    ):
+        digest.update(candidate.name.encode("utf-8"))
+        digest.update(b"\0")
+        try:
+            payload = candidate.read_bytes()
+        except FileNotFoundError:
+            payload = b""
+        except OSError as exc:
+            raise MaintenanceIdentityError(
+                "maintenance identity could not read the index family"
+            ) from exc
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+    return digest.hexdigest()
+
+
+def _raw_store_family_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    for candidate in (
+        path,
+        path.with_name(path.name + "-wal"),
+        path.with_name(path.name + "-shm"),
+    ):
+        digest.update(candidate.name.encode("utf-8"))
+        digest.update(b"\0")
+        try:
+            payload = candidate.read_bytes()
+        except FileNotFoundError:
+            payload = b""
+        except OSError as exc:
+            raise MaintenanceIdentityError(
+                "maintenance identity could not read the encrypted store family"
+            ) from exc
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+    return digest.hexdigest()
+
+
 def _required_snapshot_field(snapshot: dict[str, object], name: str) -> object:
     if name not in snapshot:
         raise MaintenanceIdentityError(
@@ -59,11 +103,140 @@ def _required_snapshot_field(snapshot: dict[str, object], name: str) -> object:
     return snapshot[name]
 
 
+def _raw_jsonl_store_snapshot(
+    records_path: Path,
+    events_path: object,
+    edges_path: object,
+) -> StoreIdentitySnapshot:
+    """Byte-stability fallback digest over the three JSONL surfaces.
+
+    Shared by the live capture's semantic-read failure branch and the
+    journal-target computation in maintenance continuation, so both sides
+    of a reopen verification degrade with exactly the same formula.
+    """
+    digest = hashlib.sha256()
+    record_count = 0
+    for label, path in (
+        ("records", records_path),
+        ("events", events_path),
+        ("edges", edges_path),
+    ):
+        digest.update(label.encode("ascii"))
+        digest.update(b"\0")
+        if isinstance(path, Path) and path.exists():
+            payload = path.read_bytes()
+        else:
+            payload = b""
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+        if label == "records":
+            record_count = sum(
+                1 for line in payload.splitlines() if line.strip()
+            )
+    return StoreIdentitySnapshot(
+        semantic_sha256=digest.hexdigest(),
+        schema_version="unreadable",
+        record_count=record_count,
+        projection_outbox_count=0,
+        projection_outbox_max_seq=0,
+    )
+
+
+def jsonl_store_identity_snapshot(memory_dir: Path) -> StoreIdentitySnapshot:
+    """Store identity for a bare JSONL directory, semantic-first.
+
+    Mirrors `_capture_store_identity`'s degradation contract exactly: a
+    parseable store yields the semantic snapshot; an unreadable one yields
+    the raw byte digest. Maintenance continuation uses this to compute the
+    identity a pending backend journal's target state will present at
+    reopen verification.
+    """
+    from types import SimpleNamespace
+
+    from daecore.memory.jsonl_backend import JsonlBackend
+
+    backend = JsonlBackend(SimpleNamespace(memory_root=memory_dir))
+    try:
+        raw = backend.read_identity_snapshot()
+        return StoreIdentitySnapshot(
+            semantic_sha256=str(raw["semantic_sha256"]),
+            schema_version=str(raw["schema_version"]),
+            record_count=int(raw["record_count"]),
+            projection_outbox_count=int(raw["projection_outbox_count"]),
+            projection_outbox_max_seq=int(raw["projection_outbox_max_seq"]),
+        )
+    except Exception:
+        return _raw_jsonl_store_snapshot(
+            backend.records_path,
+            backend.events_path,
+            backend.edges_path,
+        )
+
+
 def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
-    from daecore.memory.store import MemoryStore
+    from daecore.memory.store import (
+        EcsRequiredButUnavailableError,
+        MemoryStore,
+        StoreNotProvisionedError,
+    )
+
+    def absent() -> StoreIdentitySnapshot:
+        return StoreIdentitySnapshot(
+            semantic_sha256=hashlib.sha256(b"daecore:absent-store:v1").hexdigest(),
+            schema_version="absent",
+            record_count=0,
+            projection_outbox_count=0,
+            projection_outbox_max_seq=0,
+        )
+
+    if (
+        getattr(config, "memory_root", None) is None
+        and getattr(config, "repo_root", None) is None
+    ):
+        return absent()
 
     try:
         store = MemoryStore(config, create=False, recovery_ro=True)
+    except StoreNotProvisionedError:
+        return absent()
+    except EcsRequiredButUnavailableError as exc:
+        from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
+        from daecore.security.keys import encrypted_artifacts_present
+
+        # `or "."`: memory_root can be present-but-None (repo_root-only
+        # configs pass the guard above) and must degrade like an absent
+        # attribute instead of raising from inside this handler.
+        home = Path(getattr(config, "memory_root", None) or ".").parent
+        if not encrypted_artifacts_present(home):
+            return absent()
+        store_path = home / "projects" / GLOBAL_MEMORY_STORE_ID / "store.enc"
+        if store_path.is_file():
+            from daecore.daemon.maintenance.events import emit_maintenance_event
+
+            # Byte-stability attestation, not a health claim: the identity
+            # degrades to raw file hashing so maintenance of a store whose
+            # key plane is unavailable stays possible. Surface the
+            # degradation — verification still proves only that bytes did
+            # not change. `locked` (access-shaped: the artifact may be
+            # healthy, this runtime just cannot decrypt it) is deliberately
+            # distinct from `unreadable` (corruption-shaped: a readable
+            # surface failed its semantic read) — reopen verification
+            # refuses only the latter.
+            emit_maintenance_event(
+                "maintenance.identity.unreadable",
+                level="warning",
+                reason="encrypted store key plane unavailable; identity is a raw byte hash",
+            )
+            return StoreIdentitySnapshot(
+                semantic_sha256=_raw_store_family_sha256(store_path),
+                schema_version="locked",
+                record_count=0,
+                projection_outbox_count=0,
+                projection_outbox_max_seq=0,
+            )
+        raise MaintenanceIdentityError(
+            "maintenance identity could not locate the encrypted store"
+        ) from exc
     except Exception as exc:
         raise MaintenanceIdentityError(
             "maintenance identity could not open the canonical store read-only"
@@ -71,6 +244,42 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
     try:
         raw = store.read_identity_snapshot()
     except Exception as exc:
+        backend = store.backend
+        records_path = getattr(backend, "records_path", None)
+        store_path = getattr(backend, "store_path", None)
+        from daecore.daemon.maintenance.events import emit_maintenance_event
+
+        if isinstance(records_path, Path):
+            # Same degradation contract as the key-plane fallback above.
+            emit_maintenance_event(
+                "maintenance.identity.unreadable",
+                level="warning",
+                reason=f"semantic store read failed ({type(exc).__name__}); identity is a raw byte hash",
+            )
+            return _raw_jsonl_store_snapshot(
+                records_path,
+                getattr(backend, "events_path", None),
+                getattr(backend, "edges_path", None),
+            )
+        if isinstance(store_path, Path) and store_path.is_file():
+            # A corrupt encrypted store must still admit the fence: refusing
+            # here would strand `store restore` — the verb that repairs
+            # exactly this state. Corruption-shaped (`unreadable`, not
+            # `locked`): the key plane worked and the semantic read failed,
+            # so reopen verification refuses to present this state as
+            # verified unless entry was already degraded.
+            emit_maintenance_event(
+                "maintenance.identity.unreadable",
+                level="warning",
+                reason=f"encrypted store semantic read failed ({type(exc).__name__}); identity is a raw byte hash",
+            )
+            return StoreIdentitySnapshot(
+                semantic_sha256=_raw_store_family_sha256(store_path),
+                schema_version="unreadable",
+                record_count=0,
+                projection_outbox_count=0,
+                projection_outbox_max_seq=0,
+            )
         raise MaintenanceIdentityError(
             "maintenance identity could not read the canonical store"
         ) from exc
@@ -95,10 +304,15 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
 
 
 def _read_index_meta(conn: Any, key: str) -> str | None:
-    row = conn.execute(
-        "SELECT value FROM daecore_meta WHERE key = ?",
-        (key,),
-    ).fetchone()
+    try:
+        row = conn.execute(
+            "SELECT value FROM daecore_meta WHERE key = ?",
+            (key,),
+        ).fetchone()
+    except Exception as exc:
+        if "no such table" in str(exc).lower():
+            return None
+        raise
     return None if row is None else str(row[0])
 
 
@@ -120,15 +334,11 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
         raise MaintenanceIdentityError(
             "maintenance identity could not capture the serving generation"
         ) from exc
-    if snapshot.generation is None:
-        if snapshot.path.exists():
-            raise MaintenanceIdentityError(
-                "maintenance identity requires an activated index generation"
-            )
+    if snapshot.generation is None and not snapshot.path.exists():
         return IndexIdentitySnapshot(-1, None, None, None, None, 0, None)
-
+    legacy = snapshot.generation is None
     pointer = pointer_path(index_path)
-    pointer_sha256 = _sha256_file(pointer)
+    pointer_sha256 = None if legacy else _sha256_file(pointer)
     try:
         conn = storage.open_db(snapshot.path)
         conn.execute("PRAGMA query_only=ON")
@@ -146,6 +356,27 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
             conn.rollback()
             conn.close()
     except Exception as exc:
+        if generation_token(index_path) == snapshot.token:
+            from daecore.security.sqlcipher_keystore import (
+                KeystoreUnavailableError,
+            )
+
+            # Same locked-vs-unreadable distinction as the store capture: a
+            # missing key plane attests bytes on a possibly healthy index,
+            # while any other read failure is corruption-shaped evidence.
+            return IndexIdentitySnapshot(
+                generation=0 if legacy else int(snapshot.generation),
+                pointer_sha256=pointer_sha256,
+                semantic_sha256=_raw_index_family_sha256(snapshot.path),
+                schema_version=(
+                    "locked"
+                    if isinstance(exc, KeystoreUnavailableError)
+                    else "unreadable"
+                ),
+                config_hash=None,
+                chunk_count=0,
+                indexed_at_micro=None,
+            )
         raise MaintenanceIdentityError(
             "maintenance identity could not read the serving index"
         ) from exc
@@ -153,12 +384,12 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
         raise MaintenanceIdentityError(
             "serving index changed during maintenance identity capture"
         )
-    if _sha256_file(pointer) != pointer_sha256:
+    if not legacy and _sha256_file(pointer) != pointer_sha256:
         raise MaintenanceIdentityError(
             "serving index pointer changed during maintenance identity capture"
         )
     return IndexIdentitySnapshot(
-        generation=snapshot.generation,
+        generation=0 if legacy else snapshot.generation,
         pointer_sha256=pointer_sha256,
         semantic_sha256=semantic_sha256,
         schema_version=schema_version,
@@ -171,14 +402,27 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
 def capture_installation_identity(config: Any) -> InstallationIdentity:
     """Capture path-free runtime, store, index, and configuration identity."""
     store = _capture_store_identity(config)
-    index = _capture_index_identity(Path(config.index_path))
+    index_path = getattr(config, "index_path", None)
+    index = (
+        _capture_index_identity(Path(index_path))
+        if index_path is not None
+        else IndexIdentitySnapshot(-1, None, None, None, None, 0, None)
+    )
     config_path = getattr(config, "config_path", None)
     config_sha256 = (
         None if config_path is None else _sha256_file(Path(config_path))
     )
-    config_signature = (
-        getattr(config, "registry_signature", None) or config.index_signature()
-    )
+    config_signature = getattr(config, "registry_signature", None)
+    if not config_signature:
+        signature = getattr(config, "index_signature", None)
+        if callable(signature):
+            config_signature = signature()
+        else:
+            fallback = "\n".join(
+                str(getattr(config, name, ""))
+                for name in ("repo_root", "memory_root", "index_path")
+            )
+            config_signature = hashlib.sha256(fallback.encode("utf-8")).hexdigest()[:16]
     return InstallationIdentity(
         runtime_fingerprint=_runtime_fingerprint(),
         store_semantic_sha256=store.semantic_sha256,
@@ -204,4 +448,5 @@ __all__ = [
     "MaintenanceIdentityError",
     "StoreIdentitySnapshot",
     "capture_installation_identity",
+    "jsonl_store_identity_snapshot",
 ]

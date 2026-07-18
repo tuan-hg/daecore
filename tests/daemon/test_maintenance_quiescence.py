@@ -11,11 +11,15 @@ from daecore.daemon.maintenance.intent import (
     begin_maintenance_intent,
     maintenance_intent_path,
 )
+from daecore.daemon.maintenance.manifest import begin_maintenance_manifest
 from daecore.daemon.maintenance.quiescence import (
     background_mutation_unit,
     get_quiescence_controller,
     reset_quiescence_controller_for_tests,
 )
+from daecore.operations.registry import policy_binding_for
+
+_RESTORE_OPERATION = "daecore.cli.store.restore"
 
 
 @pytest.fixture(autouse=True)
@@ -50,9 +54,9 @@ def _intent() -> None:
 def test_background_unit_is_counted_until_it_exits() -> None:
     controller = get_quiescence_controller()
 
-    with background_mutation_unit("projection") as admitted:
+    with background_mutation_unit("projection-outbox") as admitted:
         assert admitted is True
-        assert controller.snapshot().active_units == (("projection", 1),)
+        assert controller.snapshot().active_units == (("projection-outbox", 1),)
 
     assert controller.snapshot().active_units == ()
     assert controller.wait_for_quiescence(timeout_sec=0.01) is True
@@ -61,7 +65,7 @@ def test_background_unit_is_counted_until_it_exits() -> None:
 def test_durable_intent_blocks_new_background_units() -> None:
     _intent()
 
-    with background_mutation_unit("scheduler") as admitted:
+    with background_mutation_unit("daemon-scheduler") as admitted:
         assert admitted is False
 
     snapshot = get_quiescence_controller().snapshot()
@@ -74,10 +78,34 @@ def test_corrupt_intent_fails_closed_without_rewrite() -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"{not-json")
 
-    with background_mutation_unit("watcher") as admitted:
+    with background_mutation_unit("live-reindex-watcher") as admitted:
         assert admitted is False
 
     assert path.read_bytes() == b"{not-json"
+
+
+def test_orphan_manifest_blocks_new_background_units() -> None:
+    attempt = acquire_lifecycle_lease(
+        LifecycleMode.MAINTENANCE,
+        operation=_RESTORE_OPERATION,
+    )
+    assert attempt.lease is not None
+    intent = begin_maintenance_intent(lease=attempt.lease)
+    begin_maintenance_manifest(
+        lease=attempt.lease,
+        intent=intent,
+        operation_journal_kind="store-restore",
+        operation_journal_id="restore-orphan",
+        daemon_was_running=False,
+        operation_binding=policy_binding_for(_RESTORE_OPERATION),
+    )
+    maintenance_intent_path().unlink()
+    attempt.lease.release()
+
+    with background_mutation_unit("live-reindex-watcher") as admitted:
+        assert admitted is False
+
+    assert get_quiescence_controller().snapshot().durable_blocked is True
 
 
 def test_requested_pause_waits_for_active_unit_then_quiesces() -> None:
@@ -86,7 +114,7 @@ def test_requested_pause_waits_for_active_unit_then_quiesces() -> None:
     release = threading.Event()
 
     def worker() -> None:
-        with background_mutation_unit("convergence") as admitted:
+        with background_mutation_unit("package-convergence") as admitted:
             assert admitted is True
             entered.set()
             release.wait(2.0)
@@ -96,7 +124,7 @@ def test_requested_pause_waits_for_active_unit_then_quiesces() -> None:
     assert entered.wait(1.0)
     controller.request_quiescence("maintenance admission closed")
 
-    with background_mutation_unit("scheduler") as admitted:
+    with background_mutation_unit("daemon-scheduler") as admitted:
         assert admitted is False
     assert controller.wait_for_quiescence(timeout_sec=0.01) is False
 
@@ -104,3 +132,14 @@ def test_requested_pause_waits_for_active_unit_then_quiesces() -> None:
     thread.join(1.0)
     assert controller.wait_for_quiescence(timeout_sec=1.0) is True
     assert controller.snapshot().reason == "maintenance admission closed"
+
+
+def test_failed_entry_can_reopen_background_admission() -> None:
+    controller = get_quiescence_controller()
+    controller.request_quiescence("maintenance entry")
+
+    assert controller.reopen_after_failed_maintenance() is True
+    assert controller.snapshot().requested is False
+
+    with background_mutation_unit("projection-outbox") as admitted:
+        assert admitted is True

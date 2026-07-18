@@ -36,7 +36,7 @@ class BreachGateTests(unittest.TestCase):
         from daecore.server.tool_runtime import McpError, mcp_tool_guard
         self._seed_breach()
 
-        @mcp_tool_guard('test_recall_tool', breach_check=True)
+        @mcp_tool_guard('recall_memory', breach_check=True)
         def _inner(query: str) -> str:
             return f'hit:{query}'
 
@@ -49,7 +49,7 @@ class BreachGateTests(unittest.TestCase):
     def test_guarded_tool_allows_recall_when_no_breach(self) -> None:
         from daecore.server.tool_runtime import mcp_tool_guard
 
-        @mcp_tool_guard('test_recall_tool', breach_check=True)
+        @mcp_tool_guard('recall_memory', breach_check=True)
         def _inner(query: str) -> str:
             return f'hit:{query}'
 
@@ -63,7 +63,7 @@ class BreachGateTests(unittest.TestCase):
         from daecore.server.tool_runtime import mcp_tool_guard
         self._seed_breach()
 
-        @mcp_tool_guard('non_recall_tool')
+        @mcp_tool_guard('daecore_session_token_budget')
         def _inner(arg: str) -> str:
             return f'ok:{arg}'
 
@@ -83,7 +83,7 @@ class BreachGateTests(unittest.TestCase):
         """
         from daecore.server.tool_runtime import McpError, mcp_tool_guard
 
-        @mcp_tool_guard('test_recall_tool', breach_check=True)
+        @mcp_tool_guard('recall_memory', breach_check=True)
         def _inner(query: str) -> str:
             return f'hit:{query}'
 

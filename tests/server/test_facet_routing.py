@@ -1778,3 +1778,13 @@ class RowidsForFacetsLifecycleDefaultTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(index_and_store_write_authority):
+    """Direct store/index writes in this module reach guarded writers that
+    refuse without an admitted operation."""
+    yield

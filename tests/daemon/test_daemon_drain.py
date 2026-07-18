@@ -9,6 +9,8 @@ boundary so the auto-update poller cannot install a regression by accident.
 from __future__ import annotations
 
 import sys
+import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,16 +50,18 @@ class DrainStateMachineTests:
         assert c.state == DrainState.DRAINING
 
     def test_drain_completes_when_in_flight_drops_to_zero(self):
-        """wait_for_drain → DRAINED when get_active_count returns 0 in time."""
+        """wait_for_drain reaches DRAINED after every admitted request exits."""
         c = DrainController(force_close_timeout_sec=2.0, poll_interval_sec=0.01)
+        for _ in range(3):
+            assert c.try_admit_request() is True
         c.request_drain()
-        counter = [3]
 
-        def get_count() -> int:
-            counter[0] = max(counter[0] - 1, 0)
-            return counter[0]
-
-        final = c.wait_for_drain(get_count)
+        worker = threading.Thread(
+            target=lambda: [c.finish_request() for _ in range(3)],
+        )
+        worker.start()
+        final = c.wait_for_drain()
+        worker.join(timeout=1.0)
         assert final == DrainState.DRAINED
         assert c.state == DrainState.DRAINED
         assert c.drain_ended_at is not None
@@ -65,8 +69,10 @@ class DrainStateMachineTests:
     def test_force_close_fires_when_in_flight_stays_positive(self):
         """30s default trimmed to 0.2s for the test; final state must be FORCED."""
         c = DrainController(force_close_timeout_sec=0.2, poll_interval_sec=0.01)
+        assert c.try_admit_request() is True
         c.request_drain()
-        final = c.wait_for_drain(lambda: 5)
+        final = c.wait_for_drain()
+        c.finish_request()
         assert final == DrainState.FORCED
         assert c.state == DrainState.FORCED
         # Force-close fires no earlier than the budget.
@@ -76,7 +82,7 @@ class DrainStateMachineTests:
     def test_wait_for_drain_noop_when_active(self):
         """Calling wait_for_drain before request_drain returns ACTIVE untouched."""
         c = DrainController()
-        result = c.wait_for_drain(lambda: 0)
+        result = c.wait_for_drain()
         assert result == DrainState.ACTIVE
         assert c.state == DrainState.ACTIVE
 
@@ -92,6 +98,32 @@ class DrainGateTests:
         c = DrainController()
         assert c.is_accepting_requests() is True
 
+    def test_admission_is_registered_before_a_concurrent_drain_can_finish(self):
+        """A request is either counted or refused; no check/register gap exists."""
+        c = DrainController(force_close_timeout_sec=1.0, poll_interval_sec=0.001)
+        assert c.try_admit_request() is True
+        assert c.active_request_count == 1
+
+        assert c.request_drain() is True
+        assert c.try_admit_request() is False
+
+        released = threading.Event()
+
+        def finish_request() -> None:
+            time.sleep(0.02)
+            c.finish_request()
+            released.set()
+
+        worker = threading.Thread(target=finish_request)
+        worker.start()
+        try:
+            assert c.wait_for_drain() is DrainState.DRAINED
+        finally:
+            worker.join(timeout=1.0)
+
+        assert released.is_set()
+        assert c.active_request_count == 0
+
     def test_draining_rejects_new_requests(self):
         c = DrainController()
         c.request_drain()
@@ -100,30 +132,26 @@ class DrainGateTests:
     def test_drained_rejects_new_requests(self):
         c = DrainController(force_close_timeout_sec=0.1, poll_interval_sec=0.01)
         c.request_drain()
-        c.wait_for_drain(lambda: 0)
+        c.wait_for_drain()
         assert c.state == DrainState.DRAINED
         assert c.is_accepting_requests() is False
 
     def test_forced_rejects_new_requests(self):
         c = DrainController(force_close_timeout_sec=0.1, poll_interval_sec=0.01)
+        assert c.try_admit_request() is True
         c.request_drain()
-        c.wait_for_drain(lambda: 1)
+        c.wait_for_drain()
+        c.finish_request()
         assert c.state == DrainState.FORCED
         assert c.is_accepting_requests() is False
 
 
 class ReplaceEndpointDrainTests:
-    def test_admin_replace_drain_predicate_excludes_own_request(self, monkeypatch):
-        """The endpoint must not wait forever on the request doing the drain."""
-        from daecore.server import transport as server_daemon
-
+    def test_admin_request_is_not_part_of_content_admission(self):
+        """An admin-triggered drain waits only for admitted content work."""
         c = DrainController(force_close_timeout_sec=0.5, poll_interval_sec=0.01)
         c.request_drain()
-        monkeypatch.setattr(server_daemon, "_get_active_request_count", lambda: 1)
-
-        final = c.wait_for_drain(
-            server_daemon._get_active_request_count_excluding_current,
-        )
+        final = c.wait_for_drain()
 
         assert final == DrainState.DRAINED
         assert c.state == DrainState.DRAINED

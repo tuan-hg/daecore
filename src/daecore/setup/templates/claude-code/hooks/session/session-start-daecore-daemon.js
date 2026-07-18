@@ -94,6 +94,10 @@ function maintenanceIntentFile() {
   return path.join(path.dirname(uninstallJournalFile()), 'maintenance-intent.json');
 }
 
+function maintenanceManifestFile() {
+  return path.join(path.dirname(uninstallJournalFile()), 'maintenance-operation.json');
+}
+
 function canonicalJson(value) {
   if (Array.isArray(value)) {
     return `[${value.map(canonicalJson).join(',')}]`;
@@ -214,6 +218,32 @@ function maintenanceIntent() {
     correlation_id: info.correlation_id,
     reason: 'durable maintenance intent is active',
   };
+}
+
+function maintenanceManifest() {
+  let info;
+  try {
+    info = JSON.parse(fs.readFileSync(maintenanceManifestFile(), 'utf8'));
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return null;
+    return maintenanceIntentFailure(
+      `maintenance manifest unavailable: ${e && e.message ? e.message : String(e)}`,
+    );
+  }
+  const refusal = maintenanceIntentFailure(
+    'durable maintenance manifest exists without a usable intent',
+  );
+  if (
+    info &&
+    typeof info === 'object' &&
+    !Array.isArray(info) &&
+    typeof info.operation === 'string' &&
+    info.operation.trim() &&
+    info.operation === info.operation.trim()
+  ) {
+    refusal.operation = info.operation;
+  }
+  return refusal;
 }
 
 function pidAlive(pid) {
@@ -433,6 +463,14 @@ function spawnBlocker(root) {
       error: 'daemon spawn deferred while Daecore maintenance is active',
     };
   }
+  const manifest = maintenanceManifest();
+  if (manifest) {
+    return {
+      spawned: false,
+      maintenance: manifest,
+      error: 'daemon spawn deferred while Daecore maintenance is active',
+    };
+  }
   if (disabled(root)) {
     return {
       spawned: false,
@@ -557,6 +595,8 @@ module.exports = {
   lifecycleMaintenance,
   maintenanceIntent,
   maintenanceIntentFile,
+  maintenanceManifest,
+  maintenanceManifestFile,
   uninstallJournalFile,
   uninstallRecovery,
   pidAlive,

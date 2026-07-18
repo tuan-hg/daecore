@@ -488,3 +488,14 @@ class SafetyTierEnumTests:
         assert SafetyTier.PROMPT.value == 'prompt'
         assert SafetyTier.INTERACTIVE.value == 'interactive'
         assert SafetyTier.UNFIXABLE.value == 'unfixable'
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(doctor_fix_authority):
+    """Run every test in this module under the registered doctor-fix
+    capability; direct check/remediation calls reach guarded writers that
+    refuse without an admitted operation."""
+    yield

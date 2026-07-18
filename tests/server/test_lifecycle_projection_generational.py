@@ -29,6 +29,8 @@ _stub_deps()
 from daecore.storage import index_generations as ig  # noqa: E402
 from daecore.storage.index_generations import index_exists  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures('generation_publication_authority')
+
 _EMBED_DIM = 768
 
 

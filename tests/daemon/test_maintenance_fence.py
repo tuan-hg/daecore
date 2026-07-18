@@ -24,6 +24,12 @@ from daecore.daemon.maintenance.verification import (
     MaintenanceVerification,
     installation_identity_sha256,
 )
+from daecore.operations.contract import Initiator
+from daecore.operations.runtime import operation_scope
+
+_CLASSIFIER_OPERATION = "daecore.cli.memory.reclassify.apply"
+_INDEX_ENCRYPT_OPERATION = "daecore.cli.store.encrypt_index.apply"
+_RESTORE_OPERATION = "daecore.cli.store.restore"
 
 
 @pytest.fixture
@@ -71,7 +77,6 @@ def _verification(seed: str = "b") -> MaintenanceVerification:
         selected_identity=identity,
         selected_identity_sha256=installation_identity_sha256(identity),
         operation_verification_sha256="e" * 64,
-        convergence_drift=(),
         verification_sha256="f" * 64,
     )
 
@@ -104,47 +109,167 @@ def test_entry_stops_daemon_holds_lock_then_captures_frozen_identity(
         lambda _config: events.append("identity") or _identity(),
     )
 
-    handle = enter_offline_maintenance(
-        _config(tmp_path),
-        operation="classifier promotion",
-        operation_journal_kind="classifier-promotion",
-        operation_journal_id="promotion-1",
-        timeout_sec=4.0,
-    )
-    try:
-        assert events == ["stop:4.0", "lock-enter", "identity"]
-        assert handle.manifest.phase is MaintenancePhase.FENCED
-        assert handle.manifest.frozen_identity == _identity()
-        assert read_maintenance_intent() is not None
-    finally:
-        handle.defer_to_recovery()
+    with operation_scope(_CLASSIFIER_OPERATION, initiator=Initiator.CLI) as operation:
+        handle = enter_offline_maintenance(
+            _config(tmp_path),
+            operation_context=operation,
+            operation_journal_kind="classifier-promotion",
+            operation_journal_id="promotion-1",
+            timeout_sec=4.0,
+        )
+        try:
+            assert events == ["stop:4.0", "lock-enter", "identity"]
+            assert handle.manifest.phase is MaintenancePhase.FENCED
+            assert handle.manifest.frozen_identity == _identity()
+            assert read_maintenance_intent() is not None
+        finally:
+            handle.defer_to_recovery()
 
     assert events[-1] == "lock-exit"
     assert read_maintenance_manifest().phase is MaintenancePhase.RECOVERY_REQUIRED
     assert read_lifecycle_decision().active is False
 
 
-def test_entry_failure_leaves_durable_recovery_barrier(
+def test_entry_never_extends_the_caller_timeout_for_admission(
+    isolated_control: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed_timeouts: list[float] = []
+    real_acquire = fence_module.acquire_operation_admission_lease
+    clock = iter((100.0, 102.5))
+
+    monkeypatch.setattr(
+        fence_module,
+        "_quiesce_and_stop_daemon",
+        lambda _intent, *, timeout_sec: DaemonStopResult(False, "not running"),
+    )
+    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: False)
+    monkeypatch.setattr(
+        fence_module,
+        "capture_installation_identity",
+        lambda _config: _identity(),
+    )
+    monkeypatch.setattr(
+        fence_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: next(clock)),
+    )
+
+    def acquire(*, exclusive: bool, timeout_sec: float):
+        observed_timeouts.append(timeout_sec)
+        return real_acquire(exclusive=exclusive, timeout_sec=timeout_sec)
+
+    monkeypatch.setattr(
+        fence_module,
+        "acquire_operation_admission_lease",
+        acquire,
+    )
+
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+        handle = enter_offline_maintenance(
+            _config(tmp_path),
+            operation_context=operation,
+            operation_journal_kind="store-restore-v1",
+            operation_journal_id="restore-timeout-budget",
+            timeout_sec=2.0,
+        )
+        handle.defer_to_recovery()
+
+    assert observed_timeouts == [0.0]
+
+
+def test_safe_entry_failure_removes_provisional_barriers(
     isolated_control: None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail_stop(_intent, *, timeout_sec):
-        raise MaintenanceFenceError("daemon quiescence failed")
+        raise fence_module._SafeMaintenanceEntryError("daemon quiescence failed")
 
     monkeypatch.setattr(fence_module, "_quiesce_and_stop_daemon", fail_stop)
     monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: False)
 
-    with pytest.raises(MaintenanceFenceError, match="quiescence failed"):
-        enter_offline_maintenance(
-            _config(tmp_path),
-            operation="store restore",
-            operation_journal_kind="store-restore",
-            operation_journal_id="restore-1",
-        )
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+        with pytest.raises(MaintenanceFenceError, match="quiescence failed"):
+            enter_offline_maintenance(
+                _config(tmp_path),
+                operation_context=operation,
+                operation_journal_kind="store-restore",
+                operation_journal_id="restore-1",
+            )
+
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
+    assert read_lifecycle_decision().active is False
+
+
+def test_ambiguous_entry_failure_leaves_durable_recovery_barrier(
+    isolated_control: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_stop(_intent, *, timeout_sec):
+        raise MaintenanceFenceError("daemon quiescence outcome is unknown")
+
+    monkeypatch.setattr(fence_module, "_quiesce_and_stop_daemon", fail_stop)
+    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: True)
+
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+        with pytest.raises(MaintenanceFenceError, match="outcome is unknown"):
+            enter_offline_maintenance(
+                _config(tmp_path),
+                operation_context=operation,
+                operation_journal_kind="store-restore",
+                operation_journal_id="restore-ambiguous",
+            )
 
     assert read_maintenance_intent() is not None
     assert read_maintenance_manifest().phase is MaintenancePhase.RECOVERY_REQUIRED
+    assert read_lifecycle_decision().active is False
+
+
+def test_reopen_treats_mid_window_user_disable_as_deliberate_service_posture(
+    isolated_control: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daecore.sentinel.lifecycle import disable
+
+    monkeypatch.setattr(
+        fence_module,
+        "_quiesce_and_stop_daemon",
+        lambda _intent, *, timeout_sec: DaemonStopResult(True, "stopped"),
+    )
+    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: True)
+    monkeypatch.setattr(
+        fence_module,
+        "capture_installation_identity",
+        lambda _config: _identity(),
+    )
+    monkeypatch.setattr(
+        fence_module,
+        "verify_reopen_state",
+        lambda *_args, **_kwargs: _verification("a"),
+    )
+    with operation_scope(_INDEX_ENCRYPT_OPERATION, initiator=Initiator.CLI) as operation:
+        handle = enter_offline_maintenance(
+            _config(tmp_path),
+            operation_context=operation,
+            operation_journal_kind="index-encryption",
+            operation_journal_id="encrypt-user-disable",
+        )
+        handle.begin_verification(
+            expected_identity_sha256=installation_identity_sha256(_identity()),
+            operation_verification_sha256="e" * 64,
+        )
+        with operation_scope("daecore.cli.disable", initiator=Initiator.CLI):
+            assert disable(scope="user")[0].status == "created"
+
+        handle.reopen()
+
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
     assert read_lifecycle_decision().active is False
 
 
@@ -223,21 +348,71 @@ def test_verified_reopen_clears_barriers_before_restarting_prior_daemon(
 
     monkeypatch.setattr(fence_module, "_restart_daemon", restart)
 
-    handle = enter_offline_maintenance(
-        _config(tmp_path),
-        operation="index encryption",
-        operation_journal_kind="index-encryption",
-        operation_journal_id="encrypt-1",
-    )
-    selected = handle.begin_verification(
-        expected_identity_sha256=installation_identity_sha256(_identity("b")),
-        operation_verification_sha256="e" * 64,
-    )
-    assert selected.selected_identity == _identity("b")
+    with operation_scope(_INDEX_ENCRYPT_OPERATION, initiator=Initiator.CLI) as operation:
+        handle = enter_offline_maintenance(
+            _config(tmp_path),
+            operation_context=operation,
+            operation_journal_kind="index-encryption",
+            operation_journal_id="encrypt-1",
+        )
+        selected = handle.begin_verification(
+            expected_identity_sha256=installation_identity_sha256(_identity("b")),
+            operation_verification_sha256="e" * 64,
+        )
+        assert selected.selected_identity == _identity("b")
 
-    handle.reopen()
+        handle.reopen()
 
     assert restarted == [True]
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
+
+
+def test_recovery_artifacts_finalize_only_after_selected_identity_is_sealed(
+    isolated_control: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    identities = iter((_identity("a"), _identity("b")))
+    events: list[str] = []
+    monkeypatch.setattr(
+        fence_module,
+        "_quiesce_and_stop_daemon",
+        lambda _intent, *, timeout_sec: DaemonStopResult(False, "not running"),
+    )
+    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: False)
+    monkeypatch.setattr(
+        fence_module,
+        "capture_installation_identity",
+        lambda _config: next(identities),
+    )
+    monkeypatch.setattr(
+        fence_module,
+        "verify_reopen_state",
+        lambda *_args, **_kwargs: _verification("b"),
+    )
+
+    def finalize() -> None:
+        persisted = read_maintenance_manifest()
+        assert persisted is not None
+        assert persisted.phase is MaintenancePhase.VERIFYING
+        assert persisted.selected_identity == _identity("b")
+        assert read_maintenance_intent() is not None
+        events.append("finalize")
+
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+        handle = enter_offline_maintenance(
+            _config(tmp_path),
+            operation_context=operation,
+            operation_journal_kind="store-restore-v1",
+            operation_journal_id="restore-finalize",
+        )
+        handle.verify_current_and_reopen(
+            evidence={"outcome": "restored"},
+            finalize=finalize,
+        )
+
+    assert events == ["finalize"]
     assert read_maintenance_intent() is None
     assert read_maintenance_manifest() is None
 
@@ -264,19 +439,20 @@ def test_reopen_restart_failure_is_reported_after_safe_barrier_clear(
         lambda *_args, **_kwargs: _verification("a"),
     )
     monkeypatch.setattr(fence_module, "_restart_daemon", lambda: False)
-    handle = enter_offline_maintenance(
-        _config(tmp_path),
-        operation="index encryption",
-        operation_journal_kind="index-encryption",
-        operation_journal_id="encrypt-2",
-    )
-    handle.begin_verification(
-        expected_identity_sha256=installation_identity_sha256(_identity()),
-        operation_verification_sha256="e" * 64,
-    )
+    with operation_scope(_INDEX_ENCRYPT_OPERATION, initiator=Initiator.CLI) as operation:
+        handle = enter_offline_maintenance(
+            _config(tmp_path),
+            operation_context=operation,
+            operation_journal_kind="index-encryption",
+            operation_journal_id="encrypt-2",
+        )
+        handle.begin_verification(
+            expected_identity_sha256=installation_identity_sha256(_identity()),
+            operation_verification_sha256="e" * 64,
+        )
 
-    with pytest.raises(MaintenanceFenceError, match="verified.*restart"):
-        handle.reopen()
+        with pytest.raises(MaintenanceFenceError, match="verified.*restart"):
+            handle.reopen()
 
     assert read_maintenance_intent() is None
     assert read_maintenance_manifest() is None

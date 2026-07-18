@@ -7,6 +7,11 @@ from pathlib import Path
 import pytest
 
 from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
+from daecore.daemon.maintenance import adjudication as adjudication_module
+from daecore.daemon.maintenance.adjudication import (
+    RecoveryDecisionKind,
+    adjudicate_maintenance_recovery,
+)
 from daecore.daemon.maintenance.intent import (
     begin_maintenance_intent,
     maintenance_intent_path,
@@ -18,6 +23,8 @@ from daecore.daemon.maintenance.manifest import (
     MaintenanceManifestIntegrityError,
     MaintenancePhase,
     RecoveryDisposition,
+    abort_maintenance_entry,
+    abort_provisional_maintenance_recovery,
     adopt_maintenance_manifest,
     begin_maintenance_manifest,
     clear_intent_only_recovery,
@@ -27,6 +34,9 @@ from daecore.daemon.maintenance.manifest import (
     resume_adopted_maintenance,
     transition_maintenance_manifest,
 )
+from daecore.operations.registry import policy_binding_for
+
+_OPERATION_TYPE = "daecore.cli.memory.reclassify.apply"
 
 
 @pytest.fixture
@@ -46,13 +56,30 @@ def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return base / "daecore-control" / "control"
 
 
-def _lease(operation: str = "classifier promotion"):
+def _lease(operation: str = _OPERATION_TYPE):
     attempt = acquire_lifecycle_lease(
         LifecycleMode.MAINTENANCE,
         operation=operation,
     )
     assert attempt.lease is not None
     return attempt.lease
+
+
+def test_abort_entry_removes_exact_entering_manifest_then_intent(
+    isolated_control: Path,
+) -> None:
+    lease, intent, manifest = _begin_pair()
+    try:
+        assert abort_maintenance_entry(
+            lease=lease,
+            expected_manifest_hash=manifest.manifest_hash,
+            expected_intent_hash=intent.intent_hash,
+        ) is True
+    finally:
+        lease.release()
+
+    assert read_maintenance_manifest() is None
+    assert not maintenance_intent_path().exists()
 
 
 def _begin_pair():
@@ -64,6 +91,7 @@ def _begin_pair():
         operation_journal_kind="classifier-promotion",
         operation_journal_id="promotion-2026-07-17",
         daemon_was_running=True,
+        operation_binding=policy_binding_for(_OPERATION_TYPE),
     )
     return lease, intent, manifest
 
@@ -103,6 +131,20 @@ def _transition(
     )
 
 
+def _adjudicate(
+    monkeypatch: pytest.MonkeyPatch,
+    intent,
+    *,
+    seed: str = "a",
+):
+    monkeypatch.setattr(
+        adjudication_module,
+        "capture_installation_identity",
+        lambda _config: _identity(seed),
+    )
+    return adjudicate_maintenance_recovery(object(), intent=intent)
+
+
 def test_manifest_uses_external_lifecycle_state(isolated_control: Path) -> None:
     assert maintenance_manifest_path() == isolated_control / "maintenance-operation.json"
 
@@ -139,6 +181,7 @@ def test_same_owner_reuses_exact_manifest(isolated_control: Path) -> None:
             operation_journal_kind="classifier-promotion",
             operation_journal_id="promotion-2026-07-17",
             daemon_was_running=True,
+            operation_binding=policy_binding_for(_OPERATION_TYPE),
         )
     finally:
         lease.release()
@@ -157,6 +200,7 @@ def test_conflicting_manifest_is_not_overwritten(isolated_control: Path) -> None
                 operation_journal_kind="classifier-promotion",
                 operation_journal_id="different-journal",
                 daemon_was_running=True,
+                operation_binding=policy_binding_for(_OPERATION_TYPE),
             )
     finally:
         lease.release()
@@ -186,8 +230,44 @@ def test_invalid_manifest_fails_closed_without_rewrite(
     assert path.read_bytes() == payload
 
 
+def test_prior_schema_manifest_refuses_with_version_diagnostic(
+    isolated_control: Path,
+) -> None:
+    """A version-1 artifact must fail as a version mismatch, not corruption.
+
+    Version 1 lacked the policy-binding fields, so the exact-key-set check
+    would otherwise misreport an older runtime's coherent manifest as
+    field-level corruption and hide the actual remedy (recover with the
+    runtime that opened maintenance, or the manual runbook).
+    """
+    lease, _intent, _manifest = _begin_pair()
+    lease.release()
+    path = maintenance_manifest_path()
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["schema_version"] = 1
+    for legacy_missing in (
+        "operation_type",
+        "descriptor_schema_version",
+        "descriptor_hash",
+        "registry_generation",
+        "resource_profile",
+    ):
+        payload.pop(legacy_missing)
+    stale = json.dumps(payload, sort_keys=True).encode("utf-8")
+    path.write_bytes(stale)
+
+    with pytest.raises(
+        MaintenanceManifestIntegrityError,
+        match="unsupported maintenance manifest schema",
+    ):
+        read_maintenance_manifest()
+
+    assert path.read_bytes() == stale
+
+
 def test_adoption_preserves_intent_and_appends_original_owner_lineage(
     isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first_lease, intent, original = _begin_pair()
     original = _transition(
@@ -198,18 +278,13 @@ def test_adoption_preserves_intent_and_appends_original_owner_lineage(
     )
     first_lease.release()
     intent_bytes = maintenance_intent_path().read_bytes()
+    decision = _adjudicate(monkeypatch, intent)
 
     recovery_lease = _lease()
     try:
         adopted = adopt_maintenance_manifest(
             lease=recovery_lease,
-            expected_intent_hash=intent.intent_hash,
-            expected_correlation_id=intent.correlation_id,
-            operation_journal_kind=original.operation_journal_kind,
-            operation_journal_id=original.operation_journal_id,
-            disposition=RecoveryDisposition.ROLL_FORWARD,
-            resume_phase=MaintenancePhase.VERIFYING,
-            evidence_sha256="a" * 64,
+            decision=decision,
         )
     finally:
         recovery_lease.release()
@@ -225,106 +300,14 @@ def test_adoption_preserves_intent_and_appends_original_owner_lineage(
     assert entry.prior_phase is MaintenancePhase.FENCED
     assert entry.adopter_pid == os.getpid()
     assert entry.correlation_id == recovery_lease.correlation_id
-    assert entry.disposition is RecoveryDisposition.ROLL_FORWARD
+    assert entry.disposition is RecoveryDisposition.ROLL_BACK
     assert entry.resume_phase is MaintenancePhase.VERIFYING
-    assert entry.evidence_sha256 == "a" * 64
+    assert entry.evidence_sha256 == decision.evidence_sha256
 
 
-def test_same_recovery_lease_reuses_exact_adoption(isolated_control: Path) -> None:
-    first_lease, intent, original = _begin_pair()
-    first_lease.release()
-    recovery_lease = _lease()
-    try:
-        first = adopt_maintenance_manifest(
-            lease=recovery_lease,
-            expected_intent_hash=intent.intent_hash,
-            expected_correlation_id=intent.correlation_id,
-            operation_journal_kind=original.operation_journal_kind,
-            operation_journal_id=original.operation_journal_id,
-            disposition=RecoveryDisposition.ROLL_BACK,
-            resume_phase=MaintenancePhase.ROLLBACK,
-            evidence_sha256="b" * 64,
-        )
-        second = adopt_maintenance_manifest(
-            lease=recovery_lease,
-            expected_intent_hash=intent.intent_hash,
-            expected_correlation_id=intent.correlation_id,
-            operation_journal_kind=original.operation_journal_kind,
-            operation_journal_id=original.operation_journal_id,
-            disposition=RecoveryDisposition.ROLL_BACK,
-            resume_phase=MaintenancePhase.ROLLBACK,
-            evidence_sha256="b" * 64,
-        )
-    finally:
-        recovery_lease.release()
-
-    assert second == first
-    assert len(second.recovery_lineage) == 1
-
-
-@pytest.mark.parametrize(
-    ("overrides", "match"),
-    [
-        ({"expected_intent_hash": "f" * 64}, "intent"),
-        ({"expected_correlation_id": "f" * 32}, "correlation"),
-        ({"operation_journal_kind": "other"}, "journal"),
-        ({"operation_journal_id": "other"}, "journal"),
-        ({"evidence_sha256": "short"}, "evidence"),
-    ],
-)
-def test_adoption_rejects_mismatched_recovery_authority(
+def test_same_recovery_lease_reuses_exact_adoption(
     isolated_control: Path,
-    overrides: dict[str, str],
-    match: str,
-) -> None:
-    first_lease, intent, original = _begin_pair()
-    first_lease.release()
-    before_intent = maintenance_intent_path().read_bytes()
-    before_manifest = maintenance_manifest_path().read_bytes()
-    arguments = {
-        "expected_intent_hash": intent.intent_hash,
-        "expected_correlation_id": intent.correlation_id,
-        "operation_journal_kind": original.operation_journal_kind,
-        "operation_journal_id": original.operation_journal_id,
-        "disposition": RecoveryDisposition.ROLL_FORWARD,
-        "resume_phase": MaintenancePhase.VERIFYING,
-        "evidence_sha256": "c" * 64,
-    }
-    arguments.update(overrides)
-    recovery_lease = _lease()
-    try:
-        with pytest.raises(MaintenanceManifestConflictError, match=match):
-            adopt_maintenance_manifest(lease=recovery_lease, **arguments)
-    finally:
-        recovery_lease.release()
-
-    assert maintenance_intent_path().read_bytes() == before_intent
-    assert maintenance_manifest_path().read_bytes() == before_manifest
-
-
-def test_adoption_requires_existing_valid_intent(isolated_control: Path) -> None:
-    first_lease, intent, original = _begin_pair()
-    first_lease.release()
-    maintenance_intent_path().unlink()
-    recovery_lease = _lease()
-    try:
-        with pytest.raises(MaintenanceManifestConflictError, match="intent"):
-            adopt_maintenance_manifest(
-                lease=recovery_lease,
-                expected_intent_hash=intent.intent_hash,
-                expected_correlation_id=intent.correlation_id,
-                operation_journal_kind=original.operation_journal_kind,
-                operation_journal_id=original.operation_journal_id,
-                disposition=RecoveryDisposition.ROLL_FORWARD,
-                resume_phase=MaintenancePhase.VERIFYING,
-                evidence_sha256="d" * 64,
-            )
-    finally:
-        recovery_lease.release()
-
-
-def test_second_adoption_appends_lineage_without_rewriting_original_owner(
-    isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first_lease, intent, original = _begin_pair()
     original = _transition(
@@ -334,31 +317,106 @@ def test_second_adoption_appends_lineage_without_rewriting_original_owner(
         installation_identity=_identity(),
     )
     first_lease.release()
+    decision = _adjudicate(monkeypatch, intent)
+    recovery_lease = _lease()
+    try:
+        first = adopt_maintenance_manifest(
+            lease=recovery_lease,
+            decision=decision,
+        )
+        second = adopt_maintenance_manifest(
+            lease=recovery_lease,
+            decision=decision,
+        )
+    finally:
+        recovery_lease.release()
+
+    assert second == first
+    assert len(second.recovery_lineage) == 1
+
+
+def test_adoption_rejects_a_decision_staled_by_manifest_change(
+    isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_lease, intent, original = _begin_pair()
+    original = _transition(
+        first_lease,
+        original,
+        MaintenancePhase.FENCED,
+        installation_identity=_identity(),
+    )
+    decision = _adjudicate(monkeypatch, intent)
+    original = _transition(first_lease, original, MaintenancePhase.CUTOVER)
+    first_lease.release()
+    before_intent = maintenance_intent_path().read_bytes()
+    before_manifest = maintenance_manifest_path().read_bytes()
+    recovery_lease = _lease()
+    try:
+        with pytest.raises(MaintenanceManifestConflictError, match="stale"):
+            adopt_maintenance_manifest(
+                lease=recovery_lease,
+                decision=decision,
+            )
+    finally:
+        recovery_lease.release()
+
+    assert maintenance_intent_path().read_bytes() == before_intent
+    assert maintenance_manifest_path().read_bytes() == before_manifest
+
+
+def test_adoption_requires_existing_valid_intent(
+    isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_lease, intent, original = _begin_pair()
+    original = _transition(
+        first_lease,
+        original,
+        MaintenancePhase.FENCED,
+        installation_identity=_identity(),
+    )
+    first_lease.release()
+    decision = _adjudicate(monkeypatch, intent)
+    maintenance_intent_path().unlink()
+    recovery_lease = _lease()
+    try:
+        with pytest.raises(MaintenanceManifestConflictError, match="intent"):
+            adopt_maintenance_manifest(
+                lease=recovery_lease,
+                decision=decision,
+            )
+    finally:
+        recovery_lease.release()
+
+
+def test_second_adoption_appends_lineage_without_rewriting_original_owner(
+    isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_lease, intent, original = _begin_pair()
+    original = _transition(
+        first_lease,
+        original,
+        MaintenancePhase.FENCED,
+        installation_identity=_identity(),
+    )
+    first_lease.release()
+    first_decision = _adjudicate(monkeypatch, intent)
     first_recovery = _lease()
     try:
         first = adopt_maintenance_manifest(
             lease=first_recovery,
-            expected_intent_hash=intent.intent_hash,
-            expected_correlation_id=intent.correlation_id,
-            operation_journal_kind=original.operation_journal_kind,
-            operation_journal_id=original.operation_journal_id,
-            disposition=RecoveryDisposition.ROLL_FORWARD,
-            resume_phase=MaintenancePhase.VERIFYING,
-            evidence_sha256="e" * 64,
+            decision=first_decision,
         )
     finally:
         first_recovery.release()
+    second_decision = _adjudicate(monkeypatch, intent)
     second_recovery = _lease()
     try:
         second = adopt_maintenance_manifest(
             lease=second_recovery,
-            expected_intent_hash=intent.intent_hash,
-            expected_correlation_id=intent.correlation_id,
-            operation_journal_kind=original.operation_journal_kind,
-            operation_journal_id=original.operation_journal_id,
-            disposition=RecoveryDisposition.ROLL_BACK,
-            resume_phase=MaintenancePhase.ROLLBACK,
-            evidence_sha256="f" * 64,
+            decision=second_decision,
         )
     finally:
         second_recovery.release()
@@ -388,6 +446,7 @@ def test_manifest_publication_failure_does_not_claim_success(
                 operation_journal_kind="classifier-promotion",
                 operation_journal_id="promotion-2026-07-17",
                 daemon_was_running=True,
+                operation_binding=policy_binding_for(_OPERATION_TYPE),
             )
     finally:
         lease.release()
@@ -409,6 +468,7 @@ def test_adoption_publication_failure_preserves_original_manifest(
         installation_identity=_identity(),
     )
     first_lease.release()
+    decision = _adjudicate(monkeypatch, intent)
     before = maintenance_manifest_path().read_bytes()
     recovery_lease = _lease()
     monkeypatch.setattr(manifest_module, "atomic_write_bytes", lambda *_args: False)
@@ -416,13 +476,7 @@ def test_adoption_publication_failure_preserves_original_manifest(
         with pytest.raises(MaintenanceManifestError, match="publish"):
             adopt_maintenance_manifest(
                 lease=recovery_lease,
-                expected_intent_hash=intent.intent_hash,
-                expected_correlation_id=intent.correlation_id,
-                operation_journal_kind=original.operation_journal_kind,
-                operation_journal_id=original.operation_journal_id,
-                disposition=RecoveryDisposition.ROLL_FORWARD,
-                resume_phase=MaintenancePhase.VERIFYING,
-                evidence_sha256="a" * 64,
+                decision=decision,
             )
     finally:
         recovery_lease.release()
@@ -430,24 +484,20 @@ def test_adoption_publication_failure_preserves_original_manifest(
     assert maintenance_manifest_path().read_bytes() == before
 
 
-def test_entering_recovery_cannot_roll_forward_without_frozen_identity(
+def test_provisional_entry_decision_cannot_adopt_recovery_ownership(
     isolated_control: Path,
 ) -> None:
     first_lease, intent, original = _begin_pair()
     first_lease.release()
+    decision = adjudicate_maintenance_recovery(object(), intent=intent)
+    assert decision.kind is RecoveryDecisionKind.ABORT_PROVISIONAL_ENTRY
     before = maintenance_manifest_path().read_bytes()
     recovery_lease = _lease()
     try:
-        with pytest.raises(MaintenanceManifestConflictError, match="frozen identity"):
+        with pytest.raises(MaintenanceManifestConflictError, match="authorize adoption"):
             adopt_maintenance_manifest(
                 lease=recovery_lease,
-                expected_intent_hash=intent.intent_hash,
-                expected_correlation_id=intent.correlation_id,
-                operation_journal_kind=original.operation_journal_kind,
-                operation_journal_id=original.operation_journal_id,
-                disposition=RecoveryDisposition.ROLL_FORWARD,
-                resume_phase=MaintenancePhase.VERIFYING,
-                evidence_sha256="a" * 64,
+                decision=decision,
             )
     finally:
         recovery_lease.release()
@@ -461,12 +511,12 @@ def test_intent_only_recovery_clears_exact_dead_owner_barrier(
     lease = _lease()
     intent = begin_maintenance_intent(lease=lease)
     lease.release()
+    decision = adjudicate_maintenance_recovery(object(), intent=intent)
     recovery_lease = _lease()
     try:
         assert clear_intent_only_recovery(
             lease=recovery_lease,
-            expected_intent_hash=intent.intent_hash,
-            expected_correlation_id=intent.correlation_id,
+            decision=decision,
         ) is True
     finally:
         recovery_lease.release()
@@ -478,7 +528,17 @@ def test_intent_only_recovery_clears_exact_dead_owner_barrier(
 def test_intent_only_recovery_refuses_when_manifest_exists(
     isolated_control: Path,
 ) -> None:
-    first_lease, intent, _manifest = _begin_pair()
+    first_lease = _lease()
+    intent = begin_maintenance_intent(lease=first_lease)
+    decision = adjudicate_maintenance_recovery(object(), intent=intent)
+    begin_maintenance_manifest(
+        lease=first_lease,
+        intent=intent,
+        operation_journal_kind="classifier-promotion",
+        operation_journal_id="promotion-2026-07-17",
+        daemon_was_running=True,
+        operation_binding=policy_binding_for(_OPERATION_TYPE),
+    )
     first_lease.release()
     before_intent = maintenance_intent_path().read_bytes()
     before_manifest = maintenance_manifest_path().read_bytes()
@@ -487,8 +547,7 @@ def test_intent_only_recovery_refuses_when_manifest_exists(
         with pytest.raises(MaintenanceManifestConflictError, match="manifest"):
             clear_intent_only_recovery(
                 lease=recovery_lease,
-                expected_intent_hash=intent.intent_hash,
-                expected_correlation_id=intent.correlation_id,
+                decision=decision,
             )
     finally:
         recovery_lease.release()
@@ -497,34 +556,23 @@ def test_intent_only_recovery_refuses_when_manifest_exists(
     assert maintenance_manifest_path().read_bytes() == before_manifest
 
 
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"expected_intent_hash": "f" * 64},
-        {"expected_correlation_id": "f" * 32},
-    ],
-)
-def test_intent_only_recovery_requires_exact_original_identity(
+def test_provisional_entry_recovery_removes_manifest_before_intent(
     isolated_control: Path,
-    overrides: dict[str, str],
 ) -> None:
-    lease = _lease()
-    intent = begin_maintenance_intent(lease=lease)
-    lease.release()
-    before = maintenance_intent_path().read_bytes()
-    arguments = {
-        "expected_intent_hash": intent.intent_hash,
-        "expected_correlation_id": intent.correlation_id,
-    }
-    arguments.update(overrides)
+    first_lease, intent, _manifest = _begin_pair()
+    first_lease.release()
+    decision = adjudicate_maintenance_recovery(object(), intent=intent)
     recovery_lease = _lease()
     try:
-        with pytest.raises(MaintenanceManifestConflictError, match="intent"):
-            clear_intent_only_recovery(lease=recovery_lease, **arguments)
+        assert abort_provisional_maintenance_recovery(
+            lease=recovery_lease,
+            decision=decision,
+        ) is True
     finally:
         recovery_lease.release()
 
-    assert maintenance_intent_path().read_bytes() == before
+    assert read_maintenance_manifest() is None
+    assert not maintenance_intent_path().exists()
 
 
 def test_manifest_document_contains_no_absolute_home_paths(
@@ -640,54 +688,24 @@ def test_new_coordinator_cannot_transition_without_adoption(
         recovery_lease.release()
 
 
-@pytest.mark.parametrize(
-    ("disposition", "resume_phase"),
-    [
-        (RecoveryDisposition.ROLL_FORWARD, MaintenancePhase.ROLLBACK),
-        (RecoveryDisposition.ROLL_BACK, MaintenancePhase.CUTOVER),
-        (RecoveryDisposition.CLEAR_INTENT_ONLY, MaintenancePhase.REOPENING),
-    ],
-)
-def test_adoption_rejects_ambiguous_disposition_resume_pairs(
+def test_adjudicated_recovery_resumes_only_verification(
     isolated_control: Path,
-    disposition: RecoveryDisposition,
-    resume_phase: MaintenancePhase,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first_lease, intent, original = _begin_pair()
+    original = _transition(
+        first_lease,
+        original,
+        MaintenancePhase.FENCED,
+        installation_identity=_identity(),
+    )
     first_lease.release()
-    recovery_lease = _lease()
-    try:
-        with pytest.raises(MaintenanceManifestConflictError, match="resume"):
-            adopt_maintenance_manifest(
-                lease=recovery_lease,
-                expected_intent_hash=intent.intent_hash,
-                expected_correlation_id=intent.correlation_id,
-                operation_journal_kind=original.operation_journal_kind,
-                operation_journal_id=original.operation_journal_id,
-                disposition=disposition,
-                resume_phase=resume_phase,
-                evidence_sha256="a" * 64,
-            )
-    finally:
-        recovery_lease.release()
-
-
-def test_adopted_recovery_resumes_only_the_recorded_phase(
-    isolated_control: Path,
-) -> None:
-    first_lease, intent, original = _begin_pair()
-    first_lease.release()
+    decision = _adjudicate(monkeypatch, intent)
     recovery_lease = _lease()
     try:
         adopted = adopt_maintenance_manifest(
             lease=recovery_lease,
-            expected_intent_hash=intent.intent_hash,
-            expected_correlation_id=intent.correlation_id,
-            operation_journal_kind=original.operation_journal_kind,
-            operation_journal_id=original.operation_journal_id,
-            disposition=RecoveryDisposition.ROLL_BACK,
-            resume_phase=MaintenancePhase.REOPENING,
-            evidence_sha256="a" * 64,
+            decision=decision,
         )
         with pytest.raises(MaintenanceManifestConflictError, match="recovery"):
             _transition(
@@ -698,13 +716,13 @@ def test_adopted_recovery_resumes_only_the_recorded_phase(
         resumed = resume_adopted_maintenance(
             lease=recovery_lease,
             expected_manifest_hash=adopted.manifest_hash,
-            verification_sha256="b" * 64,
+            installation_identity=_identity(),
         )
     finally:
         recovery_lease.release()
 
-    assert resumed.phase is MaintenancePhase.REOPENING
-    assert resumed.reopen_verification_sha256 == "b" * 64
+    assert resumed.phase is MaintenancePhase.VERIFYING
+    assert resumed.selected_identity == _identity()
 
 
 def test_complete_reopen_removes_manifest_before_spawn_barrier(
@@ -802,12 +820,12 @@ def test_reopen_interruption_leaves_recoverable_intent_barrier(
     assert maintenance_intent_path().exists()
 
     monkeypatch.setattr(manifest_module, "_unlink_path", real_unlink)
+    decision = adjudicate_maintenance_recovery(object(), intent=intent)
     recovery_lease = _lease()
     try:
         assert clear_intent_only_recovery(
             lease=recovery_lease,
-            expected_intent_hash=intent.intent_hash,
-            expected_correlation_id=intent.correlation_id,
+            decision=decision,
         ) is True
     finally:
         recovery_lease.release()

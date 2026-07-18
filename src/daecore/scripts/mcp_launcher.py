@@ -1002,6 +1002,19 @@ def _render_uninstall_spawn_refusal():
     return refusal
 
 
+def _render_maintenance_spawn_refusal():
+    """Render and return the durable maintenance barrier, when present."""
+    from daecore.daemon.spawn_guard import (
+        maintenance_artifact_spawn_refusal,
+        render_daemon_spawn_refusal,
+    )
+
+    refusal = maintenance_artifact_spawn_refusal()
+    if refusal is not None:
+        render_daemon_spawn_refusal(refusal)
+    return refusal
+
+
 def _lifecycle_disabled() -> bool:
     """True when this launcher is disabled at user or current-project scope."""
     from daecore.sentinel.lifecycle import is_disabled_any
@@ -1779,6 +1792,67 @@ def _spawn_and_wait_with_backoff(
     return False
 
 
+# Stable daemon-service control surface for coordinators outside this launcher.
+# The launcher keeps its internal names because they are used throughout its
+# own transport flow; these public functions are the supported cross-module
+# boundary.
+def daemon_pidfile_path() -> Path:
+    return _pidfile_path()
+
+
+def resolve_daemon_endpoint() -> tuple[str, str, int, bool]:
+    return _resolve_daemon_url()
+
+
+def daemon_endpoint_alive(host: str, port: int, timeout: float = 2.0) -> bool:
+    return _tcp_alive(host, port, timeout=timeout)
+
+
+def read_daemon_health(host: str, port: int, timeout: float = 2.0) -> dict | None:
+    return _read_daemon_health(host, port, timeout=timeout)
+
+
+def health_identifies_daecore(payload: dict | None) -> bool:
+    return _health_claims_daecore(payload)
+
+
+def pidfile_identifies_daemon(host: str, port: int) -> bool:
+    return _pidfile_claims_daemon(host, port)
+
+
+def daemon_process_id(host: str, port: int) -> int | None:
+    return _pidfile_daemon_pid(host, port)
+
+
+def terminate_daemon_process(pid: int) -> bool:
+    return _terminate_pid(pid)
+
+
+def wait_for_daemon_endpoint_down(
+    host: str,
+    port: int,
+    timeout_sec: float = 10.0,
+) -> bool:
+    return _wait_for_tcp_down(host, port, timeout_sec=timeout_sec)
+
+
+def daemon_alive_and_trusted(
+    host: str,
+    port: int,
+    *,
+    explicit_url: bool = False,
+) -> bool:
+    return _daemon_alive_and_trusted(host, port, explicit_url=explicit_url)
+
+
+def spawn_and_wait_for_daemon(
+    host: str,
+    port: int,
+    explicit_url: bool,
+) -> bool:
+    return _spawn_and_wait_with_backoff(host, port, explicit_url)
+
+
 def _route_and_run() -> None:
     """Dispatch by `DAECORE_DAEMON_MODE`. The single decision point.
 
@@ -1801,6 +1875,8 @@ def _route_and_run() -> None:
     # external, but this ordering also preserves the precise structured reason
     # instead of appending a misleading "failed to bind" error.
     if _render_uninstall_spawn_refusal() is not None:
+        sys.exit(2)
+    if _render_maintenance_spawn_refusal() is not None:
         sys.exit(2)
 
     mode = _env_get('DAECORE_DAEMON_MODE').lower()

@@ -163,6 +163,7 @@ class HealthToolTests(unittest.TestCase):
 
         self.assertIn('last_index_duration: 1234 ms (1.23s)', out)
 
+    @pytest.mark.usefixtures('generation_publication_authority')
     def test_health_and_index_resource_pin_the_resolved_generation(self):
         import json
         from unittest import mock

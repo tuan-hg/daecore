@@ -18,15 +18,23 @@ from daecore.daemon.maintenance.intent import (
     _fsync_parent,
     _hash_fields,
     _is_lower_hex,
+    _is_unicode_scalar_text,
     _read_path,
     _unlink_path,
     maintenance_intent_path,
     read_maintenance_intent,
     validate_maintenance_lease,
 )
+from daecore.operations.contract import OperationPolicyBinding, Posture
 from daecore.time_utils import format_time, parse_time, utc_now
 
-MAINTENANCE_MANIFEST_SCHEMA_VERSION: Final[int] = 1
+# Version 2 added the operation policy binding (operation_type,
+# descriptor_schema_version, descriptor_hash, registry_generation,
+# resource_profile). There is no cross-version reader: a version-1 artifact
+# refuses with the schema diagnostic below, which routes the operator to
+# recover with the runtime that opened maintenance or to the documented
+# manual runbook.
+MAINTENANCE_MANIFEST_SCHEMA_VERSION: Final[int] = 2
 
 
 class MaintenancePhase(str, Enum):
@@ -116,7 +124,12 @@ class MaintenanceManifest:
     schema_version: int
     operation_id: str
     operation: str
+    operation_type: str
+    descriptor_schema_version: int
+    descriptor_hash: str
+    registry_generation: str
     posture: str
+    resource_profile: str
     daemon_was_running: bool
     intent_hash: str
     intent_correlation_id: str
@@ -138,7 +151,12 @@ class MaintenanceManifest:
             "schema_version": self.schema_version,
             "operation_id": self.operation_id,
             "operation": self.operation,
+            "operation_type": self.operation_type,
+            "descriptor_schema_version": self.descriptor_schema_version,
+            "descriptor_hash": self.descriptor_hash,
+            "registry_generation": self.registry_generation,
             "posture": self.posture,
+            "resource_profile": self.resource_profile,
             "daemon_was_running": self.daemon_was_running,
             "intent_hash": self.intent_hash,
             "intent_correlation_id": self.intent_correlation_id,
@@ -174,7 +192,11 @@ def maintenance_manifest_path() -> Path:
 
 
 def _nonblank(value: object) -> bool:
-    return isinstance(value, str) and bool(value.strip()) and value == value.strip()
+    return (
+        _is_unicode_scalar_text(value)
+        and bool(value.strip())
+        and value == value.strip()
+    )
 
 
 def _parse_enum(enum_type: type[Enum], value: object, label: str) -> Any:
@@ -275,6 +297,11 @@ def _identity_from_dict(value: Any) -> InstallationIdentity:
             raise MaintenanceManifestIntegrityError(
                 "maintenance manifest absent-index identity is inconsistent"
             )
+    elif generation == 0 and pointer_sha is None:
+        if index_sha is None:
+            raise MaintenanceManifestIntegrityError(
+                "maintenance manifest legacy index identity is incomplete"
+            )
     elif pointer_sha is None or index_sha is None:
         raise MaintenanceManifestIntegrityError(
             "maintenance manifest present-index identity is incomplete"
@@ -370,17 +397,20 @@ def _manifest_from_dict(value: Any) -> MaintenanceManifest:
         raise MaintenanceManifestIntegrityError(
             "maintenance manifest root is not an object"
         )
-    if set(value) != _MANIFEST_KEYS:
-        raise MaintenanceManifestIntegrityError(
-            "maintenance manifest fields do not match the supported schema"
-        )
-    schema_version = value["schema_version"]
+    # Version first, key set second: an artifact written by a different
+    # runtime build must fail with the version diagnostic, not read as
+    # field-level corruption.
+    schema_version = value.get("schema_version")
     if (
         type(schema_version) is not int
         or schema_version != MAINTENANCE_MANIFEST_SCHEMA_VERSION
     ):
         raise MaintenanceManifestIntegrityError(
             "unsupported maintenance manifest schema"
+        )
+    if set(value) != _MANIFEST_KEYS:
+        raise MaintenanceManifestIntegrityError(
+            "maintenance manifest fields do not match the supported schema"
         )
     operation_id = value["operation_id"]
     if not _is_lower_hex(operation_id, 32):
@@ -389,6 +419,8 @@ def _manifest_from_dict(value: Any) -> MaintenanceManifest:
         )
     for key in (
         "operation",
+        "operation_type",
+        "resource_profile",
         "operation_journal_kind",
         "operation_journal_id",
         "original_owner_start_identity",
@@ -397,9 +429,30 @@ def _manifest_from_dict(value: Any) -> MaintenanceManifest:
             raise MaintenanceManifestIntegrityError(
                 f"maintenance manifest {key.replace('_', ' ')} is invalid"
             )
+    descriptor_schema_version = value["descriptor_schema_version"]
+    if type(descriptor_schema_version) is not int or descriptor_schema_version <= 0:
+        raise MaintenanceManifestIntegrityError(
+            "maintenance manifest descriptor schema version is invalid"
+        )
+    for key in ("descriptor_hash", "registry_generation"):
+        if not _is_lower_hex(value[key], 64):
+            raise MaintenanceManifestIntegrityError(
+                f"maintenance manifest {key.replace('_', ' ')} is invalid"
+            )
     if value["posture"] != "offline":
         raise MaintenanceManifestIntegrityError(
             "maintenance manifest posture is unsupported"
+        )
+    # Reads stay purely structural: no cross-check against the CURRENT
+    # runtime's registry. A manifest written by a different build must remain
+    # readable by status, spawn refusal, and recovery — otherwise a runtime
+    # upgrade that touches the owning operation's descriptor presents an
+    # in-flight recovery as artifact corruption and strands the installation.
+    # Policy-binding drift is adjudication's call, where the refusal carries
+    # recovery guidance.
+    if value["operation"] != value["operation_type"]:
+        raise MaintenanceManifestIntegrityError(
+            "maintenance manifest operation identity is inconsistent"
         )
     if type(value["daemon_was_running"]) is not bool:
         raise MaintenanceManifestIntegrityError(
@@ -456,7 +509,12 @@ def _manifest_from_dict(value: Any) -> MaintenanceManifest:
         schema_version=schema_version,
         operation_id=operation_id,
         operation=value["operation"],
+        operation_type=value["operation_type"],
+        descriptor_schema_version=descriptor_schema_version,
+        descriptor_hash=value["descriptor_hash"],
+        registry_generation=value["registry_generation"],
         posture=value["posture"],
+        resource_profile=value["resource_profile"],
         daemon_was_running=value["daemon_was_running"],
         intent_hash=value["intent_hash"],
         intent_correlation_id=value["intent_correlation_id"],
@@ -492,7 +550,12 @@ def read_maintenance_manifest() -> MaintenanceManifest | None:
         raise MaintenanceManifestIntegrityError(
             "maintenance manifest is not valid JSON"
         ) from exc
-    return _manifest_from_dict(value)
+    try:
+        return _manifest_from_dict(value)
+    except UnicodeError as exc:
+        raise MaintenanceManifestIntegrityError(
+            "maintenance manifest contains invalid Unicode"
+        ) from exc
 
 
 def _with_hash(fields: dict[str, Any]) -> MaintenanceManifest:
@@ -526,11 +589,19 @@ def _same_initial_manifest(
     journal_kind: str,
     journal_id: str,
     daemon_was_running: bool,
+    operation_binding: OperationPolicyBinding,
 ) -> bool:
     return (
         manifest.phase is MaintenancePhase.ENTERING
         and not manifest.recovery_lineage
         and manifest.operation == intent.operation
+        and manifest.operation_type == operation_binding.operation_type
+        and manifest.descriptor_schema_version
+        == operation_binding.descriptor_schema_version
+        and manifest.descriptor_hash == operation_binding.descriptor_hash
+        and manifest.registry_generation == operation_binding.registry_generation
+        and manifest.posture == operation_binding.effective_posture.value
+        and manifest.resource_profile == operation_binding.resource_profile
         and manifest.intent_hash == intent.intent_hash
         and manifest.intent_correlation_id == intent.correlation_id
         and manifest.original_owner_pid == intent.owner_pid
@@ -548,6 +619,7 @@ def begin_maintenance_manifest(
     operation_journal_kind: str,
     operation_journal_id: str,
     daemon_was_running: bool,
+    operation_binding: OperationPolicyBinding,
 ) -> MaintenanceManifest:
     """Publish the initial operation manifest after durable intent exists."""
     owner_pid, owner_start = validate_maintenance_lease(lease)
@@ -557,13 +629,38 @@ def begin_maintenance_manifest(
             "maintenance intent does not match the requested manifest"
         )
     if (
-        intent.operation != lease.operation
+        intent.operation != operation_binding.operation_type
+        or lease.operation != operation_binding.operation_type
         or intent.owner_pid != owner_pid
         or intent.owner_start_identity != owner_start
         or intent.correlation_id != lease.correlation_id
     ):
         raise MaintenanceManifestConflictError(
             "maintenance intent is not owned by the live coordinator"
+        )
+    if operation_binding.effective_posture is not Posture.OFFLINE:
+        raise MaintenanceManifestConflictError(
+            "maintenance operation binding is not offline"
+        )
+    try:
+        from daecore.operations.registry import descriptor_for, registry_generation
+
+        descriptor = descriptor_for(operation_binding.operation_type)
+        active_generation = registry_generation()
+    except Exception as exc:
+        raise MaintenanceManifestConflictError(
+            "maintenance operation policy cannot be resolved"
+        ) from exc
+    if (
+        descriptor is None
+        or descriptor.schema_version != operation_binding.descriptor_schema_version
+        or descriptor.descriptor_hash != operation_binding.descriptor_hash
+        or active_generation != operation_binding.registry_generation
+        or descriptor.minimum_posture is not Posture.OFFLINE
+        or descriptor.resource_claim.profile != operation_binding.resource_profile
+    ):
+        raise MaintenanceManifestConflictError(
+            "maintenance operation binding does not match this runtime"
         )
     if not _nonblank(operation_journal_kind) or not _nonblank(operation_journal_id):
         raise MaintenanceManifestConflictError(
@@ -581,6 +678,7 @@ def begin_maintenance_manifest(
             operation_journal_kind,
             operation_journal_id,
             daemon_was_running,
+            operation_binding,
         ):
             return existing
         raise MaintenanceManifestConflictError(
@@ -591,7 +689,12 @@ def begin_maintenance_manifest(
         "schema_version": MAINTENANCE_MANIFEST_SCHEMA_VERSION,
         "operation_id": uuid.uuid4().hex,
         "operation": intent.operation,
-        "posture": "offline",
+        "operation_type": operation_binding.operation_type,
+        "descriptor_schema_version": operation_binding.descriptor_schema_version,
+        "descriptor_hash": operation_binding.descriptor_hash,
+        "registry_generation": operation_binding.registry_generation,
+        "posture": operation_binding.effective_posture.value,
+        "resource_profile": operation_binding.resource_profile,
         "daemon_was_running": daemon_was_running,
         "intent_hash": intent.intent_hash,
         "intent_correlation_id": intent.correlation_id,
@@ -635,13 +738,7 @@ def _adoption_matches(
 def adopt_maintenance_manifest(
     *,
     lease: LifecycleLease,
-    expected_intent_hash: str,
-    expected_correlation_id: str,
-    operation_journal_kind: str,
-    operation_journal_id: str,
-    disposition: RecoveryDisposition,
-    resume_phase: MaintenancePhase,
-    evidence_sha256: str,
+    decision: Any,
 ) -> MaintenanceManifest:
     """Append a journal-authorized recovery owner without changing intent."""
     owner_pid, owner_start = validate_maintenance_lease(lease)
@@ -651,25 +748,60 @@ def adopt_maintenance_manifest(
     manifest = read_maintenance_manifest()
     if manifest is None:
         raise MaintenanceManifestConflictError("maintenance manifest is missing")
-    if (
-        intent.intent_hash != expected_intent_hash
-        or manifest.intent_hash != expected_intent_hash
-    ):
-        raise MaintenanceManifestConflictError("maintenance intent hash mismatch")
-    if (
-        intent.correlation_id != expected_correlation_id
-        or manifest.intent_correlation_id != expected_correlation_id
-    ):
+    from daecore.daemon.maintenance.adjudication import (
+        MaintenanceRecoveryAdjudicationError,
+        RecoveryDecisionKind,
+        _validate_runtime_decision_integrity,
+        validate_recovery_decision,
+    )
+
+    try:
+        _validate_runtime_decision_integrity(decision)
+        if manifest.recovery_lineage:
+            latest = manifest.recovery_lineage[-1]
+            if latest.correlation_id == lease.correlation_id:
+                if (
+                    decision.kind
+                    in {
+                        RecoveryDecisionKind.SELECT_IDENTITY,
+                        RecoveryDecisionKind.APPLY_OPERATION_JOURNAL,
+                    }
+                    and decision.operation_type == intent.operation
+                    and decision.expected_intent_hash == intent.intent_hash
+                    and decision.expected_correlation_id == intent.correlation_id
+                    and decision.operation_journal_kind
+                    == manifest.operation_journal_kind
+                    and decision.operation_journal_id
+                    == manifest.operation_journal_id
+                    and isinstance(decision.disposition, RecoveryDisposition)
+                    and isinstance(decision.resume_phase, MaintenancePhase)
+                    and _adoption_matches(
+                        latest,
+                        lease=lease,
+                        owner_pid=owner_pid,
+                        owner_start=owner_start,
+                        disposition=decision.disposition,
+                        resume_phase=decision.resume_phase,
+                        evidence_sha256=decision.evidence_sha256,
+                    )
+                ):
+                    return manifest
+                raise MaintenanceManifestConflictError(
+                    "recovery lease conflicts with its recorded adoption"
+                )
+        validate_recovery_decision(decision, intent=intent, manifest=manifest)
+    except MaintenanceRecoveryAdjudicationError as exc:
+        raise MaintenanceManifestConflictError(str(exc)) from exc
+    if decision.kind not in {
+        RecoveryDecisionKind.SELECT_IDENTITY,
+        RecoveryDecisionKind.APPLY_OPERATION_JOURNAL,
+    }:
         raise MaintenanceManifestConflictError(
-            "maintenance correlation id mismatch"
+            "maintenance recovery decision does not authorize adoption"
         )
-    if (
-        manifest.operation_journal_kind != operation_journal_kind
-        or manifest.operation_journal_id != operation_journal_id
-    ):
-        raise MaintenanceManifestConflictError(
-            "maintenance operation journal mismatch"
-        )
+    disposition = decision.disposition
+    resume_phase = decision.resume_phase
+    evidence_sha256 = decision.evidence_sha256
     if lease.operation != manifest.operation:
         raise MaintenanceManifestConflictError(
             "recovery lease operation does not match the manifest"
@@ -687,7 +819,11 @@ def adopt_maintenance_manifest(
             }
         ),
         RecoveryDisposition.ROLL_BACK: frozenset(
-            {MaintenancePhase.ROLLBACK, MaintenancePhase.REOPENING}
+            {
+                MaintenancePhase.ROLLBACK,
+                MaintenancePhase.VERIFYING,
+                MaintenancePhase.REOPENING,
+            }
         ),
         RecoveryDisposition.CLEAR_INTENT_ONLY: frozenset(),
     }
@@ -709,22 +845,6 @@ def adopt_maintenance_manifest(
         raise MaintenanceManifestConflictError(
             "roll-forward recovery requires a frozen identity"
         )
-    if manifest.recovery_lineage:
-        latest = manifest.recovery_lineage[-1]
-        if latest.correlation_id == lease.correlation_id:
-            if _adoption_matches(
-                latest,
-                lease=lease,
-                owner_pid=owner_pid,
-                owner_start=owner_start,
-                disposition=disposition,
-                resume_phase=resume_phase,
-                evidence_sha256=evidence_sha256,
-            ):
-                return manifest
-            raise MaintenanceManifestConflictError(
-                "recovery lease conflicts with its recorded adoption"
-            )
     now = format_time(utc_now())
     entry = RecoveryAdoption(
         sequence=len(manifest.recovery_lineage) + 1,
@@ -954,7 +1074,7 @@ def complete_maintenance_reopen(
     expected_manifest_hash: str,
     expected_intent_hash: str,
 ) -> bool:
-    """Commit reopening by removing the exact spawn barrier, then its manifest."""
+    """Commit reopening by removing the manifest, then the spawn barrier."""
     manifest, intent = _authorized_manifest(
         lease=lease,
         expected_manifest_hash=expected_manifest_hash,
@@ -996,31 +1116,87 @@ def complete_maintenance_reopen(
     return True
 
 
+def abort_maintenance_entry(
+    *,
+    lease: LifecycleLease,
+    expected_manifest_hash: str,
+    expected_intent_hash: str,
+) -> bool:
+    """Remove an exact provisional entry before operation work can begin."""
+    manifest, intent = _authorized_manifest(
+        lease=lease,
+        expected_manifest_hash=expected_manifest_hash,
+    )
+    if manifest.phase is not MaintenancePhase.ENTERING:
+        raise MaintenanceManifestConflictError(
+            "only an entering maintenance operation can abort cleanly"
+        )
+    if (
+        manifest.frozen_identity is not None
+        or manifest.selected_identity is not None
+        or manifest.recovery_lineage
+        or manifest.reopen_verification_sha256 is not None
+    ):
+        raise MaintenanceManifestConflictError(
+            "maintenance entry already contains operation or recovery evidence"
+        )
+    if intent.intent_hash != expected_intent_hash:
+        raise MaintenanceManifestConflictError("maintenance intent hash mismatch")
+    manifest_path = maintenance_manifest_path()
+    intent_path = maintenance_intent_path()
+    try:
+        _unlink_path(manifest_path)
+        _fsync_parent(manifest_path)
+    except OSError as exc:
+        raise MaintenanceManifestError(
+            f"cannot remove provisional maintenance manifest: {type(exc).__name__}: {exc}"
+        ) from exc
+    if read_maintenance_manifest() is not None:
+        raise MaintenanceManifestIntegrityError(
+            "provisional maintenance manifest remained after abort"
+        )
+    try:
+        _unlink_path(intent_path)
+        _fsync_parent(intent_path)
+    except OSError as exc:
+        raise MaintenanceManifestError(
+            f"cannot remove provisional maintenance intent: {type(exc).__name__}: {exc}"
+        ) from exc
+    if read_maintenance_intent() is not None:
+        raise MaintenanceManifestIntegrityError(
+            "provisional maintenance intent remained after abort"
+        )
+    return True
+
+
 def clear_intent_only_recovery(
     *,
     lease: LifecycleLease,
-    expected_intent_hash: str,
-    expected_correlation_id: str,
+    decision: Any,
 ) -> bool:
     """Clear a dead-owner intent only when no operation manifest exists."""
     validate_maintenance_lease(lease)
     intent = read_maintenance_intent()
     if intent is None:
         raise MaintenanceManifestConflictError("maintenance intent is missing")
-    if (
-        intent.intent_hash != expected_intent_hash
-        or intent.correlation_id != expected_correlation_id
-    ):
+    manifest = read_maintenance_manifest()
+    from daecore.daemon.maintenance.adjudication import (
+        MaintenanceRecoveryAdjudicationError,
+        RecoveryDecisionKind,
+        validate_recovery_decision,
+    )
+
+    try:
+        validate_recovery_decision(decision, intent=intent, manifest=manifest)
+    except MaintenanceRecoveryAdjudicationError as exc:
+        raise MaintenanceManifestConflictError(str(exc)) from exc
+    if decision.kind is not RecoveryDecisionKind.CLEAR_INTENT_ONLY:
         raise MaintenanceManifestConflictError(
-            "maintenance intent identity mismatch"
+            "maintenance recovery decision does not authorize intent removal"
         )
     if lease.operation != intent.operation:
         raise MaintenanceManifestConflictError(
             "recovery lease operation does not match the maintenance intent"
-        )
-    if read_maintenance_manifest() is not None:
-        raise MaintenanceManifestConflictError(
-            "maintenance manifest requires operation-specific recovery"
         )
     path = maintenance_intent_path()
     try:
@@ -1037,6 +1213,66 @@ def clear_intent_only_recovery(
     return True
 
 
+def abort_provisional_maintenance_recovery(
+    *,
+    lease: LifecycleLease,
+    decision: Any,
+) -> bool:
+    """Remove a dead owner's exact pre-frozen manifest and intent."""
+    validate_maintenance_lease(lease)
+    intent = read_maintenance_intent()
+    if intent is None:
+        raise MaintenanceManifestConflictError("maintenance intent is missing")
+    manifest = read_maintenance_manifest()
+    if manifest is None:
+        raise MaintenanceManifestConflictError("maintenance manifest is missing")
+    from daecore.daemon.maintenance.adjudication import (
+        MaintenanceRecoveryAdjudicationError,
+        RecoveryDecisionKind,
+        validate_recovery_decision,
+    )
+
+    try:
+        validate_recovery_decision(decision, intent=intent, manifest=manifest)
+    except MaintenanceRecoveryAdjudicationError as exc:
+        raise MaintenanceManifestConflictError(str(exc)) from exc
+    if decision.kind is not RecoveryDecisionKind.ABORT_PROVISIONAL_ENTRY:
+        raise MaintenanceManifestConflictError(
+            "maintenance recovery decision does not authorize entry abort"
+        )
+    if lease.operation != manifest.operation:
+        raise MaintenanceManifestConflictError(
+            "recovery lease operation does not match the manifest"
+        )
+    manifest_path = maintenance_manifest_path()
+    intent_path = maintenance_intent_path()
+    try:
+        _unlink_path(manifest_path)
+        _fsync_parent(manifest_path)
+    except OSError as exc:
+        raise MaintenanceManifestError(
+            "cannot remove provisional maintenance manifest: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+    if read_maintenance_manifest() is not None:
+        raise MaintenanceManifestIntegrityError(
+            "provisional maintenance manifest remained after recovery"
+        )
+    try:
+        _unlink_path(intent_path)
+        _fsync_parent(intent_path)
+    except OSError as exc:
+        raise MaintenanceManifestError(
+            "cannot remove provisional maintenance intent: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+    if read_maintenance_intent() is not None:
+        raise MaintenanceManifestIntegrityError(
+            "provisional maintenance intent remained after recovery"
+        )
+    return True
+
+
 __all__ = [
     "InstallationIdentity",
     "MAINTENANCE_MANIFEST_SCHEMA_VERSION",
@@ -1047,6 +1283,8 @@ __all__ = [
     "MaintenancePhase",
     "RecoveryAdoption",
     "RecoveryDisposition",
+    "abort_maintenance_entry",
+    "abort_provisional_maintenance_recovery",
     "adopt_maintenance_manifest",
     "begin_maintenance_manifest",
     "clear_intent_only_recovery",

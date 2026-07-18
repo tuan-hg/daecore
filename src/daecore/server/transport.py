@@ -95,6 +95,20 @@ def _common_boot() -> None:
     if _lock_snapshot().locked:
         return
 
+    # Establish the canonical memory plane before the daemon accepts content
+    # requests. This is an admitted mutation, not a side effect of health:
+    # fresh encrypted homes may need a key and initial schema, while existing
+    # stores are only opened and validated.
+    try:
+        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.server import _get_memory_store
+
+        with background_mutation_unit("memory-store-initialize") as admitted:
+            if admitted:
+                _get_memory_store().list_records(include_inactive=True)
+    except Exception as exc:  # noqa: BLE001 - health reports an unavailable plane
+        print(f"daecore: memory store initialization skipped ({exc})", file=sys.stderr)
+
     from daecore.observability import query_log
     from daecore.server.lifecycle import _profile
 
@@ -119,6 +133,7 @@ def _common_boot() -> None:
     # the helper never raises into boot, and a swallowed error retries on the
     # next activity. No throttle on startup — every boot is a real check.
     try:
+        from daecore.daemon.maintenance.quiescence import background_mutation_unit
         from daecore.memory.forget import maybe_sweep_due
         from daecore.server import _get_config, _get_memory_store
 
@@ -126,9 +141,16 @@ def _common_boot() -> None:
         # Sweep on the daemon's store so the deletions project live rather
         # than waiting for a manual refresh. Factory, not an instance: boot
         # must not pay for opening the store when no forget is due.
-        swept = maybe_sweep_due(
-            _get_config(), trigger='autonomous', store_factory=_get_memory_store,
-        )
+        with background_mutation_unit("due-forget-sweep") as admitted:
+            swept = (
+                maybe_sweep_due(
+                    _get_config(),
+                    trigger='autonomous',
+                    store_factory=_get_memory_store,
+                )
+                if admitted
+                else []
+            )
         _profile('forget_startup_sweep', (time.perf_counter() - t) * 1000)
         if swept:
             print(
@@ -170,6 +192,16 @@ def run_stdio() -> None:
     exit 0 silently with one stderr line. The MCP client surfaces the
     clean disconnect rather than blocking on a half-warm server.
     """
+    from daecore.daemon.spawn_guard import (
+        maintenance_artifact_spawn_refusal,
+        render_daemon_spawn_refusal,
+    )
+
+    maintenance = maintenance_artifact_spawn_refusal()
+    if maintenance is not None:
+        render_daemon_spawn_refusal(maintenance)
+        return
+
     try:
         from daecore.sentinel.lifecycle import is_disabled_any
         project_root = Path(os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd())
@@ -256,9 +288,9 @@ def _get_active_request_count_excluding_current() -> int:
 
 def maintenance_admission_refusal() -> dict[str, object] | None:
     """Return a structured content-admission refusal for durable maintenance."""
-    from daecore.daemon.spawn_guard import maintenance_intent_spawn_refusal
+    from daecore.daemon.spawn_guard import maintenance_artifact_spawn_refusal
 
-    decision = maintenance_intent_spawn_refusal()
+    decision = maintenance_artifact_spawn_refusal()
     if decision is None:
         return None
     return {
@@ -349,12 +381,40 @@ def _register_idle_tracking_once() -> None:
 # ASGI middleware registration — admin routes + drain gate
 # ---------------------------------------------------------------------------
 
-def quiesce_for_maintenance(
+_maintenance_quiesce_lock = threading.Lock()
+# Set by a reopen request to pre-empt an in-flight quiesce's waits: the
+# reopen POST arrives precisely when the quiesce outcome is unknown to the
+# coordinator, and its short client timeout must not expire against a lock
+# held across the full drain + quiescence budget — that would escalate a
+# clean provisional abort into an armed maintenance fence.
+_maintenance_quiesce_cancel = threading.Event()
+
+
+def _run_http_operation(path: str, fn):
+    """Execute one registered lifecycle route under central admission."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import HTTP_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    operation_type = HTTP_ENTRYPOINT_OPERATION_TYPES.get(
+        path,
+        f"daecore.http.unknown.{path.strip('/').replace('/', '.') or 'root'}",
+    )
+    with operation_scope(operation_type, initiator=Initiator.HTTP):
+        return fn()
+
+
+def _http_operation_refusal(exc):
+    from starlette.responses import JSONResponse
+
+    return JSONResponse(exc.refusal.as_dict(), status_code=503)
+
+
+def _quiesce_for_maintenance_unlocked(
     payload: dict,
     *,
     controller=None,
     quiescence_controller=None,
-    get_active_count=None,
     timeout_sec: float = 30.0,
 ) -> tuple[dict, int]:
     """Close admission and prove daemon background mutation is quiescent."""
@@ -363,11 +423,16 @@ def quiesce_for_maintenance(
         MaintenanceIntentIntegrityError,
         read_maintenance_intent,
     )
+    from daecore.daemon.maintenance.manifest import (
+        MaintenanceManifestIntegrityError,
+        MaintenancePhase,
+        read_maintenance_manifest,
+    )
     from daecore.daemon.maintenance.quiescence import get_quiescence_controller
 
     drain = controller or get_controller()
     quiescence = quiescence_controller or get_quiescence_controller()
-    active_count = get_active_count or _get_active_request_count_excluding_current
+    started_at = time.monotonic()
     if not isinstance(payload, dict):
         payload = {}
     expected_hash = payload.get('intent_hash')
@@ -385,6 +450,28 @@ def quiesce_for_maintenance(
             'quiesced': False,
             'error': 'maintenance intent is missing',
         }, 409)
+    try:
+        manifest = read_maintenance_manifest()
+    except MaintenanceManifestIntegrityError as exc:
+        return ({
+            'quiesced': False,
+            'error': 'maintenance manifest is invalid',
+            'reason': str(exc),
+        }, 409)
+    if manifest is None:
+        return ({
+            'quiesced': False,
+            'error': 'maintenance manifest is missing',
+        }, 409)
+    if (
+        manifest.phase is not MaintenancePhase.ENTERING
+        or manifest.intent_hash != intent.intent_hash
+        or manifest.intent_correlation_id != intent.correlation_id
+    ):
+        return ({
+            'quiesced': False,
+            'error': 'maintenance manifest is not an exact entering operation',
+        }, 409)
     if (
         expected_hash != intent.intent_hash
         or expected_correlation != intent.correlation_id
@@ -395,7 +482,10 @@ def quiesce_for_maintenance(
         }, 409)
 
     triggered = drain.request_drain()
-    final = drain.wait_for_drain(active_count, timeout_sec=timeout_sec)
+    final = drain.wait_for_drain(
+        timeout_sec=timeout_sec,
+        cancel_event=_maintenance_quiesce_cancel,
+    )
     if final is not DrainState.DRAINED:
         if triggered:
             drain.reopen_after_failed_maintenance()
@@ -403,13 +493,21 @@ def quiesce_for_maintenance(
             'quiesced': False,
             'drain_state': final.value,
             'triggered': triggered,
-            'error': 'accepted content calls did not drain',
+            'error': (
+                'quiescence cancelled by a reopen request'
+                if _maintenance_quiesce_cancel.is_set()
+                else 'accepted content calls did not drain'
+            ),
         }, 409)
 
     quiescence.request_quiescence(
         f'{intent.operation} ({intent.correlation_id})'
     )
-    quiesced = quiescence.wait_for_quiescence(timeout_sec=timeout_sec)
+    remaining = max(0.0, timeout_sec - (time.monotonic() - started_at))
+    quiesced = quiescence.wait_for_quiescence(
+        timeout_sec=remaining,
+        cancel_event=_maintenance_quiesce_cancel,
+    )
     snapshot = quiescence.snapshot()
     body = {
         'quiesced': quiesced,
@@ -423,11 +521,129 @@ def quiesce_for_maintenance(
         ],
     }
     if not quiesced:
-        body['error'] = 'background mutation did not quiesce'
+        body['error'] = (
+            'quiescence cancelled by a reopen request'
+            if _maintenance_quiesce_cancel.is_set()
+            else 'background mutation did not quiesce'
+        )
+        quiescence.reopen_after_failed_maintenance()
         if triggered:
             drain.reopen_after_failed_maintenance()
         return body, 409
     return body, 200
+
+
+def quiesce_for_maintenance(
+    payload: dict,
+    *,
+    controller=None,
+    quiescence_controller=None,
+    timeout_sec: float = 30.0,
+) -> tuple[dict, int]:
+    """Serialize maintenance quiescence against a concurrent cancellation."""
+    with _maintenance_quiesce_lock:
+        # A fresh quiesce owns the window: a cancel flag left over from an
+        # earlier reopen (its target quiesce already unwound) is stale.
+        _maintenance_quiesce_cancel.clear()
+        return _quiesce_for_maintenance_unlocked(
+            payload,
+            controller=controller,
+            quiescence_controller=quiescence_controller,
+            timeout_sec=timeout_sec,
+        )
+
+
+def _reopen_after_failed_maintenance_unlocked(
+    payload: dict,
+    *,
+    controller=None,
+    quiescence_controller=None,
+) -> tuple[dict, int]:
+    """Cancel only the exact provisional quiescence for an entering operation."""
+    from daecore.daemon.drain import get_controller
+    from daecore.daemon.maintenance.intent import (
+        MaintenanceIntentIntegrityError,
+        read_maintenance_intent,
+    )
+    from daecore.daemon.maintenance.manifest import (
+        MaintenanceManifestIntegrityError,
+        MaintenancePhase,
+        read_maintenance_manifest,
+    )
+    from daecore.daemon.maintenance.quiescence import get_quiescence_controller
+
+    drain = controller or get_controller()
+    quiescence = quiescence_controller or get_quiescence_controller()
+    if not isinstance(payload, dict):
+        payload = {}
+    try:
+        intent = read_maintenance_intent()
+        manifest = read_maintenance_manifest()
+    except (MaintenanceIntentIntegrityError, MaintenanceManifestIntegrityError) as exc:
+        return ({
+            'reopened': False,
+            'error': 'maintenance artifacts are invalid',
+            'reason': str(exc),
+        }, 409)
+    if intent is None or manifest is None:
+        return ({
+            'reopened': False,
+            'error': 'maintenance intent and manifest are required',
+        }, 409)
+    if (
+        payload.get('intent_hash') != intent.intent_hash
+        or payload.get('correlation_id') != intent.correlation_id
+        or manifest.intent_hash != intent.intent_hash
+        or manifest.intent_correlation_id != intent.correlation_id
+    ):
+        return ({
+            'reopened': False,
+            'error': 'maintenance artifact identity mismatch',
+        }, 409)
+    # A quiesce is provisional exactly while no frozen identity has been
+    # sealed: ENTERING is the live case, RECOVERY_REQUIRED the durably
+    # marked one after a failed entry. Once an identity is frozen, real
+    # maintenance owns the installation and the drain must stand.
+    if (
+        manifest.phase not in {
+            MaintenancePhase.ENTERING,
+            MaintenancePhase.RECOVERY_REQUIRED,
+        }
+        or manifest.frozen_identity is not None
+    ):
+        return ({
+            'reopened': False,
+            'error': 'only provisional maintenance quiescence can be cancelled',
+        }, 409)
+    quiescence.reopen_after_failed_maintenance()
+    drain.reopen_after_failed_maintenance()
+    return ({
+        'reopened': True,
+        'operation': intent.operation,
+        'correlation_id': intent.correlation_id,
+    }, 200)
+
+
+def reopen_after_failed_maintenance(
+    payload: dict,
+    *,
+    controller=None,
+    quiescence_controller=None,
+) -> tuple[dict, int]:
+    """Cancel an in-flight quiesce, then serialize the state restoration."""
+    # Pre-empt rather than queue: signal any in-flight quiesce to abort its
+    # waits so the lock frees within a poll slice, keeping this handler well
+    # inside the coordinator's short reopen timeout.
+    _maintenance_quiesce_cancel.set()
+    try:
+        with _maintenance_quiesce_lock:
+            return _reopen_after_failed_maintenance_unlocked(
+                payload,
+                controller=controller,
+                quiescence_controller=quiescence_controller,
+            )
+    finally:
+        _maintenance_quiesce_cancel.clear()
 
 def _register_admin_routes_once() -> None:
     """Install drain-gate middleware + `/admin/replace` route on the Starlette app.
@@ -462,6 +678,7 @@ def _register_admin_routes_once() -> None:
             _is_downgrade,
             get_controller,
         )
+        from daecore.operations.errors import OperationRefusedError
 
         maintenance_cache = _MaintenanceAdmissionCache(
             maintenance_admission_refusal,
@@ -487,45 +704,58 @@ def _register_admin_routes_once() -> None:
                         },
                         status_code=503,
                     )
-                return await call_next(request)
+                if not controller.try_admit_request():
+                    return JSONResponse(
+                        {
+                            'error': 'daemon draining',
+                            'state': controller.state.value,
+                        },
+                        status_code=503,
+                    )
+                try:
+                    return await call_next(request)
+                finally:
+                    controller.finish_request()
 
         app.add_middleware(_DrainGateMW)
 
         async def _admin_replace(request):
-            controller = get_controller()
             try:
                 payload = await request.json()
             except Exception:  # noqa: BLE001
                 payload = {}
             if not isinstance(payload, dict):
                 payload = {}
-            target_version = payload.get('target_version')
-            current = _daecore_version_inline()
-            if target_version and _is_downgrade(target_version, current):
-                return JSONResponse(
-                    {
-                        'error': 'downgrade refused',
-                        'current': current,
-                        'target': target_version,
-                    },
-                    status_code=409,
-                )
-            triggered = controller.request_drain()
             import asyncio as _asyncio
             loop = _asyncio.get_running_loop()
 
-            final = await loop.run_in_executor(
-                None,
-                lambda: controller.wait_for_drain(
-                    _get_active_request_count_excluding_current,
-                ),
-            )
-            return JSONResponse({
-                'state': final.value,
-                'triggered': triggered,
-                'current_version': current,
-                'target_version': target_version,
-            })
+            def _replace_sync():
+                controller = get_controller()
+                target_version = payload.get('target_version')
+                current = _daecore_version_inline()
+                if target_version and _is_downgrade(target_version, current):
+                    return ({
+                        'error': 'downgrade refused',
+                        'current': current,
+                        'target': target_version,
+                    }, 409)
+                triggered = controller.request_drain()
+                final = controller.wait_for_drain()
+                return ({
+                    'state': final.value,
+                    'triggered': triggered,
+                    'current_version': current,
+                    'target_version': target_version,
+                }, 200)
+
+            try:
+                body, status = await loop.run_in_executor(
+                    None,
+                    lambda: _run_http_operation('/admin/replace', _replace_sync),
+                )
+            except OperationRefusedError as exc:
+                return _http_operation_refusal(exc)
+            return JSONResponse(body, status_code=status)
 
         async def _admin_maintenance_quiesce(request):
             try:
@@ -534,10 +764,44 @@ def _register_admin_routes_once() -> None:
                 payload = {}
             import asyncio as _asyncio
             loop = _asyncio.get_running_loop()
-            body, status = await loop.run_in_executor(
-                None,
-                lambda: quiesce_for_maintenance(payload),
-            )
+            requested_timeout = payload.get('timeout_sec') if isinstance(payload, dict) else None
+            try:
+                timeout_sec = float(requested_timeout)
+            except (TypeError, ValueError):
+                timeout_sec = 30.0
+            timeout_sec = min(300.0, max(0.0, timeout_sec))
+            try:
+                body, status = await loop.run_in_executor(
+                    None,
+                    lambda: _run_http_operation(
+                        '/admin/maintenance/quiesce',
+                        lambda: quiesce_for_maintenance(
+                            payload,
+                            timeout_sec=timeout_sec,
+                        ),
+                    ),
+                )
+            except OperationRefusedError as exc:
+                return _http_operation_refusal(exc)
+            return JSONResponse(body, status_code=status)
+
+        async def _admin_maintenance_reopen(request):
+            try:
+                payload = await request.json()
+            except Exception:  # noqa: BLE001
+                payload = {}
+            import asyncio as _asyncio
+            loop = _asyncio.get_running_loop()
+            try:
+                body, status = await loop.run_in_executor(
+                    None,
+                    lambda: _run_http_operation(
+                        '/admin/maintenance/reopen',
+                        lambda: reopen_after_failed_maintenance(payload),
+                    ),
+                )
+            except OperationRefusedError as exc:
+                return _http_operation_refusal(exc)
             return JSONResponse(body, status_code=status)
 
         async def _health(request):
@@ -547,7 +811,13 @@ def _register_admin_routes_once() -> None:
             # stay responsive for concurrent /mcp requests + the drain gate.
             import asyncio as _asyncio
             loop = _asyncio.get_running_loop()
-            snap = await loop.run_in_executor(None, _build_health_snapshot)
+            try:
+                snap = await loop.run_in_executor(
+                    None,
+                    lambda: _run_http_operation('/health', _build_health_snapshot),
+                )
+            except OperationRefusedError as exc:
+                return _http_operation_refusal(exc)
             return JSONResponse(snap)
 
         app.routes.append(
@@ -557,6 +827,13 @@ def _register_admin_routes_once() -> None:
             Route(
                 '/admin/maintenance/quiesce',
                 _admin_maintenance_quiesce,
+                methods=['POST'],
+            ),
+        )
+        app.routes.append(
+            Route(
+                '/admin/maintenance/reopen',
+                _admin_maintenance_reopen,
                 methods=['POST'],
             ),
         )
@@ -573,9 +850,16 @@ def _register_admin_routes_once() -> None:
             loop = _asyncio.get_running_loop()
             # Recall is blocking I/O — run the evaluate off the event loop so
             # concurrent requests and the drain controller are not stalled.
-            body = await loop.run_in_executor(
-                None, lambda: _salience_evaluate_sync(payload),
-            )
+            try:
+                body = await loop.run_in_executor(
+                    None,
+                    lambda: _run_http_operation(
+                        '/salience/evaluate',
+                        lambda: _salience_evaluate_sync(payload),
+                    ),
+                )
+            except OperationRefusedError as exc:
+                return _http_operation_refusal(exc)
             return JSONResponse(body)
 
         async def _salience_reset(request):
@@ -584,7 +868,19 @@ def _register_admin_routes_once() -> None:
             except Exception:  # noqa: BLE001
                 payload = {}
             session_id = payload.get('session_id') if isinstance(payload, dict) else None
-            return JSONResponse(_salience_reset_sync(session_id))
+            import asyncio as _asyncio
+            loop = _asyncio.get_running_loop()
+            try:
+                body = await loop.run_in_executor(
+                    None,
+                    lambda: _run_http_operation(
+                        '/salience/reset',
+                        lambda: _salience_reset_sync(session_id),
+                    ),
+                )
+            except OperationRefusedError as exc:
+                return _http_operation_refusal(exc)
+            return JSONResponse(body)
 
         app.routes.append(
             Route('/salience/evaluate', _salience_evaluate, methods=['POST']),

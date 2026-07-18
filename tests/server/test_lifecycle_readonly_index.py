@@ -8,6 +8,8 @@ import pytest
 
 from daecore.server import lifecycle
 
+pytestmark = pytest.mark.usefixtures('generation_publication_authority')
+
 
 @pytest.fixture(autouse=True)
 def reset_lifecycle_state():

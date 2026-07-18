@@ -69,6 +69,7 @@ def _owner_is_live(
     operation: str,
     owner_pid: int,
     owner_start_identity: str,
+    correlation_id: str,
 ) -> bool:
     return (
         decision.active
@@ -76,6 +77,7 @@ def _owner_is_live(
         and decision.operation == operation
         and decision.owner_pid == owner_pid
         and decision.owner_start_identity == owner_start_identity
+        and decision.correlation_id == correlation_id
     )
 
 
@@ -114,6 +116,7 @@ def read_maintenance_status() -> MaintenanceStatus:
             operation=intent.operation,
             owner_pid=intent.owner_pid,
             owner_start_identity=intent.owner_start_identity,
+            correlation_id=intent.correlation_id,
         )
         return MaintenanceStatus(
             active=True,
@@ -149,14 +152,17 @@ def read_maintenance_status() -> MaintenanceStatus:
         latest_owner = manifest.recovery_lineage[-1]
         owner_pid = latest_owner.adopter_pid
         owner_start_identity = latest_owner.adopter_start_identity
+        owner_correlation_id = latest_owner.correlation_id
     else:
         owner_pid = manifest.original_owner_pid
         owner_start_identity = manifest.original_owner_start_identity
+        owner_correlation_id = manifest.intent_correlation_id
     owner_live = _owner_is_live(
         lifecycle,
         operation=manifest.operation,
         owner_pid=owner_pid,
         owner_start_identity=owner_start_identity,
+        correlation_id=owner_correlation_id,
     )
     recovery_required = (
         manifest.phase is MaintenancePhase.RECOVERY_REQUIRED or not owner_live

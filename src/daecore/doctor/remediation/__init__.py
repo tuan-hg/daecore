@@ -721,8 +721,9 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description=(
-            'Review `daecore status` and follow the owning operation recovery '
-            'action; no generic maintenance-clear repair is safe.'
+            'Run `daecore maintenance status`, then preview '
+            '`daecore maintenance recover`; apply only the evidence-derived '
+            'action. No generic maintenance-clear repair is safe.'
         ),
     ),
     'fs-virtualization': RemediationEntry(

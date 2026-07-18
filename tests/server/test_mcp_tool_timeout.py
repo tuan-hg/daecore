@@ -23,7 +23,7 @@ def test_guard_returns_success_before_deadline(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.5')
     tool_runtime._reset_tool_runtime_for_tests()
 
-    wrapped = tool_runtime.mcp_tool_guard('fast_tool')(lambda ctx=None: 'ok')
+    wrapped = tool_runtime.mcp_tool_guard('recall_memory')(lambda ctx=None: 'ok')
 
     assert wrapped() == 'ok'
     assert _events(tmp_path) == []
@@ -38,7 +38,7 @@ def test_guard_raises_mcp_error_and_logs_when_tool_exceeds_deadline(monkeypatch,
         time.sleep(0.2)
         return 'too late'
 
-    wrapped = tool_runtime.mcp_tool_guard('slow_tool')(_slow)
+    wrapped = tool_runtime.mcp_tool_guard('recall_memory')(_slow)
     started = time.perf_counter()
 
     with pytest.raises(tool_runtime.McpError) as exc_info:
@@ -48,12 +48,49 @@ def test_guard_raises_mcp_error_and_logs_when_tool_exceeds_deadline(monkeypatch,
     assert elapsed < 0.18
     err = exc_info.value.error
     assert err.code == tool_runtime.MCP_TOOL_TIMEOUT_ERROR_CODE
-    assert err.data['tool'] == 'slow_tool'
+    assert err.data['tool'] == 'recall_memory'
 
     events = _events(tmp_path)
     assert any(ev['kind'] == 'mcp_tool_timed_out' for ev in events)
 
     time.sleep(0.25)
+    tool_runtime._reset_tool_runtime_for_tests()
+
+
+def test_timed_out_worker_remains_in_maintenance_quiescence_until_it_finishes(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.daemon.maintenance.quiescence import (
+        get_quiescence_controller,
+        reset_quiescence_controller_for_tests,
+    )
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'system-home'))
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.01')
+    monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '2')
+    tool_runtime._reset_tool_runtime_for_tests()
+    reset_quiescence_controller_for_tests()
+    release = threading.Event()
+
+    def _blocked(ctx=None):
+        release.wait(timeout=1.0)
+        return 'late'
+
+    wrapped = tool_runtime.mcp_tool_guard('recall_memory')(_blocked)
+    with pytest.raises(tool_runtime.McpError):
+        wrapped()
+
+    controller = get_quiescence_controller()
+    assert dict(controller.snapshot().active_units) == {'mcp-tool-execution': 1}
+
+    release.set()
+    deadline = time.monotonic() + 1.0
+    while controller.snapshot().active_units and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert controller.snapshot().active_units == ()
     tool_runtime._reset_tool_runtime_for_tests()
 
 
@@ -71,7 +108,7 @@ def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tm
         release.wait(timeout=1.0)
         return 'too late'
 
-    wrapped = tool_runtime.mcp_tool_guard('stuck_tool')(_stuck)
+    wrapped = tool_runtime.mcp_tool_guard('recall_memory')(_stuck)
 
     with pytest.raises(tool_runtime.McpError):
         wrapped()
@@ -92,7 +129,7 @@ def test_guard_can_be_disabled_with_zero_timeout(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
     tool_runtime._reset_tool_runtime_for_tests()
 
-    wrapped = tool_runtime.mcp_tool_guard('disabled_timeout')(
+    wrapped = tool_runtime.mcp_tool_guard('recall_memory')(
         lambda ctx=None: time.sleep(0.02) or 'ok',
     )
 

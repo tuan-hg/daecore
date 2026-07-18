@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,8 +13,15 @@ from daecore.daemon.lifecycle_gate import (
     acquire_lifecycle_lease,
     read_lifecycle_decision,
 )
+from daecore.daemon.maintenance import adjudication as adjudication_module
 from daecore.daemon.maintenance import fence as fence_module
 from daecore.daemon.maintenance import recovery as recovery_module
+from daecore.daemon.maintenance.adjudication import (
+    MaintenanceRecoveryAdjudicationError,
+    MaintenanceRecoveryDecision,
+    RecoveryDecisionKind,
+    adjudicate_maintenance_recovery,
+)
 from daecore.daemon.maintenance.fence import DaemonStopResult, MaintenanceFenceError
 from daecore.daemon.maintenance.intent import (
     begin_maintenance_intent,
@@ -30,11 +38,20 @@ from daecore.daemon.maintenance.manifest import (
 from daecore.daemon.maintenance.recovery import (
     adopt_offline_maintenance,
     clear_intent_only_maintenance,
+    recover_offline_maintenance,
 )
 from daecore.daemon.maintenance.verification import (
     MaintenanceVerification,
     installation_identity_sha256,
 )
+from daecore.operations.recovery import (
+    OperationRecoveryPlan,
+    OperationRecoveryRequest,
+)
+from daecore.operations.registry import policy_binding_for
+from daecore.operations.runtime import recovery_operation_scope
+
+_RESTORE_OPERATION = "daecore.cli.store.restore"
 
 
 @pytest.fixture
@@ -51,7 +68,7 @@ def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
 
 
-def _lease(operation: str = "store restore"):
+def _lease(operation: str = _RESTORE_OPERATION):
     attempt = acquire_lifecycle_lease(
         LifecycleMode.MAINTENANCE,
         operation=operation,
@@ -87,7 +104,6 @@ def _verification(seed: str = "b") -> MaintenanceVerification:
         selected_identity=identity,
         selected_identity_sha256=installation_identity_sha256(identity),
         operation_verification_sha256="e" * 64,
-        convergence_drift=(),
         verification_sha256="f" * 64,
     )
 
@@ -101,6 +117,7 @@ def _crashed_fence(*, phase: MaintenancePhase = MaintenancePhase.FENCED):
         operation_journal_kind="store-restore",
         operation_journal_id="restore-1",
         daemon_was_running=True,
+        operation_binding=policy_binding_for(_RESTORE_OPERATION),
     )
     manifest = transition_maintenance_manifest(
         lease=lease,
@@ -108,7 +125,13 @@ def _crashed_fence(*, phase: MaintenancePhase = MaintenancePhase.FENCED):
         target_phase=MaintenancePhase.FENCED,
         installation_identity=_identity("a"),
     )
-    if phase is MaintenancePhase.VERIFYING:
+    if phase is MaintenancePhase.CUTOVER:
+        manifest = transition_maintenance_manifest(
+            lease=lease,
+            expected_manifest_hash=manifest.manifest_hash,
+            target_phase=MaintenancePhase.CUTOVER,
+        )
+    elif phase is MaintenancePhase.VERIFYING:
         manifest = transition_maintenance_manifest(
             lease=lease,
             expected_manifest_hash=manifest.manifest_hash,
@@ -139,33 +162,46 @@ def _isolate_recovery_io(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return events
 
 
+def _decision(
+    monkeypatch: pytest.MonkeyPatch,
+    intent,
+    *,
+    seed: str = "a",
+):
+    monkeypatch.setattr(
+        adjudication_module,
+        "capture_installation_identity",
+        lambda _config: _identity(seed),
+    )
+    return adjudicate_maintenance_recovery(SimpleNamespace(), intent=intent)
+
+
 def test_recovery_adopts_exact_journal_and_holds_outer_controls(
     isolated_control: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     intent, original = _crashed_fence()
     events = _isolate_recovery_io(monkeypatch)
+    decision = _decision(monkeypatch, intent)
 
-    handle = adopt_offline_maintenance(
-        SimpleNamespace(),
-        operation="store restore",
-        expected_intent_hash=intent.intent_hash,
+    with recovery_operation_scope(
+        _RESTORE_OPERATION,
         expected_correlation_id=intent.correlation_id,
-        operation_journal_kind=original.operation_journal_kind,
-        operation_journal_id=original.operation_journal_id,
-        disposition=RecoveryDisposition.ROLL_BACK,
-        resume_phase=MaintenancePhase.ROLLBACK,
-        evidence_sha256="d" * 64,
-    )
-    try:
-        assert events == ["lock-enter"]
-        assert read_lifecycle_decision().active is True
-        assert handle.manifest.phase is MaintenancePhase.RECOVERY_REQUIRED
-        assert handle.manifest.original_owner_pid == original.original_owner_pid
-        assert handle.manifest.recovery_lineage[-1].prior_phase is MaintenancePhase.FENCED
-        assert handle.daemon_was_running is True
-    finally:
-        handle.defer_to_recovery()
+    ) as operation:
+        handle = adopt_offline_maintenance(
+            SimpleNamespace(),
+            operation_context=operation,
+            decision=decision,
+        )
+        try:
+            assert events == ["lock-enter"]
+            assert read_lifecycle_decision().active is True
+            assert handle.manifest.phase is MaintenancePhase.RECOVERY_REQUIRED
+            assert handle.manifest.original_owner_pid == original.original_owner_pid
+            assert handle.manifest.recovery_lineage[-1].prior_phase is MaintenancePhase.FENCED
+            assert handle.daemon_was_running is True
+        finally:
+            handle.defer_to_recovery()
 
     assert events[-1] == "lock-exit"
     assert read_lifecycle_decision().active is False
@@ -177,22 +213,38 @@ def test_recovery_resumes_only_adopted_phase(
 ) -> None:
     intent, original = _crashed_fence()
     _isolate_recovery_io(monkeypatch)
-    handle = adopt_offline_maintenance(
-        SimpleNamespace(),
-        operation="store restore",
-        expected_intent_hash=intent.intent_hash,
-        expected_correlation_id=intent.correlation_id,
-        operation_journal_kind=original.operation_journal_kind,
-        operation_journal_id=original.operation_journal_id,
-        disposition=RecoveryDisposition.ROLL_BACK,
-        resume_phase=MaintenancePhase.ROLLBACK,
-        evidence_sha256="d" * 64,
+    decision = _decision(monkeypatch, intent)
+    monkeypatch.setattr(
+        fence_module,
+        "verify_reopen_state",
+        lambda *_args, **_kwargs: MaintenanceVerification(
+            selected_identity=_identity("a"),
+            selected_identity_sha256=decision.expected_identity_sha256,
+            operation_verification_sha256=(
+                decision.operation_verification_sha256
+            ),
+            verification_sha256="f" * 64,
+        ),
     )
-    try:
-        resumed = handle.resume_recovery()
-        assert resumed.phase is MaintenancePhase.ROLLBACK
-    finally:
-        handle.defer_to_recovery()
+    with recovery_operation_scope(
+        _RESTORE_OPERATION,
+        expected_correlation_id=intent.correlation_id,
+    ) as operation:
+        handle = adopt_offline_maintenance(
+            SimpleNamespace(),
+            operation_context=operation,
+            decision=decision,
+        )
+        try:
+            resumed = handle.resume_recovery(
+                expected_identity_sha256=decision.expected_identity_sha256,
+                operation_verification_sha256=(
+                    decision.operation_verification_sha256
+                ),
+            )
+            assert resumed.phase is MaintenancePhase.VERIFYING
+        finally:
+            handle.defer_to_recovery()
 
 
 def test_recovered_reopening_reverifies_then_restores_original_service(
@@ -201,6 +253,7 @@ def test_recovered_reopening_reverifies_then_restores_original_service(
 ) -> None:
     intent, original = _crashed_fence(phase=MaintenancePhase.VERIFYING)
     _isolate_recovery_io(monkeypatch)
+    decision = _decision(monkeypatch, intent, seed="b")
     monkeypatch.setattr(
         fence_module,
         "verify_reopen_state",
@@ -212,54 +265,81 @@ def test_recovered_reopening_reverifies_then_restores_original_service(
         "_restart_daemon",
         lambda: restarted.append(True) or True,
     )
-    handle = adopt_offline_maintenance(
-        SimpleNamespace(),
-        operation="store restore",
-        expected_intent_hash=intent.intent_hash,
+    with recovery_operation_scope(
+        _RESTORE_OPERATION,
         expected_correlation_id=intent.correlation_id,
-        operation_journal_kind=original.operation_journal_kind,
-        operation_journal_id=original.operation_journal_id,
-        disposition=RecoveryDisposition.ROLL_FORWARD,
-        resume_phase=MaintenancePhase.REOPENING,
-        evidence_sha256="d" * 64,
-    )
+    ) as operation:
+        handle = adopt_offline_maintenance(
+            SimpleNamespace(),
+            operation_context=operation,
+            decision=decision,
+        )
 
-    resumed = handle.resume_recovery(
-        expected_identity_sha256=installation_identity_sha256(_identity("b")),
-        operation_verification_sha256="e" * 64,
-    )
-    assert resumed.phase is MaintenancePhase.REOPENING
-    handle.reopen()
+        resumed = handle.resume_recovery(
+            expected_identity_sha256=installation_identity_sha256(_identity("b")),
+            operation_verification_sha256=decision.operation_verification_sha256,
+        )
+        assert resumed.phase is MaintenancePhase.VERIFYING
+        handle.reopen()
 
     assert restarted == [True]
     assert read_maintenance_intent() is None
     assert read_maintenance_manifest() is None
 
 
-def test_recovery_mismatch_releases_process_controls_without_rewrite(
+def test_recovery_decision_fields_cannot_be_changed_after_adjudication(
+    isolated_control: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    intent, _original = _crashed_fence()
+    before = read_maintenance_manifest()
+    decision = _decision(monkeypatch, intent)
+
+    with pytest.raises(
+        MaintenanceRecoveryAdjudicationError,
+        match="decision integrity",
+    ):
+        replace(decision, operation_journal_kind="wrong-journal")
+
+    assert read_lifecycle_decision().active is False
+    assert read_maintenance_manifest() == before
+
+
+def test_recovery_blocked_event_reports_the_actual_failure(
     isolated_control: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     intent, original = _crashed_fence()
-    before = read_maintenance_manifest()
-    events = _isolate_recovery_io(monkeypatch)
+    decision = _decision(monkeypatch, intent)
+    emitted: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        recovery_module,
+        "emit_maintenance_event",
+        lambda kind, *args, **fields: emitted.append((kind, fields)),
+    )
+    monkeypatch.setattr(
+        recovery_module,
+        "_quiesce_and_stop_daemon",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            MaintenanceFenceError("daemon quiescence timed out")
+        ),
+    )
 
-    with pytest.raises(MaintenanceFenceError, match="journal"):
-        adopt_offline_maintenance(
-            SimpleNamespace(),
-            operation="store restore",
-            expected_intent_hash=intent.intent_hash,
-            expected_correlation_id=intent.correlation_id,
-            operation_journal_kind="wrong-journal",
-            operation_journal_id=original.operation_journal_id,
-            disposition=RecoveryDisposition.ROLL_BACK,
-            resume_phase=MaintenancePhase.ROLLBACK,
-            evidence_sha256="d" * 64,
-        )
+    with recovery_operation_scope(
+        _RESTORE_OPERATION,
+        expected_correlation_id=intent.correlation_id,
+    ) as operation:
+        with pytest.raises(MaintenanceFenceError, match="quiescence timed out"):
+            adopt_offline_maintenance(
+                SimpleNamespace(),
+                operation_context=operation,
+                decision=decision,
+            )
 
-    assert events == ["lock-enter", "lock-exit"]
-    assert read_lifecycle_decision().active is False
-    assert read_maintenance_manifest() == before
+    blocked = [fields for kind, fields in emitted if kind == "maintenance.recovery_blocked"]
+    assert len(blocked) == 1
+    assert "daemon quiescence timed out" in blocked[0]["reason"]
+    assert "evidence did not authorize" not in blocked[0]["reason"]
 
 
 def test_intent_only_recovery_clears_exact_pre_manifest_barrier(
@@ -268,12 +348,283 @@ def test_intent_only_recovery_clears_exact_pre_manifest_barrier(
     lease = _lease()
     intent = begin_maintenance_intent(lease=lease)
     lease.release()
+    decision = adjudicate_maintenance_recovery(SimpleNamespace(), intent=intent)
 
-    assert clear_intent_only_maintenance(
-        operation="store restore",
-        expected_intent_hash=intent.intent_hash,
+    with recovery_operation_scope(
+        _RESTORE_OPERATION,
         expected_correlation_id=intent.correlation_id,
-    ) is True
+        allow_intent_only=True,
+    ) as operation:
+        assert clear_intent_only_maintenance(
+            operation_context=operation,
+            decision=decision,
+        ) is True
 
     assert read_maintenance_intent() is None
     assert read_lifecycle_decision().active is False
+
+
+def test_operator_recovery_selects_exact_frozen_identity_and_reopens(
+    isolated_control: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    intent, _manifest = _crashed_fence()
+    _isolate_recovery_io(monkeypatch)
+    monkeypatch.setattr(
+        adjudication_module,
+        "capture_installation_identity",
+        lambda _config: _identity("a"),
+    )
+    monkeypatch.setattr(
+        fence_module,
+        "verify_reopen_state",
+        lambda *_args, **kwargs: MaintenanceVerification(
+            selected_identity=_identity("a"),
+            selected_identity_sha256=installation_identity_sha256(_identity("a")),
+            operation_verification_sha256=kwargs[
+                "operation_verification_sha256"
+            ],
+            verification_sha256="f" * 64,
+        ),
+    )
+    monkeypatch.setattr(fence_module, "_restart_daemon", lambda: True)
+
+    decision = recover_offline_maintenance(SimpleNamespace(), apply=True)
+
+    assert decision.expected_correlation_id == intent.correlation_id
+    assert decision.disposition is RecoveryDisposition.ROLL_BACK
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
+
+
+def test_operator_recovery_aborts_exact_pre_frozen_entry(
+    isolated_control: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lease = _lease()
+    intent = begin_maintenance_intent(lease=lease)
+    begin_maintenance_manifest(
+        lease=lease,
+        intent=intent,
+        operation_journal_kind="store-restore",
+        operation_journal_id="restore-provisional",
+        daemon_was_running=True,
+        operation_binding=policy_binding_for(_RESTORE_OPERATION),
+    )
+    lease.release()
+    restarted: list[bool] = []
+    monkeypatch.setattr(
+        recovery_module,
+        "_restart_daemon",
+        lambda: restarted.append(True) or True,
+    )
+
+    decision = recover_offline_maintenance(SimpleNamespace(), apply=True)
+
+    assert decision.kind is RecoveryDecisionKind.ABORT_PROVISIONAL_ENTRY
+    assert restarted == [True]
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
+
+
+def test_recovery_refuses_identity_not_sealed_by_the_manifest(
+    isolated_control: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    intent, _manifest = _crashed_fence()
+    monkeypatch.setattr(
+        adjudication_module,
+        "capture_installation_identity",
+        lambda _config: _identity("c"),
+    )
+
+    with pytest.raises(
+        MaintenanceRecoveryAdjudicationError,
+        match="neither the sealed frozen state",
+    ):
+        adjudicate_maintenance_recovery(SimpleNamespace(), intent=intent)
+
+
+def test_recovery_delegates_indeterminate_cutover_to_the_bound_journal(
+    isolated_control: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    intent, manifest = _crashed_fence(phase=MaintenancePhase.CUTOVER)
+    monkeypatch.setattr(
+        adjudication_module,
+        "capture_installation_identity",
+        lambda _config: _identity("c"),
+    )
+    inspected: list[tuple[str, str]] = []
+
+    def inspect(_config, request):
+        inspected.append((request.operation_type, request.journal_id))
+        return OperationRecoveryPlan(
+            request=request,
+            disposition="roll_back",
+            resume_phase="rollback",
+            expected_identity_sha256=installation_identity_sha256(
+                manifest.frozen_identity
+            ),
+            artifact_sha256="9" * 64,
+            reason="the sealed predecessor snapshot is complete",
+        )
+
+    monkeypatch.setattr(
+        adjudication_module,
+        "inspect_operation_recovery",
+        inspect,
+    )
+
+    decision = adjudicate_maintenance_recovery(SimpleNamespace(), intent=intent)
+
+    assert decision.kind is RecoveryDecisionKind.APPLY_OPERATION_JOURNAL
+    assert decision.disposition is RecoveryDisposition.ROLL_BACK
+    assert decision.resume_phase is MaintenancePhase.ROLLBACK
+    assert decision.expected_identity_sha256 == installation_identity_sha256(
+        manifest.frozen_identity
+    )
+    assert inspected == [(_RESTORE_OPERATION, "restore-1")]
+
+
+def test_pending_replay_journal_outranks_an_identity_match(
+    isolated_control: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sealed replayable journal must route to the operation adapter even
+    when the current identity equals a sealed state: the identity hashes
+    only the parsed store surfaces, so a store crashed between its journal
+    fsync and the first file replace still matches frozen — reopening on
+    that match alone would orphan the journal inside a serving store, and
+    the verb's next rerun would replay the stale target over every write
+    made since."""
+    from daecore.daemon.maintenance import continuation as continuation_module
+
+    intent, manifest = _crashed_fence(phase=MaintenancePhase.CUTOVER)
+    monkeypatch.setattr(
+        adjudication_module,
+        "capture_installation_identity",
+        lambda _config: _identity("a"),
+    )
+    monkeypatch.setattr(
+        continuation_module,
+        "pending_replay_journal_exists",
+        lambda _config, _kind: True,
+    )
+
+    def inspect(_config, request):
+        return OperationRecoveryPlan(
+            request=request,
+            disposition="roll_forward",
+            resume_phase="cutover",
+            expected_identity_sha256=installation_identity_sha256(
+                _identity("a")
+            ),
+            artifact_sha256="9" * 64,
+            reason="replay the sealed journal before reopening",
+        )
+
+    monkeypatch.setattr(
+        adjudication_module,
+        "inspect_operation_recovery",
+        inspect,
+    )
+
+    decision = adjudicate_maintenance_recovery(SimpleNamespace(), intent=intent)
+
+    assert decision.kind is RecoveryDecisionKind.APPLY_OPERATION_JOURNAL
+    assert decision.disposition is RecoveryDisposition.ROLL_FORWARD
+
+
+def test_operator_recovery_applies_domain_journal_before_reopening(
+    isolated_control: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    intent, manifest = _crashed_fence(phase=MaintenancePhase.CUTOVER)
+    _isolate_recovery_io(monkeypatch)
+    monkeypatch.setattr(
+        adjudication_module,
+        "capture_installation_identity",
+        lambda _config: _identity("c"),
+    )
+
+    plan = OperationRecoveryPlan(
+        request=OperationRecoveryRequest(
+            operation_type=manifest.operation_type,
+            journal_kind=manifest.operation_journal_kind,
+            journal_id=manifest.operation_journal_id,
+            manifest_hash=manifest.manifest_hash,
+            manifest_phase=manifest.phase.value,
+            frozen_identity_sha256=installation_identity_sha256(
+                manifest.frozen_identity
+            ),
+        ),
+        disposition="roll_back",
+        resume_phase="rollback",
+        expected_identity_sha256=installation_identity_sha256(
+            manifest.frozen_identity
+        ),
+        artifact_sha256="8" * 64,
+        reason="the sealed predecessor snapshot is complete",
+    )
+    monkeypatch.setattr(
+        adjudication_module,
+        "inspect_operation_recovery",
+        lambda _config, _request: plan,
+    )
+    events: list[str] = []
+    monkeypatch.setattr(
+        recovery_module,
+        "apply_operation_recovery",
+        lambda _config, _plan, *, operation_context: events.append("apply"),
+    )
+    monkeypatch.setattr(
+        recovery_module,
+        "finalize_operation_recovery",
+        lambda _config, _plan, *, operation_context: events.append("finalize"),
+    )
+
+    def verify(_config, **kwargs):
+        events.append("verify")
+        return MaintenanceVerification(
+            selected_identity=manifest.frozen_identity,
+            selected_identity_sha256=kwargs["expected_identity_sha256"],
+            operation_verification_sha256=kwargs[
+                "operation_verification_sha256"
+            ],
+            verification_sha256="f" * 64,
+        )
+
+    monkeypatch.setattr(fence_module, "verify_reopen_state", verify)
+    monkeypatch.setattr(fence_module, "_restart_daemon", lambda: True)
+
+    decision = recover_offline_maintenance(SimpleNamespace(), apply=True)
+
+    assert decision.kind is RecoveryDecisionKind.APPLY_OPERATION_JOURNAL
+    assert events == ["apply", "verify", "finalize"]
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
+
+
+def test_recovery_decision_cannot_be_forged_by_shape(
+    isolated_control: None,
+) -> None:
+    with pytest.raises(
+        MaintenanceRecoveryAdjudicationError,
+        match="must be minted",
+    ):
+        MaintenanceRecoveryDecision(
+            kind=RecoveryDecisionKind.SELECT_IDENTITY,
+            operation_type=_RESTORE_OPERATION,
+            expected_intent_hash="a" * 64,
+            expected_correlation_id="b" * 32,
+            expected_manifest_hash="f" * 64,
+            operation_journal_kind="store-restore-v1",
+            operation_journal_id="restore-1",
+            disposition=RecoveryDisposition.ROLL_FORWARD,
+            resume_phase=MaintenancePhase.VERIFYING,
+            evidence_sha256="c" * 64,
+            expected_identity_sha256="d" * 64,
+            operation_verification_sha256="e" * 64,
+            reason="forged",
+        )

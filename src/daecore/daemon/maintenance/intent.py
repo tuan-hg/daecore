@@ -94,6 +94,14 @@ def _is_lower_hex(value: object, length: int) -> bool:
     )
 
 
+def _is_unicode_scalar_text(value: object) -> bool:
+    """Return whether *value* can be represented as canonical UTF-8 JSON."""
+    return isinstance(value, str) and all(
+        not 0xD800 <= ord(char) <= 0xDFFF
+        for char in value
+    )
+
+
 def _hash_fields(fields: dict[str, Any]) -> str:
     return hashlib.sha256(_canonical_bytes(fields)).hexdigest()
 
@@ -109,14 +117,18 @@ def _record_from_dict(value: Any) -> MaintenanceIntent:
     if type(schema_version) is not int or schema_version != MAINTENANCE_INTENT_SCHEMA_VERSION:
         raise MaintenanceIntentIntegrityError("unsupported maintenance intent schema")
     operation = value["operation"]
-    if not isinstance(operation, str) or not operation.strip() or operation != operation.strip():
+    if (
+        not _is_unicode_scalar_text(operation)
+        or not operation.strip()
+        or operation != operation.strip()
+    ):
         raise MaintenanceIntentIntegrityError("maintenance intent operation is invalid")
     owner_pid = value["owner_pid"]
     if type(owner_pid) is not int or owner_pid <= 0:
         raise MaintenanceIntentIntegrityError("maintenance intent owner PID is invalid")
     owner_start = value["owner_start_identity"]
     if (
-        not isinstance(owner_start, str)
+        not _is_unicode_scalar_text(owner_start)
         or not owner_start.strip()
         or owner_start != owner_start.strip()
     ):
@@ -167,7 +179,12 @@ def read_maintenance_intent() -> MaintenanceIntent | None:
         value = json.loads(raw.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError) as exc:
         raise MaintenanceIntentIntegrityError("maintenance intent is not valid JSON") from exc
-    return _record_from_dict(value)
+    try:
+        return _record_from_dict(value)
+    except UnicodeError as exc:
+        raise MaintenanceIntentIntegrityError(
+            "maintenance intent contains invalid Unicode"
+        ) from exc
 
 
 def _same_identity(
@@ -192,7 +209,11 @@ def validate_maintenance_lease(lease: LifecycleLease) -> tuple[int, str]:
         raise MaintenanceIntentError(
             "maintenance lease does not use the installation lifecycle authority"
         )
-    if not lease.operation.strip() or lease.operation != lease.operation.strip():
+    if (
+        not _is_unicode_scalar_text(lease.operation)
+        or not lease.operation.strip()
+        or lease.operation != lease.operation.strip()
+    ):
         raise MaintenanceIntentError("maintenance lease operation is invalid")
     if not _is_lower_hex(lease.correlation_id, 32):
         raise MaintenanceIntentError("maintenance lease correlation id is invalid")

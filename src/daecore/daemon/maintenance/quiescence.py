@@ -8,11 +8,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from daecore.daemon.maintenance.intent import (
-    MaintenanceIntentIntegrityError,
-    read_maintenance_intent,
-)
-
 
 @dataclass(frozen=True)
 class QuiescenceSnapshot:
@@ -25,11 +20,10 @@ class QuiescenceSnapshot:
 
 
 def _durable_gate_closed() -> bool:
-    """Treat a valid or undecidable durable intent as a closed gate."""
-    try:
-        return read_maintenance_intent() is not None
-    except MaintenanceIntentIntegrityError:
-        return True
+    """Treat either valid or undecidable maintenance artifact as closed."""
+    from daecore.daemon.spawn_guard import maintenance_artifact_spawn_refusal
+
+    return maintenance_artifact_spawn_refusal() is not None
 
 
 class MaintenanceQuiescenceController:
@@ -49,6 +43,16 @@ class MaintenanceQuiescenceController:
             self._requested = True
             self._reason = normalized
             self._condition.notify_all()
+
+    def reopen_after_failed_maintenance(self) -> bool:
+        """Reopen background admission after a safely aborted fence entry."""
+        with self._condition:
+            if not self._requested:
+                return False
+            self._requested = False
+            self._reason = None
+            self._condition.notify_all()
+            return True
 
     def _try_enter(self, name: str) -> bool:
         normalized = str(name).strip()
@@ -70,16 +74,35 @@ class MaintenanceQuiescenceController:
                 self._active.pop(name, None)
             self._condition.notify_all()
 
-    def wait_for_quiescence(self, *, timeout_sec: float) -> bool:
+    def wait_for_quiescence(
+        self,
+        *,
+        timeout_sec: float,
+        cancel_event: threading.Event | None = None,
+    ) -> bool:
+        """Wait until no background unit is active, or the budget expires.
+
+        ``cancel_event`` lets a cancellation request pre-empt the wait so a
+        reopen does not queue behind the full quiescence timeout; a
+        cancelled wait reports ``False`` like a timeout.
+        """
         if timeout_sec < 0:
             raise ValueError("maintenance quiescence timeout must be non-negative")
         deadline = time.monotonic() + timeout_sec
         with self._condition:
             while self._active:
+                if cancel_event is not None and cancel_event.is_set():
+                    return False
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False
-                self._condition.wait(timeout=remaining)
+                self._condition.wait(
+                    timeout=(
+                        min(remaining, 0.25)
+                        if cancel_event is not None
+                        else remaining
+                    )
+                )
             return True
 
     def snapshot(self) -> QuiescenceSnapshot:
@@ -117,9 +140,49 @@ def get_quiescence_controller() -> MaintenanceQuiescenceController:
 
 @contextmanager
 def background_mutation_unit(name: str) -> Iterator[bool]:
-    """Admit and track one daemon-owned mutation unit, or yield ``False``."""
-    with get_quiescence_controller().mutation_unit(name) as admitted:
-        yield admitted
+    """Admit one registered background operation and track it to completion."""
+    from daecore.operations.context import current_operation_context
+    from daecore.operations.contract import Initiator
+    from daecore.operations.errors import OperationRefusedError
+    from daecore.operations.registry import (
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES,
+        descriptor_for,
+    )
+    from daecore.operations.runtime import operation_scope
+
+    operation_type = BACKGROUND_ENTRYPOINT_OPERATION_TYPES.get(name)
+    if operation_type is None:
+        raise RuntimeError(f"unregistered background mutation unit: {name}")
+
+    # The MCP execution unit is quiescence accounting around an already
+    # admitted tool operation. Replacing that tool context with a generic
+    # wrapper would erase its store/index authority at low-level checks.
+    if name == "mcp-tool-execution" and current_operation_context() is not None:
+        with get_quiescence_controller().mutation_unit(name) as admitted:
+            yield admitted
+        return
+
+    descriptor = descriptor_for(operation_type)
+    if descriptor is None or len(descriptor.initiators) != 1:
+        raise RuntimeError(f"background operation descriptor is invalid: {operation_type}")
+    initiator = next(iter(descriptor.initiators))
+    if initiator not in {Initiator.SCHEDULER, Initiator.WATCHER, Initiator.CONVERGENCE}:
+        raise RuntimeError(f"background operation initiator is invalid: {operation_type}")
+    entered = False
+    try:
+        with operation_scope(operation_type, initiator=initiator):
+            entered = True
+            with get_quiescence_controller().mutation_unit(name) as admitted:
+                yield admitted
+    except OperationRefusedError as exc:
+        if entered:
+            raise
+        if exc.refusal.code not in {
+            "operation.maintenance_active",
+            "operation.admission_busy",
+        }:
+            raise
+        yield False
 
 
 def reset_quiescence_controller_for_tests() -> None:

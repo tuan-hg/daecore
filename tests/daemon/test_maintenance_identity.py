@@ -4,6 +4,8 @@ import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from daecore import storage
 from daecore.daemon.maintenance import identity as identity_module
 from daecore.daemon.maintenance.identity import (
@@ -118,6 +120,7 @@ def test_encrypted_store_snapshot_is_read_only_and_complete(tmp_path: Path) -> N
     assert len(str(snapshot["semantic_sha256"])) == 64
 
 
+@pytest.mark.usefixtures('generation_publication_authority')
 def test_index_snapshot_binds_pointer_generation_rows_and_watermark(
     tmp_path: Path,
 ) -> None:

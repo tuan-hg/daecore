@@ -229,3 +229,13 @@ def test_annotation_summary_redacts_scanner_flagged_annotation():
         assert flagged_entry["content"] is None
         assert flagged_entry["class"] == "custom"  # non-content signal preserved
         assert "benign operator note" in contents  # the clean annotation still surfaces
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(canonical_store_authority):
+    """Direct store/index writes in this module reach guarded writers that
+    refuse without an admitted operation."""
+    yield

@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
 from enum import Enum
 
 from daecore.daemon._version_util import parse_version_tuple as _parse
@@ -70,6 +69,7 @@ class DrainController:
         self._drain_started_at: float | None = None
         self._drain_ended_at: float | None = None
         self._drained_event = threading.Event()
+        self._active_requests = 0
 
     @property
     def state(self) -> DrainState:
@@ -96,6 +96,26 @@ class DrainController:
         """
         return self.state == DrainState.ACTIVE
 
+    @property
+    def active_request_count(self) -> int:
+        """Number of content requests admitted under this controller."""
+        with self._lock:
+            return self._active_requests
+
+    def try_admit_request(self) -> bool:
+        """Atomically admit and register one content request while ACTIVE."""
+        with self._lock:
+            if self._state is not DrainState.ACTIVE:
+                return False
+            self._active_requests += 1
+            return True
+
+    def finish_request(self) -> None:
+        """Release one request previously admitted by :meth:`try_admit_request`."""
+        with self._lock:
+            if self._active_requests > 0:
+                self._active_requests -= 1
+
     def request_drain(self) -> bool:
         """Move ACTIVE → DRAINING.  Returns False if already past ACTIVE.
 
@@ -112,19 +132,25 @@ class DrainController:
 
     def wait_for_drain(
         self,
-        get_active_count: Callable[[], int],
         *,
         timeout_sec: float | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> DrainState:
         """Block until in-flight count reaches zero, or force-close fires.
 
-        `get_active_count` is supplied by the server module so the
-        controller stays test-friendly — tests inject a closure returning
-        a synthetic counter.  Returns the final state (DRAINED or FORCED).
+        Admission and registration use the same lock as ``request_drain``.
+        The controller therefore owns the count it waits on: a request cannot
+        observe ACTIVE and register after the drain has already observed zero.
+        Returns the final state (DRAINED or FORCED).
 
         Idempotent: if drain already completed, returns the recorded
         terminal state without blocking.  If called from outside the
         DRAINING window, returns the current state untouched.
+
+        ``cancel_event`` lets a cancellation request pre-empt the wait: when
+        it fires, the drain window closes as FORCED (a terminal state), so
+        ``reopen_after_failed_maintenance`` can restore admission
+        immediately instead of queueing behind the full timeout.
         """
         with self._lock:
             if self._state == DrainState.ACTIVE:
@@ -138,8 +164,10 @@ class DrainController:
         deadline = started_at + budget
 
         while time.monotonic() < deadline:
-            if get_active_count() <= 0:
+            if self.active_request_count <= 0:
                 return self._finish(DrainState.DRAINED)
+            if cancel_event is not None and cancel_event.is_set():
+                return self._finish(DrainState.FORCED)
             if self._drained_event.wait(timeout=self._poll_interval_sec):
                 # Another caller closed the drain window.
                 return self.state

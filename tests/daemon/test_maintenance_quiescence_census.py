@@ -25,9 +25,14 @@ _MUTATION_UNITS = {
     },
     "src/daecore/server/tool_runtime.py": {
         'background_mutation_unit("due-forget-sweep")',
+        'background_mutation_unit("mcp-tool-execution")',
+    },
+    "src/daecore/server/transport.py": {
+        'background_mutation_unit("due-forget-sweep")',
     },
     "src/daecore/server/watcher.py": {
         'background_mutation_unit("live-reindex-watcher")',
+        'background_mutation_unit("native-memory-sync")',
     },
     "src/daecore/store/outbox.py": {
         'background_mutation_unit("projection-outbox")',
@@ -52,9 +57,26 @@ def test_both_automatic_index_build_workers_use_the_guarded_runner():
 
 def test_maintenance_quiescence_route_remains_registered():
     source = (ROOT / "src/daecore/server/transport.py").read_text(encoding="utf-8")
-    assert source.count("'/admin/maintenance/quiesce'") == 1
+    assert "Route(\n                '/admin/maintenance/quiesce'" in source
+    assert "Route(\n                '/admin/maintenance/reopen'" in source
     assert "quiescence.request_quiescence(" in source
     assert "quiescence.wait_for_quiescence(" in source
     assert source.index("maintenance = await maintenance_cache.get()") < source.index(
         "controller.is_accepting_requests()"
     )
+
+
+def test_boot_mutations_finish_before_http_bind_can_accept_maintenance():
+    source = (ROOT / "src/daecore/server/transport.py").read_text(encoding="utf-8")
+    run_http = inspect.getsource(__import__("daecore.server.transport", fromlist=["run_http"]).run_http)
+
+    assert run_http.index("_common_boot()") < run_http.index("mod.mcp.run(")
+    assert source.index("def _common_boot()") < source.index("def run_http(")
+
+
+def test_maintenance_fence_uses_only_public_launcher_control_surface():
+    source = (ROOT / "src/daecore/daemon/maintenance/fence.py").read_text(
+        encoding="utf-8"
+    )
+
+    assert "mcp_launcher._" not in source

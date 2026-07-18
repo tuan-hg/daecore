@@ -30,6 +30,7 @@ _CRASH_OWNER = textwrap.dedent(
         begin_maintenance_manifest,
         transition_maintenance_manifest,
     )
+    from daecore.operations.registry import policy_binding_for
 
 
     def identity(seed: str) -> InstallationIdentity:
@@ -57,7 +58,7 @@ _CRASH_OWNER = textwrap.dedent(
     ready = Path(sys.argv[2])
     attempt = acquire_lifecycle_lease(
         LifecycleMode.MAINTENANCE,
-        operation="crash drill",
+        operation="daecore.cli.store.restore",
     )
     assert attempt.lease is not None
     lease = attempt.lease
@@ -69,6 +70,7 @@ _CRASH_OWNER = textwrap.dedent(
             operation_journal_kind="crash-drill",
             operation_journal_id="journal-1",
             daemon_was_running=True,
+            operation_binding=policy_binding_for("daecore.cli.store.restore"),
         )
         if phase != "entering":
             manifest = transition_maintenance_manifest(

@@ -541,7 +541,7 @@ def _resolve_watch_specs(config: Config) -> list[tuple[Path, bool]]:
     return [(d, r) for d, r in by_dir.items() if d.exists()]
 
 
-def _sync_native_memory_on_startup(config: Config, *, startup: bool = True) -> None:
+def _sync_native_memory_owned(config: Config, *, startup: bool = True) -> None:
     sources = _consented_native_memory_sources(config)
     if not sources:
         return
@@ -595,6 +595,16 @@ def _sync_native_memory_on_startup(config: Config, *, startup: bool = True) -> N
             f"{report.records_archived} archived, {report.records_pruned} pruned)",
             file=sys.stderr,
         )
+
+
+def _sync_native_memory_on_startup(config: Config, *, startup: bool = True) -> None:
+    """Synchronize native memory as one maintenance-visible mutation unit."""
+    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+
+    with background_mutation_unit("native-memory-sync") as admitted:
+        if not admitted:
+            return
+        _sync_native_memory_owned(config, startup=startup)
 
 
 def _start_periodic_native_memory_sync(config: Config) -> None:
