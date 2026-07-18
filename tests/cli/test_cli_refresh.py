@@ -356,7 +356,7 @@ def test_refresh_all_rebuilds_every_workspace(monkeypatch, tmp_path):
 
 
 def test_refresh_skips_registered_workspace_with_missing_root(
-    monkeypatch, tmp_path, capsys
+    monkeypatch, tmp_path, capsys, generation_publication_authority,
 ):
     # A registered workspace whose root has been deleted/moved must be WARNED +
     # SKIPPED by the global rebuild, never crash the whole refresh. The global
