@@ -180,6 +180,7 @@ def background_mutation_unit(name: str) -> Iterator[bool]:
         if exc.refusal.code not in {
             "operation.maintenance_active",
             "operation.admission_busy",
+            "operation.uninstall_pending",
         }:
             raise
         yield False

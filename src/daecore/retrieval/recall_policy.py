@@ -20,6 +20,9 @@ on tool registration (which is fixed regardless).
 """
 from __future__ import annotations
 
+# Increment when deterministic corpus-facet stamping semantics change.
+FACET_CONTRACT_VERSION = 1
+
 # The two canonical trap-log source names. Their content reaches agents through
 # recall_risks (the trap facet tool). Trap content_type is NOT stamped from
 # these names -- it is detected from the parsed base_shape (TRAP_BASE_SHAPES),

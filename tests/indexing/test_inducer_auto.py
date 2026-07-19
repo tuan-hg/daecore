@@ -138,6 +138,23 @@ class InduceTests(unittest.TestCase):
             [r.name for r in a], [r.name for r in b],
         )
 
+    def test_incremental_accumulator_matches_whole_corpus_induction(self):
+        titled = self._adr_chunks(12)
+        dated = [
+            _chunk(f'- PATTERN (2026-01-{i:02d}): body content {i}.\n')
+            for i in range(1, 13)
+        ]
+        expected = inducer.induce(
+            {"titled_sections": titled, "dated_entries": dated}
+        )
+        accumulator = inducer.InductionAccumulator()
+        accumulator.add("titled_sections", titled[:5])
+        accumulator.add("dated_entries", dated[:4])
+        accumulator.add("titled_sections", titled[5:])
+        accumulator.add("dated_entries", dated[4:])
+
+        self.assertEqual(accumulator.finish(), expected)
+
     def test_shape_isolation(self):
         # Status in titled_sections only; should not leak to dated_entries.
         adr_chunks = self._adr_chunks(12)

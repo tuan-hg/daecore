@@ -29,6 +29,10 @@ from daecore.memory.policy import TERMINAL_STATES
 from daecore.memory.schema import MemoryRecord
 from daecore.time_utils import format_time
 
+# Increment when canonical memory records project to materially different
+# retrieval rows under otherwise identical record and model artifacts.
+PROJECTION_CONTRACT_VERSION = 1
+
 # Legacy declared labels (`rule`, `design`) fold to their successor facets
 # (`constraint`, `mechanism`) at projection so legacy-typed records stay
 # reachable through the current facet tools. Shared with the validator
@@ -145,7 +149,7 @@ def project_all_records(
     records: list[MemoryRecord],
     embed_fn: Callable[[list[str]], Any],
     *,
-    embedding_cache: dict[str, list[float]] | None = None,
+    embedding_cache: dict[str, bytes | list[float]] | None = None,
 ) -> int:
     """Project every projectable record — the full re-projection used after
     a corpus rebuild and by reconcile paths. Terminal-state records (already
@@ -174,13 +178,13 @@ def project_all_records(
         return 0
     cache = embedding_cache or {}
     miss_records = [r for r in live if r.content not in cache]
-    miss_map: dict[str, list[float]] = {}
+    miss_map: dict[str, bytes] = {}
     if miss_records:
         embeddings = embed_fn([r.content for r in miss_records])
         # strict: a short embed batch must fail loudly here, not mispair
         # vectors against the wrong record contents downstream.
         for r, emb in zip(miss_records, embeddings, strict=True):
-            miss_map[r.content] = emb.tolist() if hasattr(emb, 'tolist') else list(emb)
+            miss_map[r.content] = storage.pack_float32(emb)
     now_epoch = int(time.time())
     count = 0
     for record in live:

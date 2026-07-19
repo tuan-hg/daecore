@@ -954,14 +954,10 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
         from daecore import storage
         from daecore.retrieval import indexer
 
-        class _FakeEmb:
-            def tolist(self):
-                return [0.0] * 768
-
         class _FakeEmbedder:
             def embed(self, texts, batch_size=None, parallel=None):  # noqa: ARG002
                 for _ in texts:
-                    yield _FakeEmb()
+                    yield [0.0] * 768
 
         with patch.dict(os.environ, {'DAECORE_HOME': str(self.home)}):
             ids = self._register_workspaces()

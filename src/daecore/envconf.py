@@ -408,6 +408,10 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_PROFILE_WARMUP', bool, False,
         'Emit warmup profile events', OwnerCategory.OBSERVABILITY,
     ),
+    'DAECORE_PROFILE_BUILD': EnvVar(
+        'DAECORE_PROFILE_BUILD', bool, False,
+        'Emit index-build stage profile events', OwnerCategory.OBSERVABILITY,
+    ),
     'DAECORE_PROFILE_RECALL': EnvVar(
         'DAECORE_PROFILE_RECALL', bool, False,
         'Emit per-recall profile events', OwnerCategory.OBSERVABILITY,

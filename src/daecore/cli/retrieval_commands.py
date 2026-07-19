@@ -439,6 +439,20 @@ def _cmd_refresh(
             )
     elapsed = time.perf_counter() - t0
     chunk_count = result.get('chunk_count', 0)
+    memory_projection_degraded = bool(result.get('memory_projection_degraded'))
+    if memory_projection_degraded:
+        error_type = str(
+            result.get('memory_projection_error_type') or 'unknown error'
+        )
+        term.step(
+            'warn',
+            'memory projection incomplete',
+            detail=(
+                f'{error_type}; corpus index published without memory vectors'
+            ),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore refresh --all', stream=sys.stderr)
     mode = result.get('mode', 'full')
     detail = f"mode={mode}"
     term.step(
@@ -575,10 +589,21 @@ def _cmd_refresh(
         )
         if finish_flow:
             flow.finish(
-                'ready' if chunk_count > 0 and not restart_failed else 'partial',
+                (
+                    'ready'
+                    if chunk_count > 0
+                    and not restart_failed
+                    and not memory_projection_degraded
+                    else 'partial'
+                ),
                 detail=(
                     f'indexed {chunk_count} chunk(s)'
                     + ('; daemon restart deferred' if restart_failed else '')
+                    + (
+                        '; memory projection incomplete'
+                        if memory_projection_degraded
+                        else ''
+                    )
                 ),
             )
     elif not connected:
@@ -588,7 +613,11 @@ def _cmd_refresh(
             ok=chunk_count > 0,
             stream=sys.stdout,
         )
-    return exit_codes.OK
+    return (
+        exit_codes.PARTIAL
+        if memory_projection_degraded
+        else exit_codes.OK
+    )
 
 
 def cmd_search(args):

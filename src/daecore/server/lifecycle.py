@@ -14,7 +14,6 @@ import sqlite3
 import sys
 import threading
 import time
-from pathlib import Path
 
 from daecore import envconf, storage
 from daecore.config import Config
@@ -975,151 +974,83 @@ def _background_rebuild_and_swap() -> bool:
 
 
 def _background_rebuild_and_swap_leased() -> bool:
-    """Rebuild into a temp file, then atomic-swap into place. Returns True only
-    when the populated index was swapped in (False on any abort/failure).
-
-    Holds ``_state._singleton_lock`` only for the brief swap window; the
-    rebuild itself runs without blocking tool calls. The existing
-    ``_state._searcher`` serves queries from the on-disk snapshot until the
-    swap completes, at which point ``_state._searcher`` is closed + cleared
-    so the next ``_get_searcher`` reopens against the swapped-in index.
-    """
-    from daecore.retrieval.indexer import build_index_into  # local import: avoid module-load cost
-    from daecore.storage import index_generations as gens
+    """Run the same resumable generation kernel used by operator refreshes."""
+    from daecore.retrieval.indexer import _build_global_index_leased
+    from daecore.workspace.registry import load_registry
 
     config = _get_config()
-    src_path = Path(config.index_path)
-
-    # Stage the embedder (first-run ~150MB download for non-native ONNX
-    # encoders) BEFORE acquiring _rebuild_lock. The build below also constructs
-    # the embedder, but _get_searcher takes _rebuild_lock on the request path —
-    # holding it across a cold model download would stall foreground recalls.
-    # Idempotent + serialized by its own lock; no-op for native/cached models.
     try:
         from daecore.inference.model_registry import register_embed_model
+
         register_embed_model(config.embedder_model)
-    except Exception:  # noqa: BLE001 — staging errors resurface in the build
+    except Exception:  # noqa: BLE001 - build initialization reports the failure
         pass
 
-    # Hold the rebuild lock for build + swap so a concurrent refresh_archive
-    # cannot race the file replace (lock ordering: _rebuild_lock then
-    # _singleton_lock, identical in refresh_archive).
+    t0 = time.perf_counter()
     with _state._rebuild_lock:
         try:
-            temp_path = gens.begin_generation(src_path)
-        except RuntimeError as e:
-            print(
-                f"daecore: background rebuild aborted ({e})",
-                file=sys.stderr,
-            )
-            return False
-
-        t0 = time.perf_counter()
-        try:
-            # Rebuild EVERY registered workspace into the next generation file
-            # through the SOLE build core (via build_index_into). A single-repo
-            # user is the N=1 workspace, so there is no separate single-repo
-            # build path. The surrounding pointer flip + empty-guard own
-            # atomicity; build_index_into warm-caches embeddings from the
-            # serving generation so a rebuild doesn't cold re-embed every
-            # workspace.
-            result = build_index_into(config, str(temp_path))
-        except Exception as e:  # noqa: BLE001
-            print(
-                f"daecore: background rebuild failed ({e}); "
-                "existing index unchanged",
-                file=sys.stderr,
-            )
-            if temp_path.exists():
-                try:
-                    temp_path.unlink()
-                except OSError:
-                    pass
-            return False
-
-        # Empty-swap guard. ``build_index_into`` skips ``build_index``'s
-        # EmptyRebuildError gate (caller manages atomicity), so re-apply
-        # that contract here: refuse to swap a 0-chunk index over a
-        # populated one. A typo'd source path or a missing-on-boot synced
-        # corpus dir during startup would otherwise wipe a working index
-        # silently. Override with ``DAECORE_ALLOW_EMPTY_REBUILD=1``.
-        from daecore.retrieval.indexer import _existing_index_is_populated  # noqa: PLC0415
-        if (
-            result.get('chunk_count', 0) == 0
-            and _existing_index_is_populated(str(gens.resolve_index_path(src_path)))
-            and not envconf.get('DAECORE_ALLOW_EMPTY_REBUILD')
-        ):
-            print(
-                "daecore: background rebuild produced 0 chunks against a "
-                "populated index — refusing to swap. Likely cause: a typo "
-                "in ``[[sources]]``, a too-restrictive glob, or a moved "
-                "corpus directory. Run `daecore report stats` to inspect the "
-                "current index. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force.",
-                file=sys.stderr,
-            )
-            try:
-                temp_path.unlink()
-            except OSError:
-                pass
-            return False
-
-        # Install window: verify + atomic pointer flip, then close the
-        # searcher and null the singleton so ``_get_searcher`` lazy-reopens
-        # against the new generation. No file is ever renamed over the one
-        # the searcher (or any other process) holds open.
-        with _state._singleton_lock:
-            from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+            result = _build_global_index_leased(config, load_registry())
+        except Exception as exc:  # noqa: BLE001 - classified below for durable evidence
+            from daecore.retrieval.build.identity import BuildIdentityError
+            from daecore.retrieval.build.state import BuildStateIntegrityError
             from daecore.storage.index_key import IndexKeyUnavailable
+
+            if isinstance(exc, IndexKeyUnavailable):
+                category = "index key unavailable"
+            elif isinstance(exc, BuildIdentityError | BuildStateIntegrityError):
+                category = "build identity invalid"
+            else:
+                category = "build failed"
             try:
-                gens.commit_generation(src_path, temp_path)
-            except (IndexKeyUnavailable, KeystoreUnavailableError) as e:
-                # The built generation is intact; only key resolution failed
-                # during the verification open — an environmental condition,
-                # not evidence of corruption, so the message still says so
-                # distinctly. The file is discarded anyway: nothing ever
-                # reopens an uncommitted generation (readers resolve the
-                # served pointer; the warm-cache reads the serving
-                # generation), and on the normal path the next
-                # begin_generation recomputes this exact generation number
-                # and unlinks it regardless — keeping it bought nothing but
-                # disk space. In the rarer activated-but-corrupt-pointer
-                # recovery state, where allocation is max(extant)+1 instead
-                # of ptr.generation+1, a kept file is never revisited by a
-                # later allocation, so repeated failures there would accrete
-                # one orphan per attempt instead of each being cleaned up in
-                # place.
-                print(
-                    f"daecore: index install deferred — index key unavailable "
-                    f"({e}); existing index unchanged",
-                    file=sys.stderr,
-                )
-                if temp_path.exists():
-                    try:
-                        temp_path.unlink()
-                    except OSError:
-                        pass
-                return False
-            except (gens.IndexIntegrityError, OSError, ValueError) as e:
-                print(
-                    f"daecore: index install failed ({e}); "
-                    "existing index unchanged",
-                    file=sys.stderr,
-                )
-                if temp_path.exists():
-                    try:
-                        temp_path.unlink()
-                    except OSError:
-                        pass
-                return False
+                from daecore.server.watcher import _append_reindex_event
+
+                _append_reindex_event({
+                    "kind": "error",
+                    "source_path": "<automatic-index-build>",
+                    "error": f"{category}: {type(exc).__name__}",
+                    "inserted": 0,
+                    "deleted": 0,
+                    "unchanged": 0,
+                    "chunk_count": 0,
+                })
+            except Exception:
+                pass
+            print(
+                f"daecore: background {category} ({exc}); existing index unchanged",
+                file=sys.stderr,
+            )
+            return False
+        if result.get("memory_projection_degraded"):
+            error_type = str(
+                result.get("memory_projection_error_type") or "unknown error"
+            )
+            try:
+                from daecore.server.watcher import _append_reindex_event
+
+                _append_reindex_event({
+                    "kind": "error",
+                    "source_path": "<automatic-index-build>",
+                    "error": f"memory projection degraded: {error_type}",
+                    "inserted": 0,
+                    "deleted": 0,
+                    "unchanged": 0,
+                    "chunk_count": int(result.get("chunk_count", 0)),
+                })
+            except Exception:
+                pass
+            print(
+                f"daecore: background rebuild published with memory projection "
+                f"degraded ({error_type})",
+                file=sys.stderr,
+            )
+        with _state._singleton_lock:
             if _state._searcher is not None:
                 _state._searcher.close()
                 _state._searcher = None
                 _state._searcher_generation_token = None
-        gens.prune_generations(src_path)
-
-        dt = time.perf_counter() - t0
-        print(
-            f"daecore: background rebuild + install complete in {dt:.1f}s",
-            file=sys.stderr,
-        )
-        return True
+    print(
+        f"daecore: background rebuild + install complete in "
+        f"{time.perf_counter() - t0:.1f}s",
+        file=sys.stderr,
+    )
+    return True

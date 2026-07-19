@@ -1,0 +1,520 @@
+"""Resumable, windowed construction of one unserved index generation."""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import uuid4
+
+from daecore import storage
+from daecore.config import Config
+from daecore.retrieval.build.candidate import CandidateCompatibility
+from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
+from daecore.retrieval.build.graph import rebuild_references
+from daecore.retrieval.build.memory import (
+    MemoryProjectionCleanupError,
+    MemoryProjectionMetrics,
+    clear_projected_memory_rows,
+    project_memory_records,
+)
+from daecore.retrieval.build.metrics import (
+    LAST_CANDIDATE_BUILD_METRICS_META,
+    BuildMetrics,
+)
+from daecore.retrieval.build.rows import (
+    begin_row_staging,
+    finalize_row_staging,
+    stage_chunk_batch,
+)
+from daecore.retrieval.build.source import (
+    iter_workspace_chunk_windows,
+)
+from daecore.retrieval.build.state import (
+    WalCheckpointCadence,
+    finalize_build_state,
+    initialize_build_state,
+    rebase_source_revision,
+    restore_finalized_build_state,
+)
+from daecore.retrieval.build.vectors import (
+    embed_missing_vectors,
+    reuse_serving_vectors,
+)
+from daecore.term import Progress
+
+FACET_WINDOW_GROUPS = 480
+
+
+@dataclass(frozen=True)
+class PreparedWorkspace:
+    entry: object
+    config: Config
+    classifier: object | None
+    include_auto: bool
+
+
+def _open_serving_cache(path: Path):
+    """Open the mutable serving generation with live-WAL visibility.
+
+    ``open_db_readonly`` is an evidence boundary that intentionally refuses a
+    non-empty WAL.  A serving generation can legitimately have committed WAL
+    frames while the daemon holds it open, so warm-cache reads use the normal
+    WAL-aware connection and keep this module's use strictly read-only.
+    """
+    return storage.open_db(path)
+
+
+def _facet_cache_for_window(
+    candidate,
+    serving,
+    chunks: list[dict],
+    workspace_id: str,
+    contract: BuildSemanticContract,
+) -> dict:
+    if not chunks:
+        return {}
+    from daecore.inference.comprehension_classifier import FacetStamps
+    from daecore.retrieval import indexer as ix
+
+    ids = [
+        storage.chunk_id(
+            group[0].get("content") or "",
+            group[0].get("source_path") or "",
+            group[0].get("section_path"),
+            workspace_id=workspace_id,
+        )
+        for group in ix.group_logical_sections(chunks)
+    ]
+    if not ids:
+        return {}
+    placeholders = ",".join("?" for _ in ids)
+    out = {}
+    # The serving generation supplies ordinary warm-cache hits. Candidate
+    # rows are read second and win: they are the newest durable inference work
+    # after an interrupted build.
+    for source in (serving, candidate):
+        if source is None:
+            continue
+        if source is serving and (
+            storage.get_meta(source, "facet_semantic_sha256")
+            != contract.facet_sha256
+        ):
+            continue
+        try:
+            rows = source.execute(
+                "SELECT id, content_types, facet_posteriors, classifier_version, "
+                "tau_version FROM chunks WHERE classifier_version IS NOT NULL "
+                f"AND id IN ({placeholders})",
+                ids,
+            ).fetchall()
+        except Exception:
+            continue
+        for row in rows:
+            out[str(row[0])] = FacetStamps(
+                content_types=tuple(storage.decode_content_types(row[1])),
+                posteriors=storage.decode_posteriors(row[2]),
+                classifier_version=row[3],
+                tau_version=row[4],
+            )
+    return out
+
+
+def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> bool:
+    if serving is None:
+        return False
+    return (
+        storage.get_meta(serving, "embedder_model") == contract.embedder_model
+        and storage.get_meta(serving, "embedder_dim") == str(contract.embedder_dim)
+        and storage.get_meta(serving, "embedder_max_seq")
+        == str(contract.embedder_max_seq)
+        and storage.get_meta(serving, "embedding_semantic_sha256")
+        == contract.embedding_sha256
+    )
+
+
+def _project_memories(
+    conn,
+    *,
+    serving,
+    root_config: Config,
+    contract: BuildSemanticContract,
+    embedder,
+    now_epoch: int,
+) -> MemoryProjectionMetrics:
+    from daecore.memory import MemoryStore
+    from daecore.retrieval import indexer as ix
+
+    cache_source = serving if _serving_vectors_compatible(serving, contract) else None
+    try:
+        store = MemoryStore(root_config)
+        return project_memory_records(
+            conn,
+            serving=cache_source,
+            record_batches=store.iter_record_batches(batch_size=256),
+            embedder=embedder,
+            embedder_factory=lambda: ix.make_embedder(
+                providers=ix._embedder_providers(),
+                model_id=contract.embedder_model,
+            ),
+            embed_batch_size=ix.EMBED_BATCH_SIZE,
+            now_epoch=now_epoch,
+        )
+    except MemoryProjectionCleanupError:
+        # Publishing an older projection is less safe than omitting memory
+        # rows. If cleanup itself failed, the candidate must not advance.
+        raise
+    except Exception as exc:  # noqa: BLE001 - fail-soft only after stale rows clear
+        clear_projected_memory_rows(conn)
+        print(
+            f"  memory-record projection skipped ({exc}); memory recall "
+            f"degrades to the lexical fallback until the next refresh",
+            file=sys.stderr,
+        )
+        return MemoryProjectionMetrics(
+            projected=0,
+            reused=0,
+            embedded=0,
+            degraded=True,
+            error_type=type(exc).__name__,
+        )
+
+
+def run_candidate_pipeline(
+    root_config: Config,
+    *,
+    workspaces: tuple[PreparedWorkspace, ...],
+    candidate_path: Path,
+    serving_path: Path | None,
+    contract: BuildSemanticContract,
+    source_revision: SourceRevision,
+    compatibility: CandidateCompatibility | None,
+    finalized_candidate: bool = False,
+    target_encryption_key: bytes | None,
+    embedder=None,
+    classifier=None,
+    metrics: BuildMetrics | None = None,
+) -> dict:
+    """Build or resume one candidate without publishing its generation."""
+    from daecore.retrieval import indexer as ix
+
+    metrics = metrics or BuildMetrics()
+    serving = None
+    if serving_path is not None and serving_path.exists():
+        serving = _open_serving_cache(serving_path)
+    previous_counts = ix._read_source_counts(serving) if serving is not None else {}
+    started_epoch = int(time.time())
+    started_micro = time.time()
+    conn = storage.open_db(candidate_path, encryption_key=target_encryption_key)
+    build_progress = Progress("  building candidate", len(workspaces) + 3)
+    build_progress.__enter__()
+    try:
+        checkpoint_cadence = WalCheckpointCadence()
+        governor = ix._IngestRamGovernor(
+            ix.EMBED_BATCH_SIZE,
+            note_fn=build_progress.set_note,
+        )
+        with metrics.measure("write"):
+            storage.init_schema(conn, embed_dim=contract.embedder_dim)
+            if finalized_candidate:
+                restore_finalized_build_state(
+                    conn,
+                    contract=contract,
+                    source_revision=source_revision,
+                    source_rebase=(
+                        compatibility is CandidateCompatibility.SOURCE_REBASE
+                    ),
+                )
+            elif compatibility is None:
+                initialize_build_state(
+                    conn,
+                    contract=contract,
+                    source_revision=source_revision,
+                    build_id=uuid4().hex,
+                    started_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                )
+            elif compatibility is CandidateCompatibility.SOURCE_REBASE:
+                rebase_source_revision(conn, source_revision)
+                conn.commit()
+
+        per_workspace: list[tuple[str, int]] = []
+        embedded_classifications = 0
+        classify_seconds = 0.0
+        with metrics.measure("write"):
+            rows_need_staging = begin_row_staging(conn)
+        if rows_need_staging:
+            for workspace_index, prepared in enumerate(workspaces):
+                entry = prepared.entry
+                pcfg = prepared.config
+                discovered_names = ix._discovered_source_names(entry, pcfg)
+                workspace_count = 0
+                windows = iter(
+                    iter_workspace_chunk_windows(
+                        pcfg,
+                        include_auto=prepared.include_auto,
+                        enrich=True,
+                        max_groups=FACET_WINDOW_GROUPS,
+                    )
+                )
+                while True:
+                    with metrics.measure("parse"):
+                        try:
+                            window = next(windows)
+                        except StopIteration:
+                            break
+                    for chunk in window:
+                        chunk["workspace_id"] = entry.workspace_id
+                    workspace_count += len(window)
+                    with metrics.measure("classify"):
+                        facet_cache = _facet_cache_for_window(
+                            conn,
+                            serving,
+                            window,
+                            str(entry.workspace_id),
+                            contract,
+                        )
+                        plan = ix._plan_facets(
+                            pcfg,
+                            window,
+                            classifier=prepared.classifier,
+                            facet_cache=facet_cache,
+                            workspace_id=entry.workspace_id,
+                            discovered_source_names=discovered_names,
+                        )
+                        if plan is not None:
+                            reused_facets = len(plan["clf_stamps"])
+                            classification_count = len(plan["clf_idx"])
+                            classify_started = time.perf_counter()
+                            ix._run_classify(
+                                prepared.classifier,
+                                [plan],
+                                progress=build_progress,
+                                progress_base=workspace_index,
+                                progress_span=1,
+                                governor=governor,
+                            )
+                            classify_seconds += time.perf_counter() - classify_started
+                            embedded_classifications += classification_count
+                            metrics.facets_reused += reused_facets
+                            metrics.classifications += classification_count
+                            ix._stamp_chunks_from_plan(plan)
+                    with metrics.measure("write"):
+                        stage_chunk_batch(
+                            conn,
+                            window,
+                            now_epoch=started_epoch,
+                            checkpoint_cadence=checkpoint_cadence,
+                        )
+                per_workspace.append((entry.workspace_id, workspace_count))
+                build_progress.update(workspace_index + 1)
+        else:
+            per_workspace = [
+                (
+                    str(prepared.entry.workspace_id),
+                    int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM chunks "
+                            "WHERE memory_id IS NULL AND workspace_id = ?",
+                            (prepared.entry.workspace_id,),
+                        ).fetchone()[0]
+                    ),
+                )
+                for prepared in workspaces
+            ]
+            build_progress.update(len(workspaces))
+
+        workspace_counts = dict(per_workspace)
+        for prepared in workspaces:
+            entry = prepared.entry
+            ix._guard_declared_source_data_loss(
+                prepared.config,
+                previous_counts.get(entry.workspace_id, {}),
+                workspace_id=entry.workspace_id,
+                allow_empty=bool(ix.envconf.get("DAECORE_ALLOW_EMPTY_REBUILD")),
+                other_chunk_count=workspace_counts.get(entry.workspace_id, 0),
+            )
+        if rows_need_staging:
+            with metrics.measure("write"):
+                finalize_row_staging(conn)
+
+        metrics.vectors_reused_candidate = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM chunks "
+                "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+                "WHERE chunks.memory_id IS NULL"
+            ).fetchone()[0]
+        )
+        serving_reuse = None
+        if _serving_vectors_compatible(serving, contract):
+            with metrics.measure("write"):
+                serving_reuse = reuse_serving_vectors(
+                    conn,
+                    serving,
+                    checkpoint_cadence=checkpoint_cadence,
+                )
+            metrics.vectors_reused_serving += serving_reuse.reused
+            metrics.bytes_copied += serving_reuse.bytes_copied
+        missing = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM chunks "
+                "LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+                "WHERE chunks.memory_id IS NULL AND vec_chunks.rowid IS NULL"
+            ).fetchone()[0]
+        )
+        embed_seconds = 0.0
+        if missing and embedder is None:
+            embedder = ix.make_embedder(
+                providers=ix._embedder_providers(),
+                model_id=contract.embedder_model,
+            )
+        embed_started = time.perf_counter()
+        with metrics.measure("embed"):
+            vector_metrics = embed_missing_vectors(
+                conn,
+                embedder,
+                batch_size=ix.EMBED_BATCH_SIZE,
+                checkpoint_cadence=checkpoint_cadence,
+                governor=governor,
+            )
+        embed_seconds = time.perf_counter() - embed_started
+        metrics.vectors_embedded += vector_metrics.embedded
+        if (
+            metrics.candidate_adopted
+            and compatibility is CandidateCompatibility.EXACT
+            and vector_metrics.embedded
+        ):
+            metrics.repeated_work_upper_bound_items = min(
+                ix.EMBED_BATCH_SIZE,
+                metrics.vectors_reused_candidate + vector_metrics.embedded,
+            )
+        build_progress.update(len(workspaces) + 1)
+
+        with metrics.measure("graph"):
+            references = rebuild_references(conn, workspaces)
+        build_progress.update(len(workspaces) + 2)
+        with metrics.measure("memory"):
+            memory_metrics = _project_memories(
+                conn,
+                serving=serving,
+                root_config=root_config,
+                contract=contract,
+                embedder=embedder,
+                now_epoch=started_epoch,
+            )
+        metrics.memory_vectors_reused += memory_metrics.reused
+        metrics.memory_vectors_embedded += memory_metrics.embedded
+        memory_rows = memory_metrics.projected
+        build_progress.update(len(workspaces) + 3)
+
+        from daecore.config.schema import _effective_embedder_max_seq
+
+        with metrics.measure("write"):
+            storage.set_meta(conn, "embedder_model", contract.embedder_model)
+            storage.set_meta(conn, "embedder_dim", str(contract.embedder_dim))
+            storage.set_meta(
+                conn,
+                "embedder_max_seq",
+                str(_effective_embedder_max_seq(contract.embedder_model)),
+            )
+            storage.set_meta(conn, "indexed_at", str(started_epoch))
+            storage.set_meta(conn, "indexed_at_micro", repr(started_micro))
+            storage.set_meta(conn, "rebuild_nonce", uuid4().hex)
+            freshness_signature = (
+                root_config.registry_signature
+                if root_config.is_global
+                else root_config.index_signature()
+            )
+            if not freshness_signature:
+                raise ValueError("build config has no serving freshness signature")
+            storage.set_meta(conn, "config_hash", freshness_signature)
+            storage.set_meta(
+                conn,
+                "embedding_semantic_sha256",
+                contract.embedding_sha256,
+            )
+            storage.set_meta(conn, "facet_semantic_sha256", contract.facet_sha256)
+            storage.set_meta(
+                conn,
+                "memory_projection_status",
+                json.dumps(
+                    {
+                        "error_type": memory_metrics.error_type,
+                        "projected": memory_metrics.projected,
+                        "status": (
+                            "degraded" if memory_metrics.degraded else "complete"
+                        ),
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+            )
+            ix._record_ingest_perf(
+                conn,
+                ix._ingest_perf_sig(contract.embedder_model, classifier),
+                embed_ms=(embed_seconds * 1000 / vector_metrics.embedded)
+                if vector_metrics.embedded
+                else None,
+                embed_n=vector_metrics.embedded,
+                classify_ms=(classify_seconds * 1000 / embedded_classifications)
+                if embedded_classifications
+                else None,
+                classify_n=embedded_classifications,
+            )
+            storage.set_meta(
+                conn,
+                LAST_CANDIDATE_BUILD_METRICS_META,
+                json.dumps(
+                    metrics.persistent_dict(),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+            )
+            for prepared in workspaces:
+                entry = prepared.entry
+                pcfg = prepared.config
+                toml_present = (Path(entry.root_path) / "daecore.toml").exists()
+                if not toml_present or pcfg.discovery.cascade:
+                    storage.set_meta(
+                        conn,
+                        ix._ws_source_manifest_key(entry.workspace_id),
+                        json.dumps(ix._sources_to_manifest_data(pcfg.sources)),
+                    )
+                    storage.set_meta(
+                        conn,
+                        ix._ws_discovery_inventory_key(entry.workspace_id),
+                        json.dumps(
+                            ix._frozen_discovery_inventory(pcfg),
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        ),
+                    )
+            finalize_build_state(conn)
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        result = {
+            "chunk_count": storage.get_chunk_count(conn),
+            "workspaces": len(per_workspace),
+            "memory_rows": memory_rows,
+            "memory_projection_degraded": memory_metrics.degraded,
+            "memory_projection_error_type": memory_metrics.error_type,
+            "references": references,
+            "embedded": vector_metrics.embedded,
+            "cached": (
+                metrics.vectors_reused_candidate
+                + metrics.vectors_reused_serving
+            ),
+            "skipped": 0,
+            "metrics": metrics.as_dict(),
+        }
+        if embedder is not None:
+            del embedder
+        return result
+    finally:
+        build_progress.__exit__(*sys.exc_info())
+        if serving is not None:
+            serving.close()
+        conn.close()
+
+
+__all__ = ["PreparedWorkspace", "run_candidate_pipeline"]

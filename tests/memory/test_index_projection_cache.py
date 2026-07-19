@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 from daecore import storage
 from daecore.memory import index_projection
 from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier, memory_id
@@ -81,12 +83,34 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
             "JOIN vec_chunks ON chunks.rowid = vec_chunks.rowid "
             "WHERE chunks.id = ?", (storage.memory_chunk_id(r1.id),),
         ).fetchone()
-        import numpy as np
         got = np.frombuffer(row["embedding"], dtype=np.float32).tolist()
         # float32 round-trip: compare approximately. The cached 0.1 — not the
         # fresh-embed 0.9 — must be what landed.
         self.assertAlmostEqual(got[0], 0.1, places=5)
         self.assertNotAlmostEqual(got[0], 0.9, places=5)
+
+    def test_embed_miss_is_packed_without_materializing_a_python_float_list(self) -> None:
+        class _NoListArray(np.ndarray):
+            def tolist(self):  # pragma: no cover - failure sentinel
+                raise AssertionError("embedding must remain packed")
+
+        vector = np.asarray(_vec(0.4), dtype=np.float32).view(_NoListArray)
+        record = _rec("packed miss")
+
+        index_projection.project_all_records(
+            self.conn,
+            [record],
+            lambda _texts: [vector],
+        )
+        self.conn.commit()
+
+        row = self.conn.execute(
+            "SELECT vec_chunks.embedding FROM chunks "
+            "JOIN vec_chunks ON chunks.rowid = vec_chunks.rowid "
+            "WHERE chunks.id = ?",
+            (storage.memory_chunk_id(record.id),),
+        ).fetchone()
+        self.assertEqual(bytes(row["embedding"]), storage.pack_float32(vector))
 
 
 if __name__ == "__main__":  # pragma: no cover

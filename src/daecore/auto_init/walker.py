@@ -296,6 +296,21 @@ class DiscoveryContentSnapshotStore:
     def source_inventory(self) -> tuple[CandidateFingerprint, ...]:
         return self._source_inventory
 
+    def source_inventory_for(self, source_name: str) -> tuple[CandidateFingerprint, ...]:
+        """Return frozen path/hash membership for one configured source."""
+        if self._closed:
+            raise RuntimeError('discovery content snapshot store is closed')
+        if self._source_plan is None:
+            raise RuntimeError('discovery source plan is unavailable')
+        try:
+            rel_paths = self._source_plan[source_name]
+        except KeyError as exc:
+            raise KeyError(f'unknown frozen source {source_name!r}') from exc
+        return tuple(
+            CandidateFingerprint(rel_path=rel_path, sha256=self._hashes[rel_path])
+            for rel_path in rel_paths
+        )
+
     def planned_source_paths(self, repo_root: Path, source_name: str) -> tuple[Path, ...]:
         """Return one source's approved original paths without a live glob."""
         if self._closed:

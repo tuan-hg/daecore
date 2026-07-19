@@ -274,6 +274,25 @@ class Engine:
         }
         return [r for r in records if r.state not in inactive]
 
+    def iter_record_batches(
+        self,
+        *,
+        include_inactive: bool = False,
+        batch_size: int = 256,
+    ):
+        """Yield bounded record windows using the backend's streaming reader."""
+        inactive = {
+            MemoryState.EXPIRED,
+            MemoryState.ARCHIVED,
+            MemoryState.SUPERSEDED,
+            MemoryState.QUARANTINED,
+        }
+        for batch in self._b.iter_record_batches(batch_size=batch_size):
+            if not include_inactive:
+                batch = [record for record in batch if record.state not in inactive]
+            if batch:
+                yield batch
+
     def intake_pressure(
         self,
         *,

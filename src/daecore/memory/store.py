@@ -737,6 +737,18 @@ class MemoryStore:
     def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
         return self._engine.list_records(include_inactive=include_inactive)
 
+    def iter_record_batches(
+        self,
+        *,
+        include_inactive: bool = False,
+        batch_size: int = 256,
+    ):
+        """Yield stable, bounded record windows for bulk readers."""
+        yield from self._engine.iter_record_batches(
+            include_inactive=include_inactive,
+            batch_size=batch_size,
+        )
+
     def intake_pressure(
         self,
         *,

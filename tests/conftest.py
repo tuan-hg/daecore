@@ -470,7 +470,10 @@ def _daecore_env_isolation(tmp_path):
         k: v for k, v in os.environ.items()
         if k.startswith('DAECORE_') or k in managed_non_daecore
     }
-    isolated = tmp_path / 'daecore-env'
+    # Generated home/log state must not live inside a test workspace. Several
+    # discovery tests intentionally scan the whole tmp_path; delayed worker
+    # events would otherwise become accidental corpus candidates.
+    isolated = tmp_path.parent / 'daecore-env' / tmp_path.name
     isolated_home = isolated / 'user-home'
     # The production control plane must remain outside every removable home.
     # Some tests deliberately model the whole ``tmp_path`` as DAECORE_HOME, so
@@ -506,6 +509,19 @@ def _daecore_env_isolation(tmp_path):
     try:
         yield
     finally:
+        # Server singleton workers resolve DAECORE_HOME when each operation is
+        # recorded, not only when the thread starts. A drainer left alive by
+        # one test can therefore write into the next test's sandbox while that
+        # sandbox is being removed. Stop and drop the paired store singleton
+        # before restoring the environment so every test owns all of its
+        # background writes.
+        server_state = sys.modules.get('daecore.server._state')
+        if server_state is not None:
+            drainer = getattr(server_state, '_outbox_drainer', None)
+            if drainer is not None:
+                drainer.stop()
+            server_state._outbox_drainer = None
+            server_state._memory_store = None
         # Remove keys added during the test.
         for k in [k for k in os.environ if k.startswith('DAECORE_')]:
             if k not in snapshot:

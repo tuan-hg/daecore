@@ -304,6 +304,85 @@ def test_crash_orphan_partial_file_no_pid_uses_seven_day_threshold(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Rejected resumable index candidates
+# ---------------------------------------------------------------------------
+
+
+def _quarantine_stamp(now: float, age_days: float) -> int:
+    return int((now - age_days * janitor.SECONDS_PER_DAY) * 1_000_000_000)
+
+
+def test_quarantined_generation_keeps_newest_complete_set(tmp_path):
+    now = 1_800_000_000.0
+    older = _quarantine_stamp(now, 10)
+    newest = _quarantine_stamp(now, 9)
+    old_base = tmp_path / f'index.db.gen-0008.quarantined-{older}'
+    old_wal = _write(Path(str(old_base) + '-wal'), 'wal')
+    old_shm = _write(Path(str(old_base) + '-shm'), 'shm')
+    _write(old_base, 'db')
+    newest_base = _write(
+        tmp_path / f'index.db.gen-0009.quarantined-{newest}',
+        'newest',
+    )
+
+    actions = janitor.plan_prune(tmp_path, now=now)
+    quarantined = [
+        action for action in actions if action.kind == 'quarantined_generation'
+    ]
+
+    assert [action.path for action in quarantined] == [old_wal, old_shm, old_base]
+    assert newest_base not in {action.path for action in actions}
+
+
+def test_newest_quarantined_generation_expires_after_diagnostic_window(tmp_path):
+    now = 1_800_000_000.0
+    stamp = _quarantine_stamp(now, 31)
+    base = _write(
+        tmp_path / f'index.db.gen-0009.quarantined-{stamp}',
+        'newest',
+    )
+    wal = _write(Path(str(base) + '-wal'), 'wal')
+
+    actions = janitor.plan_prune(tmp_path, now=now)
+
+    quarantined = [
+        action for action in actions if action.kind == 'quarantined_generation'
+    ]
+    assert [action.path for action in quarantined] == [wal, base]
+    assert all('30d retention' in action.reason for action in quarantined)
+
+
+def test_quarantined_generation_observes_grace_period(tmp_path):
+    now = 1_800_000_000.0
+    older = _quarantine_stamp(now, 2)
+    newest = _quarantine_stamp(now, 1)
+    old_base = _write(
+        tmp_path / f'index.db.gen-0008.quarantined-{older}',
+        'old',
+    )
+    _write(tmp_path / f'index.db.gen-0009.quarantined-{newest}', 'new')
+
+    actions = janitor.plan_prune(tmp_path, now=now)
+
+    assert old_base not in {action.path for action in actions}
+
+
+def test_orphaned_quarantine_sidecars_expire_without_complete_set(tmp_path):
+    now = 1_800_000_000.0
+    stamp = _quarantine_stamp(now, 10)
+    orphan_wal = _write(
+        tmp_path / f'index.db.gen-0008.quarantined-{stamp}-wal',
+        'wal',
+    )
+
+    actions = janitor.plan_prune(tmp_path, now=now)
+
+    action = next(item for item in actions if item.path == orphan_wal)
+    assert action.kind == 'quarantined_generation'
+    assert 'orphaned' in action.reason
+
+
+# ---------------------------------------------------------------------------
 # Legacy no-producer artifacts
 # ---------------------------------------------------------------------------
 
@@ -393,6 +472,9 @@ def test_is_hard_excluded_direct_assertions(tmp_path):
         tmp_path / 'models' / 'staged' / 'bundle' / 'leftover.bak512'
     )
     assert not janitor._is_hard_excluded(tmp_path / 'backups' / 'reclassify-20200101T000000Z')
+    assert not janitor._is_hard_excluded(
+        tmp_path / 'index.db.gen-0008.quarantined-1700000000000000000'
+    )
 
 
 # ---------------------------------------------------------------------------

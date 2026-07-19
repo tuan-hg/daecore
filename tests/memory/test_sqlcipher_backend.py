@@ -142,6 +142,26 @@ class SqlcipherBackendTests(unittest.TestCase):
         finally:
             backend.close()
 
+    def test_record_batches_release_each_read_before_yield(self) -> None:
+        backend = self._backend()
+        try:
+            records = {f'mem_test_{i:04d}': _make_record(i) for i in range(3)}
+            backend.write_records(records)
+            batches = backend.iter_record_batches(batch_size=1)
+
+            first = next(batches)
+            self.assertEqual([record.id for record in first], ['mem_test_0000'])
+
+            # A write between yielded pages must not collide with a read
+            # transaction held across model inference. The later key is
+            # visible because every page is an independent bounded SELECT.
+            records['mem_test_9999'] = _make_record(9999)
+            backend.write_records(records)
+            remaining = [record.id for batch in batches for record in batch]
+            self.assertIn('mem_test_9999', remaining)
+        finally:
+            backend.close()
+
     def test_round_trip_events_preserves_chain_hashes(self) -> None:
         backend = self._backend()
         try:

@@ -28,6 +28,7 @@ import json
 import os
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,6 +78,15 @@ class GenerationSnapshot:
     path: Path
     generation: int | None
     token: tuple[int, float, int]
+
+
+@dataclass(frozen=True)
+class CandidateAdoption:
+    """Result of acquiring the next unserved generation target."""
+
+    target: Path
+    adopted: bool
+    quarantined: tuple[Path, ...]
 
 
 def pointer_path(base: str | Path) -> Path:
@@ -243,6 +253,119 @@ def begin_generation(base: str | Path) -> Path:
                 f'daecore: cannot clear orphan generation file {stale}: {e}'
             ) from e
     return target
+
+
+class GenerationCandidateExistsError(RuntimeError):
+    """A non-adopting producer would overwrite an unserved candidate."""
+
+
+def next_generation_candidate(base: str | Path) -> Path | None:
+    """Return the pointer-relative unserved candidate when one exists."""
+    base_path = Path(base)
+    try:
+        pointer = read_pointer(base_path)
+    except GenerationActivationError:
+        return None
+    generation = (pointer.generation if pointer is not None else 0) + 1
+    candidate = generation_path(base_path, generation)
+    return candidate if candidate.exists() else None
+
+
+def refuse_next_generation_candidate(base: str | Path) -> None:
+    """Preserve resumable work before a producer that cannot adopt it."""
+    candidate = next_generation_candidate(base)
+    if candidate is None:
+        return
+    raise GenerationCandidateExistsError(
+        f"unserved index candidate {candidate.name} already exists; run a full "
+        "`daecore refresh --all` to resume or quarantine it before this operation"
+    )
+
+
+def quarantine_next_generation_candidate(base: str | Path) -> tuple[Path, ...]:
+    """Retire an older candidate before an authoritative replacement build."""
+    candidate = next_generation_candidate(base)
+    return () if candidate is None else _quarantine_generation(candidate)
+
+
+def adopt_or_begin_generation(
+    base: str | Path,
+    *,
+    adopt_probe: Callable[[Path], bool],
+) -> CandidateAdoption:
+    """Adopt a compatible next candidate or quarantine it and start fresh.
+
+    The caller must hold :func:`generation_lease`. The probe owns build-schema
+    interpretation and returns true only after proving that the candidate can
+    safely resume. Probe exceptions are deliberately propagated: an unavailable
+    key service or other environmental failure is not evidence that a candidate
+    is corrupt and must never cause deletion or quarantine.
+    """
+    base_path = Path(base)
+    try:
+        pointer = read_pointer(base_path)
+    except GenerationActivationError:
+        # The recovery allocation policy in begin_generation is intentionally
+        # unchanged. With an unusable served pointer there is no trustworthy
+        # pointer-relative candidate to adopt.
+        return CandidateAdoption(
+            target=begin_generation(base_path),
+            adopted=False,
+            quarantined=(),
+        )
+
+    generation = (pointer.generation if pointer is not None else 0) + 1
+    candidate = generation_path(base_path, generation)
+    if not candidate.exists():
+        return CandidateAdoption(
+            target=begin_generation(base_path),
+            adopted=False,
+            quarantined=(),
+        )
+    if adopt_probe(candidate):
+        return CandidateAdoption(
+            target=candidate,
+            adopted=True,
+            quarantined=(),
+        )
+
+    quarantined = _quarantine_generation(candidate)
+    return CandidateAdoption(
+        target=begin_generation(base_path),
+        adopted=False,
+        quarantined=quarantined,
+    )
+
+
+def _quarantine_generation(target: Path) -> tuple[Path, ...]:
+    """Move a rejected candidate out of the numeric generation namespace."""
+    suffix = f'.quarantined-{time.time_ns()}'
+    quarantine = target.with_name(target.name + suffix)
+    moved: list[Path] = []
+    pairs = (
+        (_wal(target), _wal(quarantine)),
+        (_shm(target), _shm(quarantine)),
+        (target, quarantine),
+    )
+    for source, destination in pairs:
+        if not source.exists():
+            continue
+        try:
+            _replace_with_retry(source, destination)
+        except OSError as exc:
+            # A rejected candidate must not block a fresh recovery attempt.
+            # If forensic preservation is impossible, delete only the rejected
+            # unserved member; failing both operations remains a hard stop.
+            try:
+                source.unlink()
+            except OSError as unlink_exc:
+                raise RuntimeError(
+                    f'daecore: cannot quarantine rejected generation file '
+                    f'{source}: {exc}; cannot remove it: {unlink_exc}'
+                ) from unlink_exc
+        else:
+            moved.append(destination)
+    return tuple(moved)
 
 
 def verify_index_file(path: str | Path) -> None:

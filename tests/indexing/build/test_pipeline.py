@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from daecore import storage
+from daecore.memory.index_projection import record_to_chunk
+from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier, memory_id
+from daecore.retrieval.build import memory as build_memory
+from daecore.retrieval.build import pipeline
+
+
+def test_serving_cache_reader_includes_committed_live_wal_rows(tmp_path: Path) -> None:
+    path = tmp_path / "serving.db"
+    live = storage.open_db(path)
+    storage.init_schema(live, embed_dim=3)
+    live.commit()
+
+    observer = storage.open_db(path)
+    try:
+        storage.set_meta(live, "wal-visible", "yes")
+        live.commit()
+        wal = Path(f"{path}-wal")
+        assert wal.exists() and wal.stat().st_size > 0
+
+        cache = pipeline._open_serving_cache(path)
+        try:
+            assert storage.get_meta(cache, "wal-visible") == "yes"
+        finally:
+            cache.close()
+    finally:
+        observer.close()
+        live.close()
+
+
+def _memory_record(content: str) -> MemoryRecord:
+    return MemoryRecord(
+        id=memory_id(content),
+        content=content,
+        tier=MemoryTier.SHORT,
+        state=MemoryState.ACTIVE,
+        types=["observation"],
+    )
+
+
+def _contract():
+    return SimpleNamespace(
+        embedder_model="model",
+        embedder_dim=3,
+        embedder_max_seq=16,
+        embedding_sha256="a" * 64,
+    )
+
+
+def test_serving_vector_cache_requires_exact_embedding_semantics(tmp_path: Path) -> None:
+    serving = storage.open_db(tmp_path / "serving.db")
+    storage.init_schema(serving, embed_dim=3)
+    storage.set_meta(serving, "embedder_model", "model")
+    storage.set_meta(serving, "embedder_dim", "3")
+    storage.set_meta(serving, "embedder_max_seq", "16")
+    serving.commit()
+
+    assert pipeline._serving_vectors_compatible(serving, _contract()) is False
+
+    storage.set_meta(serving, "embedding_semantic_sha256", "a" * 64)
+    serving.commit()
+    assert pipeline._serving_vectors_compatible(serving, _contract()) is True
+
+
+def test_memory_store_open_failure_clears_resumed_candidate_rows(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    candidate = storage.open_db(tmp_path / "candidate.db")
+    storage.init_schema(candidate, embed_dim=3)
+    prior = _memory_record("stale prior projection")
+    storage.upsert_memory_chunk(
+        candidate,
+        chunk=record_to_chunk(prior),
+        embedding=np.ones(3, dtype=np.float32),
+        now_epoch=1,
+    )
+    candidate.commit()
+
+    import daecore.memory
+
+    class _UnavailableStore:
+        def __init__(self, _config):
+            raise RuntimeError("store unavailable")
+
+    monkeypatch.setattr(daecore.memory, "MemoryStore", _UnavailableStore)
+
+    result = pipeline._project_memories(
+        candidate,
+        serving=None,
+        root_config=SimpleNamespace(),
+        contract=_contract(),
+        embedder=None,
+        now_epoch=2,
+    )
+
+    assert result.projected == 0
+    assert result.degraded is True
+    assert result.error_type == "RuntimeError"
+    assert candidate.execute(
+        "SELECT COUNT(*) FROM chunks WHERE memory_id IS NOT NULL"
+    ).fetchone()[0] == 0
+
+
+def test_memory_cleanup_failure_aborts_candidate_pipeline(monkeypatch, tmp_path: Path) -> None:
+    candidate = storage.open_db(tmp_path / "candidate.db")
+    storage.init_schema(candidate, embed_dim=3)
+
+    import daecore.memory
+
+    class _Store:
+        def __init__(self, _config):
+            pass
+
+        def iter_record_batches(self, *, batch_size):
+            del batch_size
+            return iter(())
+
+    monkeypatch.setattr(daecore.memory, "MemoryStore", _Store)
+    monkeypatch.setattr(
+        pipeline,
+        "project_memory_records",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            build_memory.MemoryProjectionCleanupError("cleanup failed")
+        ),
+    )
+
+    with pytest.raises(build_memory.MemoryProjectionCleanupError, match="cleanup failed"):
+        pipeline._project_memories(
+            candidate,
+            serving=None,
+            root_config=SimpleNamespace(),
+            contract=_contract(),
+            embedder=None,
+            now_epoch=2,
+        )

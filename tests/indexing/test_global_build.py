@@ -7,7 +7,9 @@ registered workspace, so absorbing B can never drop A.
 """
 from __future__ import annotations
 
+import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -18,6 +20,7 @@ from daecore import storage
 from daecore.config import load_config
 from daecore.retrieval import indexer
 from daecore.storage.index_generations import (
+    GenerationCandidateExistsError,
     generation_path,
     read_pointer,
 )
@@ -26,6 +29,7 @@ from daecore.workspace.registry import (
     load_registry,
     register_workspace,
 )
+from tests.indexing.build.equivalence import assert_semantic_equivalent
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
@@ -122,6 +126,70 @@ def test_global_build_tags_both_workspaces(tmp_path):
     by_wsid = _chunks_by_workspace(cfg.index_path)
     assert by_wsid.get("ws-a", 0) >= 1
     assert by_wsid.get("ws-b", 0) >= 1
+
+
+def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
+    repo = tmp_path / "repo"
+    _make_workspace(
+        repo,
+        doc_name="fresh.md",
+        body="# Fresh\n\nA complete global build must read as fresh immediately.\n",
+    )
+    register_workspace(_entry("ws-fresh", repo, "repo"))
+    cfg = load_config(repo / "daecore.toml", repo_root=repo)
+
+    _build_global(cfg, load_registry())
+
+    conn = storage.open_db(cfg.index_path)
+    try:
+        assert storage.get_meta(conn, "config_hash") == cfg.registry_signature
+        assert storage.get_meta(conn, "resumable_build_receipt") is None
+        build_metrics = json.loads(
+            storage.get_meta(conn, "last_candidate_build_metrics") or "null"
+        )
+        assert build_metrics["schema_version"] == (
+            "daecore.candidate-build-metrics.v1"
+        )
+        assert build_metrics["candidate_adopted"] is False
+        assert conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'build_%'"
+        ).fetchone()[0] == 0
+    finally:
+        conn.close()
+    assert indexer._index_is_stale(cfg) is False
+
+
+def test_global_build_refuses_to_drop_an_unavailable_registered_workspace(tmp_path):
+    first = tmp_path / "repo-a"
+    second = tmp_path / "repo-b"
+    _make_workspace(
+        first,
+        doc_name="a.md",
+        body="# Alpha\n\nKnowledge from the first registered workspace.\n",
+    )
+    _make_workspace(
+        second,
+        doc_name="b.md",
+        body="# Bravo\n\nKnowledge from the second registered workspace.\n",
+    )
+    register_workspace(_entry("ws-a", first, "repo-a"))
+    register_workspace(_entry("ws-b", second, "repo-b"))
+    cfg = load_config(first / "daecore.toml", repo_root=first)
+    _build_global(cfg, load_registry())
+    before = _chunks_by_workspace(cfg.index_path)
+    pointer_before = read_pointer(cfg.index_path)
+    assert before.get("ws-b", 0) >= 1
+
+    second.rename(tmp_path / "repo-b-unavailable")
+
+    with pytest.raises(
+        indexer.EmptyRebuildError,
+        match="registered workspace.*could not be resolved",
+    ):
+        _build_global(cfg, load_registry())
+
+    assert read_pointer(cfg.index_path) == pointer_before
+    assert _chunks_by_workspace(cfg.index_path) == before
 
 
 def test_a_survives_b_absorb(tmp_path):
@@ -418,10 +486,200 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
     assert ptr_after.path.read_bytes() == live_bytes, (
         "a mid-build failure must leave the serving generation byte-identical"
     )
-    # No orphan generation left behind from the failed build — begin_generation
-    # reserved gen N+1 as the target; a failure must discard it, not orphan it.
-    orphan = generation_path(cfg.index_path, ptr_before.generation + 1)
-    assert not orphan.exists(), "the failed generation must be discarded, not orphaned"
+    # The unserved candidate remains as durable resumable work. It is not an
+    # orphan: the pointer still protects readers, and the next exact-contract
+    # build adopts it rather than paying completed parse/classify work again.
+    candidate = generation_path(cfg.index_path, ptr_before.generation + 1)
+    assert candidate.exists()
+
+    resumed = _build_global(cfg, load_registry())
+    assert resumed["metrics"]["candidate_adopted"] is True
+    ptr_resumed = read_pointer(cfg.index_path)
+    assert ptr_resumed is not None
+    assert ptr_resumed.generation == ptr_before.generation + 1
+
+    clean_cfg = replace(cfg, index_path=tmp_path / "clean" / "index.db")
+    _build_global(clean_cfg, load_registry())
+    clean_pointer = read_pointer(clean_cfg.index_path)
+    assert clean_pointer is not None
+    assert_semantic_equivalent(ptr_resumed.path, clean_pointer.path)
+
+
+def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypatch):
+    from daecore.inference.comprehension_classifier import FacetStamps
+    from daecore.retrieval.build import pipeline
+
+    root = tmp_path / "repo-a"
+    _make_workspace(
+        root,
+        doc_name="a.md",
+        body="# Alpha\n\nFree-form alpha notes with enough body to classify.\n",
+    )
+    (root / "docs" / "b.md").write_text(
+        "# Bravo\n\nFree-form bravo notes with enough body to classify.\n",
+        encoding="utf-8",
+    )
+    register_workspace(_entry("ws-a", root, "repo-a"))
+    cfg = load_config(root / "daecore.toml", repo_root=root)
+    monkeypatch.setattr(pipeline, "FACET_WINDOW_GROUPS", 1)
+
+    first_calls = {"n": 0}
+
+    class _FailSecondClassifier:
+        version = "resume-clf@1"
+        tau_version = "resume-tau"
+
+        def classify_batch(self, texts, *, on_progress=None):
+            first_calls["n"] += 1
+            if first_calls["n"] == 2:
+                raise RuntimeError("injected classifier failure")
+            return [
+                FacetStamps(
+                    content_types=("mechanism",),
+                    posteriors={"mechanism": 0.8},
+                    classifier_version=self.version,
+                    tau_version=self.tau_version,
+                )
+                for _ in texts
+            ]
+
+    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
+         mock.patch.object(
+             indexer,
+             "_load_ingest_classifier",
+             return_value=_FailSecondClassifier(),
+         ), pytest.raises(RuntimeError, match="injected classifier failure"):
+        indexer.build_global_index(cfg, load_registry())
+
+    assert first_calls["n"] == 2
+    candidate = generation_path(cfg.index_path, 1)
+    conn = storage.open_db(candidate)
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM chunks WHERE classifier_version = 'resume-clf@1'"
+        ).fetchone()[0] == 1
+    finally:
+        conn.close()
+
+    resumed_calls = {"n": 0}
+
+    class _ResumeClassifier(_FailSecondClassifier):
+        def classify_batch(self, texts, *, on_progress=None):
+            resumed_calls["n"] += 1
+            return [
+                FacetStamps(
+                    content_types=("mechanism",),
+                    posteriors={"mechanism": 0.8},
+                    classifier_version=self.version,
+                    tau_version=self.tau_version,
+                )
+                for _ in texts
+            ]
+
+    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
+         mock.patch.object(
+             indexer,
+             "_load_ingest_classifier",
+             return_value=_ResumeClassifier(),
+         ):
+        result = indexer.build_global_index(cfg, load_registry())
+
+    assert result["metrics"]["candidate_adopted"] is True
+    assert resumed_calls["n"] == 1
+
+
+def test_resumable_build_uses_one_governor_and_one_progress_surface(
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    from daecore.inference.comprehension_classifier import FacetStamps
+    from daecore.retrieval.build import pipeline
+
+    root = tmp_path / "repo-a"
+    _make_workspace(
+        root,
+        doc_name="a.md",
+        body="# Alpha\n\nFree-form alpha notes with enough body to classify.\n",
+    )
+    (root / "docs" / "b.md").write_text(
+        "# Bravo\n\nFree-form bravo notes with enough body to classify.\n",
+        encoding="utf-8",
+    )
+    register_workspace(_entry("ws-a", root, "repo-a"))
+    cfg = load_config(root / "daecore.toml", repo_root=root)
+    monkeypatch.setattr(pipeline, "FACET_WINDOW_GROUPS", 1)
+    governors = []
+
+    class _Governor:
+        def __init__(self, max_batch, *, note_fn=None):
+            self.max_batch = max_batch
+            self.note_fn = note_fn
+            self.before_calls = 0
+            self.pace_calls = 0
+            governors.append(self)
+
+        def before_batch(self):
+            self.before_calls += 1
+            return self.max_batch
+
+        def pace(self):
+            self.pace_calls += 1
+
+    class _Classifier:
+        version = "governed-clf@1"
+        tau_version = "governed-tau"
+
+        def classify_batch(self, texts, *, on_progress=None):
+            if on_progress is not None:
+                on_progress(1, 1)
+            return [
+                FacetStamps(
+                    content_types=("mechanism",),
+                    posteriors={"mechanism": 0.8},
+                    classifier_version=self.version,
+                    tau_version=self.tau_version,
+                )
+                for _ in texts
+            ]
+
+    monkeypatch.setattr(indexer, "_IngestRamGovernor", _Governor)
+    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
+         mock.patch.object(indexer, "_load_ingest_classifier", return_value=_Classifier()):
+        indexer.build_global_index(cfg, load_registry())
+
+    captured = capsys.readouterr().err
+    assert len(governors) == 1
+    assert governors[0].before_calls >= 1
+    assert governors[0].pace_calls >= 1
+    assert captured.count("loading classifier") <= 1
+    assert "ingesting (classify)" not in captured
+    assert captured.count("building candidate: 4/4") == 1
+
+
+def test_warm_build_does_not_construct_embedder_when_every_vector_is_reused(
+    tmp_path,
+):
+    root = tmp_path / "repo-a"
+    _make_workspace(
+        root,
+        doc_name="a.md",
+        body="# Alpha\n\nStable content whose vector is warm on the next build.\n",
+    )
+    register_workspace(_entry("ws-a", root, "repo-a"))
+    cfg = load_config(root / "daecore.toml", repo_root=root)
+    _build_global(cfg, load_registry())
+
+    with mock.patch.dict(os.environ), mock.patch.object(
+        indexer,
+        "make_embedder",
+        side_effect=AssertionError("warm build constructed the embedder"),
+    ):
+        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        result = indexer.build_global_index(cfg, load_registry())
+
+    assert result["embedded"] == 0
+    assert result["cached"] >= 1
 
 
 def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):
@@ -460,6 +718,133 @@ def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):
     )
 
 
+def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
+    root = tmp_path / "repo-a"
+    _make_workspace(
+        root,
+        doc_name="keep.md",
+        body="# Keep\n\nThe surviving markdown source keeps this workspace non-empty.\n",
+    )
+    with (root / "daecore.toml").open("a", encoding="utf-8") as handle:
+        handle.write(
+            '\n[[sources]]\nname = "legacy"\npath = "legacy"\n'
+            'recursive = true\nglob = "*.rst"\nparser = "markdown"\n'
+        )
+    legacy = root / "legacy"
+    legacy.mkdir()
+    (legacy / "knowledge.rst").write_text(
+        "# Legacy\n\nPreviously indexed non-discovery knowledge.\n",
+        encoding="utf-8",
+    )
+    register_workspace(_entry("ws-a", root, "repo-a"))
+    cfg = load_config(root / "daecore.toml", repo_root=root)
+    _build_global(cfg, load_registry())
+    pointer_before = read_pointer(cfg.index_path)
+    assert pointer_before is not None
+    (legacy / "knowledge.rst").unlink()
+
+    def fail_after_candidate(_target):
+        raise RuntimeError("retain completed candidate")
+
+    with mock.patch.dict(os.environ), mock.patch.object(
+        indexer, "make_embedder", return_value=_FakeEmbedder()
+    ):
+        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
+        with pytest.raises(RuntimeError, match="retain completed candidate"):
+            indexer.build_global_index(
+                cfg,
+                load_registry(),
+                precommit_validator=fail_after_candidate,
+            )
+
+    candidate = generation_path(cfg.index_path, pointer_before.generation + 1)
+    assert candidate.exists()
+
+    with mock.patch.dict(os.environ), mock.patch.object(
+        indexer, "make_embedder", return_value=_FakeEmbedder()
+    ):
+        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
+        with pytest.raises(indexer.EmptyRebuildError, match="now match 0 files"):
+            indexer.build_global_index(cfg, load_registry())
+
+    pointer_after = read_pointer(cfg.index_path)
+    assert pointer_after is not None
+    assert pointer_after.generation == pointer_before.generation
+
+
+def test_scoped_refresh_preserves_an_interrupted_global_candidate(tmp_path):
+    first = tmp_path / "repo-a"
+    second = tmp_path / "repo-b"
+    _make_workspace(
+        first,
+        doc_name="a.md",
+        body="# A\n\nAlpha knowledge with enough context for scoped admission.\n",
+    )
+    _make_workspace(
+        second,
+        doc_name="b.md",
+        body="# B\n\nBravo knowledge with enough context for scoped admission.\n",
+    )
+    register_workspace(_entry("ws-a", first, "repo-a"))
+    register_workspace(_entry("ws-b", second, "repo-b"))
+    cfg = load_config(first / "daecore.toml", repo_root=first)
+    _build_global(cfg, load_registry())
+    pointer = read_pointer(cfg.index_path)
+    assert pointer is not None
+
+    with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
+         pytest.raises(RuntimeError, match="retain candidate"):
+        indexer.build_global_index(
+            cfg,
+            load_registry(),
+            precommit_validator=lambda _path: (_ for _ in ()).throw(
+                RuntimeError("retain candidate")
+            ),
+        )
+
+    candidate = generation_path(cfg.index_path, pointer.generation + 1)
+    before = candidate.read_bytes()
+    with pytest.raises(GenerationCandidateExistsError, match="unserved index candidate"):
+        indexer.build_workspace_index(cfg, load_registry(), "ws-a")
+    assert candidate.read_bytes() == before
+
+
+def test_global_build_refuses_semantic_artifact_drift_before_publication(tmp_path):
+    repo = tmp_path / "repo"
+    _make_workspace(
+        repo,
+        doc_name="knowledge.md",
+        body="# Knowledge\n\nFrozen parser semantics must survive through publication.\n",
+    )
+    register_workspace(_entry("ws-artifact", repo, "repo"))
+    cfg = load_config(repo / "daecore.toml", repo_root=repo)
+    sidecar = repo / ".daecore" / "induced-rules.json"
+
+    def mutate_semantic_artifact(_target):
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text('{"rules": []}\n', encoding="utf-8")
+
+    from daecore.retrieval.build.identity import BuildIdentityError
+
+    with mock.patch.dict(os.environ), mock.patch.object(
+        indexer,
+        "make_embedder",
+        return_value=_FakeEmbedder(),
+    ):
+        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        with pytest.raises(BuildIdentityError, match="semantic inputs changed"):
+            indexer.build_global_index(
+                cfg,
+                load_registry(),
+                precommit_validator=mutate_semantic_artifact,
+            )
+
+    assert read_pointer(cfg.index_path) is None
+    assert generation_path(cfg.index_path, 1).exists()
+
+
 def test_build_global_zero_chunks_allowed_with_override(tmp_path):
     # DAECORE_ALLOW_EMPTY_REBUILD=1 lets a 0-chunk rebuild swap in over a
     # populated index (explicit operator opt-out).
@@ -494,41 +879,9 @@ def test_build_index_wrapper_raises_without_registry(tmp_path):
         indexer.build_index(cfg)
 
 
-def test_build_index_into_builds_dest_and_warm_caches(tmp_path):
-    # build_index_into is the out-of-place sibling of build_global_index (the
-    # daemon warmup-swap path): it routes the SOLE core into dest_path, warm-
-    # caching embeddings from the live index. Pin the SUCCESS path (the raise
-    # path is covered in test_indexer_scanner_unavailable): chunks land in dest,
-    # duration is recorded, and a second build into a fresh dest reuses the warm
-    # cache from the live index instead of cold re-embedding.
-    a = tmp_path / "repo-a"
-    _make_workspace(
-        a, doc_name="a.md",
-        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
-             "content for the section parser to index it as a real chunk.\n",
-    )
-    register_workspace(_entry("ws-a", a, "repo-a"))
-    cfg = load_config(a / "daecore.toml", repo_root=a)
-
-    # Seed the live index so the out-of-place build has a warm cache to read.
-    _build_global(cfg, load_registry())
-    assert _chunks_by_workspace(cfg.index_path).get("ws-a", 0) >= 1
-
-    dest = tmp_path / "home" / "warm.db"
-    with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder()
-    ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
-        result = indexer.build_index_into(cfg, str(dest))
-
-    # Chunks landed in dest (NOT the live index path), tagged ws-a.
-    assert dest.exists()
-    assert _chunks_by_workspace(dest).get("ws-a", 0) >= 1
-    assert indexer.LAST_INDEX_DURATION_MS_META in result
-    # Warm cache from the live index was reused (no cold re-embed of every chunk).
-    assert result.get("cached", 0) >= 1, (
-        "out-of-place build must reuse the live index's warm embedding cache"
-    )
+def test_global_build_has_one_shipping_corpus_kernel() -> None:
+    assert not hasattr(indexer, "_build_global_index_core")
+    assert not hasattr(indexer, "build_index_into")
 
 
 def test_build_index_wrapper_records_duration(tmp_path):

@@ -82,29 +82,17 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
     def test_zero_chunks_against_populated_skips_swap(self):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
-        # Pretend `build_index_into` produced 0 chunks AND the existing
-        # index file is populated. The swap path must refuse.
         from daecore.retrieval import indexer
+        from daecore.retrieval.indexer import EmptyRebuildError
         with (
             patch.object(
-                indexer, 'build_index_into',
-                return_value={'chunk_count': 0, 'cached': 0, 'embedded': 0},
-            ),
-            patch.object(
-                indexer, '_existing_index_is_populated',
-                return_value=True,
+                indexer,
+                '_build_global_index_leased',
+                side_effect=EmptyRebuildError('empty candidate'),
             ),
             patch('os.replace') as mock_replace,
         ):
-            # `_background_rebuild_and_swap` now builds into a generational
-            # `index.db.gen-NNNN` target (daecore.storage.index_generations),
-            # not a `.rebuild` sibling — that in-place temp file was retired
-            # along with `_atomic_swap_index`. Blanket-patch Path.exists so the
-            # failure-path cleanup check (`if temp_path.exists(): ... unlink`)
-            # is a no-op here; what's under test is that the empty-chunk guard
-            # refuses the swap (os.replace not called) before cleanup matters.
-            with patch.object(Path, 'exists', return_value=False):
-                server._background_rebuild_and_swap()
+            self.assertFalse(server._background_rebuild_and_swap())
             mock_replace.assert_not_called()
 
     def test_zero_chunks_with_override_env_proceeds(self):
@@ -113,55 +101,32 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         from daecore.retrieval import indexer
-        from daecore.storage import index_generations as gens
         os.environ['DAECORE_ALLOW_EMPTY_REBUILD'] = '1'
         try:
             with (
                 patch.object(
-                    indexer, 'build_index_into',
+                    indexer, '_build_global_index_leased',
                     return_value={'chunk_count': 0},
-                ),
-                patch.object(
-                    indexer, '_existing_index_is_populated',
-                    return_value=True,
-                ),
-                patch.object(gens, 'commit_generation') as commit_generation,
-                patch.object(Path, 'exists', return_value=False),
+                ) as build,
             ):
-                # Doesn't matter if the swap actually completes — this only
-                # want to confirm the guard does NOT short-circuit before
-                # `os.replace` would be called.
-                try:
-                    server._background_rebuild_and_swap()
-                except Exception:
-                    pass  # downstream errors are out of scope
-                commit_generation.assert_called_once()
+                self.assertTrue(server._background_rebuild_and_swap())
+                build.assert_called_once()
         finally:
             os.environ.pop('DAECORE_ALLOW_EMPTY_REBUILD', None)
 
 
 class BackgroundRebuildKeyUnavailableTests(unittest.TestCase):
-    """A key-resolution failure at install time must discard the built
-    generation on the daemon lane, matching the CLI/build-core lane
-    (`indexer.py`'s `except BaseException: _discard_generation(...); raise`
-    around every `commit_generation` call) — the two lanes must not diverge
-    on what happens to the file, only on whether the caller is told via a
-    return value (daemon) or a raised exception (CLI).
-    """
+    """Environmental install failures retain a resumable candidate."""
 
-    def test_key_unavailable_discards_built_generation(self):
+    def test_key_unavailable_preserves_candidate_and_records_category(self):
         import contextlib
         import io
         import tempfile
 
         from daecore.retrieval import indexer
-        from daecore.storage import index_generations as gens
         from daecore.storage.index_key import IndexKeyUnavailable
 
         server, _ = _load_server_with_config(_BASIC_TOML)
-
-        def fake_commit(_base, _target):
-            raise IndexKeyUnavailable('keychain locked')
 
         with tempfile.TemporaryDirectory() as td:
             gen_file = Path(td) / 'index.db.gen-0001'
@@ -170,28 +135,27 @@ class BackgroundRebuildKeyUnavailableTests(unittest.TestCase):
             stderr = io.StringIO()
             with (
                 patch.object(
-                    indexer, 'build_index_into',
-                    return_value={'chunk_count': 1},
+                    indexer,
+                    '_build_global_index_leased',
+                    side_effect=IndexKeyUnavailable('keychain locked'),
                 ),
-                patch.object(gens, 'begin_generation', return_value=gen_file),
-                patch.object(gens, 'commit_generation', side_effect=fake_commit),
+                patch(
+                    'daecore.server.watcher._append_reindex_event'
+                ) as append_event,
                 contextlib.redirect_stderr(stderr),
             ):
                 result = server._background_rebuild_and_swap()
 
             self.assertFalse(result)
-            self.assertFalse(
+            self.assertTrue(
                 gen_file.exists(),
-                'a key-unavailable install must discard the built generation '
-                '— it has no consumer: begin_generation reallocates and '
-                'clears the same generation number on the next attempt, and '
-                'nothing else ever reopens an uncommitted generation file',
+                'a key-unavailable install must preserve resumable work',
             )
             msg = stderr.getvalue()
-            self.assertIn('key unavailable', msg)
-            # Distinct from the corruption branch's message, so an operator
-            # (or a log-scraping alert) can tell the two conditions apart.
-            self.assertNotIn('install failed', msg)
+            self.assertIn('index key unavailable', msg)
+            event = append_event.call_args.args[0]
+            self.assertEqual(event['kind'], 'error')
+            self.assertIn('index key unavailable', event['error'])
 
 
 class VerifySchemaFtsCheckTests(unittest.TestCase):

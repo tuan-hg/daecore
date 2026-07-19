@@ -405,6 +405,27 @@ def open_db_readonly(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def is_database_error(exc: BaseException) -> bool:
+    """Return whether *exc* is a database-driver integrity/SQL failure.
+
+    SQLCipher is a CPython fork of sqlite whose exception hierarchy is not a
+    subclass of :mod:`sqlite3`.  Storage consumers that classify corrupt data
+    must therefore use this boundary instead of an ``isinstance`` check
+    against only ``sqlite3.DatabaseError``.  Key availability remains wrapped
+    as ``EncryptedDbUnavailable`` and deliberately does not match.
+    """
+    if isinstance(exc, sqlite3.DatabaseError):
+        return True
+    try:
+        from daecore.storage.encrypted import _sqlcipher
+    except ImportError:
+        return False
+    return bool(
+        _sqlcipher is not None
+        and isinstance(exc, _sqlcipher.DatabaseError)
+    )
+
+
 def snapshot_index_copy(
     source_path: str | Path,
     target_path: str | Path,
@@ -1117,17 +1138,18 @@ def recreate_vec_chunks(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) ->
     cur.execute(_vec_chunks_ddl(embed_dim))
 
 
-def insert_chunk_vector(conn: sqlite3.Connection, rowid: int, embedding: list[float]) -> None:
+def insert_chunk_vector(
+    conn: sqlite3.Connection,
+    rowid: int,
+    embedding: bytes | list[float],
+) -> None:
     """Insert one dense vector keyed by an existing ``chunks.rowid``.
 
     The re-embed path recreates ``vec_chunks`` and re-vectors the existing
     chunks in place (content + FTS + facets untouched), so it needs to write a
     vec row without going through ``insert_chunk`` (which also writes chunks +
     FTS). Keeps sqlite_vec serialization inside storage."""
-    conn.execute(
-        'INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)',
-        (rowid, sqlite_vec.serialize_float32(embedding)),
-    )
+    insert_vector_batch(conn, [(rowid, pack_float32(embedding))])
 
 
 def reset_corpus(conn: sqlite3.Connection) -> None:
@@ -1145,29 +1167,60 @@ def reset_corpus(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def insert_chunk(
+def pack_float32(values) -> bytes:
+    """Return one contiguous little-endian float32 vector.
+
+    NumPy is imported lazily so ordinary metadata and control-plane reads do
+    not pay its import cost. Existing float32 arrays take the no-conversion
+    path; lists and other numeric sequences are converted once.
+    """
+    if isinstance(values, bytes | bytearray | memoryview):
+        packed = bytes(values)
+        if len(packed) % 4:
+            raise ValueError('packed float32 embedding length must be divisible by 4')
+        return packed
+
+    import numpy as np
+
+    vector = np.asarray(values, dtype=np.dtype('<f4'))
+    if vector.ndim != 1:
+        raise ValueError('embedding must be one-dimensional')
+    return vector.tobytes(order='C')
+
+
+def insert_vector_batch(
+    conn: sqlite3.Connection,
+    rows,
+) -> None:
+    """Insert pre-packed vectors for already-staged chunk rowids."""
+    conn.executemany(
+        'INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)',
+        ((int(rowid), sqlite3.Binary(payload)) for rowid, payload in rows),
+    )
+
+
+def stage_chunk(
     conn: sqlite3.Connection,
     *,
     chunk: dict,
-    embedding: list[float],
     now_epoch: int,
     full_rebuild: bool = True,
 ) -> int:
-    """Insert one chunk + its embedding. Returns the chunks.rowid.
+    """Insert one chunk and its FTS row, without an embedding.
 
     `chunk` keys: source, source_path, section_path, content, date, type, title,
                   metadata (dict, optional).
 
     **Full-rebuild only.** The function does
-    `INSERT … ON CONFLICT(id) DO UPDATE` for `chunks`, but unconditional
-    `INSERT` for `chunks_fts` and `vec_chunks`, so a second call with
-    the same rowid raises a UNIQUE constraint error on those tables.
+    `INSERT … ON CONFLICT(id) DO UPDATE` for `chunks`, but an unconditional
+    `INSERT` for `chunks_fts`, so a second call with the same rowid raises a
+    UNIQUE constraint error.
     This is fine because `build_index` always runs `reset_corpus` first.
     Future incremental-update paths must handle FTS / vec replacement
     explicitly (e.g., DELETE-then-INSERT, or ALTER to INSERT OR REPLACE).
 
     full_rebuild: When True (default), the caller guarantees this rowid
-        has been deleted from chunks_fts and vec_chunks before this call
+        has been deleted from chunks_fts before this call
         (full-corpus rebuild semantics). When False, raises
         NotImplementedError — incremental indexing must explicitly
         DELETE the old FTS/vec rows before re-inserting. The guard
@@ -1175,7 +1228,7 @@ def insert_chunk(
     """
     if not full_rebuild:
         raise NotImplementedError(
-            "insert_chunk(full_rebuild=False) is not implemented; incremental "
+            "stage_chunk(full_rebuild=False) is not implemented; incremental "
             "indexing must explicitly DELETE from chunks_fts and vec_chunks "
             "before re-inserting at the same rowid."
         )
@@ -1263,10 +1316,25 @@ def insert_chunk(
         (rowid, chunk['content'], chunk.get('section_path')),
     )
 
-    cur.execute(
-        'INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)',
-        (rowid, sqlite_vec.serialize_float32(embedding)),
+    return rowid
+
+
+def insert_chunk(
+    conn: sqlite3.Connection,
+    *,
+    chunk: dict,
+    embedding: bytes | list[float],
+    now_epoch: int,
+    full_rebuild: bool = True,
+) -> int:
+    """Insert one chunk, its FTS row, and its packed embedding."""
+    rowid = stage_chunk(
+        conn,
+        chunk=chunk,
+        now_epoch=now_epoch,
+        full_rebuild=full_rebuild,
     )
+    insert_vector_batch(conn, [(rowid, pack_float32(embedding))])
     return rowid
 
 
@@ -1334,7 +1402,7 @@ def upsert_memory_chunk(
     conn: sqlite3.Connection,
     *,
     chunk: dict,
-    embedding: list[float],
+    embedding,
     now_epoch: int,
 ) -> int:
     """Insert or replace ONE memory-record row in the hybrid index.
@@ -1462,7 +1530,7 @@ def upsert_memory_chunk(
     )
     cur.execute(
         'INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)',
-        (rowid, sqlite_vec.serialize_float32(embedding)),
+        (rowid, pack_float32(embedding)),
     )
     return rowid
 

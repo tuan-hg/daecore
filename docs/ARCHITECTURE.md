@@ -85,6 +85,12 @@ Placement rules:
 
 - A generic helper becomes a **root leaf module** only if it imports zero
   daecore code; otherwise it belongs to the package that owns its domain.
+- When one domain grows multiple same-prefix modules, place them in a named
+  subpackage and use responsibility names inside it (for example,
+  `retrieval/build/contract.py` and `retrieval/build/state.py`, not sibling
+  `build_contract.py` and `build_state.py` files). Apply this when the domain is
+  introduced or materially changed; mirror the boundary in its tests, and do
+  not perform unrelated mechanical moves.
 - New one-shot store migrations go in `memory/migrations/`.
 - New doctor checks register in the doctor check registry, new CLI verbs in
   their own `cli/<name>_commands.py` module.

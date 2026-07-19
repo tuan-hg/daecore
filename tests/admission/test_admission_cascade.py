@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import shutil
 from pathlib import Path
 from unittest import mock
 
@@ -949,8 +950,18 @@ class _FakeEmbedder:
 
 
 @pytest.fixture(autouse=True)
-def _home(tmp_path, monkeypatch):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+def _home(tmp_path, monkeypatch, _daecore_env_isolation):
+    # Keep Daecore's generated logs outside the workspace being classified.
+    # Background mutation workers may emit while admission snapshots the root;
+    # generated control-plane state is not part of the test corpus.
+    monkeypatch.setenv(
+        "DAECORE_HOME",
+        str(tmp_path.parent / f"{tmp_path.name}-daecore-home"),
+    )
+    # The session-wide environment fixture creates its fallback home before
+    # this module can redirect DAECORE_HOME. A live background worker may have
+    # written one event in that setup window; it is harness state, not corpus.
+    shutil.rmtree(tmp_path / "daecore-env", ignore_errors=True)
     return tmp_path
 
 

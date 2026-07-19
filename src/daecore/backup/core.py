@@ -800,6 +800,11 @@ def _restore_sqlite_index(config, backup_dir: Path, manifest: dict[str, Any]) ->
     built: Path | None = None
     try:
         with generation_lease(dest):
+            from daecore.storage.index_generations import (
+                quarantine_next_generation_candidate,
+            )
+
+            quarantine_next_generation_candidate(dest)
             built = begin_generation(dest)
             encrypted_target = (
                 not is_plaintext_sqlite(source)

@@ -239,16 +239,19 @@ def _patched_export_env(home: Path, master_key: bytes):
     but TTY helpers still fire before the flag check).
     """
     from daecore.cli import portable_commands
+    from daecore.security import sqlcipher_keystore
 
     config = _build_config(home)
     orig_load = portable_commands._load_config
     orig_resolve = portable_commands.resolve_key
+    orig_shared_resolve = sqlcipher_keystore.resolve_key
     orig_refresh = portable_commands.cmd_refresh
     orig_stdout_isatty = portable_commands._stdout_is_tty
     orig_stdin_isatty = portable_commands._stdin_is_tty
     orig_readline = portable_commands._read_confirmation_line
     portable_commands._load_config = lambda _args: config
     portable_commands.resolve_key = _fake_resolve_factory(master_key)
+    sqlcipher_keystore.resolve_key = _fake_resolve_factory(master_key)
     portable_commands.cmd_refresh = lambda _a: 0
     portable_commands._stdout_is_tty = lambda: True
     portable_commands._stdin_is_tty = lambda: True
@@ -258,6 +261,7 @@ def _patched_export_env(home: Path, master_key: bytes):
     finally:
         portable_commands._load_config = orig_load
         portable_commands.resolve_key = orig_resolve
+        sqlcipher_keystore.resolve_key = orig_shared_resolve
         portable_commands.cmd_refresh = orig_refresh
         portable_commands._stdout_is_tty = orig_stdout_isatty
         portable_commands._stdin_is_tty = orig_stdin_isatty

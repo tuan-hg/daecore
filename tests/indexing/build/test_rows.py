@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from daecore import storage
+from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
+from daecore.retrieval.build.rows import (
+    begin_row_staging,
+    finalize_row_staging,
+    stage_chunk_batch,
+)
+from daecore.retrieval.build.state import initialize_build_state, read_stage
+
+
+def _contract() -> BuildSemanticContract:
+    return BuildSemanticContract(
+        build_state_version=2,
+        index_schema_version="13.1",
+        resolved_config_sha256="0" * 64,
+        parser_contract_version=1,
+        facet_contract_version=1,
+        embedding_contract_version=1,
+        projection_contract_version=1,
+        parser_artifacts=(),
+        embedder_model="model",
+        embedder_dim=3,
+        embedder_max_seq=16,
+        embedder_artifacts=(),
+        tokenizer_artifacts=(),
+        classifier_version=None,
+        classifier_artifacts=(),
+        tau_version=None,
+        precision="float32-le",
+        encrypted_index=False,
+    )
+
+
+def _candidate(path: Path):
+    conn = storage.open_db(path)
+    storage.init_schema(conn, embed_dim=3)
+    initialize_build_state(
+        conn,
+        contract=_contract(),
+        source_revision=SourceRevision.from_items([]),
+        build_id="build-1",
+        started_at="2026-07-18T12:00:00Z",
+    )
+    return conn
+
+
+def _chunk(content: str) -> dict:
+    return {
+        "source": "docs",
+        "source_path": f"{content}.md",
+        "section_path": None,
+        "content": content,
+        "workspace_id": "ws",
+    }
+
+
+def test_row_stage_reconciles_source_rebase_without_rewriting_unchanged_rows(
+    tmp_path: Path,
+) -> None:
+    conn = _candidate(tmp_path / "candidate.db")
+    try:
+        begin_row_staging(conn)
+        stage_chunk_batch(conn, [_chunk("keep"), _chunk("remove")], now_epoch=1)
+        finalize_row_staging(conn)
+        keep_id = storage.chunk_id("keep", "keep.md", None, workspace_id="ws")
+        keep_rowid = int(
+            conn.execute("SELECT rowid FROM chunks WHERE id = ?", (keep_id,)).fetchone()[0]
+        )
+        storage.insert_vector_batch(
+            conn,
+            [(keep_rowid, storage.pack_float32([1.0, 2.0, 3.0]))],
+        )
+        conn.execute("DELETE FROM build_stages WHERE stage = 'rows'")
+        conn.commit()
+
+        begin_row_staging(conn)
+        result = stage_chunk_batch(conn, [_chunk("keep"), _chunk("add")], now_epoch=2)
+        finalize_row_staging(conn)
+
+        assert result.staged == 1
+        assert result.reused == 1
+        assert {
+            row[0] for row in conn.execute("SELECT content FROM chunks")
+        } == {"keep", "add"}
+        assert conn.execute(
+            "SELECT 1 FROM vec_chunks WHERE rowid = ?", (keep_rowid,)
+        ).fetchone() is not None
+        assert read_stage(conn, "rows") is not None
+    finally:
+        conn.close()
+
+
+def test_incomplete_row_stage_can_rewalk_without_duplicate_fts_rows(tmp_path: Path) -> None:
+    conn = _candidate(tmp_path / "candidate.db")
+    try:
+        begin_row_staging(conn)
+        stage_chunk_batch(conn, [_chunk("a"), _chunk("b")], now_epoch=1)
+        assert read_stage(conn, "rows") is None
+
+        begin_row_staging(conn)
+        result = stage_chunk_batch(
+            conn,
+            [_chunk("a"), _chunk("b"), _chunk("c")],
+            now_epoch=1,
+        )
+        finalize_row_staging(conn)
+
+        assert result.staged == 1
+        assert result.reused == 2
+        assert conn.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0] == 3
+    finally:
+        conn.close()
+
+
+def test_source_rebase_refreshes_metadata_without_reembedding(tmp_path: Path) -> None:
+    conn = _candidate(tmp_path / "candidate.db")
+    try:
+        original = _chunk("keep") | {
+            "metadata": {"version": 1},
+            "corpus_date": "2026-01-01",
+            "content_type": "mechanism",
+        }
+        begin_row_staging(conn)
+        stage_chunk_batch(conn, [original], now_epoch=1)
+        finalize_row_staging(conn)
+        chunk_id = storage.chunk_id("keep", "keep.md", None, workspace_id="ws")
+        rowid = int(
+            conn.execute("SELECT rowid FROM chunks WHERE id = ?", (chunk_id,)).fetchone()[0]
+        )
+        packed = storage.pack_float32([1.0, 2.0, 3.0])
+        storage.insert_vector_batch(conn, [(rowid, packed)])
+        conn.execute("DELETE FROM build_stages WHERE stage = 'rows'")
+        conn.commit()
+
+        refreshed = _chunk("keep") | {
+            "metadata": {"version": 2},
+            "corpus_date": "2026-02-02",
+            "content_type": "decision",
+        }
+        begin_row_staging(conn)
+        result = stage_chunk_batch(conn, [refreshed], now_epoch=2)
+        finalize_row_staging(conn)
+
+        row = conn.execute(
+            "SELECT metadata, corpus_date, content_type FROM chunks WHERE id = ?",
+            (chunk_id,),
+        ).fetchone()
+        assert result.reused == 1
+        assert tuple(row) == ('{"version": 2}', "2026-02-02", "decision")
+        vector = conn.execute(
+            "SELECT embedding FROM vec_chunks WHERE rowid = ?", (rowid,)
+        ).fetchone()
+        assert bytes(vector[0]) == packed
+        assert conn.execute(
+            "SELECT COUNT(*) FROM chunks_fts WHERE rowid = ?", (rowid,)
+        ).fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_duplicate_across_windows_preserves_first_source_metadata(tmp_path: Path) -> None:
+    conn = _candidate(tmp_path / "candidate.db")
+    try:
+        first = _chunk("shared") | {
+            "source": "first-source",
+            "metadata": {"owner": "first"},
+        }
+        later = _chunk("shared") | {
+            "source": "later-source",
+            "metadata": {"owner": "later"},
+        }
+
+        begin_row_staging(conn)
+        stage_chunk_batch(conn, [first], now_epoch=1)
+        stage_chunk_batch(conn, [later], now_epoch=1)
+        finalize_row_staging(conn)
+
+        row = conn.execute(
+            "SELECT source, metadata FROM chunks WHERE content = 'shared'"
+        ).fetchone()
+        assert tuple(row) == ("first-source", '{"owner": "first"}')
+    finally:
+        conn.close()

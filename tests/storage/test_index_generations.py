@@ -37,6 +37,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore import storage
 from daecore.storage import index_generations as ig
 from daecore.storage.index_generations import (
     commit_generation,
@@ -225,6 +226,51 @@ def test_generation_lease_covers_entire_local_lifecycle(tmp_path):
         assert ig.generation_lease_path(base).exists()
 
 
+def test_candidate_acquisition_adopts_only_when_probe_accepts(tmp_path):
+    base = tmp_path / 'index.db'
+    candidate = _valid_db(generation_path(base, 1))
+
+    acquired = ig.adopt_or_begin_generation(
+        base,
+        adopt_probe=lambda path: path == candidate,
+    )
+
+    assert acquired.target == candidate
+    assert acquired.adopted is True
+    assert acquired.quarantined == ()
+    assert candidate.exists()
+
+
+def test_candidate_acquisition_quarantines_rejected_candidate_and_sidecars(tmp_path):
+    base = tmp_path / 'index.db'
+    candidate = _valid_db(generation_path(base, 1))
+    Path(str(candidate) + '-wal').write_bytes(b'wal')
+    Path(str(candidate) + '-shm').write_bytes(b'shm')
+
+    acquired = ig.adopt_or_begin_generation(base, adopt_probe=lambda _path: False)
+
+    assert acquired.target == candidate
+    assert acquired.adopted is False
+    assert len(acquired.quarantined) == 3
+    assert not candidate.exists()
+    assert all(path.exists() for path in acquired.quarantined)
+    assert ig._numeric_generations(base) == []
+
+
+def test_candidate_probe_error_preserves_candidate_for_environmental_retry(tmp_path):
+    base = tmp_path / 'index.db'
+    candidate = _valid_db(generation_path(base, 1))
+
+    def _unavailable(_path):
+        raise RuntimeError('key service unavailable')
+
+    with pytest.raises(RuntimeError, match='key service unavailable'):
+        ig.adopt_or_begin_generation(base, adopt_probe=_unavailable)
+
+    assert candidate.exists()
+    assert list(tmp_path.glob('*.quarantined-*')) == []
+
+
 def test_full_rebuild_can_heal_marker_before_pointer_crash(tmp_path):
     base = tmp_path / 'index.db'
     orphan = generation_path(base, 1)
@@ -382,12 +428,6 @@ def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch
     )
     registry = type('Registry', (), {'workspaces': []})()
 
-    def fake_core(_config, _registry, db_path, **_kwargs):
-        _valid_db(db_path)
-        return {'chunk_count': 0}
-
-    monkeypatch.setattr(indexer, '_build_global_index_core', fake_core)
-
     with pytest.raises(RuntimeError, match='semantic proof failed'):
         indexer._build_global_index_leased(
             config,
@@ -398,15 +438,19 @@ def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch
         )
 
     assert not pointer_path(config.index_path).exists()
-    assert not list(tmp_path.glob('index.db.gen-*'))
+    candidates = list(tmp_path.glob('index.db.gen-*'))
+    assert len(candidates) == 1
+    from daecore.retrieval.build.state import read_finalized_build_receipt
+
+    conn = storage.open_db(candidates[0])
+    try:
+        assert read_finalized_build_receipt(conn) is not None
+    finally:
+        conn.close()
 
 
-def test_global_build_discards_generation_on_key_unavailable(tmp_path, monkeypatch):
-    """The CLI/build-core lane discards on ANY publish-time failure,
-    including key-resolution errors — pins that posture against the
-    daemon lane, which discards on the identical error for the identical
-    reason (see `server/lifecycle.py`'s `_background_rebuild_and_swap_leased`).
-    """
+def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatch):
+    """An environmental publication failure preserves resumable work."""
     from daecore.config import SecurityConfig, load_config
     from daecore.retrieval import indexer
     from daecore.storage.index_key import IndexKeyUnavailable
@@ -420,22 +464,14 @@ def test_global_build_discards_generation_on_key_unavailable(tmp_path, monkeypat
     )
     registry = type('Registry', (), {'workspaces': []})()
 
-    def fake_core(_config, _registry, db_path, **_kwargs):
-        _valid_db(db_path)
-        return {'chunk_count': 0}
-
     def fake_commit(_base, _target):
         raise IndexKeyUnavailable('keychain locked')
 
-    monkeypatch.setattr(indexer, '_build_global_index_core', fake_core)
     monkeypatch.setattr(ig, 'commit_generation', fake_commit)
 
     with pytest.raises(IndexKeyUnavailable):
         indexer._build_global_index_leased(config, registry)
 
     assert not pointer_path(config.index_path).exists()
-    assert not list(tmp_path.glob('index.db.gen-*')), (
-        'a key-resolution failure must discard the built generation, same as '
-        'any other publish-time error — the artifact is intact but has no '
-        'consumer once the build lease exits without committing it'
-    )
+    candidates = list(tmp_path.glob('index.db.gen-*'))
+    assert len(candidates) == 1

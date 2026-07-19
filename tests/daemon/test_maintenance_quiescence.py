@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -71,6 +72,33 @@ def test_durable_intent_blocks_new_background_units() -> None:
     snapshot = get_quiescence_controller().snapshot()
     assert snapshot.durable_blocked is True
     assert snapshot.active_units == ()
+
+
+def test_pending_uninstall_pauses_new_background_units(monkeypatch) -> None:
+    from daecore.operations import runtime
+    from daecore.operations.errors import OperationRefusal, OperationRefusedError
+
+    @contextmanager
+    def refused_scope(*_args, **_kwargs):
+        raise OperationRefusedError(OperationRefusal(
+            code="operation.uninstall_pending",
+            requested_operation="daecore.background.projection_outbox",
+            blocked_by="uninstall",
+            posture="offline",
+            retryable=True,
+            retry_after_class="after-maintenance",
+            recovery_action="converge the interrupted uninstall",
+            correlation_id=None,
+            reason="an interrupted uninstall requires convergence",
+        ))
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(runtime, "operation_scope", refused_scope)
+
+    with background_mutation_unit("projection-outbox") as admitted:
+        assert admitted is False
+
+    assert get_quiescence_controller().snapshot().active_units == ()
 
 
 def test_corrupt_intent_fails_closed_without_rewrite() -> None:

@@ -22,6 +22,7 @@ from daecore import envconf
 
 ChunkDict = dict[str, Any]
 Parser = Callable[[Path, str, dict[str, Any], Path], list[ChunkDict]]
+PARSER_CONTRACT_VERSION = 1
 
 _REGISTRY: dict[str, Parser] = {}
 _SOURCE_PATH_OVERRIDES: ContextVar[Mapping[Path, Path] | None] = ContextVar(

@@ -241,49 +241,21 @@ def _mine_chunk(
     return out
 
 
-def induce(
-    chunks_by_shape: dict[str, list[ChunkDict]],
-    *,
-    config: InductionConfig | None = None,
-) -> tuple[list[CandidateRule], list[dict[str, Any]]]:
-    """Mine high-frequency line-prefix patterns from chunks, grouped by shape.
+class InductionAccumulator:
+    """Incrementally collect the exact statistics consumed by ``induce``."""
 
-    Returns `(promoted_rules, rejected_candidates)`. Each list is sorted
-    deterministically so repeated runs over the same corpus produce
-    byte-identical sidecars (important for git-tracked sidecars in
-    pre-commit hooks).
-
-    The grouping is by shape so the regex `applies_to_shape` is precise:
-    a `Status: Open` pattern that's universal in `titled_sections` ADRs
-    shouldn't fire on `dated_entries` lessons that happen to mention
-    "Status:" once in passing.
-    """
-    cfg = config or InductionConfig()
-    promoted: list[CandidateRule] = []
-    rejected: list[dict[str, Any]] = []
-
-    for shape, chunks in sorted(chunks_by_shape.items()):
-        total = len(chunks)
-        if total < cfg.min_corpus_size:
-            # Recorded so the developer can see WHY this shape produced no
-            # rules — guardrail #2 made visible.
-            rejected.append({
-                'shape': shape,
-                'reason': 'below_min_corpus_size',
-                'evidence_total': total,
-                'min_required': cfg.min_corpus_size,
-            })
-            continue
-
-        # Aggregate: (regex_class, field_norm) → (count, distinct examples, field_raw_seen)
-        # `examples` is bounded to `max_examples_per_rule` DISTINCT values so
-        # a corpus where everyone wrote `Status: Active` doesn't emit a
-        # sidecar with three identical example strings.
-        evidence: dict[
-            tuple[str, str],
-            tuple[int, list[str], Counter[str]],
+    def __init__(self, *, config: InductionConfig | None = None) -> None:
+        self.config = config or InductionConfig()
+        self._totals: Counter[str] = Counter()
+        self._evidence: dict[
+            str,
+            dict[tuple[str, str], tuple[int, list[str], Counter[str]]],
         ] = {}
+
+    def add(self, shape: str, chunks) -> None:
+        evidence = self._evidence.setdefault(shape, {})
         for chunk in chunks:
+            self._totals[shape] += 1
             for regex_class, raw, norm, value in _mine_chunk(chunk):
                 key = (regex_class, norm)
                 if key not in evidence:
@@ -292,51 +264,77 @@ def induce(
                 count += 1
                 if (
                     value not in examples
-                    and len(examples) < cfg.max_examples_per_rule
+                    and len(examples) < self.config.max_examples_per_rule
                 ):
                     examples.append(value)
                 raw_counter[raw] += 1
                 evidence[key] = (count, examples, raw_counter)
 
-        # Promote / reject.
-        for (regex_class, norm), (count, examples, raw_counter) in sorted(
-            evidence.items()
-        ):
-            conf = count / total
-            most_common_raw, _ = raw_counter.most_common(1)[0]
-            pattern = _build_candidate_pattern(most_common_raw, regex_class)
-            if norm in _BASE_PARSER_FIELDS:
+    def finish(self) -> tuple[list[CandidateRule], list[dict[str, Any]]]:
+        cfg = self.config
+        promoted: list[CandidateRule] = []
+        rejected: list[dict[str, Any]] = []
+        for shape in sorted(self._totals):
+            total = self._totals[shape]
+            evidence = self._evidence.get(shape, {})
+            if total < cfg.min_corpus_size:
+                # Recorded so the developer can see WHY this shape produced no
+                # rules — guardrail #2 made visible.
                 rejected.append({
-                    'shape': shape, 'field': norm,
-                    'regex_class': regex_class, 'pattern': pattern,
-                    'evidence_count': count, 'evidence_total': total,
-                    'reason': 'shadowed_by_base_parser',
+                    'shape': shape,
+                    'reason': 'below_min_corpus_size',
+                    'evidence_total': total,
+                    'min_required': cfg.min_corpus_size,
                 })
                 continue
-            if conf < cfg.confidence_threshold:
-                rejected.append({
-                    'shape': shape, 'field': norm,
-                    'regex_class': regex_class, 'pattern': pattern,
-                    'evidence_count': count, 'evidence_total': total,
-                    'confidence': round(conf, 4),
-                    'reason': 'below_confidence_threshold',
-                    'threshold': cfg.confidence_threshold,
-                })
-                continue
-            cand = CandidateRule(
-                name=f'{shape}__{regex_class}__{norm}',
-                applies_to_shape=shape,
-                pattern=pattern,
-                field=norm,
-                extract='$1',
-                evidence_count=count,
-                evidence_total=total,
-                examples=tuple(examples),
-            )
-            promoted.append(cand)
+            for (regex_class, norm), (count, examples, raw_counter) in sorted(
+                evidence.items()
+            ):
+                conf = count / total
+                most_common_raw, _ = raw_counter.most_common(1)[0]
+                pattern = _build_candidate_pattern(most_common_raw, regex_class)
+                if norm in _BASE_PARSER_FIELDS:
+                    rejected.append({
+                        'shape': shape, 'field': norm,
+                        'regex_class': regex_class, 'pattern': pattern,
+                        'evidence_count': count, 'evidence_total': total,
+                        'reason': 'shadowed_by_base_parser',
+                    })
+                    continue
+                if conf < cfg.confidence_threshold:
+                    rejected.append({
+                        'shape': shape, 'field': norm,
+                        'regex_class': regex_class, 'pattern': pattern,
+                        'evidence_count': count, 'evidence_total': total,
+                        'confidence': round(conf, 4),
+                        'reason': 'below_confidence_threshold',
+                        'threshold': cfg.confidence_threshold,
+                    })
+                    continue
+                promoted.append(CandidateRule(
+                    name=f'{shape}__{regex_class}__{norm}',
+                    applies_to_shape=shape,
+                    pattern=pattern,
+                    field=norm,
+                    extract='$1',
+                    evidence_count=count,
+                    evidence_total=total,
+                    examples=tuple(examples),
+                ))
+        promoted.sort(key=lambda r: (r.applies_to_shape, r.field, r.name))
+        return promoted, rejected
 
-    promoted.sort(key=lambda r: (r.applies_to_shape, r.field, r.name))
-    return promoted, rejected
+
+def induce(
+    chunks_by_shape: dict[str, list[ChunkDict]],
+    *,
+    config: InductionConfig | None = None,
+) -> tuple[list[CandidateRule], list[dict[str, Any]]]:
+    """Mine high-frequency patterns from chunks grouped by parser shape."""
+    accumulator = InductionAccumulator(config=config)
+    for shape, chunks in sorted(chunks_by_shape.items()):
+        accumulator.add(shape, chunks)
+    return accumulator.finish()
 
 
 def compute_corpus_signature(file_paths: list[Path]) -> str:

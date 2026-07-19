@@ -180,6 +180,52 @@ def test_refresh_rebuild_global_bypasses_cwd_gate_when_registry_nonempty(
     assert calls == ["global"]
 
 
+def test_refresh_reports_partial_when_memory_projection_is_incomplete(
+    monkeypatch,
+    tmp_path,
+    capsys,
+):
+    from daecore.cli import exit_codes
+    from daecore.retrieval import indexer
+
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    _register_cwd(other)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.accelerator_notice",
+        lambda: None,
+    )
+    config = SimpleNamespace(
+        index_path=tmp_path / "index.db",
+        sources=(),
+        is_global=True,
+    )
+    monkeypatch.setattr(retrieval, "_load_config", lambda _args: config)
+    monkeypatch.setattr(
+        indexer,
+        "build_global_index",
+        lambda *_args, **_kwargs: {
+            "chunk_count": 2,
+            "cached": 0,
+            "embedded": 2,
+            "memory_projection_degraded": True,
+            "memory_projection_error_type": "MemoryStoreUnavailable",
+        },
+    )
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(
+            incremental=False,
+            reembed_only=False,
+            rebuild_global=True,
+        )
+    )
+
+    assert rc == exit_codes.PARTIAL
+    assert "memory projection incomplete" in capsys.readouterr().err
+
+
 def test_refresh_reembed_only_bypasses_cwd_gate_when_registry_nonempty(
     monkeypatch, tmp_path
 ):
@@ -355,14 +401,11 @@ def test_refresh_all_rebuilds_every_workspace(monkeypatch, tmp_path):
     assert calls == ["global"]
 
 
-def test_refresh_skips_registered_workspace_with_missing_root(
+def test_refresh_refuses_registered_workspace_with_missing_root(
     monkeypatch, tmp_path, capsys, generation_publication_authority,
 ):
-    # A registered workspace whose root has been deleted/moved must be WARNED +
-    # SKIPPED by the global rebuild, never crash the whole refresh. The global
-    # core's `_resolve_workspace_config` returns None for a missing root and the
-    # build appends it to `skipped`. Register the cwd (so the gate passes) plus a
-    # second workspace whose root does not exist; the rebuild must still succeed.
+    # A temporary root or mount failure must not silently delete that
+    # workspace's indexed knowledge merely because another workspace is healthy.
     repo = tmp_path / "registered-repo"
     (repo / "docs").mkdir(parents=True)
     (repo / "daecore.toml").write_text(
@@ -408,13 +451,17 @@ def test_refresh_skips_registered_workspace_with_missing_root(
     monkeypatch.setattr(indexer, "make_embedder", lambda **_kw: _FakeEmbedder())
     monkeypatch.delenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", raising=False)
 
-    # Must NOT raise; the present workspace builds, the ghost is skipped.
-    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+    from daecore.retrieval.indexer import EmptyRebuildError
 
-    assert rc == 0
-    err = capsys.readouterr().err
-    assert "workspace root missing, skipping" in err
-    assert str(ghost_root) in err
+    with pytest.raises(EmptyRebuildError, match="could not be resolved completely"):
+        retrieval.cmd_refresh(
+            SimpleNamespace(incremental=False, reembed_only=False)
+        )
+
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "workspace root missing, skipping" in combined
+    assert str(ghost_root) in combined
 
 
 # ---------------------------------------------------------------------------

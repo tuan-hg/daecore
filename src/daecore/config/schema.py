@@ -524,7 +524,7 @@ class Config:
         compare=False,
     )
 
-    def index_signature(self) -> str:
+    def index_signature(self, *, full: bool = False) -> str:
         """Stable hash of the config fields that affect the index *contents*.
 
         Mtime-only stale checks miss config changes — swapping the
@@ -573,9 +573,8 @@ class Config:
         bundle, or changing the score threshold all alter persisted
         chunk metadata; if those weren't hashed, an existing DB would
         be served as "fresh" while every chunk carries the old labels.
-        Sidecar identity (`.daecore/induced-rules.json` path + mtime_ns)
-        is hashed so re-mining new rules invalidates the index even
-        when the toml file is unchanged.
+        Sidecar identity is content-addressed so re-mining new rules
+        invalidates the index while a metadata-only file touch does not.
 
         Behavior note: `embedder_model` is the *resolved* (env-then-toml-
         then-default) value. Switching `DAECORE_EMBED_MODEL` between
@@ -587,20 +586,17 @@ class Config:
         """
         import hashlib as _hashlib
         import json as _json
-        # Sidecar fingerprint: presence + mtime is enough. Hashing file
-        # contents on every index_signature() call would be wasted I/O on
-        # the watcher hot path; a touch without content change is a
-        # spurious invalidation but cheaper than a stale signature.
+        # The generated sidecar is small and semantic. Hashing its bytes keeps
+        # freshness and resumability stable across metadata-only file touches.
         sidecar_fp: str | None = None
         if self.repo_root is not None:
             try:
                 sidecar = self.repo_root / '.daecore' / 'induced-rules.json'
-                st = sidecar.stat()
-                sidecar_fp = f'{sidecar.name}:{st.st_mtime_ns}'
+                sidecar_fp = _hashlib.sha256(sidecar.read_bytes()).hexdigest()
             except (OSError, FileNotFoundError):
                 sidecar_fp = None
-        # `.daecoreignore` fingerprint: CONTENT hash (not mtime like the
-        # sidecar above). The file is tiny (a handful of gitignore-style
+        # `.daecoreignore` fingerprint: CONTENT hash, matching the sidecar
+        # policy above. The file is tiny (a handful of gitignore-style
         # lines), so hashing it on the hot path is negligible, and a content
         # hash means only a real edit -- not a bare touch -- flips the
         # signature. An absent/unreadable file contributes None (a no-op), so
@@ -676,4 +672,5 @@ class Config:
             'sidecar': sidecar_fp,
         }
         canonical = _json.dumps(payload, sort_keys=True, separators=(',', ':'))
-        return _hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:16]
+        digest = _hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+        return digest if full else digest[:16]

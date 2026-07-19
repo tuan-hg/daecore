@@ -58,6 +58,13 @@ Policies (kind -> what is pruned and when):
       deletion, so a body written moments before its tombstone write
       lands (or during a transient tombstone-write failure) is not raced.
 
+  quarantined_generation
+      Rejected resumable index candidates moved out of the numeric generation
+      namespace as ``*.gen-NNNN.quarantined-<time_ns>`` sets. Older complete
+      sets and orphaned quarantine sidecars are pruned after 7 days. The newest
+      complete set for each logical index gets a longer 30-day diagnostic
+      window, then expires too; sidecars are planned before their database file.
+
   crash_orphan
       Interrupted staging artifacts left by a crash mid-operation:
       rollback/staging directories from ``backup.core._unused_sibling``
@@ -130,6 +137,10 @@ _FAMILY_AGE_PRUNE_DAYS = 30.0
 # Quarantine body orphan grace -- see module docstring, quarantine_body.
 _QUARANTINE_BODY_GRACE_DAYS = 7.0
 
+# Rejected candidate forensics -- see module docstring, quarantined_generation.
+_QUARANTINED_GENERATION_GRACE_DAYS = 7.0
+_QUARANTINED_GENERATION_MAX_RETENTION_DAYS = 30.0
+
 # Crash-orphan thresholds -- see module docstring, crash_orphan.
 _CRASH_ORPHAN_PID_DEAD_AGE_DAYS = 1.0
 _CRASH_ORPHAN_NO_PID_AGE_DAYS = 7.0
@@ -154,7 +165,8 @@ class PruneAction:
 
     path: Path
     kind: str  # 'reclassify_backup' | 'content_rekey_backup' | 'pre_forget_snapshot'
-    #           | 'quarantine_body' | 'crash_orphan' | 'legacy_artifact'
+    #           | 'quarantine_body' | 'quarantined_generation'
+    #           | 'crash_orphan' | 'legacy_artifact'
     reason: str
     bytes: int
 
@@ -213,6 +225,8 @@ def _is_hard_excluded(path: Path) -> bool:
     PruneAction the caller sees -- see module docstring.
     """
     name = path.name
+    if _QUARANTINED_GENERATION_RE.match(name):
+        return False
     if name in _NEVER_TOUCH_NAMES:
         return True
     if any(name.startswith(prefix) for prefix in _NEVER_TOUCH_PREFIXES):
@@ -220,6 +234,12 @@ def _is_hard_excluded(path: Path) -> bool:
     if _under_models_staged(path) and not name.endswith('.bak512'):
         return True
     return False
+
+
+_QUARANTINED_GENERATION_RE = re.compile(
+    r'^(?P<logical>.+)\.gen-(?P<generation>\d+)'
+    r'\.quarantined-(?P<stamp>\d+)(?P<sidecar>-wal|-shm)?$'
+)
 
 
 # ---------------------------------------------------------------------------
@@ -603,6 +623,66 @@ def _match_legacy_artifact(path: Path, now: float) -> PruneAction | None:
 
 
 # ---------------------------------------------------------------------------
+# Rejected resumable index candidates
+# ---------------------------------------------------------------------------
+
+
+def _plan_quarantined_generation_families(
+    families: dict[tuple[Path, str], dict[int, list[tuple[Path, str | None]]]],
+    now: float,
+) -> list[PruneAction]:
+    actions: list[PruneAction] = []
+    for sets in families.values():
+        complete = [
+            stamp
+            for stamp, members in sets.items()
+            if any(sidecar is None for _path, sidecar in members)
+        ]
+        newest_complete = max(complete, default=None)
+        for stamp, members in sets.items():
+            age_days = (now - stamp / 1_000_000_000) / SECONDS_PER_DAY
+            is_newest_complete = stamp == newest_complete
+            retention_days = (
+                _QUARANTINED_GENERATION_MAX_RETENTION_DAYS
+                if is_newest_complete
+                else _QUARANTINED_GENERATION_GRACE_DAYS
+            )
+            if age_days < retention_days:
+                continue
+            ordered = sorted(
+                members,
+                key=lambda item: {
+                    '-wal': 0,
+                    '-shm': 1,
+                    None: 2,
+                }[item[1]],
+            )
+            complete_set = any(sidecar is None for _path, sidecar in members)
+            if is_newest_complete:
+                reason = (
+                    f'newest rejected generation forensic set, {age_days:.0f}d '
+                    f'old (>{retention_days:.0f}d retention)'
+                )
+            elif complete_set:
+                reason = (
+                    f'rejected generation set, {age_days:.0f}d old; '
+                    'newer complete forensic set retained'
+                )
+            else:
+                reason = (
+                    f'orphaned rejected-generation sidecar, {age_days:.0f}d old'
+                )
+            for path, _sidecar in ordered:
+                actions.append(PruneAction(
+                    path=path,
+                    kind='quarantined_generation',
+                    reason=reason,
+                    bytes=_dir_size(path),
+                ))
+    return actions
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
@@ -618,6 +698,10 @@ def plan_prune(home: Path, *, now: float | None = None) -> list[PruneAction]:
         now = time.time()
     now_dt = datetime.fromtimestamp(now, tz=UTC)
     actions: list[PruneAction] = []
+    quarantined_families: dict[
+        tuple[Path, str],
+        dict[int, list[tuple[Path, str | None]]],
+    ] = {}
 
     backups_dir = home / 'backups'
     if backups_dir.is_dir():
@@ -661,6 +745,15 @@ def plan_prune(home: Path, *, now: float | None = None) -> list[PruneAction]:
 
         for fname in filenames:
             path = root_path / fname
+            quarantine_match = _QUARANTINED_GENERATION_RE.match(fname)
+            if quarantine_match is not None:
+                stamp = int(quarantine_match.group('stamp'))
+                family = (root_path, quarantine_match.group('logical'))
+                quarantined_families.setdefault(family, {}).setdefault(
+                    stamp,
+                    [],
+                ).append((path, quarantine_match.group('sidecar')))
+                continue
             pid, is_tmp_shape = _match_crash_orphan_file(fname)
             if is_tmp_shape:
                 action = _maybe_crash_orphan_action(path, pid, now)
@@ -670,6 +763,10 @@ def plan_prune(home: Path, *, now: float | None = None) -> list[PruneAction]:
             legacy_action = _match_legacy_artifact(path, now)
             if legacy_action is not None:
                 actions.append(legacy_action)
+
+    actions.extend(
+        _plan_quarantined_generation_families(quarantined_families, now)
+    )
 
     return [a for a in actions if not _is_hard_excluded(a.path)]
 

@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -206,6 +208,40 @@ class JsonlBackend:
                 record = MemoryRecord.from_dict(json.loads(line))
                 records[record.id] = record
         return records
+
+    def iter_record_batches(self, *, batch_size: int = 256):
+        """Stream a stable snapshot without pinning the live JSONL handle."""
+        if batch_size < 1:
+            raise ValueError("record batch size must be positive")
+        if not self.records_path.exists():
+            return
+        fd, snapshot_name = tempfile.mkstemp(
+            prefix="daecore-memory-read-",
+            suffix=".jsonl",
+        )
+        os.close(fd)
+        snapshot = Path(snapshot_name)
+        try:
+            # Writers hold the same cross-process lock through atomic replace.
+            # Keep that exclusion only for the file copy; model inference over
+            # yielded batches must never retain a live records.jsonl handle.
+            with self._locked():
+                if not self.records_path.exists():
+                    return
+                shutil.copyfile(self.records_path, snapshot)
+            batch: list[MemoryRecord] = []
+            with snapshot.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    if not line.strip():
+                        continue
+                    batch.append(MemoryRecord.from_dict(json.loads(line)))
+                    if len(batch) >= batch_size:
+                        yield batch
+                        batch = []
+            if batch:
+                yield batch
+        finally:
+            snapshot.unlink(missing_ok=True)
 
     def read_identity_snapshot(self) -> dict[str, object]:
         """Return a path-free semantic identity for the legacy JSONL store."""

@@ -39,24 +39,17 @@ from daecore.retrieval import indexer
 from daecore.storage.index_generations import resolve_index_path
 
 # ---------------------------------------------------------------------------
-# Stub embedder — yields objects whose .tolist() returns a 768-dim zero
-# vector.  The delta path calls:
-#   model.embed(texts, batch_size=.., parallel=..)
-# and calls .tolist() on each yielded item.
+# Stub embedder — yields numeric vectors through the same iterable contract as
+# the production embedder.
 # ---------------------------------------------------------------------------
 
 _EMBED_DIM = 768
 
 
-class _FakeEmbedding:
-    def tolist(self) -> list[float]:
-        return [0.0] * _EMBED_DIM
-
-
 class _FakeEmbedder:
     def embed(self, texts, batch_size=32, parallel=1):  # noqa: ARG002
         for _ in texts:
-            yield _FakeEmbedding()
+            yield [0.0] * _EMBED_DIM
 
 
 # ---------------------------------------------------------------------------

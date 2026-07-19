@@ -34,15 +34,10 @@ pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 _EMBED_DIM = 768
 
 
-class _FakeEmbedding:
-    def tolist(self):
-        return [0.0] * _EMBED_DIM
-
-
 class _FakeEmbedder:
     def embed(self, texts, batch_size=1, parallel=None):  # noqa: ARG002
         for _ in texts:
-            yield _FakeEmbedding()
+            yield [0.0] * _EMBED_DIM
 
 
 def _make_generational_index(tmp_path):

@@ -321,10 +321,67 @@ class ReembedOnlyTests(unittest.TestCase):
                 self.assertEqual(storage.get_meta(conn, 'embedder_model'),
                                  'BAAI/bge-base-en-v1.5')
                 self.assertEqual(storage.get_meta(conn, 'embedder_dim'), '768')
+                fingerprint = storage.get_meta(
+                    conn,
+                    'embedding_semantic_sha256',
+                )
+                self.assertIsNotNone(fingerprint)
+                self.assertEqual(len(fingerprint), 64)
             finally:
                 conn.close()
             # Snapshot consumed on success.
             self.assertFalse((db.parent / (db.name + '.bak')).exists())
+
+    def test_scoped_refresh_requires_exact_embedding_fingerprint(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from daecore import storage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'index.db'
+            self._seed_real_index(
+                db,
+                dim=768,
+                n=2,
+                embedder_model='BAAI/bge-base-en-v1.5',
+            )
+            cfg = self._build_minimal_config(Path(tmp), db)
+            registry = SimpleNamespace(
+                workspaces=(
+                    SimpleNamespace(workspace_id='ws-a'),
+                    SimpleNamespace(workspace_id='ws-b'),
+                )
+            )
+            with patch(
+                'daecore.retrieval.build.identity.'
+                'embedding_semantic_sha256_for_config',
+                return_value='e' * 64,
+            ):
+                self.assertTrue(
+                    indexer._workspace_refresh_requires_global(
+                        cfg,
+                        registry,
+                        'ws-a',
+                    )
+                )
+                conn = storage.open_db(db)
+                try:
+                    storage.set_meta(
+                        conn,
+                        'embedding_semantic_sha256',
+                        'e' * 64,
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                self.assertFalse(
+                    indexer._workspace_refresh_requires_global(
+                        cfg,
+                        registry,
+                        'ws-a',
+                    )
+                )
 
     def test_reembed_restores_on_failure(self):
         from unittest.mock import patch

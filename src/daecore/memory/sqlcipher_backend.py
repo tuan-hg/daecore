@@ -277,6 +277,30 @@ class SqlcipherBackend:
             out[record.id] = record
         return out
 
+    def iter_record_batches(self, *, batch_size: int = 256):
+        """Read bounded keyset pages without pinning a cursor during inference."""
+        if batch_size < 1:
+            raise ValueError("record batch size must be positive")
+        last_id: str | None = None
+        while True:
+            if last_id is None:
+                rows = self._connection().execute(
+                    "SELECT id, payload FROM records ORDER BY id LIMIT ?",
+                    (batch_size,),
+                ).fetchall()
+            else:
+                rows = self._connection().execute(
+                    "SELECT id, payload FROM records WHERE id > ? "
+                    "ORDER BY id LIMIT ?",
+                    (last_id, batch_size),
+                ).fetchall()
+            if not rows:
+                break
+            last_id = str(rows[-1]["id"])
+            yield [
+                MemoryRecord.from_dict(json.loads(row["payload"])) for row in rows
+            ]
+
     def get_record(self, record_id: str) -> MemoryRecord | None:
         """O(1) single-record read by primary key — NOT a full-store scan.
 

@@ -26,7 +26,8 @@ from daecore.term import task as _term_task
 
 
 def _plan_memory_embed(
-    config: Config, embedding_cache: dict[str, list[float]] | None = None,
+    config: Config,
+    embedding_cache: dict[str, bytes | list[float]] | None = None,
 ) -> tuple[list, int]:
     """Read the memory store and count how many live records will actually embed.
 
@@ -67,7 +68,7 @@ def _plan_memory_embed(
 
 def _project_memory_records(
     conn, config: Config, *,
-    embedding_cache: dict[str, list[float]] | None = None,
+    embedding_cache: dict[str, bytes | list[float]] | None = None,
     records: list | None = None,
     embedder=None,
     progress=None,
@@ -117,7 +118,7 @@ def _project_memory_records(
                     )
                     _t.stop(detail=config.embedder_model)
                 holder['m'] = model
-            # parallel=None -> in-process (see _build_global_index_core): the spawn
+            # parallel=None -> in-process: the spawn
             # worker can't see the custom-encoder registration, so projecting
             # memory records under gte would otherwise crash.
             emb_iter = model.embed(texts, batch_size=_ix.EMBED_BATCH_SIZE, parallel=None)
