@@ -226,6 +226,208 @@ def test_refresh_reports_partial_when_memory_projection_is_incomplete(
     assert "memory projection incomplete" in capsys.readouterr().err
 
 
+def _global_refresh_config(monkeypatch, tmp_path):
+    """A registered home whose `--all` refresh reaches the build dispatch."""
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    _register_cwd(other)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.accelerator_notice", lambda: None,
+    )
+    config = SimpleNamespace(
+        index_path=tmp_path / "index.db",
+        sources=(),
+        is_global=True,
+    )
+    monkeypatch.setattr(retrieval, "_load_config", lambda _args: config)
+    return config
+
+
+def _refuse_build(monkeypatch):
+    """Fail loudly if a rebuild is started; recovery must replace it."""
+    from daecore.retrieval import indexer
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError(
+            "a rebuild was started over an interrupted publication"
+        )
+
+    monkeypatch.setattr(indexer, "build_global_index", _boom)
+
+
+def test_refresh_all_completes_an_interrupted_publication_instead_of_rebuilding(
+    monkeypatch, tmp_path, capsys,
+):
+    # The crash-after-flip contract at the operator surface: the served
+    # generation is already fresher than the one it replaced, so refresh
+    # FINISHES its publication rather than paying for a whole new build.
+    from daecore.cli import exit_codes
+    from daecore.retrieval import indexer
+    from daecore.retrieval.build.reconcile import PublicationOutcome
+
+    config = _global_refresh_config(monkeypatch, tmp_path)
+    _refuse_build(monkeypatch)
+    seen: list[tuple] = []
+
+    def _complete(cfg, registry):
+        seen.append((cfg, registry))
+        return PublicationOutcome(complete=True, rounds=2, applied_created=1)
+
+    monkeypatch.setattr(indexer, "complete_interrupted_publication", _complete)
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(
+            incremental=False, reembed_only=False, rebuild_global=True,
+        )
+    )
+
+    assert rc == exit_codes.OK
+    out = capsys.readouterr().out
+    assert "completed a previously interrupted publication" in out
+    # Pin the wiring, not just the routing: recovery reconciles against the
+    # config this refresh resolved and the registry it validated, or it would
+    # complete some other home's generation.
+    assert len(seen) == 1
+    seen_config, seen_registry = seen[0]
+    assert seen_config is config
+    assert seen_registry is not None and seen_registry.workspaces
+
+
+def test_refresh_all_is_non_success_when_the_publication_cannot_be_completed(
+    monkeypatch, tmp_path, capsys,
+):
+    # Recovery that does not converge still leaves the generation SERVED; the
+    # only thing withheld is the success claim.
+    from daecore.cli import exit_codes
+    from daecore.retrieval import indexer
+    from daecore.retrieval.build.reconcile import PublicationOutcome
+
+    _global_refresh_config(monkeypatch, tmp_path)
+    _refuse_build(monkeypatch)
+    monkeypatch.setattr(
+        indexer,
+        "complete_interrupted_publication",
+        lambda *_a, **_k: PublicationOutcome(
+            complete=False, reason="the source inventory could not be captured",
+        ),
+    )
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(
+            incremental=False, reembed_only=False, rebuild_global=True,
+        )
+    )
+
+    assert rc != exit_codes.OK
+    assert rc == exit_codes.PARTIAL
+    err = capsys.readouterr().err
+    assert "interrupted publication not completed" in err
+    assert "could not be captured" in err
+
+
+def test_refresh_all_rebuilds_normally_when_no_publication_was_interrupted(
+    monkeypatch, tmp_path,
+):
+    # `None` is the "nothing to complete" signal; a healthy home must still get
+    # the rebuild it asked for.
+    from daecore.cli import exit_codes
+    from daecore.retrieval import indexer
+
+    _global_refresh_config(monkeypatch, tmp_path)
+    calls: list[str] = []
+    monkeypatch.setattr(
+        indexer, "complete_interrupted_publication", lambda *_a, **_k: None,
+    )
+    monkeypatch.setattr(
+        indexer,
+        "build_global_index",
+        lambda *_a, **_k: calls.append("global")
+        or {"chunk_count": 4, "cached": 0, "embedded": 4},
+    )
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(
+            incremental=False, reembed_only=False, rebuild_global=True,
+        )
+    )
+
+    assert rc == exit_codes.OK
+    assert calls == ["global"]
+
+
+def test_refresh_reports_non_success_when_publication_did_not_complete(
+    monkeypatch, tmp_path, capsys,
+):
+    # A build whose post-flip completion was withheld published a generation
+    # that IS being served -- reporting exit 0 would tell CI the index is
+    # attested current when nothing proved it.
+    from daecore.cli import exit_codes
+    from daecore.retrieval import indexer
+
+    _global_refresh_config(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        indexer, "complete_interrupted_publication", lambda *_a, **_k: None,
+    )
+    monkeypatch.setattr(
+        indexer,
+        "build_global_index",
+        lambda *_a, **_k: {
+            "chunk_count": 4,
+            "cached": 0,
+            "embedded": 4,
+            "publication_incomplete": "sources kept changing across 3 post-flip "
+                                      "reconcile rounds",
+        },
+    )
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(
+            incremental=False, reembed_only=False, rebuild_global=True,
+        )
+    )
+
+    assert rc == exit_codes.PARTIAL
+    err = capsys.readouterr().err
+    assert "publication did not complete" in err
+    assert "post-flip" in err
+
+
+def test_scoped_refresh_never_probes_for_an_interrupted_publication(
+    monkeypatch, tmp_path,
+):
+    # The recovery path belongs to the whole-index build alone: scoped and
+    # delta updates never attest a publication, so probing there would attach
+    # completion semantics to a build that cannot earn them.
+    from daecore.cli import exit_codes
+    from daecore.retrieval import indexer
+
+    repo = tmp_path / "registered-repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    _register_cwd(repo)
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.accelerator_notice", lambda: None,
+    )
+
+    def _boom(*_a, **_k):
+        raise AssertionError("the scoped path probed for a crashed publication")
+
+    monkeypatch.setattr(indexer, "complete_interrupted_publication", _boom)
+    monkeypatch.setattr(
+        indexer,
+        "build_global_index",
+        lambda *_a, **_k: {"chunk_count": 3, "cached": 0, "embedded": 3},
+        raising=False,
+    )
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(incremental=False, reembed_only=False)
+    )
+
+    assert rc == exit_codes.OK
+
+
 def test_refresh_reembed_only_bypasses_cwd_gate_when_registry_nonempty(
     monkeypatch, tmp_path
 ):

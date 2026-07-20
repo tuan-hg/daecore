@@ -225,6 +225,9 @@ def embed_missing_vectors(
             except BaseException:
                 candidate.rollback()
                 raise
+            from daecore.testing.crashpoints import crashpoint
+
+            crashpoint("build-embed-batch-committed")
             if checkpoint_cadence is not None:
                 checkpoint_cadence.after_batch(candidate)
             embedded += len(window)

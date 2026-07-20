@@ -682,6 +682,9 @@ def _apply_index_encryption_owned(
         cleared_outbox = clear() if callable(clear) else 0
     purged = _purge_plaintext_index_artifacts(config)
     gaps = _post_migration_gaps(config, store)
+    publication_incomplete = build_result.get('publication_incomplete')
+    if publication_incomplete:
+        gaps.append(f'index publication incomplete: {publication_incomplete}')
     term.step(
         'ok',
         'legacy durability state absorbed',

@@ -742,6 +742,14 @@ def _check_ingest_perf(config) -> DoctorFinding:
         # Key literal matches retrieval.indexer.INGEST_PERF_META (not imported:
         # doctor must not pull the indexer's model stack into its import graph).
         raw = storage.get_meta(conn, 'ingest_perf')
+        # Best-effort residency attribution — read from the SAME open handle so a
+        # WARN can name the mode the ingest ran under, making a spill regression
+        # attributable. Never gates the ingest verdict: its own guard degrades to
+        # no-attribution rather than SKIPping the throughput check.
+        try:
+            residency_raw = storage.get_meta(conn, 'residency_decision')
+        except Exception:  # noqa: BLE001 -- attribution is optional, never fatal
+            residency_raw = None
     except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL (see docstring)
         return DoctorFinding('ingest-perf', 'SKIP', f'meta read failed: {e}')
     finally:
@@ -766,9 +774,142 @@ def _check_ingest_perf(config) -> DoctorFinding:
             f'than the best run under the same stack '
             f'({rec.get("sig", "?")}): {"; ".join(slow)}. Likely GPU batches '
             'spilling to CPU, a provider/driver fallback, or RAM-governor '
-            'throttling — re-run the ingest and investigate if it persists.',
+            f'throttling{_residency_mode_attribution(residency_raw)} — re-run the '
+            'ingest and investigate if it persists.',
         )
     return DoctorFinding('ingest-perf', 'OK', 'ingest throughput within expected range')
+
+
+def _residency_mode_attribution(residency_raw) -> str:
+    """A neutral `` (built under residency mode `<mode>`)`` clause for a slow
+    ingest, or ``''`` when the served index recorded no residency decision — so
+    a spill regression is attributable to the mode it ran under."""
+    if not residency_raw:
+        return ''
+    try:
+        mode = json.loads(residency_raw).get('mode')
+    except (ValueError, TypeError, AttributeError):
+        return ''
+    return f' (built under residency mode `{mode}`)' if mode else ''
+
+
+def _residency_skip_age_clause(recorded_at) -> str:
+    """A neutral `` (recorded …)`` suffix for a residency-skip marker, or ``''``
+    when the timestamp is absent/unparseable. Coarse (m/h/d) and time-only — no
+    hardware numbers."""
+    if not recorded_at:
+        return ''
+    from datetime import UTC, datetime
+    try:
+        ts = datetime.fromisoformat(str(recorded_at))
+    except (ValueError, TypeError):
+        return ''
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=UTC)
+    secs = (datetime.now(UTC) - ts).total_seconds()
+    if secs < 0:
+        return f' (recorded {recorded_at})'
+    from daecore.doctor.checks._common import coarse_age
+
+    return f' (recorded {coarse_age(secs)} ago)'
+
+
+def _check_residency_skip(config) -> DoctorFinding:
+    """Surface a daemon-recorded residency skip.
+
+    When an automatic background rebuild cannot fit the models on this host, the
+    daemon never self-fences: it records a durable skip marker under
+    ``<home>/state`` and waits for an operator ``daecore refresh``. Absent (the
+    common case) → OK, quiet. Present → WARN carrying the record's neutral note +
+    a coarse age so the pending refresh is visible.
+
+    The shared reader (:func:`daecore.operations.resource_posture.read_daemon_residency_skip`)
+    is tolerant and collapses BOTH absence and an unreadable/corrupt record to
+    ``None``, so a corrupt marker reads as absent==OK (never a crash); absence
+    and corruption are therefore not distinguished here.
+    """
+    from daecore.operations.resource_posture import read_daemon_residency_skip
+    record = read_daemon_residency_skip(config)
+    if not isinstance(record, dict):
+        return DoctorFinding('residency-skip', 'OK', 'no deferred index rebuild recorded')
+    note = str(record.get('note') or 'an automatic index rebuild was deferred')
+    return DoctorFinding(
+        'residency-skip', 'WARN', f'{note}{_residency_skip_age_clause(record.get("recorded_at"))}',
+    )
+
+
+def _check_residency_decision(config) -> DoctorFinding:
+    """Surface the residency decision recorded on the SERVED index.
+
+    The build pipeline persists the residency decision (mode/rule/reason/…, plus
+    an optional ``mid_build`` memory-pressure annotation) into ``daecore_meta``
+    under ``residency_decision`` at finalization. This check mirrors
+    :func:`_check_ingest_perf`: advisory-only, read-only, SKIPs on any read
+    problem and never FAILs.
+
+      - no index / no meta (older build) → SKIP
+      - a ``mid_build`` annotation whose ``pressure`` flag is set (the embedder
+        working set no longer fit at the classify→embed boundary) → WARN
+      - mode ``offline-required`` recorded on a SERVED index → WARN (a
+        live/served build should have run sequentially or under the offline fence)
+      - mode coresident / sequential / sequential-cpu-classifier → OK
+
+    Only the ``pressure`` flag drives the mid-build WARN: the pipeline writes the
+    ``mid_build`` annotation on EVERY sequential build, so a clean reprobe
+    (``pressure: false``) is a healthy sequential build, not a warning. The
+    current build pipeline emits no ``fallback`` annotation.
+    """
+    p = _index_snapshot_path(config)
+    if not p.exists():
+        return DoctorFinding('residency-decision', 'SKIP', 'no index')
+    from daecore import storage
+    try:
+        conn = storage.open_db(str(p))
+    except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL
+        return DoctorFinding('residency-decision', 'SKIP', f'open_db failed: {e}')
+    try:
+        raw = storage.get_meta(conn, 'residency_decision')
+    except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL
+        return DoctorFinding('residency-decision', 'SKIP', f'meta read failed: {e}')
+    finally:
+        conn.close()
+    if not raw:
+        return DoctorFinding(
+            'residency-decision', 'SKIP', 'no residency decision recorded (older index)',
+        )
+    try:
+        rec = json.loads(raw)
+    except (ValueError, TypeError):
+        return DoctorFinding('residency-decision', 'SKIP', 'unreadable residency decision')
+    if not isinstance(rec, dict):
+        return DoctorFinding('residency-decision', 'SKIP', 'unreadable residency decision')
+    mode = str(rec.get('mode') or 'unknown')
+    mid = rec.get('mid_build')
+    pressure = isinstance(mid, dict) and (
+        bool(mid.get('pressure')) or mid.get('embedder_fits') is False
+    )
+    if mode == 'offline-required':
+        return DoctorFinding(
+            'residency-decision', 'WARN',
+            'the served index records residency mode `offline-required`, which a '
+            'live/served build should never reach — it should have run '
+            'sequentially or under the exclusive offline maintenance path; '
+            'inspect the build path.',
+        )
+    if pressure:
+        return DoctorFinding(
+            'residency-decision', 'WARN',
+            f'the served index built under residency mode `{mode}` recorded a '
+            'mid-build memory-pressure annotation (the embedder working set no '
+            'longer fit at the model boundary); a spill may have slowed the build.',
+        )
+    if mode in ('coresident', 'sequential', 'sequential-cpu-classifier'):
+        return DoctorFinding(
+            'residency-decision', 'OK', f'served index built under residency mode `{mode}`',
+        )
+    return DoctorFinding(
+        'residency-decision', 'SKIP', f'unrecognized residency mode `{mode}`',
+    )
 
 
 def _check_sample_query(config) -> DoctorFinding:

@@ -63,6 +63,8 @@ def _default_label(value) -> str:
 def render() -> str:
     by_owner: dict[str, list] = {}
     for name, spec in envconf.REGISTRY.items():
+        if not spec.documented:
+            continue
         by_owner.setdefault(spec.owner.value, []).append((name, spec))
 
     out: list[str] = [HEADER]

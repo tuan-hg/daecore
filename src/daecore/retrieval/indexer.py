@@ -7,6 +7,7 @@ already produced an embedding under the current model are reused verbatim.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import re
@@ -17,6 +18,8 @@ from pathlib import Path
 
 from daecore import envconf, storage
 from daecore.config import Config
+from daecore.inference import residency
+from daecore.inference.accelerator import probe_memory_snapshot
 from daecore.inference.providers import (
     _embedder_providers,
 )
@@ -312,6 +315,32 @@ def _record_ingest_perf(
         pass
 
 
+# A measured per-chunk ingest time is a regression when it runs this many times
+# slower than the best under the same stack — the same factor the doctor's
+# `ingest-perf` watchdog uses, so a coresident build only counts as "proven"
+# when its throughput is within the range the operator would not be warned about.
+_RESIDENCY_PERF_REGRESS_FACTOR = 3.0
+
+
+def _coresident_perf_not_degraded(
+    last_ms: float | None,
+    best_ms: float | None,
+    *,
+    factor: float = _RESIDENCY_PERF_REGRESS_FACTOR,
+) -> bool:
+    """True when this build's measured per-chunk time is not a regression.
+
+    A missing measurement (`last_ms is None`) cannot prove health, so it is
+    never "not degraded"; a missing prior baseline (`best_ms is None`) means a
+    real measurement is itself the proof. Otherwise health mirrors the doctor's
+    ingest-perf watchdog: within `factor` x the recorded best."""
+    if last_ms is None:
+        return False
+    if best_ms is None:
+        return True
+    return last_ms <= factor * best_ms
+
+
 def _indexed_at_threshold(conn) -> float | None:
     """Return the most precise indexed-at timestamp available."""
 
@@ -531,19 +560,65 @@ def _auto_dml_embed_cap(vram_gb: float | None, seq_len: int | None = None) -> in
     return base
 
 
+# Free-derived cap calibration. The total-VRAM tiers above answer "how big can a
+# batch be on a card this SIZE"; a live FREE reading answers "how big can it be
+# with THIS MUCH left right now". The per-batch-item working cost (MiB at the
+# seq-512 calibration) is fixed by the anchor: a fully idle 8 GiB card must
+# reproduce the measured cap 16 out of its usable headroom (free minus the VRAM
+# reserve minus the resident embedder idle set). Derived symbolically so the
+# anchor is exact by construction, and imported from residency rather than
+# re-stating the footprint numbers.
+_FREE_CAP_ANCHOR_TOTAL_MB = 8.0 * 1024.0
+_FREE_CAP_K_CALIB = (
+    _FREE_CAP_ANCHOR_TOTAL_MB
+    - residency.DEFAULT_VRAM_RESERVE_MB
+    - residency.EMBEDDER_IDLE_MB
+) / _DML_EMBED_CAP_FLOOR
+
+
+def _auto_dml_embed_cap_free(
+    free_mb: float, reserve_mb: float, seq_len: int | None = None,
+) -> int:
+    """The DirectML embed-batch cap derived from a live FREE-VRAM reading.
+
+    A free-derived cap only ever SHRINKS the tier cap, never raises it: it is
+    bounded above by the tier the free amount itself qualifies for (free is a
+    lower bound on total, and the tiers are monotone, so the free tier never
+    exceeds the total tier), and by a per-item division of the usable headroom
+    (`free - reserve - embedder idle`) scaled up with the sequence window
+    (attention memory grows with it). Floored at 1 so a nearly-exhausted card
+    still returns a runnable batch, never 0 ('no cap'). At the idle 8 GiB seq-512
+    anchor this reproduces the measured cap 16 exactly."""
+    tier_cap = _auto_dml_embed_cap(free_mb / 1024.0, seq_len=seq_len)
+    seq = seq_len if (seq_len and seq_len > _DML_CAP_CALIB_SEQ) else _DML_CAP_CALIB_SEQ
+    k_seq = _FREE_CAP_K_CALIB * (seq / _DML_CAP_CALIB_SEQ)
+    headroom = free_mb - reserve_mb - residency.EMBEDDER_IDLE_MB
+    free_cap = int(headroom // k_seq) if headroom > 0 else 1
+    return max(1, min(tier_cap, free_cap))
+
+
 def _resolve_dml_embed_cap(seq_len: int | None = None) -> int:
     """The effective DirectML embed-batch cap from `DAECORE_DML_EMBED_BATCH`:
-    0 (default) -> auto (VRAM tier, scaled for `seq_len`); >0 -> that explicit cap
-    (absolute — a power user's pin is not seq-scaled); <0 -> 0 meaning 'disabled,
-    no cap'. The VRAM probe (memoized, shells out) is reached ONLY in auto mode,
-    so an explicit or disabled setting pays nothing."""
+    0 (default) -> auto (VRAM tier, scaled for `seq_len`, then shrunk by a live
+    free reading when one is available); >0 -> that explicit cap (absolute — a
+    power user's pin is not seq-scaled); <0 -> 0 meaning 'disabled, no cap'. The
+    VRAM probes (memoized, shell out) are reached ONLY in auto mode, so an
+    explicit or disabled setting pays nothing."""
     raw = int(envconf.get('DAECORE_DML_EMBED_BATCH'))
     if raw > 0:
         return raw
     if raw < 0:
         return 0
     from daecore.inference.accelerator import detect_gpu_vram_gb
-    return _auto_dml_embed_cap(detect_gpu_vram_gb(), seq_len=seq_len)
+    tier_cap = _auto_dml_embed_cap(detect_gpu_vram_gb(), seq_len=seq_len)
+    snapshot = probe_memory_snapshot()
+    if snapshot.vram_free_mb is None:
+        return tier_cap
+    vram_reserve, _ram_reserve = residency.resolve_reserves(snapshot)
+    free_cap = _auto_dml_embed_cap_free(
+        snapshot.vram_free_mb, vram_reserve, seq_len=seq_len,
+    )
+    return min(tier_cap, free_cap)
 
 
 def _embedder_seq_len(model_id: str | None) -> int:
@@ -684,6 +759,47 @@ def _maybe_cap_dml_batch(result, providers, model_id=None):
     )
 
 
+_CPU_EMBED_CAP_CALIB_SEQ = 512
+_CPU_EMBED_CAP_AT_CALIB = 8
+
+
+def _auto_cpu_embed_cap(seq_len: int | None = None) -> int:
+    """Conservative CPU batch cap, scaled down for longer attention windows."""
+    if seq_len and seq_len > _CPU_EMBED_CAP_CALIB_SEQ:
+        return max(
+            1,
+            (_CPU_EMBED_CAP_AT_CALIB * _CPU_EMBED_CAP_CALIB_SEQ) // seq_len,
+        )
+    return _CPU_EMBED_CAP_AT_CALIB
+
+
+class _CpuBatchCapEmbedder:
+    """Clamp the first CPU forward before ONNX can allocate an oversized arena."""
+
+    def __init__(self, inner, cap: int):
+        self._inner = inner
+        self._cap = cap
+
+    def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE, parallel=None):
+        yield from self._inner.embed(
+            texts,
+            batch_size=min(batch_size, self._cap),
+            parallel=parallel,
+        )
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _maybe_cap_cpu_batch(result, providers, model_id=None):
+    """Apply the host-memory safety cap only when no accelerator is requested."""
+    from daecore.inference.residency import embedder_target_for_providers
+
+    if embedder_target_for_providers(providers) != "cpu":
+        return result
+    return _CpuBatchCapEmbedder(result, _auto_cpu_embed_cap(_embedder_seq_len(model_id)))
+
+
 def make_embedder(providers=None, model_id: str | None = None):
     """Return an embedder for `model_id` (defaults to `storage.EMBED_MODEL`).
 
@@ -727,7 +843,8 @@ def make_embedder(providers=None, model_id: str | None = None):
         result = LoraOnnxEmbedder(providers=providers)
         _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
         _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
-        return _maybe_cap_dml_batch(result, providers, model_id=effective)
+        result = _maybe_cap_dml_batch(result, providers, model_id=effective)
+        return _maybe_cap_cpu_batch(result, providers, model_id=effective)
     t = time.perf_counter()
     from fastembed import TextEmbedding
     _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
@@ -748,7 +865,55 @@ def make_embedder(providers=None, model_id: str | None = None):
     )
     _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
     _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
-    return _maybe_cap_dml_batch(result, providers, model_id=effective)
+    result = _maybe_cap_dml_batch(result, providers, model_id=effective)
+    return _maybe_cap_cpu_batch(result, providers, model_id=effective)
+
+
+class _BuildEmbedderLease:
+    """One build-local embedder session, shared across the admission Stage-2
+    gate and the pipeline embed/memory passes.
+
+    Frozen identity `(model_id, providers, seq_len)`; the session is built
+    lazily on first `.session()`/`.embed()` and reused, so a warm build that
+    never has a real vector miss constructs no model at all. `.release()` drops
+    the session (and `gc.collect()`s) so a later pass rebuilds it — the seam
+    SEQUENTIAL residency uses to guarantee the embedder and the classifier are
+    never resident at once. Never a module global: exactly one per build, so a
+    released session can never be observed by another build."""
+
+    def __init__(self, *, model_id: str, providers=None, seq_len: int | None = None):
+        self._model_id = model_id
+        self._providers = tuple(providers) if providers is not None else None
+        self._seq_len = seq_len
+        self._session = None
+        self.constructions = 0
+
+    @property
+    def model_id(self) -> str:
+        return self._model_id
+
+    @property
+    def live(self) -> bool:
+        return self._session is not None
+
+    def session(self):
+        if self._session is None:
+            self._session = make_embedder(
+                providers=list(self._providers) if self._providers is not None else None,
+                model_id=self._model_id,
+            )
+            self.constructions += 1
+        return self._session
+
+    def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE, parallel=None):
+        return self.session().embed(texts, batch_size=batch_size, parallel=parallel)
+
+    def release(self) -> None:
+        if self._session is not None:
+            self._session = None
+            import gc
+
+            gc.collect()
 
 
 def _collect_chunks(config: Config) -> list[dict]:
@@ -1170,18 +1335,22 @@ def _section_text(group: list[dict]) -> str:
     return "\n\n".join((c.get('content') or '') for c in group)
 
 
-def _load_ingest_classifier(config: Config):
+def _load_ingest_classifier(config: Config, *, providers=None):
     """The comprehension classifier for this ingest pass, or None.
 
     Sources are `embedding_eligible` by default, so this normally defers to the
     serving module's `available()` check: a workspace with no model bundle pays
     only the cheap directory probe and gets None (deterministic/NULL stamping).
     Returns None early only when every source has opted out.
+
+    `providers` pins the classifier's ONNX execution providers; the build passes
+    the CPU list under sequential-cpu-classifier residency so the classifier
+    yields the accelerator to the embedder. None keeps the bulk GPU-first default.
     """
     if not any(getattr(s, 'embedding_eligible', False) for s in config.sources):
         return None
     from daecore.inference import comprehension_classifier as cc
-    return cc.load_default()
+    return cc.load_default(providers=providers)
 
 
 def _chunk_base_shape(chunk: dict) -> str | None:
@@ -2656,6 +2825,11 @@ def reembed_index(config: Config) -> dict:
         )
         return build_index(config)
 
+    # Residency gate — after the two full-build fallbacks (which re-gate as
+    # FULL inside build_index) and before this path's own embedder load. A
+    # reembed re-vectors every chunk, so it escalates like a heavy build.
+    _residency_gate(config, residency.BuildClass.REEMBED)
+
     effective_embedder = config.embedder_model
     effective_dim = storage.infer_embed_dim(effective_embedder)
     from daecore.retrieval.build.identity import (
@@ -2681,8 +2855,13 @@ def reembed_index(config: Config) -> dict:
                 embedding_fingerprint=embedding_fingerprint,
             )
             gens.commit_generation(base_path, target)  # quick_check + atomic pointer flip
-        except BaseException:
-            _discard_generation(target)
+        except BaseException as exc:
+            # A commit failure at or after the pointer replacement may leave
+            # the pointer naming this generation; deleting it then strands
+            # every reader on a dangling pointer that forbids legacy fallback.
+            # Only a provably pre-commit failure discards the target.
+            if not gens.generation_may_be_referenced(exc):
+                _discard_generation(target)
             raise
         gens.prune_generations(base_path)
 
@@ -2833,6 +3012,504 @@ def _target_encryption_key_for_build(
     return derive_index_key(master_key)
 
 
+def _residency_profile_path(config: Config) -> Path:
+    """Home-derived residency-profile location, shared by the build gate (reader)
+    and the post-build measured writer. Sits beside the served index so the
+    reader in the gate and the writer after a proven build resolve the same
+    path from the same config."""
+    return Path(config.index_path).parent / 'residency-profile.json'
+
+
+def _residency_gate(config: Config, build_class, *, embedder_providers=None):
+    """Decide model residency for a resource-heavy build BEFORE any model session
+    can exist, escalating to the offline maintenance path when a live build
+    cannot fit its models.
+
+    Called ahead of workspace resolution on purpose: the admission Stage-2
+    embedder is the earliest session a build constructs, so the escalation check
+    has to fire before the first `_resolve_workspace_config`, or a live build
+    could load a model it was about to be told it has no room for. Under an
+    already-offline-postured context the daemon is fenced and this build owns the
+    machine, but an offline verdict still refuses because the fence cannot
+    manufacture memory. DELTA/scoped builds are never gated (an incremental
+    update never escalates); see `build_workspace_index`."""
+    snapshot = probe_memory_snapshot(refresh=True)
+    vram_reserve, ram_reserve = residency.resolve_reserves(snapshot)
+    profile = residency.load_residency_profile(_residency_profile_path(config))
+    # Consult a stored coresidency proof only when it was measured under THIS
+    # build's embedder. perf_sig is '{embedder_model}|seq...|kind|clf': the
+    # embedder id is known here, but the classifier/provider tail is not (no
+    # session exists yet at the gate), so a prefix match on the embedder id is
+    # the honest gate-time consistency check. A model swap otherwise leaves a
+    # stale proof that would wrongly widen a constrained host to coresident.
+    profile = residency.profile_for_embedder(
+        profile,
+        getattr(config, 'embedder_model', None),
+    )
+    providers = embedder_providers or _embedder_providers()
+    decision = residency.decide(
+        build_class,
+        snapshot,
+        vram_reserve_mb=vram_reserve,
+        ram_reserve_mb=ram_reserve,
+        profile=profile,
+        override=envconf.get('DAECORE_RESIDENCY'),
+        embedder_target=residency.embedder_target_for_providers(providers),
+    )
+    if decision.mode is not residency.ResidencyMode.OFFLINE_REQUIRED:
+        return decision
+
+    # A live build hands this verdict to the automatic offline route. A build
+    # already inside that route must still refuse: stopping the daemon removes
+    # competition but cannot manufacture host RAM or accelerator capacity.
+    raise residency.ResidencyEscalationRequired(decision)
+
+
+def _read_ingest_perf_record(index_path) -> dict | None:
+    """The stored `ingest_perf` telemetry record from a served index, or None.
+
+    Read-only and best-effort: an absent index, an unreadable meta, or malformed
+    JSON all collapse to None so the residency-profile decision degrades to 'no
+    baseline' rather than crashing a build."""
+    try:
+        path = Path(index_path)
+        if not path.exists():
+            return None
+        conn = storage.open_db(str(path))
+        try:
+            raw = storage.get_meta(conn, INGEST_PERF_META)
+        finally:
+            conn.close()
+        if not raw:
+            return None
+        rec = json.loads(raw)
+        return rec if isinstance(rec, dict) else None
+    except Exception:  # noqa: BLE001 — baseline read must never break a build
+        return None
+
+
+def _maybe_write_residency_profile(
+    config: Config, classifier, *, measured: dict, prior_perf: dict | None,
+) -> None:
+    """Persist a measured coresidency proof after a healthy coresident build.
+
+    Health mirrors the doctor's ingest-perf convention: a measured per-chunk
+    time (with at least `_INGEST_PERF_MIN_CHUNKS` chunks, so warmup noise is
+    excluded) that has not regressed against the pre-build best recorded under
+    the SAME stack signature. No measured embed throughput ⇒ nothing is proven ⇒
+    no profile is written (so tiny stub builds never write one)."""
+    sig = _ingest_perf_sig(config.embedder_model, classifier)
+    prior_best: dict = {}
+    if isinstance(prior_perf, dict) and prior_perf.get('sig') == sig:
+        prior_best = dict(prior_perf.get('best') or {})
+
+    embed_n = int(measured.get('embed_n') or 0)
+    embed_last = measured.get('embed_ms') if embed_n >= _INGEST_PERF_MIN_CHUNKS else None
+    if not _coresident_perf_not_degraded(embed_last, prior_best.get('embed_ms')):
+        return  # unmeasured or regressed embed throughput ⇒ not proven
+    classify_n = int(measured.get('classify_n') or 0)
+    classify_last = (
+        measured.get('classify_ms') if classify_n >= _INGEST_PERF_MIN_CHUNKS else None
+    )
+    if classify_last is not None and not _coresident_perf_not_degraded(
+        classify_last, prior_best.get('classify_ms')
+    ):
+        return  # classify regressed ⇒ not proven
+
+    residency.save_residency_profile(
+        _residency_profile_path(config),
+        residency.ResidencyProfile(
+            version=1,
+            perf_sig=sig,
+            coresident_proven=True,
+            measured_at=time.time(),
+        ),
+    )
+
+
+def _memory_store_watermark(config: Config) -> dict:
+    """Observe the memory store's projection watermark as publication evidence.
+
+    Strictly an observation: the corpus reconcile never consumes, acknowledges,
+    or clears a canonical projection obligation — those belong to the projection
+    worker alone. A store that cannot report identity records absent evidence
+    rather than failing a build.
+    """
+    try:
+        from daecore.memory import MemoryStore
+
+        snapshot = MemoryStore(config).read_identity_snapshot()
+    except Exception as exc:  # noqa: BLE001 - evidence is never a gate
+        return {'unavailable': f'{type(exc).__name__}: {exc}'}
+    return {
+        key: snapshot.get(key)
+        for key in (
+            'record_count',
+            'projection_outbox_count',
+            'projection_outbox_max_seq',
+            'schema_version',
+            'semantic_sha256',
+        )
+    }
+
+
+def _generation_number(path: Path) -> int:
+    """The generation number a candidate/served file is named for.
+
+    The publication attestation is bound to this number, so it is read from the
+    one place that cannot drift from what the pointer will name: the filename
+    the flip installs.
+    """
+    head, separator, tail = Path(path).name.rpartition('.gen-')
+    if not (separator and head and tail.isdigit()):
+        raise ValueError(f'{path} is not an index generation file')
+    return int(tail)
+
+
+def _file_sha256_for_delta(path: Path) -> str | None:
+    """Raw-bytes digest for the delta sandwich, or ``None`` when unreadable."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    try:
+        with open(path, 'rb') as handle:
+            while block := handle.read(1024 * 1024):
+                digest.update(block)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def _apply_inventory_delta(pcfg: Config, item, *, index_path: Path):
+    """Apply one reconcile delta pinned to *index_path*; report what landed.
+
+    The digest sandwich brackets the engine's own read of the file: when the
+    bytes before and after the delta agree, that digest is (to the sandwich's
+    resolution) the content the parser consumed, and the reconcile loop can
+    hold it against the captured inventory item. Disagreement, or a file that
+    cannot be read, reports no digest and the item does not settle. The
+    freshness watermark is never bumped here: the build already stamped it
+    before reading any source, and advancing it per file would claim currency
+    for sources this pass never read.
+    """
+    from daecore.retrieval.build.reconcile import DeltaApplication
+
+    normalized = str(item.normalized_path)
+    if normalized.startswith('@absolute:'):
+        abs_path = Path(normalized.removeprefix('@absolute:'))
+    else:
+        abs_path = Path(pcfg.repo_root) / normalized
+    before = _file_sha256_for_delta(abs_path)
+    result = delta_update_for_file(
+        dataclasses.replace(pcfg, index_path=index_path),
+        abs_path,
+        bump_watermark=False,
+    )
+    after = _file_sha256_for_delta(abs_path)
+    return DeltaApplication(
+        action=str(result.get('action') or ''),
+        content_sha256=before if before is not None and before == after else None,
+    )
+
+
+def _reconcile_candidate_before_flip(
+    config: Config,
+    *,
+    target: Path,
+    prepared,
+    resolved_workspace_configs: dict[str, Config],
+    session,
+    target_encryption_key: bytes | None,
+    result: dict,
+    allow_empty: bool = False,
+):
+    """Converge the built candidate onto current sources, then finalize it.
+
+    Runs after the candidate is built but before any precommit validator or the
+    pointer flip, so a source that moved while the build ran is reflected in
+    what gets published instead of merely being reported as drift. A
+    non-quiescent or unreadable verdict — a workspace root that vanished
+    mid-build included — raises and the candidate is left intact for the next
+    build to adopt. ``allow_empty`` carries the operator's destructive
+    override into the capture, exactly as the post-flip pass threads it.
+    """
+    from daecore.retrieval.build.reconcile import reconcile_before_flip
+    from daecore.retrieval.build.state import (
+        finalize_build_state,
+        record_publication_evidence,
+    )
+
+    def _apply_delta(item, change_kind: str):
+        pcfg = resolved_workspace_configs.get(item.workspace_id)
+        if pcfg is None:
+            raise ValueError(
+                f'reconcile observed workspace {item.workspace_id!r}, which this '
+                'build did not resolve'
+            )
+        # Aim the single-file delta at the UNSERVED candidate: a generation path
+        # has no pointer sibling, so it resolves to itself instead of to the
+        # served generation, while the storage boundary still derives the
+        # encryption key from the logical base. A vanished file takes the same
+        # function's file-missing delete path.
+        return _apply_inventory_delta(pcfg, item, index_path=target)
+
+    conn = storage.open_db(target, encryption_key=target_encryption_key)
+    try:
+        outcome = reconcile_before_flip(
+            conn,
+            [item.config for item in prepared],
+            generation=_generation_number(target),
+            session=session,
+            apply_delta=_apply_delta,
+            allow_empty=allow_empty,
+        )
+        record_publication_evidence(conn, {
+            'rounds': outcome.rounds,
+            'inventory_sha256': outcome.inventory_sha256,
+            'applied_created': outcome.applied_created,
+            'applied_changed': outcome.applied_changed,
+            'applied_deleted': outcome.applied_deleted,
+            'hints_observed': outcome.hints_observed,
+            'hint_coverage': outcome.hint_coverage,
+            'memory': _memory_store_watermark(config),
+        })
+        finalize_build_state(conn)
+        conn.commit()
+        conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        result['chunk_count'] = storage.get_chunk_count(conn)
+        return outcome
+    finally:
+        conn.close()
+
+
+def _post_flip_delta_applier(
+    resolved_workspace_configs: dict[str, Config],
+    *,
+    served: Path,
+):
+    """Aim single-file deltas at the exact SERVED generation.
+
+    Pinned like the pre-flip applier pins the candidate: a workspace config
+    carries its own ``index_path``, and resolving through it could aim the
+    delta at a DIFFERENT index (or none at all) while THIS generation is the
+    one whose completion the applies must earn. A generation path has no
+    pointer sibling, so it resolves to itself, and the storage boundary still
+    derives the encryption key from the logical base.
+    """
+    def _apply_delta(item, change_kind: str):
+        pcfg = resolved_workspace_configs.get(item.workspace_id)
+        if pcfg is None:
+            raise ValueError(
+                f'reconcile observed workspace {item.workspace_id!r}, which this '
+                'publication did not resolve'
+            )
+        return _apply_inventory_delta(pcfg, item, index_path=served)
+
+    return _apply_delta
+
+
+def _publication_completion_evidence(config: Config, outcome) -> dict:
+    return {
+        'complete': outcome.complete,
+        'reason': outcome.reason,
+        'rounds': outcome.rounds,
+        'inventory_sha256': outcome.inventory_sha256,
+        'applied_created': outcome.applied_created,
+        'applied_changed': outcome.applied_changed,
+        'applied_deleted': outcome.applied_deleted,
+        'hints_observed': outcome.hints_observed,
+        'hint_coverage': outcome.hint_coverage,
+        'memory': _memory_store_watermark(config),
+    }
+
+
+def _complete_publication_after_flip(
+    config: Config,
+    *,
+    served: Path,
+    generation: int,
+    configs,
+    resolved_workspace_configs: dict[str, Config],
+    session,
+    target_encryption_key: bytes | None = None,
+    allow_empty: bool = False,
+    result: dict | None = None,
+):
+    """Reconcile the now-served generation and attest its publication complete.
+
+    Runs under the SAME generation lease the flip ran under: the flip is not the
+    end of publication, and releasing the lease at the pointer write would let a
+    second builder start from a generation whose completion is still unproven.
+
+    Never unwinds anything on failure — see :func:`reconcile_after_flip`. That
+    holds for an unexpected failure too: the pointer has already moved, so every
+    error here is reported as a withheld completion rather than raised into a
+    caller that could read it as "the build failed" and act on the generation.
+
+    ``allow_empty`` carries the operator's authorization for a reconcile that
+    would empty the served generation. Reading the override is this layer's job:
+    the reconcile loop is pure, and this is the same env gate the pre-flip
+    empty-rebuild guard consults.
+    """
+    from daecore.retrieval.build.reconcile import (
+        PublicationOutcome,
+        reconcile_after_flip,
+    )
+    from daecore.retrieval.build.state import (
+        PUBLICATION_COMPLETION_META,
+        record_publication_evidence,
+    )
+
+    try:
+        conn = storage.open_db(served, encryption_key=target_encryption_key)
+        try:
+            outcome = reconcile_after_flip(
+                conn,
+                configs,
+                generation=generation,
+                session=session,
+                apply_delta=_post_flip_delta_applier(
+                    resolved_workspace_configs, served=served,
+                ),
+                allow_empty=allow_empty,
+            )
+            record_publication_evidence(
+                conn,
+                _publication_completion_evidence(config, outcome),
+                key=PUBLICATION_COMPLETION_META,
+            )
+            conn.commit()
+            if result is not None:
+                result['chunk_count'] = storage.get_chunk_count(conn)
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - a served generation is never unwound
+        return PublicationOutcome(
+            complete=False,
+            reason=(
+                f'publication could not be completed against generation '
+                f'{generation}: {type(exc).__name__}: {exc}'
+            ),
+        )
+    return outcome
+
+
+def _interrupted_publication_pointer(config: Config):
+    """The served generation whose publication never completed, if any.
+
+    One small read of the pointed generation, taken before any build machinery
+    is resolved. Any state this cannot interpret — no pointer, an unusable one,
+    a generation that carries no attestation of its own — is reported as
+    "nothing to recover" so the caller runs the ordinary build it was asked
+    for; a full rebuild republishes and heals regardless.
+    """
+    from daecore.retrieval.build.reconcile import PUBLICATION_COMPLETE
+    from daecore.retrieval.build.state import read_earned_publication_state
+    from daecore.storage import index_generations as gens
+
+    try:
+        pointer = gens.read_pointer(Path(config.index_path))
+        if pointer is None:
+            return None
+        conn = storage.open_db(pointer.path)
+        try:
+            state = read_earned_publication_state(
+                conn, generation=pointer.generation,
+            )
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - an unreadable probe is not a crash report
+        return None
+    if state is None or state.phase == PUBLICATION_COMPLETE:
+        return None
+    return pointer
+
+
+def complete_interrupted_publication(config: Config, registry):
+    """Finish a publication that was interrupted after the pointer flip.
+
+    A generation whose publication never completed is ALREADY SERVED and
+    strictly fresher than the one it replaced, so the repair is to finish it —
+    hash reconciliation against current sources, then the completion receipt —
+    not to build over it. Returns ``None`` when there is nothing to complete
+    (the caller then runs its ordinary build), or the
+    :class:`PublicationOutcome` of the attempt.
+
+    Workspace configs are reconstructed from the manifest the interrupted build
+    persisted, so the fresh inventory is derived from the same source
+    membership the attestation describes. A workspace that cannot be resolved
+    refuses the whole pass: its files would be absent from the capture and read
+    as deletions, and reconciliation would then strip that workspace out of the
+    generation it is supposed to be completing.
+    """
+    from daecore.retrieval.build.capture import HintCaptureSession
+    from daecore.retrieval.build.reconcile import PublicationOutcome
+    from daecore.storage import index_generations as gens
+
+    if registry is None or not registry.workspaces:
+        return None
+    if _interrupted_publication_pointer(config) is None:
+        return None
+
+    with gens.generation_lease(Path(config.index_path)):
+        # Re-read under the lease: a concurrent builder may have completed the
+        # publication, or flipped past it, since the unlocked probe.
+        pointer = _interrupted_publication_pointer(config)
+        if pointer is None:
+            return None
+
+        resolved_workspace_configs: dict[str, Config] = {}
+        skipped: list[str] = []
+        try:
+            for entry in registry.workspaces:
+                pcfg = _resolve_workspace_config(
+                    entry,
+                    embedder_model=config.embedder_model,
+                    embed_for_admission=True,
+                    # The interrupted build pinned this workspace's source set
+                    # into the index it published; reusing it keeps the capture
+                    # comparable to what the generation attested.
+                    manifest_index_path=pointer.path,
+                    scope_label='all workspaces',
+                )
+                if pcfg is None:
+                    skipped.append(entry.workspace_id)
+                    continue
+                if not str(pcfg.workspace_id or ''):
+                    pcfg = dataclasses.replace(
+                        pcfg, workspace_id=entry.workspace_id,
+                    )
+                resolved_workspace_configs[entry.workspace_id] = pcfg
+            if skipped:
+                return PublicationOutcome(
+                    complete=False,
+                    reason=(
+                        'registered workspace(s) could not be resolved, so a '
+                        'complete source inventory cannot be captured and their '
+                        'content would read as deleted: '
+                        f'{skipped}. Restore the workspace roots, then rerun.'
+                    ),
+                )
+            outcome = _complete_publication_after_flip(
+                config,
+                served=pointer.path,
+                generation=pointer.generation,
+                configs=list(resolved_workspace_configs.values()),
+                resolved_workspace_configs=resolved_workspace_configs,
+                # No observer covers a recovery window: hints are evidence, and
+                # the complete inventory capture is the authority either way.
+                session=HintCaptureSession(resolved_workspace_configs.values()),
+                # The override means the same thing on a recovery pass as on a
+                # build: without it, a completion that would empty the served
+                # generation is withheld rather than applied.
+                allow_empty=bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD')),
+            )
+        finally:
+            for pcfg in resolved_workspace_configs.values():
+                _release_discovery_content_snapshot(pcfg)
+        return outcome
+
+
 def build_global_index(
     config: Config,
     registry,
@@ -2856,6 +3533,23 @@ def build_global_index(
             precommit_validator=precommit_validator,
             target_encryption_key=target_encryption_key,
         )
+
+
+def _resolve_rebuild_source(index_path: str | Path) -> tuple[Path, bool]:
+    """Resolve the served source for a rebuild and expose pointer repair state.
+
+    Reads must fail closed when generations are activated but the pointer is
+    unusable. Rebuilds are the recovery path, so they substitute the logical
+    base while carrying an explicit flag that routing code uses to force the
+    global repair path.
+    """
+    from daecore.storage import index_generations as gens
+
+    base = Path(index_path)
+    try:
+        return gens.resolve_index_path(base), False
+    except gens.GenerationActivationError:
+        return base, True
 
 
 def _build_global_index_leased(
@@ -2884,20 +3578,62 @@ def _build_global_index_leased(
     2026-07-07. A FULL rebuild reconstructs every registered workspace, so a
     previously-absorbed workspace can never be silently dropped.
     `DAECORE_ALLOW_EMPTY_REBUILD=1` forces an empty install.
+
+    Publication continues past the flip: the served generation is reconciled
+    once more and attested complete, all under this build's generation lease.
+    When that completion is withheld the result carries the single key
+    `publication_incomplete` — the neutral reason string — which callers map to
+    a non-success exit or a recorded event. Its ABSENCE is the success signal,
+    so a caller that never learned about it cannot report a failure as a pass;
+    the durable record of a completed publication is the generation's own
+    publication phase and evidence, not this dict.
     """
     from daecore.storage import index_generations as gens
 
     src_path = Path(config.index_path)
-    serving = gens.resolve_index_path(src_path)
+    serving, _pointer_repair_required = _resolve_rebuild_source(src_path)
     target_encryption_key = _target_encryption_key_for_build(
         config,
         serving_path=serving,
         explicit_key=target_encryption_key,
     )
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
+
+    # Residency gate — BEFORE any workspace resolution so the admission Stage-2
+    # embedder can never load ahead of a decision that would forbid it. COLD when
+    # no populated index serves this root yet, else FULL; both escalate the same
+    # way (decide() branches only DELTA out of escalation eligibility).
+    build_class = (
+        residency.BuildClass.COLD
+        if not _existing_index_is_populated(str(serving))
+        else residency.BuildClass.FULL
+    )
+    embedder_providers = _embedder_providers()
+    residency_decision = _residency_gate(
+        config,
+        build_class,
+        embedder_providers=embedder_providers,
+    )
+    classifier_providers = (
+        query_path_providers()
+        if residency_decision.mode
+        is residency.ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER
+        else None
+    )
+    embed_lease = _BuildEmbedderLease(
+        model_id=config.embedder_model,
+        providers=embedder_providers,
+        seq_len=_embedder_seq_len(config.embedder_model),
+    )
+    # The prior best throughput under this build's stack, read BEFORE the build
+    # overwrites it — a fresh candidate always folds best==last, so a healthy run
+    # can only be told from a regression against the pre-build baseline.
+    prior_ingest_perf = _read_ingest_perf_record(serving)
+
     resolved_workspace_configs: dict[str, Config] = {}
     try:
         from daecore.retrieval.build.candidate import assess_candidate
+        from daecore.retrieval.build.capture import start_hint_capture
         from daecore.retrieval.build.identity import (
             BuildIdentityError,
             induction_artifacts_from_configs,
@@ -2934,6 +3670,7 @@ def _build_global_index_leased(
                     embedder_model=config.embedder_model,
                     embed_for_admission=True,
                     scope_label='all workspaces',
+                    embed_lease=embed_lease,
                 )
             if pcfg is None:
                 skipped.append(entry.workspace_id)
@@ -2944,15 +3681,11 @@ def _build_global_index_leased(
                     "workspace config identity does not match its registry entry"
                 )
             if not configured_workspace_id:
-                import dataclasses
-
                 pcfg = dataclasses.replace(
                     pcfg,
                     workspace_id=entry.workspace_id,
                 )
             if pcfg.discovery_content_snapshot_store is None:
-                import dataclasses
-
                 from daecore.auto_init.walker import DiscoveryContentSnapshotStore
 
                 pcfg = dataclasses.replace(
@@ -2970,7 +3703,9 @@ def _build_global_index_leased(
             prepared.append(PreparedWorkspace(
                 entry=entry,
                 config=pcfg,
-                classifier=_load_ingest_classifier(pcfg),
+                classifier=_load_ingest_classifier(
+                    pcfg, providers=classifier_providers,
+                ),
                 include_auto=auto_sources_enabled(
                     pcfg,
                     allow_scanner_fallback=allow_empty,
@@ -3009,7 +3744,6 @@ def _build_global_index_leased(
         embedder_bundle = (
             stage_embedder_bundle(config.embedder_model) if prepared else None
         )
-        embedder = None
         classifier = select_build_classifier(
             item.classifier for item in prepared
         )
@@ -3040,6 +3774,12 @@ def _build_global_index_leased(
             )
 
         contract = _current_semantic_contract()
+        # The lease is built from `config.embedder_model` before the contract
+        # exists; reusing its session across admission and the embed pass is only
+        # correct if the sealed contract embeds with that same model. Assert it so
+        # a future contract change can never silently embed through a mismatched
+        # shared session.
+        assert contract.embedder_model == embed_lease.model_id
         build_metrics.add_stage("admit", time.perf_counter() - admit_started)
 
         assessment = None
@@ -3065,38 +3805,76 @@ def _build_global_index_leased(
         compatibility = (
             assessment.compatibility if acquisition.adopted and assessment else None
         )
-        result = run_candidate_pipeline(
-            config,
-            workspaces=tuple(prepared),
-            candidate_path=target,
-            serving_path=serving if serving.exists() else None,
-            contract=contract,
-            source_revision=source_revision,
-            compatibility=compatibility,
-            finalized_candidate=bool(
-                acquisition.adopted and assessment and assessment.finalized
-            ),
-            target_encryption_key=target_encryption_key,
-            embedder=embedder,
-            classifier=classifier,
-            metrics=build_metrics,
-        )
-        result['skipped'] = skipped
 
-        if (
-            result.get('chunk_count', 0) == 0
-            and _existing_index_is_populated(str(serving))
-            and not allow_empty
-        ):
-            _discard_generation(target)
-            raise EmptyRebuildError(
-                "global rebuild produced 0 chunks across all registered workspaces "
-                "but the existing index is non-empty — refusing to wipe it. Check "
-                "the registered workspace roots for moved/empty repos. Set "
-                "DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
-            )
+        def _empty_rebuild_guard(chunk_count: int) -> None:
+            if (
+                chunk_count == 0
+                and _existing_index_is_populated(str(serving))
+                and not allow_empty
+            ):
+                _discard_generation(target)
+                raise EmptyRebuildError(
+                    "global rebuild produced 0 chunks across all registered "
+                    "workspaces but the existing index is non-empty — refusing to "
+                    "wipe it. Check the registered workspace roots for "
+                    "moved/empty repos. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
+                )
 
+        # File-system hints are captured from here — after the candidate target
+        # is owned — so events observed during the build are available as replay
+        # and liveness evidence. They never decide what is read or published.
+        hint_session = start_hint_capture(item.config for item in prepared)
         try:
+            result = run_candidate_pipeline(
+                config,
+                workspaces=tuple(prepared),
+                candidate_path=target,
+                serving_path=serving if serving.exists() else None,
+                contract=contract,
+                source_revision=source_revision,
+                compatibility=compatibility,
+                finalized_candidate=bool(
+                    acquisition.adopted and assessment and assessment.finalized
+                ),
+                # Reconciliation below needs the sealed source revision to
+                # compare against, and moves the corpus rows a receipt would
+                # hash; the candidate is finalized once it has settled.
+                finalize=False,
+                target_encryption_key=target_encryption_key,
+                embedder=embed_lease,
+                classifier=classifier,
+                metrics=build_metrics,
+                decision=residency_decision,
+            )
+            result['skipped'] = skipped
+
+            _empty_rebuild_guard(result.get('chunk_count', 0))
+
+            with build_metrics.measure("verify"):
+                reconcile_outcome = _reconcile_candidate_before_flip(
+                    config,
+                    target=target,
+                    prepared=prepared,
+                    resolved_workspace_configs=resolved_workspace_configs,
+                    session=hint_session,
+                    target_encryption_key=target_encryption_key,
+                    result=result,
+                    # The same operator override the empty-rebuild guard reads:
+                    # without it a workspace root that vanished mid-build fails
+                    # the capture closed instead of applying as deletions.
+                    allow_empty=allow_empty,
+                )
+
+            if (
+                reconcile_outcome.applied_created
+                or reconcile_outcome.applied_changed
+                or reconcile_outcome.applied_deleted
+            ):
+                # Reconciliation can remove the last chunk of every workspace, so
+                # the destructive-publish refusal is re-evaluated on what will
+                # actually be published rather than on the pre-reconcile candidate.
+                _empty_rebuild_guard(result.get('chunk_count', 0))
+
             with build_metrics.measure("verify"):
                 if workspace_source_preimages is not None:
                     for preimages in workspace_source_preimages.values():
@@ -3121,10 +3899,13 @@ def _build_global_index_leased(
                         "retry the refresh against one stable artifact set"
                     )
             with build_metrics.measure("commit"):
-                gens.commit_generation(
+                pointer = gens.commit_generation(
                     src_path,
                     target,
                 )  # quick_check + atomic pointer flip
+            from daecore.testing.crashpoints import crashpoint
+
+            crashpoint('post-flip-before-reconcile')
             try:
                 from daecore.retrieval.build.state import (
                     clear_finalized_build_receipt,
@@ -3145,8 +3926,46 @@ def _build_global_index_leased(
                     f"daecore: published build receipt cleanup deferred ({exc})",
                     file=sys.stderr,
                 )
-        except BaseException:
-            raise
+
+            # Publication is not finished at the flip. Still under this build's
+            # generation lease, and with the same capture session covering the
+            # window, the served generation is reconciled against a fresh
+            # complete inventory and only then attested complete. A failure here
+            # is REPORTED, never rolled back: the served generation is strictly
+            # fresher than the one it replaced.
+            with build_metrics.measure("verify"):
+                publication = _complete_publication_after_flip(
+                    config,
+                    served=pointer.path,
+                    generation=pointer.generation,
+                    configs=[item.config for item in prepared],
+                    resolved_workspace_configs=resolved_workspace_configs,
+                    session=hint_session,
+                    target_encryption_key=target_encryption_key,
+                    # Same authorization the pre-flip guard above runs on: a
+                    # post-flip reconcile may not wipe what a pre-flip build
+                    # would have been refused for producing.
+                    allow_empty=allow_empty,
+                    result=result,
+                )
+            if not publication.complete:
+                result['publication_incomplete'] = publication.reason
+        finally:
+            hint_session.close()
+        # A build that ran coresident (auto, not an operator override) and whose
+        # throughput did not regress is empirical proof this host sustains both
+        # models at once — persist it so a later constrained/unknown-total build
+        # can trust coresidency. Never written after sequential/CPU/override.
+        if (
+            residency_decision.mode is residency.ResidencyMode.CORESIDENT
+            and residency_decision.override is None
+        ):
+            _maybe_write_residency_profile(
+                config,
+                classifier,
+                measured=result.get('ingest_perf_last') or {},
+                prior_perf=prior_ingest_perf,
+            )
         with build_metrics.measure("prune"):
             gens.prune_generations(src_path)
         result['metrics'] = build_metrics.as_dict()
@@ -3190,8 +4009,13 @@ def build_workspace_index(
     """
     from daecore.storage import index_generations as gens
 
+    # Intentionally NOT residency-gated: a scoped/delta update is BuildClass.DELTA,
+    # which never escalates to the offline path (it degrades to the least
+    # restrictive non-offline mode instead), so there is nothing for a gate to
+    # decide here. The full-build fallback below re-enters `build_global_index`,
+    # which gates as FULL/COLD.
     src_path = Path(config.index_path)
-    serving = gens.resolve_index_path(src_path)
+    serving, _pointer_repair_required = _resolve_rebuild_source(src_path)
     entry = next(
         (e for e in registry.workspaces if e.workspace_id == workspace_id), None,
     )
@@ -3278,8 +4102,12 @@ def build_workspace_index(
                 ),
             ))
             gens.commit_generation(src_path, target)  # quick_check + atomic pointer flip
-        except BaseException:
-            _discard_generation(target)
+        except BaseException as exc:
+            # Same boundary as the full build: a failure at or after the
+            # pointer replacement may leave the pointer naming this generation,
+            # and discarding it would destroy the index being served.
+            if not gens.generation_may_be_referenced(exc):
+                _discard_generation(target)
             raise
         finally:
             pcfg = _release_discovery_content_snapshot(pcfg)
@@ -3289,13 +4117,13 @@ def build_workspace_index(
 
 def _workspace_refresh_requires_global(config: Config, registry, workspace_id: str) -> bool:
     """Read-only projection of the scoped builder's full-rebuild fallbacks."""
-    from daecore.storage import index_generations as gens
-
     entry = next(
         (item for item in registry.workspaces if item.workspace_id == workspace_id),
         None,
     )
-    serving = gens.resolve_index_path(Path(config.index_path))
+    serving, pointer_repair_required = _resolve_rebuild_source(config.index_path)
+    if pointer_repair_required:
+        return True
     if (
         entry is None
         or len(registry.workspaces) <= 1
@@ -3619,8 +4447,17 @@ def _existing_index_is_populated(db_path: str) -> bool:
     legitimate rebuild on a broken file.
     """
     p = Path(db_path)
-    from daecore.storage.index_generations import index_exists
-    if not index_exists(p):
+    from daecore.storage.index_generations import GenerationActivationError, index_exists
+    try:
+        if not index_exists(p):
+            return False
+    except GenerationActivationError:
+        # Activated but pointerless: no generation can be served or read, so
+        # for every consumer of this probe the installation holds no usable
+        # index. Raising here would wedge the very rebuild that heals the
+        # pointer (this probe sits on the build-class and fallback decisions),
+        # and a leftover legacy base file is forbidden content that must not
+        # count as populated either.
         return False
     try:
         ro_conn = storage.open_db_readonly(db_path)

@@ -81,6 +81,17 @@ EXPECTED_BUCKET: dict[str, str] = {
     'gpu':                  'upstream_patch_required',
     # --- index / query ---
     'index':                'upstream_patch_required',
+    # Generational index health. Real statuses are OK/WARN/FAIL/SKIP; the
+    # loud states (an unresolvable pointer, a generation that failed
+    # verification, an interrupted publication) are all healed by the operator
+    # running `daecore refresh`. There is no operator-runs-a-CLI bucket and
+    # none of these names sits in a partition name set, so the synthetic FAIL
+    # this contract constructs falls to the upstream catch-all — the same
+    # shape as `index` / `schema` above.
+    'generation-pointer':     'upstream_patch_required',
+    'generation-artifacts':   'upstream_patch_required',
+    'generation-integrity':   'upstream_patch_required',
+    'generation-publication': 'upstream_patch_required',
     'schema':               'upstream_patch_required',
     'embed-geometry':       'upstream_patch_required',
     'source-quality':       'upstream_patch_required',
@@ -101,6 +112,11 @@ EXPECTED_BUCKET: dict[str, str] = {
     # route, which correctly falls to the upstream catch-all, same shape as
     # discovery-cascade-notice above.
     'ingest-perf':          'upstream_patch_required',
+    # Advisory residency-observability checks (real statuses OK/WARN/SKIP, never
+    # FAIL). Not in any name set, so a synthetic FAIL falls to the upstream
+    # catch-all — same shape as ingest-perf above.
+    'residency-decision':   'upstream_patch_required',
+    'residency-skip':       'upstream_patch_required',
     'sample-query':         'upstream_patch_required',
     'memory-store':         'upstream_patch_required',
     # --- setup checks ---

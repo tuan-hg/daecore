@@ -804,6 +804,44 @@ def test_capture_context_stale_index_warns_without_forcing_auto_refresh(
     assert "memory golden set missing or invalid" in captured.err
 
 
+def test_capture_context_auto_refresh_refuses_resource_escalation_neutrally(
+    monkeypatch, tmp_path, capsys,
+):
+    from daecore.inference.residency import ResidencyEscalationRequired
+
+    index_path = tmp_path / "index.db"
+    index_path.touch()
+    config = SimpleNamespace(index_path=index_path)
+    monkeypatch.setattr(memory, "_load_config", lambda _args: config)
+    monkeypatch.setattr(
+        "daecore.storage.index_generations.index_exists", lambda _path: True,
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.indexer._index_is_stale", lambda _config: True,
+    )
+    monkeypatch.setattr(
+        memory.envconf, "get", lambda name: name == "DAECORE_AUTO_REFRESH_ON_STALE",
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.indexer.build_index",
+        lambda _config: (_ for _ in ()).throw(
+            ResidencyEscalationRequired(
+                SimpleNamespace(reason="the rebuild requires exclusive maintenance")
+            )
+        ),
+    )
+
+    code = memory.cmd_memory_capture_context(
+        SimpleNamespace(golden=str(tmp_path / "golden.jsonl")),
+    )
+
+    captured = capsys.readouterr()
+    assert code == exit_codes.FAILED
+    assert "refresh requires exclusive maintenance" in captured.err
+    assert "fix: daecore refresh" in captured.err
+    assert "Traceback" not in captured.err
+
+
 def test_bootstrap_golden_empty_store_names_remember_prerequisite(
     monkeypatch, tmp_path, capsys,
 ):

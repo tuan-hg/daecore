@@ -29,6 +29,7 @@ from daecore.term import task as _term_task
 def _autodetect_workspace_config(
     root: Path, *, embedder_model: str | None = None, embed_for_admission: bool = False,
     scope_label: str | None = None, persistent_admission_cache: bool = True,
+    embed_lease=None,
 ):
     """Build a Config for a workspace root with no `daecore.toml` via the
     corpus-admission cascade (convention discovery).
@@ -80,9 +81,15 @@ def _autodetect_workspace_config(
     # the lazy-load-only-on-UNSURE seam is to BOUND model-load cost to workspaces
     # that need Stage-2; loading the model twice per such workspace would double
     # exactly the cost this seam exists to contain. One instance per workspace.
+    #
+    # On the index-build path a shared `embed_lease` collapses this per-workspace
+    # memo into the ONE build-local embedder session the pipeline embed pass also
+    # uses, so admission and embed never hold two sessions at once (residency).
     _model_holder: list = []
 
     def _embed_fn(texts: list[str]):
+        if embed_lease is not None:
+            return list(embed_lease.embed(texts, batch_size=_ix.EMBED_BATCH_SIZE))
         if not _model_holder:
             _model_holder.append(_ix.make_embedder(
                 providers=_ix._embedder_providers(),
@@ -312,6 +319,7 @@ def _discovery_lane_report(
     roots: Sequence = (),
     overrides: Sequence = (),
     persistent_admission_cache: bool = True,
+    embed_lease=None,
 ):
     """Run the admission cascade over `root` for the two-lane HYBRID lane.
 
@@ -342,6 +350,8 @@ def _discovery_lane_report(
     _model_holder: list = []
 
     def _embed_fn(texts: list[str]):
+        if embed_lease is not None:
+            return list(embed_lease.embed(texts, batch_size=_ix.EMBED_BATCH_SIZE))
         if not _model_holder:
             _model_holder.append(_ix.make_embedder(
                 providers=_ix._embedder_providers(),
@@ -383,6 +393,7 @@ def _merge_discovery_lane(
     cfg: Config, *, embedder_model: str, embed_for_admission: bool,
     scope_label: str | None, skip_discovery_lane: bool,
     persistent_admission_cache: bool = True,
+    embed_lease=None,
 ) -> Config:
     """Two-lane hybrid discovery.
 
@@ -443,6 +454,7 @@ def _merge_discovery_lane(
             embed_for_admission=embed_for_admission, scope_label=scope_label,
             roots=cfg.roots, overrides=cfg.overrides,
             persistent_admission_cache=persistent_admission_cache,
+            embed_lease=embed_lease,
         )
         if report is None:
             return cfg
@@ -574,6 +586,7 @@ def _resolve_workspace_config(
     manifest_index_path=None, scope_label: str | None = None,
     skip_discovery_lane: bool = False,
     persistent_admission_cache: bool = True,
+    embed_lease=None,
 ):
     """Resolve one registered workspace's indexing Config.
 
@@ -632,6 +645,7 @@ def _resolve_workspace_config(
             root, embedder_model=embedder_model, embed_for_admission=embed_for_admission,
             scope_label=scope_label,
             persistent_admission_cache=persistent_admission_cache,
+            embed_lease=embed_lease,
         )
 
     toml_path = root / 'daecore.toml'
@@ -686,6 +700,7 @@ def _resolve_workspace_config(
                     scope_label=scope_label,
                     skip_discovery_lane=skip_discovery_lane,
                     persistent_admission_cache=persistent_admission_cache,
+                    embed_lease=embed_lease,
                 )
     else:
         cfg = _toml_less_config()

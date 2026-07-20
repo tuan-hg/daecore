@@ -151,9 +151,15 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
             "daecore.candidate-build-metrics.v1"
         )
         assert build_metrics["candidate_adopted"] is False
+        # No private CHECKPOINT table survives publication. `build_publication`
+        # is deliberately exempt: it is publication-lifecycle state, kept out of
+        # finalize's drop list so a crash after the pointer flip is detectable
+        # from the served generation's own incomplete phase.
         assert conn.execute(
-            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'build_%'"
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'build_%' "
+            "AND name != 'build_publication'"
         ).fetchone()[0] == 0
+        assert storage.get_meta(conn, "publication_evidence") is not None
     finally:
         conn.close()
     assert indexer._index_is_stale(cfg) is False

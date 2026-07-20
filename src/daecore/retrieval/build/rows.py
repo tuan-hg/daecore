@@ -97,6 +97,9 @@ def stage_chunk_batch(
     except BaseException:
         conn.rollback()
         raise
+    from daecore.testing.crashpoints import crashpoint
+
+    crashpoint("build-row-window-committed")
     if checkpoint_cadence is not None:
         checkpoint_cadence.after_batch(conn)
     return RowStageMetrics(staged=staged, reused=reused)

@@ -21,6 +21,33 @@ usually a class-name typo or a forgotten test prefix.
 
 The guard only activates on full-suite runs (where config.args matches
 testpaths). Targeted single-file runs are skipped to avoid false positives.
+
+## Host-independent residency probe
+
+Any test that drives a real index build consults a residency decision that
+probes live VRAM/RAM. On a real host that shells out to nvidia-smi/pynvml and
+yields a host-dependent verdict: a roomy reading proceeds, a constrained or
+unknown one escalates to the offline maintenance path and raises. That verdict
+is almost never what such a test means to exercise, so an autouse fixture pins
+a roomy in-memory snapshot for the whole suite.
+
+It lives here rather than per-directory because build-driving tests are spread
+across at least ten directories and each new one silently reintroduced the
+host dependence. Pinning at the root closes the class instead of tracking the
+set by hand.
+
+Three seams, because independent decisions bind `probe_memory_snapshot` in
+their own module namespaces: the build kernel's gate (`retrieval.indexer`,
+`retrieval.build.pipeline`) and the daemon's pre-build decision
+(`operations.resource_posture`). Pinning one does not cover the others.
+
+`DAECORE_RESIDENCY` is cleared rather than set: a forced mode is honored
+verbatim and would bypass the memory legs entirely, masking the real
+`decide()` this pin means to run on roomy inputs.
+
+Tests that fake these seams themselves still win -- their patches apply after
+this fixture -- and probe-level tests that call
+`accelerator.probe_memory_snapshot` directly are untouched by these bindings.
 """
 from __future__ import annotations
 
@@ -29,6 +56,34 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from daecore.inference.accelerator import MemorySnapshot
+
+# Large enough that decide() reads CORESIDENT with headroom to spare.
+ROOMY_SNAPSHOT = MemorySnapshot(
+    vram_total_mb=49152.0,
+    vram_free_mb=40960.0,
+    vram_source="test-roomy",
+    ram_total_mb=65536.0,
+    ram_available_mb=49152.0,
+    ram_source="test-roomy",
+)
+
+
+@pytest.fixture(autouse=True)
+def _pin_roomy_residency_probe(monkeypatch):
+    """Pin every residency probe seam to a roomy snapshot (host-independent)."""
+    from daecore.operations import resource_posture
+    from daecore.retrieval import indexer
+    from daecore.retrieval.build import pipeline
+
+    monkeypatch.delenv("DAECORE_RESIDENCY", raising=False)
+    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT)
+    monkeypatch.setattr(pipeline, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT)
+    monkeypatch.setattr(
+        resource_posture, "probe_memory_snapshot", lambda **_k: ROOMY_SNAPSHOT,
+    )
+    yield
 
 
 @pytest.fixture

@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from daecore import storage
 from daecore.config import Config
+from daecore.inference import residency
+from daecore.inference.accelerator import probe_memory_snapshot
 from daecore.retrieval.build.candidate import CandidateCompatibility
 from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
 from daecore.retrieval.build.graph import rebuild_references
@@ -121,6 +123,27 @@ def _facet_cache_for_window(
     return out
 
 
+def _boundary_pressure(snapshot) -> dict:
+    """Note whether the embedder working set still fits at the classify->embed
+    boundary under a refreshed reading. Advisory only: the build proceeds no
+    matter what (mid-build never escalates), so this is persisted as evidence,
+    never acted on."""
+    free = snapshot.vram_free_mb
+    note: dict = {
+        "reprobe_vram_free_mb": free,
+        "reprobe_vram_source": snapshot.vram_source,
+    }
+    if free is None:
+        note["embedder_fits"] = None
+        note["pressure"] = False
+        return note
+    vram_reserve, _ram_reserve = residency.resolve_reserves(snapshot)
+    fits = (free - vram_reserve) >= residency.EMBEDDER_WORKING_MB
+    note["embedder_fits"] = bool(fits)
+    note["pressure"] = not fits
+    return note
+
+
 def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> bool:
     if serving is None:
         return False
@@ -191,15 +214,36 @@ def run_candidate_pipeline(
     source_revision: SourceRevision,
     compatibility: CandidateCompatibility | None,
     finalized_candidate: bool = False,
+    finalize: bool = True,
     target_encryption_key: bytes | None,
     embedder=None,
     classifier=None,
     metrics: BuildMetrics | None = None,
+    decision=None,
 ) -> dict:
-    """Build or resume one candidate without publishing its generation."""
+    """Build or resume one candidate without publishing its generation.
+
+    `finalize` (default True) seals the compact completion receipt and drops the
+    private checkpoint tables before returning. Callers that must still
+    reconcile the candidate against current sources pass False and finalize
+    once that work is done — see the note at the call site below.
+
+    `decision` is the build's `ResidencyDecision`. It never reorders stages; it
+    only shapes model-session lifetimes. Under SEQUENTIAL the classifier session
+    is released after the last classify window and before the embedder session is
+    created (with a memory re-probe between), and any admission-time embedder
+    session is released before classify begins — so the two models are never
+    resident at once. CORESIDENT keeps today's behavior. The decision (plus any
+    mid-build pressure noted at the classify->embed boundary) is persisted as the
+    `residency_decision` meta on the finalized candidate."""
     from daecore.retrieval import indexer as ix
 
     metrics = metrics or BuildMetrics()
+    sequential = decision is not None and decision.mode in {
+        residency.ResidencyMode.SEQUENTIAL,
+        residency.ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER,
+    }
+    residency_pressure: dict = {}
     serving = None
     if serving_path is not None and serving_path.exists():
         serving = _open_serving_cache(serving_path)
@@ -227,6 +271,9 @@ def run_candidate_pipeline(
                     ),
                 )
             elif compatibility is None:
+                from daecore.testing.crashpoints import crashpoint
+
+                crashpoint("build-pre-manifest")
                 initialize_build_state(
                     conn,
                     contract=contract,
@@ -241,6 +288,14 @@ def run_candidate_pipeline(
         per_workspace: list[tuple[str, int]] = []
         embedded_classifications = 0
         classify_seconds = 0.0
+        # SEQUENTIAL: an admission-time embedder session must not still hold the
+        # accelerator when the classifier session builds during classify. Release
+        # it first (release-then-load in both directions); a no-op if admission
+        # never loaded one, or on a non-releasable embedder.
+        if sequential:
+            _release_embedder = getattr(embedder, "release", None)
+            if _release_embedder is not None:
+                _release_embedder()
         with metrics.measure("write"):
             rows_need_staging = begin_row_staging(conn)
         if rows_need_staging:
@@ -362,12 +417,27 @@ def run_candidate_pipeline(
                 "WHERE chunks.memory_id IS NULL AND vec_chunks.rowid IS NULL"
             ).fetchone()[0]
         )
+        # Classify->embed boundary. SEQUENTIAL: the last classify window has run,
+        # so release every workspace's classifier session (each workspace holds
+        # its own instance) BEFORE the embedder session is created, and re-probe
+        # between so the embedder loads against a fresh reading. Mid-build never
+        # escalates — the admission decision was the arbiter and there is no safe
+        # place to abort here — so a tight refreshed snapshot is recorded as
+        # pressure and the build proceeds.
+        if sequential:
+            for prepared in workspaces:
+                _release_clf = getattr(prepared.classifier, "release", None)
+                if _release_clf is not None:
+                    _release_clf()
+            refreshed = probe_memory_snapshot(refresh=True)
+            residency_pressure = _boundary_pressure(refreshed)
         embed_seconds = 0.0
         if missing and embedder is None:
             embedder = ix.make_embedder(
                 providers=ix._embedder_providers(),
                 model_id=contract.embedder_model,
             )
+        metrics.mark_embed_started()
         embed_started = time.perf_counter()
         with metrics.measure("embed"):
             vector_metrics = embed_missing_vectors(
@@ -392,6 +462,9 @@ def run_candidate_pipeline(
 
         with metrics.measure("graph"):
             references = rebuild_references(conn, workspaces)
+        from daecore.testing.crashpoints import crashpoint
+
+        crashpoint("build-graph-complete")
         build_progress.update(len(workspaces) + 2)
         with metrics.measure("memory"):
             memory_metrics = _project_memories(
@@ -402,6 +475,7 @@ def run_candidate_pipeline(
                 embedder=embedder,
                 now_epoch=started_epoch,
             )
+        crashpoint("build-memory-projection-committed")
         metrics.memory_vectors_reused += memory_metrics.reused
         metrics.memory_vectors_embedded += memory_metrics.embedded
         memory_rows = memory_metrics.projected
@@ -449,16 +523,22 @@ def run_candidate_pipeline(
                     separators=(",", ":"),
                 ),
             )
+            embed_ms_per_chunk = (
+                (embed_seconds * 1000 / vector_metrics.embedded)
+                if vector_metrics.embedded
+                else None
+            )
+            classify_ms_per_chunk = (
+                (classify_seconds * 1000 / embedded_classifications)
+                if embedded_classifications
+                else None
+            )
             ix._record_ingest_perf(
                 conn,
                 ix._ingest_perf_sig(contract.embedder_model, classifier),
-                embed_ms=(embed_seconds * 1000 / vector_metrics.embedded)
-                if vector_metrics.embedded
-                else None,
+                embed_ms=embed_ms_per_chunk,
                 embed_n=vector_metrics.embedded,
-                classify_ms=(classify_seconds * 1000 / embedded_classifications)
-                if embedded_classifications
-                else None,
+                classify_ms=classify_ms_per_chunk,
                 classify_n=embedded_classifications,
             )
             storage.set_meta(
@@ -470,6 +550,15 @@ def run_candidate_pipeline(
                     separators=(",", ":"),
                 ),
             )
+            if decision is not None:
+                payload = decision.to_payload()
+                if residency_pressure:
+                    payload = {**payload, "mid_build": residency_pressure}
+                storage.set_meta(
+                    conn,
+                    "residency_decision",
+                    json.dumps(payload, sort_keys=True, separators=(",", ":")),
+                )
             for prepared in workspaces:
                 entry = prepared.entry
                 pcfg = prepared.config
@@ -489,8 +578,16 @@ def run_candidate_pipeline(
                             separators=(",", ":"),
                         ),
                     )
-            finalize_build_state(conn)
+            # Finalization is the point of no return for the checkpoint tables:
+            # it drops `build_sources`/`build_manifest`/`build_stages` and seals
+            # a receipt over the corpus rows as they stand. A caller that still
+            # has to reconcile the candidate against current sources defers it,
+            # because that work needs the sealed source revision to compare
+            # against and will move the very rows the receipt would hash.
+            if finalize:
+                finalize_build_state(conn)
             conn.commit()
+            crashpoint("build-finalized")
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         result = {
             "chunk_count": storage.get_chunk_count(conn),
@@ -506,6 +603,15 @@ def run_candidate_pipeline(
             ),
             "skipped": 0,
             "metrics": metrics.as_dict(),
+            # Per-chunk throughput this build actually measured — the residency
+            # profile writer compares it against the pre-build baseline without
+            # re-opening the committed (possibly encrypted) target.
+            "ingest_perf_last": {
+                "embed_ms": embed_ms_per_chunk,
+                "embed_n": vector_metrics.embedded,
+                "classify_ms": classify_ms_per_chunk,
+                "classify_n": embedded_classifications,
+            },
         }
         if embedder is not None:
             del embedder

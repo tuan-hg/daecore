@@ -816,6 +816,36 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_unfixable,
         description='Run daecore refresh to build or repair the SQLite index.',
     ),
+    'generation-pointer': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore refresh` to rebuild the index and reinstall the '
+                    'generation pointer. --fix never writes a pointer directly: only '
+                    'a verified build may publish one, and an unverified pointer is '
+                    'exactly the state that fails closed.',
+    ),
+    'generation-artifacts': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Advisory only. Superseded generations and orphaned sidecars are '
+                    'reclaimed by the next prune; run `daecore refresh` to trigger one. '
+                    'Inspect quarantined build candidates before removing them — they '
+                    'are retained as evidence of a rejected build.',
+    ),
+    'generation-integrity': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore refresh` to rebuild the index; the build publishes a '
+                    'new generation only after the artifact itself verifies, so the '
+                    'failing generation is replaced rather than repaired in place.',
+    ),
+    'generation-publication': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore refresh` to detect the interrupted publication and '
+                    'complete it; doctor never reconciles publication state as part '
+                    'of --fix.',
+    ),
     'schema': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
@@ -874,6 +904,21 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     'provider/driver fallback, RAM-governor throttling), then re-run it; '
                     'the baseline resets automatically when the embedder/classifier '
                     'stack changes.',
+    ),
+    'residency-decision': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Advisory only. If the served index recorded mid-build memory '
+                    'pressure or an offline-required mode, inspect the build host '
+                    'headroom and re-run `daecore refresh`; a healthy recorded mode '
+                    'needs no action.',
+    ),
+    'residency-skip': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore refresh` to perform the deferred index rebuild; '
+                    'it enters the exclusive offline maintenance path automatically '
+                    'when the host cannot build it live.',
     ),
     'sample-query': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,

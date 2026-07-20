@@ -26,6 +26,16 @@ def _op(prefix: str, name: str) -> str:
     return f"daecore.{prefix}.{name.replace(' ', '.').replace('-', '_')}"
 
 
+# The live refresh operation and its automatic offline-escalation sibling. A
+# resource-heavy refresh that a residency decision rules `offline-required` is
+# admitted under this offline type instead of the live one, so it binds the
+# exclusive maintenance fence. The live type stays canonical for the CLI entry
+# point (`operation_type_for_cli` returns it); the offline type is reachable
+# only through the residency rewrite at the dispatch seam.
+REFRESH_OPERATION_TYPE = _op("cli", "refresh")
+REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
+
+
 _CLI_PATHS = (
     "store prune", "store export", "store import", "store backup", "store restore",
     "store forget", "store recover", "store encrypt", "store encrypt-index",
@@ -66,7 +76,14 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
 def _cli_types(path: str) -> tuple[str, ...]:
     base = _op("cli", path)
     suffixes = _DYNAMIC_SUFFIXES.get(path)
-    return (base,) if suffixes is None else tuple(f"{base}.{suffix}" for suffix in suffixes)
+    if suffixes is not None:
+        return tuple(f"{base}.{suffix}" for suffix in suffixes)
+    # `refresh` carries an extra offline sibling for automatic resource
+    # escalation. The live type stays first so `operation_type_for_cli`
+    # (which returns `known[0]`) and every existing caller keep resolving it.
+    if path == "refresh":
+        return (base, REFRESH_OFFLINE_OPERATION_TYPE)
+    return (base,)
 
 
 CLI_ENTRYPOINT_OPERATION_TYPES: Mapping[str, tuple[str, ...]] = {
@@ -192,6 +209,19 @@ def _offline_spec(
         "recovery_owner": owner,
         "resource": resource,
     }
+
+
+# Offline refresh mirrors the live refresh authority (observe config + store,
+# replace the index generation, destroy superseded recovery artifacts) and adds
+# control-plane mutation for the fenced reopen. It does NOT replace the store or
+# touch key material, so it stays narrower than the default offline claim set.
+_REFRESH_OFFLINE_CLAIMS = _claims(
+    (Authority.CONFIGURATION, Effect.OBSERVE),
+    (Authority.CANONICAL_STORE, Effect.OBSERVE),
+    (Authority.INDEX_GENERATION, Effect.REPLACE),
+    (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+    (Authority.CONTROL_PLANE, Effect.MUTATE),
+)
 
 
 def _checked_cli_authority(
@@ -515,6 +545,19 @@ def _descriptor(
 
 
 def _cli_descriptor(path: str, operation_type: str) -> OperationDescriptor:
+    if operation_type == REFRESH_OFFLINE_OPERATION_TYPE:
+        # Built outside `_CLI_AUTHORITY` so the live refresh keeps its single
+        # flat spec while the offline sibling gets the fenced, journal-led
+        # descriptor (model-heavy, exclusive maintenance posture).
+        return _descriptor(
+            operation_type,
+            initiator=Initiator.CLI,
+            **_offline_spec(
+                "refresh",
+                claims=_REFRESH_OFFLINE_CLAIMS,
+                resource="model-heavy",
+            ),
+        )
     spec = _CLI_AUTHORITY[path]
     if "claims" not in spec:
         spec = spec[operation_type.rsplit(".", 1)[-1]]
@@ -783,6 +826,8 @@ __all__ = [
     "INTERNAL_OPERATION_TYPES",
     "MCP_ENTRYPOINT_OPERATION_TYPES",
     "OPERATION_REGISTRY",
+    "REFRESH_OFFLINE_OPERATION_TYPE",
+    "REFRESH_OPERATION_TYPE",
     "REGISTRY_SCHEMA_VERSION",
     "cli_entrypoint_path",
     "descriptor_for",

@@ -24,6 +24,7 @@ from daecore import envconf
 from daecore.config import Config
 from daecore.observability import query_log
 from daecore.observability.semconv import validate_event_record
+from daecore.retrieval.watch_specs import derive_watch_specs
 from daecore.server import _state
 from daecore.server import cache as server_cache
 from daecore.server.lifecycle import _get_config
@@ -488,47 +489,23 @@ def _make_watcher_handler():
 
 
 def _resolve_watch_specs(config: Config) -> list[tuple[Path, bool]]:
-    """Map [[sources]] config into (abs_dir, recursive) watch targets.
+    """Resolve the concrete (abs_dir, recursive) watch targets for this daemon.
 
-    Heuristic:
-      - ``path`` pointing at a file: watch its parent, non-recursive.
-      - ``path`` pointing at a dir: watch it with the source's ``recursive``.
-      - ``path_glob``: take the literal prefix before the first wildcard
-        char as the watch base; recursive if the glob contains ``**``.
-
-    Duplicates are folded; recursive wins over non-recursive for the
-    same directory.
+    Impure shell around the shared, pure ``derive_watch_specs``:
+      1. Collect the configs to derive from. In global multi-workspace mode the
+         daemon config is daecore's OWN config (repo_root=~/.daecore), so
+         iterating only its sources would watch nothing in the absorbed
+         workspaces. Expand to EVERY registered workspace's config (each with its
+         own repo_root). With ZERO absorbed workspaces ws_map is empty -> fall
+         back to the daemon config's own (inert global default) sources.
+      2. Derive source-backed targets via the SHARED derivation, so the watcher
+         and the build can never disagree about which dirs back a source.
+      3. Append consented native-memory source roots (watcher-only concern).
+      4. Fold duplicates (recursive wins) and drop targets absent on disk.
     """
-    specs: list[tuple[Path, bool]] = []
-    # In global multi-workspace mode the daemon config is daecore's OWN config
-    # (repo_root=~/.daecore), so iterating only its sources would watch nothing
-    # in the absorbed workspaces. Expand to EVERY registered workspace's sources
-    # (each resolved against its own repo_root) so a live edit anywhere reaches
-    # the delta path. With ZERO absorbed workspaces ws_map is empty -> fall back
-    # to the daemon config's own (inert global default) sources; harmless and
-    # keeps the spec-derivation logic unit-testable.
     ws_map = _workspace_config_map()
     configs = list(ws_map.values()) if ws_map else [config]
-    for cfg in configs:
-        for source in cfg.sources:
-            if source.path:
-                p = (cfg.repo_root / source.path).resolve()
-                if p.is_file():
-                    specs.append((p.parent, False))
-                elif p.is_dir():
-                    specs.append((p, bool(source.recursive)))
-            if source.path_glob:
-                wild = next(
-                    (i for i, ch in enumerate(source.path_glob) if ch in '*?['),
-                    len(source.path_glob),
-                )
-                prefix = source.path_glob[:wild].rstrip('/')
-                base = (
-                    (cfg.repo_root / prefix).resolve()
-                    if prefix else cfg.repo_root.resolve()
-                )
-                recursive = '**' in source.path_glob or bool(source.recursive)
-                specs.append((base, recursive))
+    specs: list[tuple[Path, bool]] = list(derive_watch_specs(configs))
     if config.live_reindex.enabled:
         for source in _consented_native_memory_sources(config):
             try:

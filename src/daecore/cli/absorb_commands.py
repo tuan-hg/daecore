@@ -461,6 +461,7 @@ def _cmd_absorb(args, *, flow) -> int:
                 stream=sys.stderr,
             )
 
+    from daecore.inference.residency import ResidencyEscalationRequired
     from daecore.retrieval.indexer import build_workspace_index
     flow.stage('verify', 'Build and verify index', detail=entry.display_name)
     term.step(
@@ -481,6 +482,32 @@ def _cmd_absorb(args, *, flow) -> int:
                 workspace_config_override=plan.workspace_config,
                 expected_source_preimages=plan.source_preimages,
             )
+    except ResidencyEscalationRequired as exc:
+        # This hardware cannot host a live full index build, so the build core
+        # escalated to the exclusive offline maintenance path BEFORE loading any
+        # model. Absorb has already registered the workspace (its durable intake
+        # intent); only the index build was withheld. `daecore refresh`
+        # re-resolves residency and runs the build under maintenance
+        # automatically. Mirrors the refresh live-escalation refusal register;
+        # str(exc) is the decision's neutral one-sentence reason (no raw
+        # hardware telemetry, no private paths), safe to show verbatim.
+        _close_config_snapshot(plan.workspace_config)
+        term.step(
+            'fail', 'index build requires exclusive maintenance',
+            detail=str(exc), stream=sys.stderr,
+        )
+        term.step(
+            'warn', 'workspace registration retained',
+            detail=f'{entry.display_name}; the index build did not run on this '
+                   'hardware and completes under maintenance',
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore refresh', stream=sys.stderr)
+        flow.finish(
+            'failed',
+            detail='workspace registered; index build deferred to offline maintenance',
+        )
+        return exit_codes.FAILED
     except Exception as e:  # noqa: BLE001 — registry intent persists; index is retryable
         _close_config_snapshot(plan.workspace_config)
         # The workspace is registered (the operator's deliberate intake intent),
@@ -506,6 +533,23 @@ def _cmd_absorb(args, *, flow) -> int:
         )
         return exit_codes.FAILED
     _close_config_snapshot(plan.workspace_config)
+    publication_incomplete = stats.get('publication_incomplete')
+    if publication_incomplete:
+        term.step(
+            'warn',
+            'publication did not complete',
+            detail=(
+                f'{publication_incomplete}; the workspace remains registered '
+                'and a global refresh completes publication'
+            ),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore refresh --all', stream=sys.stderr)
+        flow.finish(
+            'partial',
+            detail='workspace registered; index publication remains incomplete',
+        )
+        return exit_codes.PARTIAL
     n_ws = stats.get('workspaces', 1)
     if stats.get('scoped'):
         detail = (

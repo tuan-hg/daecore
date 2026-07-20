@@ -33,6 +33,28 @@ class VenvDetectionTests(unittest.TestCase):
         self.assertEqual(up._venv_root(exe), Path('C:/x/pipx/venvs/daecore'))
 
 
+class AcceleratedRuntimePreservationTests(unittest.TestCase):
+    def test_shadowed_directml_distribution_is_reapplied_on_update(self):
+        """A newer CPU wheel can mask DirectML while its distribution remains.
+
+        Update must preserve the operator's installed accelerated flavor from
+        distribution evidence, rather than treating the temporary CPU provider
+        view as an intentional downgrade.
+        """
+        probe = SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                'providers': ['AzureExecutionProvider', 'CPUExecutionProvider'],
+                'distributions': ['onnxruntime', 'onnxruntime-directml'],
+            }),
+        )
+        with mock.patch.object(up.subprocess, 'run', return_value=probe):
+            self.assertEqual(
+                up._accelerated_gpu_package('C:/runtime/python.exe'),
+                'onnxruntime-directml',
+            )
+
+
 class HostConfigRefreshTests(unittest.TestCase):
     def test_refresh_host_configs_uses_forced_owned_block_convergence(self):
         with mock.patch.object(up, '_run', return_value=7) as run:

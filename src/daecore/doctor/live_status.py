@@ -75,6 +75,7 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
     health = None
     health_error = None
     models_warm = None
+    model_residency = None
     accelerator = None
     idle_countdown_sec = None
     locked = None
@@ -117,6 +118,15 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         _models_warm_raw = health.get('models_warm')
         if _models_warm_raw is not None:
             models_warm = bool(_models_warm_raw)
+        # Per-model residency booleans (explanatory only; never a capacity signal).
+        # Absent on daemons that predate the field → stays None.
+        _mr_raw = health.get('model_residency')
+        if isinstance(_mr_raw, dict):
+            model_residency = {
+                'embedder': bool(_mr_raw.get('embedder')),
+                'searcher': bool(_mr_raw.get('searcher')),
+                'write_classifier': bool(_mr_raw.get('write_classifier')),
+            }
         _accel_raw = health.get('accelerator')
         if isinstance(_accel_raw, dict):
             accelerator = _accel_raw
@@ -151,6 +161,7 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         'event_summary': event_summary,
         'daecore_home': str(home),
         'models_warm': models_warm,
+        'model_residency': model_residency,
         'accelerator': accelerator,
         'idle_countdown_sec': idle_countdown_sec,
         'locked': locked,
@@ -330,6 +341,7 @@ def render_snapshot(snapshot: dict) -> Any:
 
     _mw = snapshot.get('models_warm')
     rows.append(('models', 'warm' if _mw else ('cold' if _mw is not None else '-')))
+    rows.append(('model residency', _fmt_model_residency(snapshot.get('model_residency'))))
     rows.append(('accelerator', _fmt_accelerator(snapshot.get('accelerator'))))
     rows.append(('idle shutdown in', _fmt_duration(snapshot.get('idle_countdown_sec'))))
     locked = snapshot.get('locked')
@@ -366,6 +378,29 @@ def render_snapshot(snapshot: dict) -> Any:
 
 def _fmt_str(value: Any) -> str:
     return str(value) if value is not None else '—'
+
+
+def _fmt_model_residency(mr: Any) -> str:
+    """Compact warm/cold breakdown of the daemon's per-model residency.
+
+    ``—`` when absent (a daemon predating the /health field); otherwise ``N/3``
+    plus the warm model names, e.g. ``2/3 (embedder, searcher)`` — ``all warm`` /
+    ``all cold`` at the extremes. Explanatory only, never a capacity signal.
+    """
+    if not isinstance(mr, dict):
+        return '—'
+    order = (
+        ('embedder', 'embedder'),
+        ('searcher', 'searcher'),
+        ('write_classifier', 'write-classifier'),
+    )
+    warm = [label for key, label in order if mr.get(key)]
+    total = len(order)
+    if not warm:
+        return f'0/{total} (all cold)'
+    if len(warm) == total:
+        return f'{total}/{total} (all warm)'
+    return f'{len(warm)}/{total} ({", ".join(warm)})'
 
 
 def _fmt_accelerator(accel: Any) -> str:

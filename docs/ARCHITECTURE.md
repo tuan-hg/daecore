@@ -58,6 +58,9 @@ control       operations               (operation registry, admission,
               daemon · memory · security · setup · storage ─→ operations
                                         (guarded writers bind admitted
                                         operation authority)
+              operations ─→ inference   (resource_posture reads the memory
+                                        probe + residency decision to classify
+                                        a refresh's residency — see exceptions)
 
 data plane    storage ─→ memory        (detect.py schema-version probe ONLY)
               store   ─→ memory        (projection outbox drains MemoryRecords)
@@ -79,6 +82,12 @@ operator      cli · doctor · setup     (wide by design — they wire to the
                                         subsystems they front)
 
 evaluation    eval ─→ memory, retrieval, salience
+
+test support  testing                  (crash-injection boundaries for recovery
+                                        drills; inert unless a drill arms
+                                        DAECORE_CRASHPOINT; imports root leaves
+                                        only, and production call sites import
+                                        it lazily)
 ```
 
 Placement rules:
@@ -108,6 +117,11 @@ Documented exceptions:
 - `storage → memory` exists solely so `storage/detect.py` can read
   `MEMORY_SCHEMA_VERSION` for compat detection; a dedicated test pins that
   no other name and no other file widens the edge.
+- `operations → inference` is the sole downward edge out of the control layer:
+  `operations/resource_posture.py` consults the inference memory probe and the
+  pure residency decision to classify whether a refresh fits the live lane or
+  must escalate to the offline fence. It introduces no real import cycle —
+  `inference` never imports `operations`.
 - `daecore.memory` never imports `daecore.eval` at module level (enforced;
   the eval helpers live at `daecore.eval.memory` and are not re-exported).
 
@@ -253,7 +267,11 @@ Ordinary index refresh remains live. It builds an immutable generation beside
 the served one and publishes it with an atomic pointer change, so readers keep
 using the previous generation and canonical memory writes continue through the
 projection outbox. The outer offline fence is reserved for operations that
-replace canonical state or its serving contract.
+replace canonical state or its serving contract — plus one automatic exception:
+a whole-index rebuild whose residency decision finds that no live execution
+shape fits the host's memory is admitted under the offline fence instead,
+stopping the daemon for the window. The daemon's own background rebuild never
+takes that fence; it records a durable skip and defers to an operator refresh.
 
 Home relocation uses that fence with a sealed sibling staging directory.
 Cross-filesystem moves copy and compare the complete path/type/content
@@ -304,16 +322,19 @@ There is not yet decision-grade 100k-corpus evidence. The scale gate must bank
 current-corpus and deterministic synthetic-100k cold, warm, delta, and
 reclassification runs. Evidence includes per-stage p50/p95, total throughput,
 peak process-tree RSS, available/peak VRAM, encrypted bytes per row, and work
-reused versus repeated after injected interruption. The canonical recall p95
-ceiling is 3 seconds; machine resource and restart-waste budgets are recorded
-by the operator before the run.
+reused versus repeated after injected interruption. Full-path recall p95 is
+measured against a 3-second target, while machine resource and restart-waste
+budgets are recorded by the operator before the run. The latency target is not
+an index-build-kernel release blocker: a miss opens the scheduled retrieval
+redesign before the next schema-shadow stage.
 
 `strategy.select_index_strategy()` therefore reports the only implementation
 that exists instead of enforcing an unmeasured chunk threshold. Approximate
 search, partitioning, parallel inference, or another successor opens only if
-the measured exact path misses its registered latency or resource budget.
-Checkpoint/resume and bounded-memory generation writes must ship before an
-interrupted-build benchmark can claim recoverability.
+the measured exact path misses its registered latency target or resource budget.
+Checkpoint/resume and bounded-memory generation writes have shipped; the
+interrupted-build benchmark itself has not yet run, so recoverability at scale
+remains an unbanked claim.
 
 ## Trust boundaries
 

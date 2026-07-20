@@ -1870,7 +1870,16 @@ def cmd_memory_capture_context(args):
                 'info', 'index is stale; auto-refreshing',
                 detail='DAECORE_AUTO_REFRESH_ON_STALE=1', stream=sys.stderr,
             )
-            build_index(config)
+            from daecore.inference.residency import ResidencyEscalationRequired
+
+            try:
+                build_index(config)
+            except ResidencyEscalationRequired as exc:
+                from daecore.cli.retrieval_commands import (
+                    _refuse_live_residency_escalation,
+                )
+
+                return _refuse_live_residency_escalation(exc)
         else:
             term.step(
                 'warn', 'index is stale',

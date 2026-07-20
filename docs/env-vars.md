@@ -53,6 +53,7 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_EVAL_CANDIDATE_LOW_SCORE` | float | `0.45` | Score below which a candidate is flagged as weak-recall |
 | `DAECORE_EVAL_CANDIDATE_UNDERFILLED_FLOOR` | int | `3` | Minimum chunk count below which the response is flagged underfilled |
 | `DAECORE_LIVE_REINDEX_DEBUG` | bool | `False` | Verbose live-reindex tracing |
+| `DAECORE_PROFILE_BUILD` | bool | `False` | Emit index-build stage profile events |
 | `DAECORE_PROFILE_LOG_PATH` | Path | _(unset)_ | Override profile.log path |
 | `DAECORE_PROFILE_RECALL` | bool | `False` | Emit per-recall profile events |
 | `DAECORE_PROFILE_WARMUP` | bool | `False` | Emit warmup profile events |
@@ -67,6 +68,8 @@ applies. Deprecated entries are kept until a future release and emit a
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `DAECORE_HOME` | Path | _(unset)_ | Override for ~/.daecore |
+| `DAECORE_MODELS_HOME` | Path | _(unset)_ | Override for the model-asset directory |
+| `DAECORE_MODELS_READ_ONLY` | bool | `False` | Refuse to stage or modify model bundles |
 | `DAECORE_ROOT` _(deprecated)_ | Path | _(unset)_ | Alias for DAECORE_HOME used by some legacy scripts — deprecated since 2026-05-09 |
 
 ## salience
@@ -100,6 +103,7 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_OCI_RANK_MODE` | str | `''` | Coordinate-conditioned ranking over the fused pool: "" (unset / on) \| off \| shadow \| on; shadow computes per-row feature layers for telemetry without reordering |
 | `DAECORE_ORT_INTRA_OP_THREADS` | int | `0` | Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count)) |
 | `DAECORE_PARAPHRASE_ROUTE` | bool | `True` | Enable paraphrase router (default ON) |
+| `DAECORE_RAM_RESERVE_MB` | int | `0` | Host RAM (MiB) held back from residency fit checks. 0 (default) = auto (2048). >0 pins the reserve explicitly. |
 | `DAECORE_RECALL_FOREIGN_FLOOR` | float | `-1.0` | Dense-cosine floor a FOREIGN-workspace row must clear to be admitted under the "global" posture; local rows are floor-exempt. -1.0 (default) means "use the embedder-calibrated early-exit floor" (_dense_thresholds_for). Any value in [0,1] overrides with an explicit floor. Eval-tuned. |
 | `DAECORE_RECALL_LOCAL_BOOST` | float | `0.5` | Additive rank-pseudo-score boost applied to active-workspace (local) rows under the "global" cross-workspace posture, in normalized rank space (each row scores (len-index)/len in (0,1]); 0.5 lifts a local row by half the full rank span. Conservative entry value; eval-tuned. 0 disables the boost (pure relevance). |
 | `DAECORE_RERANKER` | str | _(unset)_ | Reranker model ID (env overrides daecore.toml when set) |
@@ -111,9 +115,12 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_RERANK_KEYWORD_MODE` | str | `cap` | Keyword-shape rerank gate: skip \| cap \| off; cap preserves the rerank lane keyword MRR lift while bounding fused-order disruption |
 | `DAECORE_RERANK_MODE` | str | `replace` | Rerank mode: replace (default; cross-encoder reorder) \| off (disable) |
 | `DAECORE_RERANK_STICKY_CPU_SECONDS` | int | `300` | Sticky-CPU window after GPU failure |
+| `DAECORE_RESIDENCY` | str | `auto` | Force the build residency mode: auto (default; decide from probed memory) \| coresident \| sequential \| cpu \| offline. A forced mode is honored verbatim and may overcommit available memory. |
+| `DAECORE_RESIDENCY_PROBE` | str | `auto` | Memory probe for the residency decision: auto (default; probe VRAM/RAM) \| off (kill switch — force an all-unknown snapshot, no GPU/psutil probe). |
 | `DAECORE_RESULT_CACHE` | bool | `True` | Enable in-memory recall result cache |
 | `DAECORE_SPREADING_ACTIVATION` | str | `off` | Opt-in 1-hop generated-memory spreading activation: on \| off |
 | `DAECORE_USE_GPU` | str | `''` | Provider override: "" (auto) \| cuda \| dml \| directml \| cpu \| off |
+| `DAECORE_VRAM_RESERVE_MB` | int | `0` | VRAM (MiB) held back from residency fit checks. 0 (default) = auto: max(1024, 10% of total). >0 pins the reserve explicitly and wins even below the auto floor. |
 | `DAECORE_WARMUP_SKIP_REBUILD` | bool | `False` | Skip rebuild during warmup (debug) |
 
 ## security

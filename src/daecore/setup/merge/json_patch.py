@@ -556,7 +556,7 @@ def _canonical_script_path(path: str) -> str:
 def _tokenize_command_string(command: str) -> list[str]:
     """Split a shell-style command string into tokens, honouring quotes.
 
-    Handles `node "C:\\Users\\you\\...\\foo.js"` — a quoted
+    Handles `node "C:\\Program Files\\example app\\foo.js"` — a quoted
     argument that itself contains spaces — without treating backslashes
     as escape characters, since Windows paths use them as separators.
     """

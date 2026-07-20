@@ -604,18 +604,52 @@ def _accelerated_gpu_package(python_exe: str) -> str | None:
     fastembed); when the prior runtime ran an accelerated flavor it is
     re-applied so the new runtime keeps GPU embedding rather than silently
     dropping to CPU."""
+    # Keep the child program simple to inspect by using an explicit exception-
+    # tolerant distribution probe instead of importing packaging machinery in
+    # this runtime process.  Some environments retain accelerated distribution
+    # metadata while a newer CPU wheel owns the shared import namespace.
+    probe = (
+        "import importlib.metadata as m\n"
+        "import json\n"
+        "import sys\n"
+        "import onnxruntime\n"
+        "installed = []\n"
+        "for name in ('onnxruntime', 'onnxruntime-directml', 'onnxruntime-gpu'):\n"
+        "    try:\n"
+        "        m.version(name)\n"
+        "    except m.PackageNotFoundError:\n"
+        "        continue\n"
+        "    installed.append(name)\n"
+        "print(json.dumps({\n"
+        "    'providers': onnxruntime.get_available_providers(),\n"
+        "    'distributions': installed,\n"
+        "    'platform': sys.platform,\n"
+        "}))\n"
+    )
     proc = subprocess.run(
-        [python_exe, '-c',
-         "import onnxruntime; print(';'.join(onnxruntime.get_available_providers()))"],
+        [python_exe, '-c', probe],
         capture_output=True, text=True, encoding='utf-8', errors='replace',
+        timeout=30,
     )
     if proc.returncode != 0:
         return None
-    providers = proc.stdout.strip()
+    try:
+        payload = json.loads(proc.stdout)
+        providers = set(payload.get('providers') or ())
+        distributions = set(payload.get('distributions') or ())
+        platform = str(payload.get('platform') or sys.platform)
+    except (TypeError, ValueError):
+        return None
     if 'DmlExecutionProvider' in providers:
         return 'onnxruntime-directml'
     if 'CUDAExecutionProvider' in providers:
         return 'onnxruntime-gpu'
+    if 'onnxruntime-directml' in distributions and platform == 'win32':
+        return 'onnxruntime-directml'
+    if 'onnxruntime-gpu' in distributions:
+        return 'onnxruntime-gpu'
+    if 'onnxruntime-directml' in distributions:
+        return 'onnxruntime-directml'
     return None
 
 

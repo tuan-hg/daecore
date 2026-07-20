@@ -3575,9 +3575,9 @@
           ]
         },
         "partial_state": {
-          "expectation": "A global rebuild skips a registered workspace whose root disappeared, reports that root, and still completes the remaining rebuild.",
+          "expectation": "A global rebuild refuses (EmptyRebuildError) when a registered workspace's root has disappeared, reporting the missing root, rather than silently dropping that workspace's indexed knowledge because another workspace is still healthy.",
           "tests": [
-            "tests/cli/test_cli_refresh.py::test_refresh_skips_registered_workspace_with_missing_root"
+            "tests/cli/test_cli_refresh.py::test_refresh_refuses_registered_workspace_with_missing_root"
           ]
         },
         "drift": {

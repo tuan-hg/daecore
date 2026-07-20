@@ -96,6 +96,7 @@ class EnvVar:
     owner: OwnerCategory
     deprecated: bool = False
     deprecated_since: str | None = None
+    documented: bool = True
 
     def __post_init__(self) -> None:
         if self.default is None:
@@ -345,6 +346,32 @@ _REGISTRY: dict[str, EnvVar] = {
         'batch shrinks to claw back headroom. 0 or 100+ disables (also a no-op '
         'without psutil).', OwnerCategory.SEARCH,
     ),
+    'DAECORE_RESIDENCY': EnvVar(
+        'DAECORE_RESIDENCY', str, 'auto',
+        'Force the build residency mode: auto (default; decide from probed '
+        'memory) | coresident | sequential | cpu | offline. A forced mode is '
+        'honored verbatim and may overcommit available memory.',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RESIDENCY_PROBE': EnvVar(
+        'DAECORE_RESIDENCY_PROBE', str, 'auto',
+        'Memory probe for the residency decision: auto (default; probe VRAM/RAM) '
+        '| off (kill switch — force an all-unknown snapshot, no GPU/psutil probe).',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_VRAM_RESERVE_MB': EnvVar(
+        'DAECORE_VRAM_RESERVE_MB', int, 0,
+        'VRAM (MiB) held back from residency fit checks. 0 (default) = auto: '
+        'max(1024, 10% of total). >0 pins the reserve explicitly and wins even '
+        'below the auto floor.',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RAM_RESERVE_MB': EnvVar(
+        'DAECORE_RAM_RESERVE_MB', int, 0,
+        'Host RAM (MiB) held back from residency fit checks. 0 (default) = auto '
+        '(2048). >0 pins the reserve explicitly.',
+        OwnerCategory.SEARCH,
+    ),
     'DAECORE_RESULT_CACHE': EnvVar(
         'DAECORE_RESULT_CACHE', bool, True,
         'Enable in-memory recall result cache', OwnerCategory.SEARCH,
@@ -477,6 +504,15 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_LIVE_REINDEX_DEBUG': EnvVar(
         'DAECORE_LIVE_REINDEX_DEBUG', bool, False,
         'Verbose live-reindex tracing', OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_CRASHPOINT': EnvVar(
+        'DAECORE_CRASHPOINT', str, '',
+        'Name of one durability boundary at which this process should die '
+        'immediately, with no cleanup, so a recovery drill can observe what '
+        'survives. Empty (the default) leaves every boundary inert; only a '
+        'drill that owns the child process sets it',
+        OwnerCategory.OBSERVABILITY,
+        documented=False,
     ),
 
     # === UI banner ===

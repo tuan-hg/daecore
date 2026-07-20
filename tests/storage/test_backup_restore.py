@@ -105,6 +105,103 @@ def test_restore_refuses_a_live_daemon_before_mutating_destination(tmp_path):
     assert MemoryStore(dest).get(existing.id) is not None
 
 
+def _sqlite_index_manifest():
+    return {'sqlite_index': {'included': True, 'path': 'index.db'}}
+
+
+def _seed_backup_index(backup_dir):
+    # A real (non-empty) plaintext database: a zero-byte file has no SQLite
+    # header, reads as "not plaintext", and would push the restore onto the
+    # encrypted-export path and its keystore dependency.
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    source = backup_dir / 'index.db'
+    with sqlite3.connect(str(source)) as conn:
+        conn.execute('CREATE TABLE chunks (id TEXT PRIMARY KEY, content TEXT)')
+        conn.execute('INSERT INTO chunks VALUES (?, ?)', ('chunk-1', 'restored'))
+    return source
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_restore_keeps_a_generation_the_pointer_names_when_commit_fails_after_it(
+    tmp_path, monkeypatch,
+):
+    """A committed commit failure must not unlink the restored generation.
+
+    ``_restore_sqlite_index`` cleans up its target on failure. When the commit
+    failed AFTER the pointer replacement, that target is the generation the
+    pointer now serves; unlinking it leaves a dangling pointer whose every read
+    fails closed. The restore must report the failure and destroy nothing.
+
+    Killing mutation: make the cleanup unconditional again — the pointer then
+    dangles and both the existence and resolve assertions fail.
+    """
+    from pathlib import Path
+
+    from daecore.backup import core as backup_core
+    from daecore.storage import index_generations as gens
+
+    config = _config(tmp_path)
+    dest = Path(config.index_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _seed_backup_index(tmp_path / 'backup')
+
+    real_commit = gens.commit_generation
+
+    def _flip_then_fail(base, built):
+        real_commit(base, built)
+        raise gens.PointerDurabilityError(
+            'injected readback failure after the replacement', committed=True,
+        )
+
+    monkeypatch.setattr(gens, 'commit_generation', _flip_then_fail)
+
+    with pytest.raises(BackupRestoreError) as excinfo:
+        backup_core._restore_sqlite_index(
+            config, tmp_path / 'backup', _sqlite_index_manifest(),
+        )
+
+    # Guard against a different (pre-commit) failure being masked by the broad
+    # BackupRestoreError wrapper: the chain must carry the injected error.
+    assert isinstance(excinfo.value.__cause__, gens.PointerDurabilityError)
+    assert excinfo.value.__cause__.committed is True
+
+    built = gens.generation_path(dest, 1)
+    assert built.exists(), 'the generation the pointer names must survive'
+    assert gens.read_pointer(dest).generation == 1
+    assert gens.resolve_index_path(dest) == built
+    sqlite3.connect(str(built)).close()
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_restore_still_cleans_up_the_target_on_a_pre_commit_failure(
+    tmp_path, monkeypatch,
+):
+    # A provably pre-commit failure leaves the pointer untouched; the target is
+    # unreferenced debris and the restore must not leak it.
+    from pathlib import Path
+
+    from daecore.backup import core as backup_core
+    from daecore.storage import index_generations as gens
+
+    config = _config(tmp_path)
+    dest = Path(config.index_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _seed_backup_index(tmp_path / 'backup')
+
+    def _fail_before(base, built):
+        raise gens.PointerDurabilityError('injected staging failure', committed=False)
+
+    monkeypatch.setattr(gens, 'commit_generation', _fail_before)
+
+    with pytest.raises(BackupRestoreError):
+        backup_core._restore_sqlite_index(
+            config, tmp_path / 'backup', _sqlite_index_manifest(),
+        )
+
+    assert not gens.generation_path(dest, 1).exists()
+    assert gens.read_pointer(dest) is None
+
+
 def test_backup_force_refuses_to_replace_non_backup_directory(tmp_path):
     target = tmp_path / 'important'
     target.mkdir()

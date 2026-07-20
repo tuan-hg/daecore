@@ -390,6 +390,19 @@ class ComprehensionClassifier:
         else:
             self._load_torch()
 
+    def release(self) -> None:
+        """Drop any loaded inference session/model so its accelerator memory is
+        freed before another model loads. Used by sequential build residency,
+        where the embedder and this classifier must not be resident at once.
+        Idempotent — a later classify lazily reloads (`_load`)."""
+        self._session = None
+        self._model = None
+        self._tokenizer = None
+        self._tok = None
+        import gc
+
+        gc.collect()
+
     def _load_onnx(self) -> None:
         import onnxruntime as ort
         from tokenizers import Tokenizer

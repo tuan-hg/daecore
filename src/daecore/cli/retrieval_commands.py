@@ -338,6 +338,24 @@ def _cmd_refresh(
         registry_override = frozen_inputs.registry
     reembed_only = bool(getattr(args, 'reembed_only', False))
     refresh_all = bool(getattr(args, 'rebuild_global', False))
+    # Automatic offline escalation: when the dispatch seam admitted this refresh
+    # under the offline maintenance type (a resource-heavy build the live lane
+    # cannot host), run the entire rebuild inside the exclusive fence, binding
+    # the SAME residency decision it was admitted under.
+    from daecore.inference.residency import ResidencyMode
+    _residency = getattr(args, '_daecore_residency_decision', None)
+    if _residency is not None and _residency.mode is ResidencyMode.OFFLINE_REQUIRED:
+        return _cmd_refresh_offline(
+            args,
+            config,
+            _residency,
+            reembed_only=reembed_only,
+            registry_override=registry_override,
+            workspace_config_overrides=workspace_config_overrides,
+            connected=connected,
+            flow=flow,
+            finish_flow=finish_flow,
+        )
     # Default `refresh` re-indexes ONLY the current (cwd-resolved) workspace;
     # `--all` / `--global` rebuilds every registered workspace. Resolve the cwd
     # workspace up front so the header can name it and the dispatch can target it.
@@ -376,18 +394,12 @@ def _cmd_refresh(
             'Build and publish index generation',
             detail=sub,
         )
-    if reembed_only:
-        # Embedder-swap fast path: re-vector the existing chunks in place,
-        # skipping the parser + classifier. Re-embeds every chunk row regardless
-        # of workspace.
-        from daecore.retrieval.indexer import reembed_index
-        result = reembed_index(config)
-    elif refresh_all:
-        # `--all` / `--global`: rebuild the full shared index across EVERY
-        # registered workspace through the sole build core. The deliberate
-        # heavyweight rebuild; the lightweight per-chunk delta is owned by the
-        # live file-watcher (server._apply_delta_event), not a refresh mode.
-        from daecore.retrieval.indexer import build_global_index
+    # Resolve the live registry once for the non-reembed paths and refuse a
+    # registry that drifted since a refresh was approved. Hoisted out of the
+    # build dispatch so the try below wraps only the build core, where a
+    # backstop residency escalation can surface.
+    live_registry = None
+    if not reembed_only:
         from daecore.workspace.registry import load_registry
         live_registry = load_registry()
         if registry_override is not None and live_registry != registry_override:
@@ -398,47 +410,103 @@ def _cmd_refresh(
                 stream=sys.stderr,
             )
             return exit_codes.FAILED
-        if workspace_config_overrides is None:
-            result = build_global_index(config, registry_override or live_registry)
+    # Crash-after-flip recovery. A generation whose publication never completed
+    # is ALREADY SERVED and strictly fresher than the one it replaced, so the
+    # repair is to finish it rather than to build over it. Probing costs one
+    # small read of the pointed generation, and only the whole-index path can
+    # reach it: scoped and reembed builds never attest a publication.
+    if refresh_all:
+        recovery = _complete_interrupted_publication(
+            config, registry_override or live_registry,
+        )
+        if recovery is not None:
+            recovery_rc, note = recovery
+            if flow is not None:
+                flow.stage(
+                    'verify', 'Complete interrupted publication', detail=note,
+                )
+                if finish_flow:
+                    flow.finish(
+                        'ready' if recovery_rc == exit_codes.OK else 'partial',
+                        detail=note,
+                    )
+            return recovery_rc
+    from daecore.inference.residency import ResidencyEscalationRequired
+    try:
+        if reembed_only:
+            # Embedder-swap fast path: re-vector the existing chunks in place,
+            # skipping the parser + classifier. Re-embeds every chunk row
+            # regardless of workspace.
+            from daecore.retrieval.indexer import reembed_index
+            result = reembed_index(config)
+        elif refresh_all:
+            # `--all` / `--global`: rebuild the full shared index across EVERY
+            # registered workspace through the sole build core. The deliberate
+            # heavyweight rebuild; the lightweight per-chunk delta is owned by
+            # the live file-watcher (server._apply_delta_event), not a refresh
+            # mode.
+            from daecore.retrieval.indexer import build_global_index
+            if workspace_config_overrides is None:
+                result = build_global_index(config, registry_override or live_registry)
+            else:
+                result = build_global_index(
+                    config,
+                    registry_override or live_registry,
+                    workspace_config_overrides=workspace_config_overrides,
+                )
         else:
-            result = build_global_index(
-                config,
-                registry_override or live_registry,
-                workspace_config_overrides=workspace_config_overrides,
-            )
-    else:
-        # Bare `refresh`: re-index ONLY the current workspace via the scoped
-        # per-workspace build path (empty-guarded + atomic). The intake gate
-        # above guaranteed this cwd workspace is registered.
-        from daecore.retrieval.indexer import build_workspace_index
-        from daecore.workspace.registry import load_registry
-        live_registry = load_registry()
-        if registry_override is not None and live_registry != registry_override:
-            term.step(
-                'fail',
-                'workspace registry changed after refresh approval',
-                detail='rerun the approving command',
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-        if workspace_config_overrides is None:
-            result = build_workspace_index(
-                config,
-                registry_override or live_registry,
-                scoped_ident.workspace_id,
-            )
-        else:
-            result = build_workspace_index(
-                config,
-                registry_override or live_registry,
-                scoped_ident.workspace_id,
-                workspace_config_override=workspace_config_overrides.get(
-                    scoped_ident.workspace_id
-                ),
-                workspace_config_overrides=workspace_config_overrides,
-            )
+            # Bare `refresh`: re-index ONLY the current workspace via the scoped
+            # per-workspace build path (empty-guarded + atomic). The intake gate
+            # above guaranteed this cwd workspace is registered.
+            from daecore.retrieval.indexer import build_workspace_index
+            if workspace_config_overrides is None:
+                result = build_workspace_index(
+                    config,
+                    registry_override or live_registry,
+                    scoped_ident.workspace_id,
+                )
+            else:
+                result = build_workspace_index(
+                    config,
+                    registry_override or live_registry,
+                    scoped_ident.workspace_id,
+                    workspace_config_override=workspace_config_overrides.get(
+                        scoped_ident.workspace_id
+                    ),
+                    workspace_config_overrides=workspace_config_overrides,
+                )
+    except ResidencyEscalationRequired as exc:
+        # Backstop for a race: the build core decided it needs the exclusive
+        # offline path after this live scope was already admitted. Refuse
+        # WITHOUT entering the fence (never fence from a live scope) and tell
+        # the operator to rerun — a rerun re-resolves residency and enters
+        # offline maintenance automatically.
+        return _refuse_live_residency_escalation(exc)
+    # A completed global rebuild proves this host had room for the build the
+    # daemon may have deferred, so clear any durable residency-skip marker —
+    # otherwise doctor/status nag forever on a host that has since recovered.
+    # Reached only after the build returned (a failure returned above) and only
+    # for the whole-index rebuild the marker tracks.
+    if refresh_all:
+        from daecore.operations.resource_posture import clear_daemon_residency_skip
+        clear_daemon_residency_skip(config)
     elapsed = time.perf_counter() - t0
     chunk_count = result.get('chunk_count', 0)
+    # Publication continues past the pointer flip; a withheld completion leaves
+    # the fresher generation SERVED and only withholds the success claim, so it
+    # reports as a partial refresh rather than a failure.
+    publication_incomplete = result.get('publication_incomplete')
+    if publication_incomplete:
+        term.step(
+            'warn',
+            'publication did not complete',
+            detail=(
+                f'{publication_incomplete}; the published generation is being '
+                'served and a rerun completes it'
+            ),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore refresh --all', stream=sys.stderr)
     memory_projection_degraded = bool(result.get('memory_projection_degraded'))
     if memory_projection_degraded:
         error_type = str(
@@ -594,6 +662,7 @@ def _cmd_refresh(
                     if chunk_count > 0
                     and not restart_failed
                     and not memory_projection_degraded
+                    and not publication_incomplete
                     else 'partial'
                 ),
                 detail=(
@@ -602,6 +671,11 @@ def _cmd_refresh(
                     + (
                         '; memory projection incomplete'
                         if memory_projection_degraded
+                        else ''
+                    )
+                    + (
+                        '; publication did not complete'
+                        if publication_incomplete
                         else ''
                     )
                 ),
@@ -615,7 +689,273 @@ def _cmd_refresh(
         )
     return (
         exit_codes.PARTIAL
-        if memory_projection_degraded
+        if memory_projection_degraded or publication_incomplete
+        else exit_codes.OK
+    )
+
+
+def _complete_interrupted_publication(config, registry):
+    """Finish an interrupted publication instead of rebuilding over it.
+
+    Returns ``None`` when there is nothing to complete, so the caller runs the
+    ordinary rebuild it was asked for. Otherwise ``(exit_code, note)``: the
+    served generation was reconciled against current sources, and the code
+    reports whether the publication now holds. A withheld completion is
+    non-success WITHOUT any rollback — the generation keeps serving either way,
+    and a rerun retries the completion.
+    """
+    from daecore.retrieval.indexer import complete_interrupted_publication
+
+    outcome = complete_interrupted_publication(config, registry)
+    if outcome is None:
+        return None
+    if not outcome.complete:
+        note = str(outcome.reason or 'the sources did not settle')
+        term.step(
+            'fail',
+            'interrupted publication not completed',
+            detail=note,
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore refresh --all', stream=sys.stderr)
+        return exit_codes.PARTIAL, note
+    note = (
+        f'reconciled in {outcome.rounds} round(s) '
+        f'({outcome.applied_created} created, {outcome.applied_changed} '
+        f'changed, {outcome.applied_deleted} deleted)'
+    )
+    # A durable receipt, not a routine progress line: this is the only record an
+    # operator gets that the previous refresh never finished publishing.
+    term.step(
+        'ok',
+        'completed a previously interrupted publication',
+        detail=note,
+        persistent=True,
+        stream=sys.stdout,
+    )
+    return exit_codes.OK, note
+
+
+def _refuse_live_residency_escalation(exc) -> int:
+    """Neutral refusal when a LIVE build reports it needs the offline path.
+
+    ``str(exc)`` is the residency decision's neutral one-sentence reason (no raw
+    hardware telemetry, no private paths), safe to show an operator verbatim. No
+    fence is entered from this live scope; a rerun re-resolves residency and
+    enters offline maintenance automatically.
+    """
+    term.step(
+        'fail',
+        'refresh requires exclusive maintenance',
+        detail=str(exc),
+        stream=sys.stderr,
+    )
+    term.fix_hint('daecore refresh', stream=sys.stderr)
+    return exit_codes.FAILED
+
+
+def _run_offline_rebuild(
+    config,
+    fence,
+    *,
+    reembed_only: bool,
+    registry_override=None,
+    workspace_config_overrides=None,
+):
+    """Run the whole-index rebuild inside an active offline fence.
+
+    A full/cold global rebuild marks cutover EXACTLY at the pointer flip via the
+    build's precommit hook. A reembed has no precommit hook; its atomic flip is
+    non-destructive (the prior generation is retained) and FENCED->VERIFYING is a
+    legal reopen transition, so it needs no explicit cutover mark.
+    """
+    if reembed_only:
+        from daecore.retrieval.indexer import reembed_index
+        return reembed_index(config)
+    from daecore.retrieval.indexer import build_global_index
+    from daecore.workspace.registry import load_registry
+    registry = registry_override or load_registry()
+
+    def _mark_cutover(_target):
+        fence.mark_cutover()
+
+    if workspace_config_overrides is None:
+        return build_global_index(config, registry, precommit_validator=_mark_cutover)
+    return build_global_index(
+        config,
+        registry,
+        workspace_config_overrides=workspace_config_overrides,
+        precommit_validator=_mark_cutover,
+    )
+
+
+def _cmd_refresh_offline(
+    args,
+    config,
+    decision,
+    *,
+    reembed_only: bool,
+    registry_override=None,
+    workspace_config_overrides=None,
+    connected: bool = False,
+    flow=None,
+    finish_flow: bool = False,
+) -> int:
+    """Rebuild the index under the exclusive offline maintenance fence.
+
+    Entered when the dispatch seam escalated a resource-heavy refresh to the
+    offline operation type. Mirrors the offline migration flow: enter the fence
+    inside the already-admitted operation scope, run the rebuild (marking cutover
+    at the pointer flip), then verify the current identity and reopen — binding
+    the residency decision this operation was admitted under into the reopen
+    evidence. ``domain_operation_scope`` reuses the admitted offline context and
+    refuses to borrow any other, so the fence is never entered from a live scope.
+    """
+    import uuid
+
+    from daecore.daemon.maintenance.fence import enter_offline_maintenance
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
+    from daecore.operations.resource_posture import (
+        RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND,
+    )
+    from daecore.operations.runtime import domain_operation_scope
+    from daecore.storage.index_generations import read_pointer
+
+    operation_type = REFRESH_OFFLINE_OPERATION_TYPE
+    journal_id = uuid.uuid4().hex
+    term.step(
+        'info',
+        'maintenance',
+        detail=(
+            'resource-heavy rebuild requires exclusive maintenance; entering '
+            'offline automatically'
+        ),
+        stream=sys.stdout,
+    )
+    try:
+        with domain_operation_scope(operation_type) as operation:
+            fence = enter_offline_maintenance(
+                config,
+                operation_context=operation,
+                operation_journal_kind=RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND,
+                operation_journal_id=journal_id,
+            )
+            with fence:
+                try:
+                    result = _run_offline_rebuild(
+                        config,
+                        fence,
+                        reembed_only=reembed_only,
+                        registry_override=registry_override,
+                        workspace_config_overrides=workspace_config_overrides,
+                    )
+                except BaseException as exc:
+                    # A failure before cutover (or during rollback) reopens on
+                    # the frozen identity: the build kernel never tore the
+                    # serving pointer, so the prior generation is intact. A
+                    # failure AFTER cutover defers to adjudicated recovery
+                    # (fence __exit__), which the recovery adapter converges by
+                    # attesting the current durable index.
+                    if fence.manifest.phase in {
+                        MaintenancePhase.FENCED,
+                        MaintenancePhase.ROLLBACK,
+                    }:
+                        fence.verify_frozen_and_reopen(evidence={
+                            'schema_version': 1,
+                            'operation_type': operation_type,
+                            'journal_id': journal_id,
+                            'outcome': (
+                                'preflight-refused'
+                                if fence.manifest.phase is MaintenancePhase.FENCED
+                                else 'rolled-back'
+                            ),
+                            'error_type': type(exc).__name__,
+                        })
+                    raise
+                chunk_count = int(result.get('chunk_count', 0))
+                memory_projection_degraded = bool(
+                    result.get('memory_projection_degraded')
+                )
+                publication_incomplete = result.get('publication_incomplete')
+                try:
+                    pointer = read_pointer(config.index_path)
+                    generation = pointer.generation if pointer is not None else None
+                except Exception:  # noqa: BLE001 - generation is advisory evidence only
+                    generation = None
+                fence.verify_current_and_reopen(evidence={
+                    'schema_version': 1,
+                    'operation_type': operation_type,
+                    'journal_id': journal_id,
+                    'outcome': 'index-rebuilt',
+                    'residency': decision.to_payload(),
+                    'generation': generation,
+                    'chunk_count': chunk_count,
+                    'publication_incomplete': publication_incomplete,
+                })
+    except Exception as exc:  # noqa: BLE001 - the offline surface renders neutrally
+        # Any offline failure renders a neutral refusal, mirroring the offline
+        # migration surface: a fence that could not be entered/held (a
+        # concurrent lifecycle operation holds the lease), a build failure
+        # (already reopened on the frozen identity above), or a cutover-phase
+        # failure deferred to adjudicated recovery. Fence entry/exit has already
+        # cleaned up or armed recovery, so no partial index is ever served.
+        term.step(
+            'fail',
+            'offline refresh did not complete',
+            detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore refresh', stream=sys.stderr)
+        return exit_codes.FAILED
+    # The fence reopened cleanly, so the resource-heavy whole-index rebuild the
+    # daemon deferred has now run under the exclusive path; clear the durable
+    # residency-skip marker so doctor/status stop nagging. A reembed does not
+    # perform that deferred rebuild, so it leaves the marker in place. Any
+    # failure returned above, so this clear is success-gated.
+    if not reembed_only:
+        from daecore.operations.resource_posture import clear_daemon_residency_skip
+        clear_daemon_residency_skip(config)
+    # The fence has reopened and restarted the daemon; render the verdict.
+    if memory_projection_degraded:
+        term.step(
+            'warn',
+            'memory projection incomplete',
+            detail='corpus index rebuilt without memory vectors',
+            stream=sys.stderr,
+        )
+    if publication_incomplete:
+        term.step(
+            'warn',
+            'publication did not complete',
+            detail=(
+                f'{publication_incomplete}; the published generation is being '
+                'served and a rerun completes it'
+            ),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore refresh --all', stream=sys.stderr)
+    if flow is not None:
+        if finish_flow and not flow.finished:
+            flow.finish(
+                (
+                    'ready'
+                    if chunk_count > 0
+                    and not memory_projection_degraded
+                    and not publication_incomplete
+                    else 'partial'
+                ),
+                detail=f'rebuilt {chunk_count} chunk(s) under exclusive maintenance',
+            )
+    elif not connected:
+        term.summary(
+            f'indexed {chunk_count} chunks under exclusive maintenance',
+            ok=chunk_count > 0,
+            stream=sys.stdout,
+        )
+    return (
+        exit_codes.PARTIAL
+        if memory_projection_degraded or publication_incomplete
         else exit_codes.OK
     )
 
@@ -649,7 +989,12 @@ def cmd_search(args):
                 detail='auto-refreshing (DAECORE_AUTO_REFRESH_ON_STALE=1)',
                 stream=sys.stderr,
             )
-            build_index(config)
+            from daecore.inference.residency import ResidencyEscalationRequired
+
+            try:
+                build_index(config)
+            except ResidencyEscalationRequired as exc:
+                return _refuse_live_residency_escalation(exc)
         else:
             term.step(
                 'warn', 'index is stale',

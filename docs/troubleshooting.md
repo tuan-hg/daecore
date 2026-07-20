@@ -9,8 +9,9 @@ A quick lookup for common errors. If your problem isn't here, run
 daecore doctor
 ```
 
-Runs 10 checks (Python version, sqlite-vec, config, env-shadow,
-embedder/reranker cache, GPU, index file, schema, sample-query).
+Runs the full check battery (Python version, sqlite-vec, config, env-shadow,
+embedder/reranker cache, GPU, index file, schema, sample-query, index
+generations, residency, and more).
 Exits 1 on any FAIL. Most "it doesn't work" cases produce a FAIL line
 with a fix hint.
 
@@ -171,6 +172,45 @@ use, so the process can look idle while the model downloads.
 **Fix:** wait. If you want determinism, run `daecore runtime warm` first
 (it pre-downloads). For repeated indexing without re-download, `HF_HOME`
 or `HUGGINGFACE_HUB_CACHE` should point at a persistent location.
+
+### `daecore doctor` warns `residency-skip`: an automatic index rebuild was deferred
+
+**Cause:** the daemon planned a background whole-index rebuild, but the
+memory probe found that the embedder and classifier cannot fit beside live
+serving on this host. The daemon never takes the installation offline on
+its own: it records a durable skip marker and keeps serving the previous
+generation. `daecore status` shows the same marker.
+
+**Fix:**
+
+```bash
+daecore refresh --all
+```
+
+The refresh re-evaluates available memory at admission. If a live build now
+fits, it runs normally; if not, the rebuild enters exclusive offline
+maintenance automatically — no flag needed — stopping the daemon for the
+window and restarting it afterward. A successful whole-index rebuild clears
+the marker.
+
+### `daecore doctor` fails `generation-publication`: publication did not complete
+
+**Cause:** a refresh was interrupted between the atomic pointer flip and
+the post-flip source reconciliation (crash, power loss, Ctrl-C). The
+served generation is newer than the one it replaced and keeps serving;
+only its completion is missing.
+
+**Fix:**
+
+```bash
+daecore refresh --all
+```
+
+The whole-index refresh detects the incomplete publication and finishes it
+in place — source reconciliation plus the completion receipt — instead of
+running a full rebuild. If completion is withheld again (sources kept
+changing during reconciliation), the generation still keeps serving and a
+rerun retries the completion.
 
 ## Search / retrieval
 

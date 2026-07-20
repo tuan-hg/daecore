@@ -77,6 +77,36 @@ def test_search_zero_state_is_a_precondition_with_exact_refresh_fix(
     assert "Traceback" not in captured.err
 
 
+def test_search_auto_refresh_refuses_resource_escalation_without_a_crash(
+    monkeypatch, tmp_path, capsys,
+):
+    from daecore.inference.residency import ResidencyEscalationRequired
+    from daecore.retrieval import indexer
+
+    index_path = tmp_path / "index.db"
+    index_path.touch()
+    monkeypatch.setattr(retrieval, "_load_config", lambda _args: _config(index_path))
+    monkeypatch.setattr(indexer, "_index_is_stale", lambda _config: True)
+    monkeypatch.setattr(retrieval.envconf, "get", lambda name: name == "DAECORE_AUTO_REFRESH_ON_STALE")
+    monkeypatch.setattr(
+        indexer,
+        "build_index",
+        lambda _config: (_ for _ in ()).throw(
+            ResidencyEscalationRequired(
+                SimpleNamespace(reason="the rebuild requires exclusive maintenance")
+            )
+        ),
+    )
+
+    code = retrieval.cmd_search(_search_args())
+
+    captured = capsys.readouterr()
+    assert code == exit_codes.FAILED
+    assert "refresh requires exclusive maintenance" in captured.err
+    assert "fix: daecore refresh" in captured.err
+    assert "Traceback" not in captured.err
+
+
 def test_report_stats_zero_state_is_a_precondition_with_exact_refresh_fix(
     monkeypatch, tmp_path, capsys,
 ):

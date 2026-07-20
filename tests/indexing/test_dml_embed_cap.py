@@ -78,6 +78,39 @@ def test_maybe_cap_threads_embedder_seq_len(monkeypatch):
     assert 'seq_len' not in captured
 
 
+def test_cpu_embedder_is_capped_before_the_first_forward_pass():
+    """A CPU-only bulk embed must not inherit the accelerator-sized batch.
+
+    The 1024-token default model exhausted a 16 GiB host when its first CPU
+    forward received the normal batch of 64.  The wrapper must lower the batch
+    before delegating, while preserving the result order.
+    """
+    inner = _RecordingInner()
+    wrapped = ix._maybe_cap_cpu_batch(
+        inner,
+        ['CPUExecutionProvider'],
+        model_id='Alibaba-NLP/gte-modernbert-base',
+    )
+    texts = [f'row-{index}' for index in range(12)]
+
+    assert list(wrapped.embed(texts, batch_size=64)) == texts
+    assert inner.calls == [(texts, 4)]
+
+
+def test_cpu_cap_is_sequence_aware_and_does_not_touch_accelerators():
+    assert ix._auto_cpu_embed_cap(seq_len=512) == 8
+    assert ix._auto_cpu_embed_cap(seq_len=1024) == 4
+    assert ix._auto_cpu_embed_cap(seq_len=2048) == 2
+
+    inner = _RecordingInner()
+    same = ix._maybe_cap_cpu_batch(
+        inner,
+        ['DmlExecutionProvider', 'CPUExecutionProvider'],
+        model_id='Alibaba-NLP/gte-modernbert-base',
+    )
+    assert same is inner
+
+
 def test_explicit_env_override_is_absolute_not_seq_scaled(monkeypatch):
     # A power user's DAECORE_DML_EMBED_BATCH pin wins unconditionally (no VRAM probe,
     # no seq scaling). Disabled (<0) yields 0 = "no cap".

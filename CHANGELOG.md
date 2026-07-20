@@ -6,6 +6,56 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: index builds fit themselves to available memory before any model loads (2026-07-19).**
+  A build that needs both the embedder and the comprehension classifier now probes free
+  VRAM and host RAM first and picks one of four execution shapes: both models resident
+  together, one model at a time, classifier on CPU, or — when no live shape fits — an
+  exclusive offline rebuild. The posture is internal and automatic; there is no new
+  refresh flag. A whole-index `daecore refresh` (`--all`, `--reembed-only`) that cannot
+  fit a live build enters offline maintenance automatically, stopping the daemon for the
+  window and restarting it on reopen; a scoped per-workspace refresh never escalates.
+  The daemon never fences itself: an automatic background rebuild that would need the
+  offline path is deferred with a durable skip record that `daecore doctor` and
+  `daecore status` surface until an operator `daecore refresh --all` performs it.
+  `daecore absorb` on such a host keeps the workspace registration it completed and
+  defers only the index build. `DAECORE_RESIDENCY` forces a mode, and
+  `DAECORE_RESIDENCY_PROBE`, `DAECORE_VRAM_RESERVE_MB`, and `DAECORE_RAM_RESERVE_MB`
+  tune the probe and the fit-check reserves.
+
+- **Fixed: index publication proves the published corpus matches the sources on disk (2026-07-19).**
+  A build parses from a snapshot frozen at admission, so files can change while it runs.
+  Publication now re-hashes a complete source inventory and converges the candidate onto
+  the current bytes before the pointer flip, then converges the served generation once
+  more after the flip — all under the same generation lease — and the refresh reports
+  success only after that post-flip convergence. A crash between the flip and completion
+  is detected from publication state recorded inside the served generation itself; the
+  next `daecore refresh --all` finishes the publication in place instead of rebuilding,
+  and the fresher generation keeps serving throughout. A missing or unreadable workspace
+  root or declared source anchor now fails the inventory capture closed instead of being
+  read as a mass deletion.
+
+- **Fixed: the generation-pointer commit is durable and never deletes a possibly-served index (2026-07-19).**
+  The pointer that selects the served index generation is now flushed mandatorily on
+  every commit; on Windows the replacement uses write-through, retries transient sharing
+  violations within a bound, and re-reads the installed pointer to confirm the exact
+  bytes landed. A failure at or after the replacement is ambiguous by nature — the
+  pointer may already name the new generation — so cleanup no longer discards the built
+  generation in that window: a verification failure after the flip can no longer destroy
+  the index readers are being pointed at.
+
+- **Added: doctor, `/health`, and `daecore status` report residency and generation state (2026-07-19).**
+  Six new doctor checks: `residency-skip` (a daemon-deferred rebuild is pending),
+  `residency-decision` (the mode the served index was built under, warning on recorded
+  mid-build memory pressure), `generation-pointer`, `generation-artifacts`,
+  `generation-integrity`, and `generation-publication` (an incomplete publication on the
+  served generation fails loudly with the completing command). The daemon `/health`
+  payload adds per-model residency booleans plus the served `generation` and
+  `last_flip`. `daecore status` gains a generation row and a model-residency line, and
+  `status --json` gains top-level `residency` and `generation` objects — additive fields
+  with the envelope `schema_version` unchanged, so consumers feature-detect by key
+  presence. A test-only crash-injection boundary (`DAECORE_CRASHPOINT`) backs recovery
+  drills and is inert unless a drill arms it.
+
 - **Fixed: interrupted home relocation can restart without blind overwrite (2026-07-18).**
   `daecore store relocate` now prepares a sealed inert staging directory beside the target,
   verifies the complete payload, and atomically promotes it before activation. Same-filesystem

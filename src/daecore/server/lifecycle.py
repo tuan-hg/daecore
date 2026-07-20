@@ -961,16 +961,70 @@ def _run_automatic_index_build() -> bool:
 
 
 def _background_rebuild_and_swap() -> bool:
-    """Gate every automatic build on the cross-process generation lease."""
+    """Gate every automatic build on the cross-process generation lease.
+
+    A daemon never self-fences. Before taking the lease, resolve the build
+    residency: a rebuild the residency decision rules `offline-required` is
+    DEFERRED to an operator `daecore refresh` (which enters the exclusive
+    maintenance fence) rather than forced from inside the live daemon. The
+    deferral is recorded durably and cleared on the next successful automatic
+    build. The residency decision never raises; the kernel-raised escalation is
+    a mid-build backstop caught below.
+    """
+    from daecore.inference.residency import (
+        ResidencyEscalationRequired,
+        ResidencyMode,
+    )
+    from daecore.operations.resource_posture import (
+        clear_daemon_residency_skip,
+        decide_daemon_build_residency,
+        record_daemon_residency_skip,
+    )
     from daecore.storage import index_generations as gens
 
     config = _get_config()
+    decision = decide_daemon_build_residency(config)
+    if decision.mode is ResidencyMode.OFFLINE_REQUIRED:
+        # A daemon never self-fences: record the deferral and wait for an
+        # operator refresh. This is not a build failure — no error reindex
+        # event is appended for it.
+        skip_recorded = record_daemon_residency_skip(config, decision)
+        if not skip_recorded:
+            print(
+                'daecore: residency skip marker could not be recorded; '
+                'status and doctor may not show this deferred rebuild',
+                file=sys.stderr,
+            )
+        print(
+            f'daecore: automatic index build deferred ({decision.reason})',
+            file=sys.stderr,
+        )
+        return False
     try:
         with gens.generation_lease(config.index_path):
-            return _background_rebuild_and_swap_leased()
+            swapped = _background_rebuild_and_swap_leased()
     except gens.GenerationLeaseHeldError as exc:
         print(f'daecore: background rebuild skipped ({exc})', file=sys.stderr)
         return False
+    except ResidencyEscalationRequired as exc:
+        # Backstop: the build kernel resolved `offline-required` mid-build (a
+        # residency change since the pre-lease check). A daemon never
+        # self-fences, so record the deferral and leave the index unchanged.
+        skip_recorded = record_daemon_residency_skip(config, exc.decision)
+        if not skip_recorded:
+            print(
+                'daecore: residency skip marker could not be recorded; '
+                'status and doctor may not show this deferred rebuild',
+                file=sys.stderr,
+            )
+        print(
+            f'daecore: automatic index build deferred ({exc.decision.reason})',
+            file=sys.stderr,
+        )
+        return False
+    if swapped:
+        clear_daemon_residency_skip(config)
+    return swapped
 
 
 def _background_rebuild_and_swap_leased() -> bool:
@@ -991,10 +1045,16 @@ def _background_rebuild_and_swap_leased() -> bool:
         try:
             result = _build_global_index_leased(config, load_registry())
         except Exception as exc:  # noqa: BLE001 - classified below for durable evidence
+            from daecore.inference.residency import ResidencyEscalationRequired
             from daecore.retrieval.build.identity import BuildIdentityError
             from daecore.retrieval.build.state import BuildStateIntegrityError
             from daecore.storage.index_key import IndexKeyUnavailable
 
+            if isinstance(exc, ResidencyEscalationRequired):
+                # Not a build failure: the caller records a residency skip and a
+                # daemon never self-fences. Re-raise so it is NOT logged as an
+                # error reindex event.
+                raise
             if isinstance(exc, IndexKeyUnavailable):
                 category = "index key unavailable"
             elif isinstance(exc, BuildIdentityError | BuildStateIntegrityError):
@@ -1041,6 +1101,33 @@ def _background_rebuild_and_swap_leased() -> bool:
             print(
                 f"daecore: background rebuild published with memory projection "
                 f"degraded ({error_type})",
+                file=sys.stderr,
+            )
+        publication_incomplete = result.get("publication_incomplete")
+        if publication_incomplete:
+            # NOT a build failure: the generation is served. Post-flip
+            # reconciliation did not finish, so the served index is knowably
+            # behind disk until a later build settles it — durable evidence,
+            # because a daemon-driven build has no exit code an operator reads.
+            # Checked independently of the projection above: one result can
+            # carry both.
+            try:
+                from daecore.server.watcher import _append_reindex_event
+
+                _append_reindex_event({
+                    "kind": "error",
+                    "source_path": "<automatic-index-build>",
+                    "error": f"publication incomplete: {publication_incomplete}",
+                    "inserted": 0,
+                    "deleted": 0,
+                    "unchanged": 0,
+                    "chunk_count": int(result.get("chunk_count", 0)),
+                })
+            except Exception:
+                pass
+            print(
+                f"daecore: background rebuild published with its publication "
+                f"incomplete ({publication_incomplete})",
                 file=sys.stderr,
             )
         with _state._singleton_lock:

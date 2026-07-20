@@ -491,7 +491,7 @@ def test_prompt_salience_env_knobs_are_independent():
 
 
 @pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
-def test_prompt_salience_template_has_no_sample_project_dependencies():
+def test_prompt_salience_template_has_no_external_project_dependencies():
     """The shipped salience relay must be generic Daecore template code."""
     script = (
         "const assert = require('node:assert/strict');"

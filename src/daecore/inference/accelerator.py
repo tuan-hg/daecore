@@ -13,6 +13,7 @@ import functools
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 
 _CPU_PROVIDER = "CPUExecutionProvider"
@@ -56,6 +57,25 @@ class RuntimeInstallPlan:
     package: str
     provider_mode: str
     label: str
+
+
+@dataclass(frozen=True)
+class MemorySnapshot:
+    """Point-in-time VRAM/RAM readings for a residency decision.
+
+    Every numeric field is best-effort: ``None`` means 'unknown', which a
+    residency decision treats as a valid conservative signal, never an error.
+    The ``*_source`` fields record which probe rung produced the numbers
+    (``'pynvml'`` | ``'nvidia-smi'`` | ``'registry-total-only'`` | ``'disabled'``
+    | ``'none'`` for VRAM; ``'psutil'`` | ``'none'`` for RAM).
+    """
+
+    vram_total_mb: float | None
+    vram_free_mb: float | None
+    vram_source: str
+    ram_total_mb: float | None
+    ram_available_mb: float | None
+    ram_source: str
 
 
 def _onnx_providers() -> tuple[tuple[str, ...], str | None]:
@@ -246,6 +266,175 @@ def detect_gpu_vram_gb() -> float | None:
     return _nvidia_smi_vram_gb() or _windows_registry_vram_gb()
 
 
+def _pynvml_vram_mb() -> tuple[float, float] | None:
+    """(total_mb, free_mb) for GPU 0 via NVML, or None on any failure.
+
+    Follows the reranker's NVML pattern (import, init, handle 0). Shutdown-safe:
+    NVML init/shutdown are reference-counted, so pairing them here cannot tear
+    down another component's live NVML handle. NEVER raises.
+    """
+    try:
+        import pynvml
+    except Exception:  # noqa: BLE001 - probe never raises
+        return None
+    try:
+        pynvml.nvmlInit()
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+        info = pynvml.nvmlDeviceGetMemoryInfo(handle)
+        total = float(info.total) / (1024.0 ** 2)
+        free = float(info.free) / (1024.0 ** 2)
+        return (total, free) if total > 0 else None
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        try:
+            pynvml.nvmlShutdown()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _nvidia_smi_vram_mb() -> tuple[float, float] | None:
+    """(total_mb, free_mb) of GPU 0 via ``nvidia-smi``, or None. NEVER raises.
+
+    Queries both fields in one shot; nvidia-smi emits ``"<total>, <free>"`` per
+    line under ``--format=csv,noheader,nounits`` (values in MiB).
+    """
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "--query-gpu=memory.total,memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    first = next((line.strip() for line in out.stdout.splitlines() if line.strip()), "")
+    parts = [p.strip() for p in first.split(",")]
+    if len(parts) < 2:
+        return None
+    try:
+        total = float(parts[0].split()[0])
+        free = float(parts[1].split()[0])
+    except (ValueError, IndexError):
+        return None
+    return (total, free) if total > 0 else None
+
+
+def _psutil_ram_mb() -> tuple[float, float] | None:
+    """(total_mb, available_mb) via ``psutil.virtual_memory()``, or None when
+    psutil is unavailable. NEVER raises."""
+    try:
+        import psutil
+
+        vm = psutil.virtual_memory()
+        return (float(vm.total) / (1024.0 ** 2), float(vm.available) / (1024.0 ** 2))
+    except Exception:  # noqa: BLE001 - probe never raises
+        return None
+
+
+def _residency_probe_disabled() -> bool:
+    """True when ``DAECORE_RESIDENCY_PROBE=off`` — an operator kill switch and
+    test hook that forces an all-unknown snapshot without touching the GPU."""
+    try:
+        from daecore import envconf
+
+        return str(envconf.get("DAECORE_RESIDENCY_PROBE") or "").strip().lower() == "off"
+    except Exception:  # noqa: BLE001 - an env read must not break the probe
+        return False
+
+
+def _compute_memory_snapshot() -> MemorySnapshot:
+    """Run the VRAM ladder (pynvml -> nvidia-smi -> registry-total) and the RAM
+    leg once. Each rung returns None on failure so the next runs; the OUTER
+    catch in :func:`probe_memory_snapshot` covers a rung that raises outright."""
+    if _residency_probe_disabled():
+        return MemorySnapshot(
+            vram_total_mb=None,
+            vram_free_mb=None,
+            vram_source="disabled",
+            ram_total_mb=None,
+            ram_available_mb=None,
+            ram_source="none",
+        )
+
+    vram_total: float | None = None
+    vram_free: float | None = None
+    vram_source = "none"
+    nvml = _pynvml_vram_mb()
+    if nvml is not None:
+        vram_total, vram_free = nvml
+        vram_source = "pynvml"
+    else:
+        smi = _nvidia_smi_vram_mb()
+        if smi is not None:
+            vram_total, vram_free = smi
+            vram_source = "nvidia-smi"
+        else:
+            registry_gb = _windows_registry_vram_gb()
+            if registry_gb is not None:
+                # Registry knows only total capacity; free stays unknown.
+                vram_total = registry_gb * 1024.0
+                vram_source = "registry-total-only"
+
+    ram = _psutil_ram_mb()
+    if ram is not None:
+        ram_total, ram_available = ram
+        ram_source = "psutil"
+    else:
+        ram_total = ram_available = None
+        ram_source = "none"
+
+    return MemorySnapshot(
+        vram_total_mb=vram_total,
+        vram_free_mb=vram_free,
+        vram_source=vram_source,
+        ram_total_mb=ram_total,
+        ram_available_mb=ram_available,
+        ram_source=ram_source,
+    )
+
+
+# Monotonic-clock TTL memo (module state). A CPython attribute swap is atomic
+# under the GIL, so a race can at worst recompute the snapshot twice — never
+# corrupt it — which is the stated tolerance; no lock is taken.
+_SNAPSHOT_TTL_SEC = 1.0
+_snapshot_memo: tuple[float, MemorySnapshot] | None = None
+
+
+def probe_memory_snapshot(*, refresh: bool = False) -> MemorySnapshot:
+    """Best-effort VRAM/RAM snapshot for a residency decision.
+
+    Probes are memoized for ~1 second (monotonic clock); ``refresh=True``
+    bypasses the memo. Like :func:`detect_gpu_vram_gb`, this NEVER raises — an
+    all-unknown snapshot is a valid 'use the conservative default' signal — and
+    it must NEVER be called from the ``/health`` hot path (see the accelerator
+    hot-path trap where shelling probes blocked the event loop). VRAM ladder:
+    pynvml (total+free) -> nvidia-smi (total+free) -> Windows registry
+    (total only) -> unknown; RAM via psutil. ``DAECORE_RESIDENCY_PROBE=off``
+    short-circuits to an all-unknown snapshot (``vram_source='disabled'``).
+    """
+    global _snapshot_memo
+    if not refresh:
+        memo = _snapshot_memo
+        if memo is not None and (time.monotonic() - memo[0]) < _SNAPSHOT_TTL_SEC:
+            return memo[1]
+    try:
+        snapshot = _compute_memory_snapshot()
+    except Exception:  # noqa: BLE001 - a probe must never raise; unknown is valid
+        snapshot = MemorySnapshot(None, None, "none", None, None, "none")
+    _snapshot_memo = (time.monotonic(), snapshot)
+    return snapshot
+
+
 def detect_accelerator_status() -> AcceleratorStatus:
     """Return the current ONNX provider + hardware state."""
 
@@ -334,6 +523,7 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
 
 __all__ = [
     "AcceleratorStatus",
+    "MemorySnapshot",
     "RuntimeInstallPlan",
     "accelerator_notice",
     "choose_runtime_install",
@@ -341,4 +531,5 @@ __all__ = [
     "detect_gpu_hardware",
     "detect_gpu_vram_gb",
     "format_runtime_install_hint",
+    "probe_memory_snapshot",
 ]

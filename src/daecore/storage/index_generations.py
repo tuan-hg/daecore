@@ -59,6 +59,40 @@ class GenerationSnapshotChangedError(RuntimeError):
     """The active generation did not stay stable long enough to capture."""
 
 
+class PointerDurabilityError(RuntimeError):
+    """The generation pointer could not be durably committed to storage.
+
+    ``committed`` locates the failure against the pointer replacement — the
+    commit point. ``False`` means the replacement was never attempted: the
+    previously served pointer is intact and the built target is unreferenced,
+    so a caller may discard it. ``True`` means the failure happened at or after
+    the replacement attempt: the installed pointer may already name the target
+    (a failed replace is ambiguous on filesystems that can apply the rename
+    before reporting the failure, and a readback failure follows a replace
+    that ran), so deleting the target could strand every reader on a dangling
+    pointer that forbids legacy fallback. Callers gate cleanup on
+    :func:`generation_may_be_referenced` rather than reading this directly.
+    """
+
+    def __init__(self, message: str, *, committed: bool = False) -> None:
+        super().__init__(message)
+        self.committed = committed
+
+
+def generation_may_be_referenced(exc: BaseException) -> bool:
+    """Whether a failed commit may have installed the pointer over its target.
+
+    The discard gate for every builder that cleans up after a failed
+    :func:`commit_generation`: when this returns ``True`` the activation
+    pointer may (or does) already name the generation the builder produced, and
+    unlinking that file would leave a dangling pointer whose every read fails
+    closed — the built index would be destroyed AFTER becoming the served one.
+    Any other exception is pre-commit by construction, so discarding the
+    target is safe.
+    """
+    return isinstance(exc, PointerDurabilityError) and exc.committed
+
+
 _lease_registry_lock = threading.Lock()
 _lease_registry: dict[str, threading.Lock] = {}
 
@@ -78,6 +112,7 @@ class GenerationSnapshot:
     path: Path
     generation: int | None
     token: tuple[int, float, int]
+    pointer_created_at: float | None
 
 
 @dataclass(frozen=True)
@@ -237,7 +272,7 @@ def begin_generation(base: str | Path) -> Path:
     try:
         ptr = read_pointer(base)
     except GenerationActivationError:
-        extant = _numeric_generations(base)
+        extant = numeric_generations(base)
         _unlink_generation_set(path for _, path in extant)
         n = max((g for g, _ in extant), default=0) + 1
     else:
@@ -404,15 +439,33 @@ def verify_index_file(path: str | Path) -> None:
 
 
 def commit_generation(base: str | Path, built_path: Path) -> Pointer:
-    """Verify the built file, then install it with one atomic pointer write.
+    """Verify the built file, then install it with one durable pointer write.
 
-    The pointer write is whole-file atomic replacement (write ``.tmp.<pid>``,
-    fsync, ``os.replace``): a crash at any point leaves either the previous
-    pointer or the new one, never a torn file. The previous generation stays
-    intact on disk for in-flight readers and one-cycle rollback.
+    The pointer is staged to a ``.tmp.<pid>`` file that is flushed to stable
+    storage, atomically renamed over the live pointer, and read back to confirm
+    the committed bytes reached disk. On NTFS the rename is issued write-through,
+    so a crash leaves the pointer either wholly the previous one or wholly the
+    new one, never torn; filesystems that cannot honor a write-through rename
+    get that ordering only to the extent they support it. A failure to durably
+    stage the pointer aborts before the rename; a crash after the activation
+    marker but before the pointer fails closed by design. The previous
+    generation stays intact on disk for in-flight readers and one-cycle
+    rollback.
+
+    The rename is the commit point, and the exception contract encodes it:
+    failures before the replacement attempt raise with ``committed=False``,
+    failures at or after it with ``committed=True``. A post-replacement
+    verification failure still raises — the operator must learn the pointer is
+    suspect — but the pointer may already name ``built_path``, so callers
+    consult :func:`generation_may_be_referenced` before discarding anything.
     """
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
+
+    # Function-scoped like every other import in this module: the crashpoint
+    # boundaries below are inert instrumentation, and binding them lazily keeps
+    # a test-only package off this module's import graph.
+    from daecore.testing.crashpoints import crashpoint
 
     require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
     base = Path(base)
@@ -422,6 +475,7 @@ def commit_generation(base: str | Path, built_path: Path) -> Pointer:
         raise ValueError(f'{built_path} is not a generation of {base}')
     generation = int(name[len(prefix):])
     verify_index_file(built_path)
+    crashpoint('generation-verified-pre-marker')
 
     # Encryption posture becomes irreversible before the generation pointer is
     # visible. A crash after publishing an encrypted pointer but before writing
@@ -438,6 +492,7 @@ def commit_generation(base: str | Path, built_path: Path) -> Pointer:
     # in this narrow window fails closed on restart instead of reopening a
     # stale legacy index. A subsequent retry can finish the pointer commit.
     _write_activation_marker(base)
+    crashpoint('activation-marker-published')
 
     pp = pointer_path(base)
     payload = json.dumps({
@@ -446,18 +501,64 @@ def commit_generation(base: str | Path, built_path: Path) -> Pointer:
         'filename': name,
         'created_at': time.time(),
     })
+    data = payload.encode('utf-8')
     tmp = pp.with_name(pp.name + f'.tmp.{os.getpid()}')
-    tmp.write_text(payload, encoding='utf-8')
+    # Stage the pointer durably BEFORE the rename. A flush failure here (a full
+    # or failing device) aborts publication rather than renaming a pointer whose
+    # bytes may never reach disk: the activation marker already forbids legacy
+    # fallback, so a half-published pointer must fail closed, not silently
+    # install. The tmp is cleaned up so a retry starts from a clean slate.
     try:
-        fd = os.open(tmp, os.O_RDWR)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
+            crashpoint('pointer-stage-open')
+            os.write(fd, data)
             os.fsync(fd)
         finally:
             os.close(fd)
-    except OSError:
-        pass
-    _replace_with_retry(tmp, pp)
-    _fsync_directory(pp.parent)
+    except OSError as exc:
+        _unlink_quietly(tmp)
+        raise PointerDurabilityError(
+            f'could not durably stage the generation pointer for {base}: {exc}'
+        ) from exc
+    crashpoint('pointer-tmp-fsynced')
+
+    # A non-transient rename failure (the bounded transient-sharing-violation
+    # retries inside _durable_replace are already exhausted) most likely leaves
+    # the previously served pointer untouched — but only most likely: a
+    # filesystem may apply the rename and then fail its write-through flush, so
+    # this arm is already at the commit point and marks the error committed.
+    # Surface it as the durability error callers already handle rather than
+    # leaking a raw OSError, and clear the staged tmp so a retry starts clean.
+    # The activation marker's own _durable_replace is deliberately left
+    # unwrapped.
+    try:
+        _durable_replace(tmp, pp)
+    except OSError as exc:
+        _unlink_quietly(tmp)
+        raise PointerDurabilityError(
+            f'could not durably install the generation pointer for {base}: {exc}',
+            committed=True,
+        ) from exc
+    crashpoint('pointer-replace-mid')
+
+    # Read the installed pointer back and confirm it holds the exact committed
+    # bytes. On a filesystem that cannot honor the write-through rename this is
+    # the last chance to catch a torn or unflushed pointer before it is trusted.
+    # The replacement already ran, so from here every failure is committed:
+    # loud, but forbidding the caller to destroy what the pointer may serve.
+    try:
+        installed = pp.read_bytes()
+    except OSError as exc:
+        raise PointerDurabilityError(
+            f'could not read back the generation pointer at {pp}: {exc}',
+            committed=True,
+        ) from exc
+    if installed != data:
+        raise PointerDurabilityError(
+            f'generation pointer at {pp} did not read back the committed bytes',
+            committed=True,
+        )
     created_at = time.time()
     return Pointer(generation=generation, path=built_path, created_at=created_at)
 
@@ -475,8 +576,7 @@ def _write_activation_marker(base: Path) -> None:
         handle.write(payload)
         handle.flush()
         os.fsync(handle.fileno())
-    _replace_with_retry(temp, marker)
-    _fsync_directory(marker.parent)
+    _durable_replace(temp, marker)
 
 
 def _fsync_directory(path: Path) -> None:
@@ -488,6 +588,14 @@ def _fsync_directory(path: Path) -> None:
             os.fsync(fd)
         finally:
             os.close(fd)
+    except OSError:
+        pass
+
+
+def _unlink_quietly(path: Path) -> None:
+    """Best-effort removal of a temp artifact; absence is success."""
+    try:
+        path.unlink()
     except OSError:
         pass
 
@@ -515,18 +623,21 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     generation lease) and everything else, the forbidden legacy file included,
     is reclaimed.
     """
+    from daecore.testing.crashpoints import crashpoint
+
+    crashpoint('generation-prune-pre')
     base = Path(base)
     try:
         ptr = read_pointer(base)
     except GenerationActivationError:
-        gens = sorted(_numeric_generations(base))
+        gens = sorted(numeric_generations(base))
         doomed = [path for _, path in gens[:-1]]
         doomed.extend([base, base.with_name(base.name + '.rebuild')])
         return _unlink_generation_set(doomed) + _sweep_orphaned_sidecars(base)
     if ptr is None:
         return 0
 
-    gens = _numeric_generations(base)
+    gens = numeric_generations(base)
     survivors = {g for g, _ in sorted(gens, reverse=True)[:max(keep, 1)]}
     survivors.add(ptr.generation)
 
@@ -537,7 +648,9 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     return _unlink_generation_set(doomed) + _sweep_orphaned_sidecars(base)
 
 
-def _numeric_generations(base: Path) -> list[tuple[int, Path]]:
+def numeric_generations(base: str | Path) -> list[tuple[int, Path]]:
+    """List bare numbered generations using the prune/doctor predicate."""
+    base = Path(base)
     prefix = base.name + '.gen-'
     out: list[tuple[int, Path]] = []
     for cand in base.parent.glob(base.name + '.gen-*'):
@@ -571,6 +684,21 @@ def _unlink_generation_set(victims) -> int:
     return removed
 
 
+def orphaned_generation_sidecars(base: str | Path) -> list[Path]:
+    """List generation WAL/SHM sidecars whose database file is absent."""
+    base = Path(base)
+    out: list[Path] = []
+    prefix = base.name + '.gen-'
+    for cand in base.parent.glob(base.name + '.gen-*'):
+        tail = cand.name[len(prefix):]
+        for suffix in ('-wal', '-shm'):
+            if tail.endswith(suffix) and tail[:-len(suffix)].isdigit():
+                if not cand.with_name(cand.name[:-len(suffix)]).exists():
+                    out.append(cand)
+                break
+    return out
+
+
 def _sweep_orphaned_sidecars(base: Path) -> int:
     """Reclaim ``gen-NNNN`` sidecars whose bare generation file is gone.
 
@@ -578,19 +706,35 @@ def _sweep_orphaned_sidecars(base: Path) -> int:
     filenames, so nothing else ever revisits these.
     """
     removed = 0
-    prefix = base.name + '.gen-'
-    for cand in base.parent.glob(base.name + '.gen-*'):
-        tail = cand.name[len(prefix):]
-        for suffix in ('-wal', '-shm'):
-            if tail.endswith(suffix) and tail[:-len(suffix)].isdigit():
-                if not cand.with_name(cand.name[:-len(suffix)]).exists():
-                    try:
-                        cand.unlink()
-                        removed += 1
-                    except OSError:
-                        pass
-                break
+    for cand in orphaned_generation_sidecars(base):
+        try:
+            cand.unlink()
+            removed += 1
+        except OSError:
+            pass
     return removed
+
+
+def observed_index_base(config=None) -> Path:
+    """Resolve the index base used by config-free status/health surfaces."""
+    if config is not None and getattr(config, 'index_path', None) is not None:
+        return Path(config.index_path)
+    from daecore import envconf
+    from daecore.paths import home
+
+    override = envconf.get('DAECORE_INDEX')
+    return Path(override) if override else home() / 'index.db'
+
+
+def served_generation_state(base: str | Path) -> tuple[int | None, float | None]:
+    """Tolerantly read the served generation number and pointer flip time."""
+    try:
+        pointer = read_pointer(base)
+    except Exception:  # noqa: BLE001 - observability must remain available
+        return (None, None)
+    if pointer is None:
+        return (None, None)
+    return (pointer.generation, pointer.created_at)
 
 
 def generation_token(base: str | Path) -> tuple[int, float, int]:
@@ -635,6 +779,7 @@ def capture_generation_snapshot(
             path=pointer.path if pointer is not None else base_path,
             generation=pointer.generation if pointer is not None else None,
             token=after,
+            pointer_created_at=pointer.created_at if pointer is not None else None,
         )
     raise GenerationSnapshotChangedError(
         f'active index changed repeatedly while capturing {base_path}'
@@ -643,6 +788,13 @@ def capture_generation_snapshot(
 
 _POINTER_REPLACE_RETRIES = 10
 _POINTER_REPLACE_BACKOFF_S = 0.05
+
+# Win32 MoveFileExW flags and error codes for the write-through pointer rename.
+_MOVEFILE_REPLACE_EXISTING = 0x1
+_MOVEFILE_WRITE_THROUGH = 0x8
+_ERROR_ACCESS_DENIED = 5
+_ERROR_SHARING_VIOLATION = 32
+_kernel32_move_file_ex = None  # cached MoveFileExW binding (Windows only)
 
 
 def _replace_with_retry(src: Path, dst: Path) -> None:
@@ -663,6 +815,60 @@ def _replace_with_retry(src: Path, dst: Path) -> None:
             if attempt == _POINTER_REPLACE_RETRIES - 1:
                 raise
             time.sleep(_POINTER_REPLACE_BACKOFF_S)
+
+
+def _win_move_file_ex(src: str, dst: str, flags: int) -> None:
+    """Rename *src* over *dst* via Win32 ``MoveFileExW``; raise on failure.
+
+    Isolated as a single seam so the durability flags are observable and the
+    kernel binding stays off the import path on non-Windows platforms.
+    """
+    import ctypes
+
+    global _kernel32_move_file_ex
+    move_file_ex = _kernel32_move_file_ex
+    if move_file_ex is None:
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        move_file_ex = kernel32.MoveFileExW
+        move_file_ex.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+        move_file_ex.restype = wintypes.BOOL
+        _kernel32_move_file_ex = move_file_ex
+    if not move_file_ex(src, dst, flags):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _durable_replace(src: Path, dst: Path) -> None:
+    """Rename *src* over *dst* so the visible result is old-or-new, never torn.
+
+    On Windows the rename is issued with ``MOVEFILE_WRITE_THROUGH`` so the
+    directory change is flushed to disk before returning, and a serving reader's
+    transient sharing violation (error 32; access-denied 5 is treated the same)
+    is retried on the same bounded envelope as :func:`_replace_with_retry`.
+    Elsewhere a plain ``os.replace`` plus a parent-directory fsync provides the
+    same ordering on filesystems that honor it. Used only for the activation
+    marker and the generation pointer, where durability of the rename itself is
+    load-bearing; other renames stay on :func:`_replace_with_retry`.
+    """
+    if os.name != 'nt':
+        os.replace(src, dst)
+        _fsync_directory(dst.parent)
+        return
+    flags = _MOVEFILE_REPLACE_EXISTING | _MOVEFILE_WRITE_THROUGH
+    for attempt in range(_POINTER_REPLACE_RETRIES):
+        try:
+            _win_move_file_ex(str(src), str(dst), flags)
+            return
+        except OSError as exc:
+            transient = getattr(exc, 'winerror', None) in (
+                _ERROR_SHARING_VIOLATION,
+                _ERROR_ACCESS_DENIED,
+            )
+            if transient and attempt < _POINTER_REPLACE_RETRIES - 1:
+                time.sleep(_POINTER_REPLACE_BACKOFF_S)
+                continue
+            raise
 
 
 def _wal(p: Path) -> Path:

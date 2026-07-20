@@ -47,3 +47,14 @@ def test_unknown_stage_is_rejected() -> None:
         assert "unknown build stage" in str(exc)
     else:  # pragma: no cover - assertion branch
         raise AssertionError("unknown stage must be rejected")
+
+
+def test_embed_start_offset_is_recorded_once(monkeypatch) -> None:
+    metrics = BuildMetrics(_started_at=10.0)
+    observed = iter((12.5, 99.0))
+    monkeypatch.setattr(build_metrics.time, "perf_counter", lambda: next(observed))
+
+    metrics.mark_embed_started()
+    metrics.mark_embed_started()
+
+    assert metrics.as_dict()["embed_started_after_ms"] == 2500.0

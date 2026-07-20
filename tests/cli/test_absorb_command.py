@@ -18,7 +18,7 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore.cli import cmd_absorb
+from daecore.cli import cmd_absorb, exit_codes
 from daecore.retrieval import indexer
 from daecore.storage.index_generations import index_exists
 from daecore.workspace.registry import load_registry, read_active_workspace
@@ -188,6 +188,33 @@ def test_absorb_build_failure_keeps_registry_and_returns_1(tmp_path, capsys):
     assert "indexing failed" in err
     assert "workspace registered; corpus projection remains unavailable" in err
     assert "indexing failed" in err        # build failure surfaced, not a traceback
+
+
+def test_absorb_withholds_ready_when_global_fallback_publication_is_incomplete(
+    tmp_path, monkeypatch, capsys,
+):
+    root = tmp_path / "repo-partial"
+    _make_workspace(
+        root,
+        doc_name="guide.md",
+        body="# Guide\n\nEnough durable content to enter the index.\n",
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.indexer.build_workspace_index",
+        lambda *_args, **_kwargs: {
+            "chunk_count": 1,
+            "workspaces": 1,
+            "scoped": False,
+            "publication_incomplete": "post-flip sources did not settle",
+        },
+    )
+
+    rc = cmd_absorb(SimpleNamespace(path=str(root), yes=True))
+
+    assert rc == exit_codes.PARTIAL
+    rendered = capsys.readouterr().err
+    assert "publication did not complete" in rendered
+    assert "Ready" not in rendered
 
 
 def test_absorb_emits_loading_states(tmp_path, capsys):
@@ -426,3 +453,69 @@ def test_absorb_refuses_when_approved_source_plan_becomes_stale(
     rendered = capsys.readouterr().err
     assert 'interactive approval granted' in rendered
     assert 'approved workspace intake no longer matches disk' in rendered
+
+
+def test_absorb_residency_escalation_keeps_registration_and_refuses_neutrally(
+    tmp_path, capsys,
+):
+    # A live full index build on hardware that cannot fit the models escalates
+    # to the exclusive offline maintenance path (the build core raises
+    # ResidencyEscalationRequired before any model loads). Absorb has already
+    # done its registration/config work -- that intake intent is durable and
+    # must stay done -- so the command keeps the registered workspace, refuses
+    # the build with a NEUTRAL message distinct from a generic 'indexing
+    # failed', and points at `daecore refresh` to complete it under
+    # maintenance. Exit is FAILED (1), never a raw traceback.
+    #
+    # Fault model: removing the specific `except ResidencyEscalationRequired`
+    # falls through to the generic build-failure handler, which prints the
+    # generic 'indexing failed' branch instead -- the message oracle below
+    # (tailored 'exclusive maintenance' PRESENT, generic 'indexing failed'
+    # ABSENT) flips. Mutating the handler to return OK is caught by the exit
+    # oracle (rc == 1). Rolling back the registry is caught by the persisted
+    # config-side-effect assertion.
+    from daecore.inference import residency
+    from daecore.inference.accelerator import MemorySnapshot
+
+    root = tmp_path / "repo-a"
+    _make_workspace(
+        root, doc_name="a.md",
+        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+
+    # A genuine OFFLINE_REQUIRED decision from the real pure decider (no free
+    # VRAM to hold a model), so str(exc) is the real neutral operator sentence.
+    constrained = MemorySnapshot(
+        vram_total_mb=4096.0, vram_free_mb=128.0, vram_source="test-constrained",
+        ram_total_mb=8192.0, ram_available_mb=2048.0, ram_source="test-constrained",
+    )
+    vram_reserve, ram_reserve = residency.resolve_reserves(constrained)
+    decision = residency.decide(
+        residency.BuildClass.FULL, constrained,
+        vram_reserve_mb=vram_reserve, ram_reserve_mb=ram_reserve,
+        profile=None, override=None,
+    )
+    assert decision.mode is residency.ResidencyMode.OFFLINE_REQUIRED
+
+    def _escalate(*_args, **_kwargs):
+        raise residency.ResidencyEscalationRequired(decision)
+
+    args = SimpleNamespace(path=str(root), yes=True)
+    with mock.patch.object(indexer, "build_workspace_index", _escalate):
+        rc = cmd_absorb(args)
+
+    assert rc == 1
+    # Config-side effect persisted: the workspace stays registered.
+    registry = load_registry()
+    assert registry is not None and len(registry.workspaces) == 1
+
+    err = capsys.readouterr().err
+    # Tailored neutral refusal, in the refresh live-escalation register.
+    assert "exclusive maintenance" in err
+    assert "daecore refresh" in err
+    # The decision's neutral one-sentence reason surfaced verbatim (no telemetry).
+    assert decision.reason in err
+    # NOT the generic build-failure branch, and never a raw traceback.
+    assert "indexing failed" not in err
+    assert "Traceback" not in err

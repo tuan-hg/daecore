@@ -11,6 +11,17 @@ from daecore.doctor.signals import DoctorFinding as DoctorFinding
 _EVENT_HISTORY_ACTIONABLE_WINDOW = timedelta(minutes=30)
 
 
+def coarse_age(seconds: float) -> str:
+    """Format an elapsed duration with one shared minute/hour/day policy."""
+    if seconds < 0:
+        return 'unknown'
+    if seconds < 3600:
+        return f'{int(seconds // 60)}m'
+    if seconds < 86400:
+        return f'{int(seconds // 3600)}h'
+    return f'{int(seconds // 86400)}d'
+
+
 @dataclass(frozen=True, slots=True)
 class WorkspaceTarget:
     """One root a workspace-scoped doctor check runs against.

@@ -730,6 +730,10 @@ class IndexProfile:
     indexed_at: str | None
     last_index_duration_ms: str | None
     source_counts: dict[str, int]
+    # When the pointer that published this generation was installed — i.e. the
+    # last atomic flip, not when the generation FILE was written. ``None`` for a
+    # pre-generational layout that has never been flipped.
+    pointer_created_at: float | None = None
 
 
 _OK_REPORT = DriftReport('ok', 'ok', True, True, False, 'schema current')
@@ -1633,11 +1637,14 @@ def read_index_profile(
     propagate so each operator surface can apply its own error policy without
     silently presenting a partial profile as healthy.
     """
-    from daecore.storage.index_generations import capture_generation_snapshot
+    from daecore.storage.index_generations import (
+        capture_generation_snapshot,
+    )
 
     base = Path(index_path)
     bound = snapshot or capture_generation_snapshot(base)
     resolved = Path(bound.path)
+    pointer_created_at = bound.pointer_created_at
     if not resolved.exists():
         return IndexProfile(
             index_path=base,
@@ -1652,6 +1659,7 @@ def read_index_profile(
             indexed_at=None,
             last_index_duration_ms=None,
             source_counts={},
+            pointer_created_at=pointer_created_at,
         )
     # The active generation can receive committed projection writes after
     # publication. Read it through SQLite's WAL-aware path, then prohibit SQL
@@ -1673,6 +1681,7 @@ def read_index_profile(
             indexed_at=get_meta(conn, 'indexed_at'),
             last_index_duration_ms=get_meta(conn, 'last_index_duration_ms'),
             source_counts=get_chunk_counts_by_source(conn),
+            pointer_created_at=pointer_created_at,
         )
     finally:
         conn.close()

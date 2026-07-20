@@ -79,6 +79,13 @@ ALLOWED: dict[str, set[str]] = {
     # cycle needs the facet constants extracted, tracked as future work.
     # operations: guarded store writers require admitted operation authority.
     "memory": {"inference", "observability", "operations", "storage"},
+    # resource_posture reads the inference memory probe (accelerator) and the
+    # pure residency decision to classify whether a refresh fits the live lane or
+    # must escalate to the offline fence — a downward dependency on the inference
+    # compute layer, matching memory / retrieval / doctor. No real import cycle:
+    # it reaches inference.{accelerator,residency}, neither of which imports
+    # operations.
+    "operations": {"inference"},
     "retrieval": {
         "config",
         "inference",

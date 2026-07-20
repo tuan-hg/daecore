@@ -700,8 +700,14 @@ class DmlBatchCapTests(unittest.TestCase):
         probe.assert_not_called()
 
     def test_resolve_zero_is_auto_from_detected_vram(self):
+        # Free unknown -> the pure total-VRAM tier stands. A live free reading
+        # only ever SHRINKS this tier (its own behavior is pinned in
+        # test_residency_build_leaves); here we hold it unknown to isolate tiers.
         with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '0'}), \
-                mock.patch(self._PROBE, return_value=24.0):
+                mock.patch(self._PROBE, return_value=24.0), \
+                mock.patch.object(
+                    indexer, 'probe_memory_snapshot',
+                    return_value=types.SimpleNamespace(vram_free_mb=None)):
             self.assertEqual(indexer._resolve_dml_embed_cap(), 48)
 
     def test_cpu_path_never_wraps_or_probes(self):
@@ -730,7 +736,10 @@ class DmlBatchCapTests(unittest.TestCase):
         #     base is scaled down: (16 * 512) // 1024 == 8.
         inner = _RecordingEmbedder(dim=4)
         with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '0'}), \
-                mock.patch(self._PROBE, return_value=8.0):
+                mock.patch(self._PROBE, return_value=8.0), \
+                mock.patch.object(
+                    indexer, 'probe_memory_snapshot',
+                    return_value=types.SimpleNamespace(vram_free_mb=None)):
             out = indexer._maybe_cap_dml_batch(
                 inner, ['DmlExecutionProvider', 'CPUExecutionProvider'])
         self.assertIsInstance(out, indexer._DmlBatchCapEmbedder)

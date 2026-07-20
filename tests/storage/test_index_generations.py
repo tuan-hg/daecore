@@ -24,8 +24,17 @@ Fault models covered:
   - generation_token must change across a flip even when the pointer file's
     (mtime, size) collide, else the daemon serves — then prunes out from under
     itself — a stale generation.
-  - commit_generation must survive a transient Windows sharing violation on the
-    pointer replace (a serving daemon holds the pointer open for read).
+  - commit_generation publishes the pointer durably: the staged pointer is
+    flushed before the rename (a flush failure aborts instead of installing a
+    non-durable pointer), the rename is issued write-through on Windows and
+    retried on a transient sharing violation, a non-transient rename failure
+    surfaces as the durability error rather than a raw OSError, and the
+    installed pointer is read back to reject a torn write.
+  - The exception contract distinguishes the replacement boundary: a failure
+    before the pointer replacement is attempted reports ``committed=False``
+    (the target is unreferenced and safe to discard); a failure at or after it
+    reports ``committed=True`` (the pointer may already name the target, so a
+    caller that deletes it strands every reader on a dangling pointer).
 """
 from __future__ import annotations
 
@@ -50,6 +59,40 @@ from daecore.storage.index_generations import (
 )
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
+
+
+def test_generation_discovery_helpers_share_prune_and_doctor_predicates(tmp_path):
+    base = tmp_path / 'index.db'
+    first = ig.generation_path(base, 1)
+    second = ig.generation_path(base, 2)
+    first.write_bytes(b'one')
+    second.write_bytes(b'two')
+    orphan_wal = ig.generation_path(base, 3).with_name(
+        ig.generation_path(base, 3).name + '-wal'
+    )
+    orphan_wal.write_bytes(b'wal')
+
+    assert ig.numeric_generations(base) == [(1, first), (2, second)]
+    assert ig.orphaned_generation_sidecars(base) == [orphan_wal]
+
+
+def test_served_generation_state_is_one_tolerant_pointer_observation(tmp_path):
+    base = tmp_path / 'index.db'
+    generation = ig.begin_generation(base)
+    conn = storage.open_db(generation)
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        conn.commit()
+    finally:
+        conn.close()
+    ig.commit_generation(base, generation)
+    pointer = ig.read_pointer(base)
+
+    assert ig.served_generation_state(base) == (
+        pointer.generation,
+        pointer.created_at,
+    )
+    assert ig.served_generation_state(tmp_path / 'missing.db') == (None, None)
 
 
 def _valid_db(path):
@@ -189,29 +232,288 @@ def test_capture_generation_snapshot_fails_after_bounded_contention(
         ig.capture_generation_snapshot(base, max_attempts=3)
 
 
-# --- commit_generation: survive a transient Windows sharing violation -------
+# --- commit_generation: durable pointer publication -------------------------
 
-def test_commit_generation_retries_pointer_replace_on_transient_permission_error(
-    tmp_path, monkeypatch,
-):
+def test_commit_generation_aborts_when_pointer_flush_fails(tmp_path, monkeypatch):
+    """A failed flush of the staged pointer must abort publication, not proceed.
+
+    The pointer tmp write is fsynced before the rename; if that flush fails
+    (a full or failing device) publication must raise instead of installing a
+    pointer whose bytes may never have reached disk. The previously served
+    pointer and its generation must survive untouched, and the aborted tmp is
+    cleaned up.
+
+    Fault caught: the flush error being swallowed (the historical
+    ``try/except OSError: pass`` around the tmp fsync) so a non-durable pointer
+    installs anyway. Kills that mutation: with the error swallowed the second
+    commit succeeds and advances the served pointer to generation 2, so
+    ``pytest.raises`` fails and the survival assertions break.
+    """
+    base = tmp_path / 'index.db'
+    _valid_db(generation_path(base, 1))
+    commit_generation(base, generation_path(base, 1))
+    assert read_pointer(base).generation == 1
+
+    second = _valid_db(generation_path(base, 2))
+    pp = pointer_path(base)
+    aborted_tmp = pp.with_name(pp.name + f'.tmp.{os.getpid()}')
+
+    def _flush_fails(_fd):
+        raise OSError(28, 'no space left on device')
+
+    # The activation marker already exists from the first commit, so the sole
+    # fsync reached during the second commit is the pointer tmp flush.
+    monkeypatch.setattr(ig.os, 'fsync', _flush_fails)
+
+    with pytest.raises(ig.PointerDurabilityError) as excinfo:
+        commit_generation(base, second)
+
+    monkeypatch.undo()
+    assert excinfo.value.committed is False, (
+        'a staging failure precedes the replacement — the target is provably '
+        'unreferenced and callers may discard it'
+    )
+    assert ig.generation_may_be_referenced(excinfo.value) is False
+    assert read_pointer(base).generation == 1, 'served pointer survives a failed publish'
+    assert resolve_index_path(base) == generation_path(base, 1)
+    assert not aborted_tmp.exists(), 'the aborted temp pointer is cleaned up'
+
+
+def test_commit_generation_rejects_torn_pointer_readback(tmp_path, monkeypatch):
+    """The post-rename readback must reject a pointer whose bytes differ.
+
+    After the rename the pointer is reopened and compared to the exact bytes
+    staged; content that does not match (a torn or partially flushed write)
+    aborts with the durability error. This is the last line of defense when the
+    filesystem cannot honor a write-through rename.
+
+    Fault caught: dropping the readback comparison entirely. Kills that
+    mutation: without the readback the corrupted pointer installs and commit
+    returns normally, so ``pytest.raises`` fails.
+    """
     base = tmp_path / 'index.db'
     g = _valid_db(generation_path(base, 1))
-    real_replace = os.replace
-    calls = {'n': 0}
+    real_durable = ig._durable_replace
 
-    def _flaky_replace(src, dst):
-        calls['n'] += 1
-        if calls['n'] == 1:
-            raise PermissionError(13, 'The process cannot access the file')
-        return real_replace(src, dst)
+    def _torn_replace(src, dst):
+        real_durable(src, dst)
+        if dst.name.endswith(ig.POINTER_SUFFIX):
+            dst.write_bytes(b'{"schema": 1, "generation": 1, "filename": "torn"}')
 
-    monkeypatch.setattr(ig.os, 'replace', _flaky_replace)
+    monkeypatch.setattr(ig, '_durable_replace', _torn_replace)
+
+    with pytest.raises(ig.PointerDurabilityError) as excinfo:
+        commit_generation(base, g)
+
+    assert excinfo.value.committed is True, (
+        'the replacement already ran — whatever the pointer now holds, deleting '
+        'the generation could strand it'
+    )
+    assert g.exists(), 'a post-replacement verification failure destroys nothing'
+
+
+def test_post_replacement_readback_failure_is_committed_and_the_new_pointer_serves(
+    tmp_path, monkeypatch,
+):
+    """A transient I/O failure on the pointer readback must read as committed.
+
+    The rename is the commit point; the readback that follows it is
+    verification. When that verification cannot run, the pointer on disk
+    already names the new generation, so the raised error must (a) carry
+    ``committed=True`` so no caller discards the generation the pointer now
+    serves, and (b) leave a state where a reader resolves the pointer and
+    opens the new generation normally once the transient clears.
+
+    Fault caught: treating every commit exception as pre-commit. Kills that
+    mutation: with ``committed`` hardcoded ``False`` (or the attribute
+    dropped), the committed assertion fails, and any caller-side discard would
+    also break the resolve/open assertions below.
+    """
+    base = tmp_path / 'index.db'
+    _valid_db(generation_path(base, 1))
+    commit_generation(base, generation_path(base, 1))
+    assert read_pointer(base).generation == 1
+
+    second = _valid_db(generation_path(base, 2))
+    real_read_bytes = Path.read_bytes
+
+    def _readback_fails(self):
+        if self.name.endswith(ig.POINTER_SUFFIX):
+            raise OSError(5, 'injected transient I/O error on readback')
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, 'read_bytes', _readback_fails)
+
+    with pytest.raises(ig.PointerDurabilityError) as excinfo:
+        commit_generation(base, second)
+
+    monkeypatch.undo()
+    assert excinfo.value.committed is True
+    assert ig.generation_may_be_referenced(excinfo.value) is True
+    assert isinstance(excinfo.value.__cause__, OSError)
+    # The failure was verification, not the flip: the new generation serves.
+    assert second.exists()
+    assert read_pointer(base).generation == 2
+    assert resolve_index_path(base) == second
+    sqlite3.connect(str(second)).close()
+
+
+def test_generation_may_be_referenced_classifies_foreign_exceptions_as_safe():
+    """Only a committed durability error forbids discarding the target.
+
+    Build failures, integrity failures, and staging failures are all pre-commit
+    by construction; classifying any of them as possibly-referenced would leak
+    every failed build's candidate forever.
+    """
+    assert ig.generation_may_be_referenced(RuntimeError('build failed')) is False
+    assert ig.generation_may_be_referenced(ig.IndexIntegrityError('bad db')) is False
+    assert ig.generation_may_be_referenced(
+        ig.PointerDurabilityError('stage failed', committed=False)
+    ) is False
+    assert ig.generation_may_be_referenced(
+        ig.PointerDurabilityError('readback failed', committed=True)
+    ) is True
+
+
+def test_commit_generation_wraps_nontransient_pointer_replace_failure(tmp_path, monkeypatch):
+    """A non-transient replace failure on the pointer surfaces as the durability error.
+
+    The bounded transient-sharing-violation retry lives inside
+    ``_durable_replace``; anything that escapes it (a persistent access error,
+    a full device) is non-transient and must not leak from ``commit_generation``
+    as a raw ``OSError`` — callers only handle ``PointerDurabilityError``. The
+    previously served pointer stays intact because the rename never landed.
+
+    Fault caught: dropping the wrap so the raw OSError escapes. Kills that
+    mutation: ``pytest.raises(PointerDurabilityError)`` would instead see the
+    bare OSError. Platform-independent — the ``_durable_replace`` seam is faked
+    wholesale, so no real rename primitive is exercised.
+    """
+    base = tmp_path / 'index.db'
+    _valid_db(generation_path(base, 1))
+    commit_generation(base, generation_path(base, 1))  # served gen 1 + activation marker
+    assert read_pointer(base).generation == 1
+
+    second = _valid_db(generation_path(base, 2))
+    real_durable = ig._durable_replace
+
+    def _replace_fails_on_pointer(src, dst):
+        # The activation marker already exists, so the only rename this second
+        # commit reaches is the pointer's; fail it non-transiently.
+        if dst.name.endswith(ig.POINTER_SUFFIX):
+            raise OSError(13, 'permission denied')
+        return real_durable(src, dst)
+
+    monkeypatch.setattr(ig, '_durable_replace', _replace_fails_on_pointer)
+
+    with pytest.raises(ig.PointerDurabilityError) as excinfo:
+        commit_generation(base, second)
+
+    monkeypatch.undo()
+    assert excinfo.value.committed is True, (
+        'a failed replace ATTEMPT is ambiguous — a filesystem may apply the '
+        'rename before reporting the failure, so the target must not be '
+        'discarded on this arm either'
+    )
+    assert second.exists()
+    assert read_pointer(base).generation == 1, 'served pointer survives a non-transient replace failure'
+    assert resolve_index_path(base) == generation_path(base, 1)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='write-through rename is a Windows primitive')
+def test_pointer_commit_requests_write_through_replace(tmp_path, monkeypatch):
+    """The pointer rename must request MOVEFILE_WRITE_THROUGH on Windows.
+
+    No byte-level oracle can observe whether a rename was flushed through the
+    disk cache, so this pins the promised durability flag at the ctypes seam.
+
+    Fault caught: issuing the rename without the write-through bit (a plain
+    ``os.replace`` or MOVEFILE_REPLACE_EXISTING alone). Kills that mutation: the
+    recorded flags for the pointer rename would not equal REPLACE_EXISTING set
+    together with WRITE_THROUGH.
+    """
+    base = tmp_path / 'index.db'
+    g = _valid_db(generation_path(base, 1))
+    real_move = ig._win_move_file_ex
+    seen = []
+
+    def _spy(src, dst, flags):
+        seen.append((dst, flags))
+        return real_move(src, dst, flags)
+
+    monkeypatch.setattr(ig, '_win_move_file_ex', _spy)
+
+    commit_generation(base, g)
+
+    pointer_flags = [flags for dst, flags in seen if dst.endswith(ig.POINTER_SUFFIX)]
+    assert pointer_flags, 'the pointer commit did not use the write-through rename primitive'
+    expected = ig._MOVEFILE_REPLACE_EXISTING | ig._MOVEFILE_WRITE_THROUGH
+    assert all(flags == expected for flags in pointer_flags)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='sharing-violation retry is a Windows path')
+def test_pointer_commit_retries_transient_sharing_violation(tmp_path, monkeypatch):
+    """A serving reader holding the pointer open triggers a retried rename.
+
+    On Windows a reader without FILE_SHARE_DELETE makes the rename fail with a
+    sharing violation (error 32); that handle is short-lived, so the bounded
+    retry wins and the commit still lands a valid pointer.
+
+    Fault caught: not retrying the sharing violation (raising on the first
+    failure). Kills that mutation: only one attempt is recorded and the commit
+    raises instead of returning generation 1.
+    """
+    base = tmp_path / 'index.db'
+    g = _valid_db(generation_path(base, 1))
+    real_move = ig._win_move_file_ex
+    calls = {'pointer': 0}
+
+    def _flaky_move(src, dst, flags):
+        if dst.endswith(ig.POINTER_SUFFIX):
+            calls['pointer'] += 1
+            if calls['pointer'] == 1:
+                raise OSError(13, 'sharing violation', dst, ig._ERROR_SHARING_VIOLATION)
+        return real_move(src, dst, flags)
+
+    monkeypatch.setattr(ig, '_win_move_file_ex', _flaky_move)
+    monkeypatch.setattr(ig.time, 'sleep', lambda _s: None)
 
     ptr = commit_generation(base, g)
 
-    assert calls['n'] >= 2, 'pointer replace must retry after a transient PermissionError'
+    assert calls['pointer'] >= 2, 'the pointer rename must retry a transient sharing violation'
     assert ptr.generation == 1
     assert read_pointer(base).generation == 1
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='sharing-violation retry is a Windows path')
+def test_pointer_commit_raises_after_persistent_sharing_violation(tmp_path, monkeypatch):
+    """A sharing violation that never clears must raise after the bounded retry.
+
+    Fault caught: an unbounded retry loop, or giving up before the envelope is
+    spent. Kills those mutations: the attempt count is pinned to exactly
+    ``_POINTER_REPLACE_RETRIES`` and the commit must raise. An exhausted retry
+    is a genuine pointer-durability failure, so it surfaces as
+    ``PointerDurabilityError`` (the original OSError chained), not a raw OSError.
+    """
+    base = tmp_path / 'index.db'
+    g = _valid_db(generation_path(base, 1))
+    real_move = ig._win_move_file_ex
+    attempts = {'pointer': 0}
+
+    def _always_busy(src, dst, flags):
+        if dst.endswith(ig.POINTER_SUFFIX):
+            attempts['pointer'] += 1
+            raise OSError(13, 'sharing violation', dst, ig._ERROR_SHARING_VIOLATION)
+        return real_move(src, dst, flags)
+
+    monkeypatch.setattr(ig, '_win_move_file_ex', _always_busy)
+    monkeypatch.setattr(ig.time, 'sleep', lambda _s: None)
+
+    with pytest.raises(ig.PointerDurabilityError) as excinfo:
+        commit_generation(base, g)
+
+    assert attempts['pointer'] == ig._POINTER_REPLACE_RETRIES
+    assert isinstance(excinfo.value.__cause__, OSError)
 
 
 def test_generation_lease_covers_entire_local_lifecycle(tmp_path):
@@ -254,7 +556,7 @@ def test_candidate_acquisition_quarantines_rejected_candidate_and_sidecars(tmp_p
     assert len(acquired.quarantined) == 3
     assert not candidate.exists()
     assert all(path.exists() for path in acquired.quarantined)
-    assert ig._numeric_generations(base) == []
+    assert ig.numeric_generations(base) == []
 
 
 def test_candidate_probe_error_preserves_candidate_for_environmental_retry(tmp_path):
@@ -413,11 +715,36 @@ def test_prune_sweeps_sidecars_orphaned_from_their_generation(tmp_path):
     assert live_wal.exists(), 'sidecars of a live generation are untouched'
 
 
+def _pin_roomy_residency_probe(monkeypatch):
+    """Pin the live VRAM/RAM probe the way the build-suite conftests do.
+
+    The residency gate shells out to a host probe and escalates a genuinely
+    constrained host to the offline path; these two tests exercise publication
+    ordering, not residency, so the decision must not depend on the machine
+    running the suite.
+    """
+    from daecore.inference.accelerator import MemorySnapshot
+    from daecore.retrieval import indexer
+    from daecore.retrieval.build import pipeline
+
+    roomy = MemorySnapshot(
+        vram_total_mb=49152.0,
+        vram_free_mb=40960.0,
+        vram_source='test-roomy',
+        ram_total_mb=65536.0,
+        ram_available_mb=49152.0,
+        ram_source='test-roomy',
+    )
+    monkeypatch.setattr(indexer, 'probe_memory_snapshot', lambda **_k: roomy)
+    monkeypatch.setattr(pipeline, 'probe_memory_snapshot', lambda **_k: roomy)
+
+
 def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch):
     from daecore.config import SecurityConfig, load_config
     from daecore.retrieval import indexer
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    _pin_roomy_residency_probe(monkeypatch)
     config = load_config(repo_root=tmp_path)
     config = replace(
         config,
@@ -456,6 +783,7 @@ def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatc
     from daecore.storage.index_key import IndexKeyUnavailable
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    _pin_roomy_residency_probe(monkeypatch)
     config = load_config(repo_root=tmp_path)
     config = replace(
         config,

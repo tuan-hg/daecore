@@ -1986,11 +1986,50 @@ def _dispatch() -> int:
         return bare_rc
     args = parser.parse_args()
     operation_type = operation_type_for_cli(args)
+    # Resolve automatic offline escalation BEFORE the scope opens: a
+    # resource-heavy refresh that must run offline has to be admitted under the
+    # maintenance-fence type, never the shared live lease (posture cannot be
+    # rewritten once a live scope has admitted).
+    operation_type = _resolve_dispatch_residency(args, operation_type)
     with operation_scope(operation_type, initiator=Initiator.CLI):
         _maybe_autonomous_forget_sweep(args)
         _maybe_capture_drift(args)
         handler = _build_command_handlers()[args.cmd]
         return handler(args)
+
+
+def _resolve_dispatch_residency(args, operation_type: str) -> str:
+    """Resolve automatic offline escalation for a resource-heavy refresh.
+
+    Returns the operation type the command must be admitted under, and stashes
+    the residency decision on ``args`` (private attr) so ``cmd_refresh`` binds
+    the SAME decision it was admitted under. Only a build-shaped refresh
+    (``--all`` / ``--reembed-only``) is considered; a bare/scoped refresh and
+    every other command pass through WITHOUT loading config, so their behaviour
+    (including the pre-config intake refusal) is byte-for-byte unchanged. Any
+    failure — a config-load or probe hiccup — falls back to the live type so a
+    residency problem can neither crash dispatch nor swallow a clean refusal.
+    """
+    from daecore.operations.registry import REFRESH_OPERATION_TYPE
+
+    if operation_type != REFRESH_OPERATION_TYPE:
+        return operation_type
+    if not (
+        bool(getattr(args, 'rebuild_global', False))
+        or bool(getattr(args, 'reembed_only', False))
+    ):
+        return operation_type
+    try:
+        from daecore.cli.common import _load_config
+        from daecore.operations.resource_posture import resolve_cli_residency
+
+        rewritten, decision = resolve_cli_residency(
+            operation_type, args, _load_config(args)
+        )
+    except Exception:  # noqa: BLE001 - a residency hiccup must never crash dispatch
+        return operation_type
+    args._daecore_residency_decision = decision
+    return rewritten
 
 
 def _designed_bare_screens(parser, argv) -> int | None:

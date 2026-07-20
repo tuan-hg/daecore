@@ -40,6 +40,97 @@ def test_index_profile_reads_identity_and_metadata_from_one_generation(tmp_path)
     assert profile.source_counts == {}
 
 
+def test_index_profile_carries_the_pointer_flip_timestamp(tmp_path):
+    """``pointer_created_at`` is the recorded flip time, not a derived guess.
+
+    Fault model: the field is fabricated from the generation file's mtime or
+    from ``time.time()`` at read time. Both would look plausible while
+    reporting when the FILE was written rather than when the pointer that
+    published it was installed — the observable an operator needs to reason
+    about "how long has this generation been served". Exact equality with the
+    on-disk pointer record kills both substitutions.
+    """
+    import json
+
+    from daecore import storage
+    from daecore.storage import index_generations as generations
+
+    base = tmp_path / 'index.db'
+    generation = generations.begin_generation(base)
+    conn = storage.open_db(generation)
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        conn.commit()
+    finally:
+        conn.close()
+    generations.commit_generation(base, generation)
+
+    recorded = json.loads(
+        generations.pointer_path(base).read_text(encoding='utf-8')
+    )['created_at']
+
+    profile = storage.read_index_profile(base)
+
+    assert profile.pointer_created_at == recorded
+
+
+def test_index_profile_uses_the_timestamp_bound_to_its_generation_snapshot(tmp_path):
+    """A later pointer flip cannot relabel an already-pinned profile."""
+    from daecore import storage
+    from daecore.storage import index_generations as generations
+
+    base = tmp_path / 'index.db'
+    first = generations.begin_generation(base)
+    conn = storage.open_db(first)
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        conn.commit()
+    finally:
+        conn.close()
+    generations.commit_generation(base, first)
+    snapshot = generations.capture_generation_snapshot(base)
+    first_created_at = generations.read_pointer(base).created_at
+
+    second = generations.begin_generation(base)
+    conn = storage.open_db(second)
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        conn.commit()
+    finally:
+        conn.close()
+    generations.commit_generation(base, second)
+
+    profile = storage.read_index_profile(base, snapshot=snapshot)
+
+    assert profile.generation == 1
+    assert profile.pointer_created_at == first_created_at
+    assert profile.pointer_created_at != generations.read_pointer(base).created_at
+
+
+def test_index_profile_has_no_flip_timestamp_without_a_pointer(tmp_path):
+    """A pre-generational index has never been flipped; the field stays None.
+
+    Fault model: a legacy layout reports ``0.0`` (which renders as the epoch,
+    i.e. "flipped 56 years ago") or raises because the pointer read was not
+    tolerant of the pre-cutover state.
+    """
+    from daecore import storage
+
+    base = tmp_path / 'index.db'
+    conn = storage.open_db(base)
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        conn.commit()
+    finally:
+        conn.close()
+
+    profile = storage.read_index_profile(base)
+
+    assert profile.exists is True
+    assert profile.generation is None
+    assert profile.pointer_created_at is None
+
+
 def test_index_profile_reads_committed_wal_state_from_active_generation(tmp_path):
     from daecore import storage
     from daecore.storage import index_generations as generations

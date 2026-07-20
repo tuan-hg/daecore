@@ -790,6 +790,7 @@ def _restore_sqlite_index(config, backup_dir: Path, manifest: dict[str, Any]) ->
         begin_generation,
         commit_generation,
         generation_lease,
+        generation_may_be_referenced,
         prune_generations,
     )
     from daecore.storage.index_key import (
@@ -818,7 +819,11 @@ def _restore_sqlite_index(config, backup_dir: Path, manifest: dict[str, Any]) ->
             commit_generation(dest, built)
             prune_generations(dest)
     except Exception as exc:
-        if built is not None:
+        # A commit failure at or after the pointer replacement may leave the
+        # pointer naming the restored generation; unlinking it would strand
+        # every reader on a dangling pointer. Only a provably pre-commit
+        # failure cleans up the restore target.
+        if built is not None and not generation_may_be_referenced(exc):
             for residue in _index_sidecars(built):
                 residue.unlink(missing_ok=True)
         raise BackupRestoreError(

@@ -40,6 +40,7 @@ def _process_peak_rss_bytes() -> int | None:
 
 @dataclass
 class BuildMetrics:
+    _started_at: float = field(default_factory=time.perf_counter, repr=False)
     stage_seconds: dict[str, float] = field(default_factory=dict)
     vectors_reused_candidate: int = 0
     vectors_reused_serving: int = 0
@@ -53,6 +54,15 @@ class BuildMetrics:
     quarantined_files: int = 0
     repeated_work_upper_bound_items: int = 0
     peak_rss_bytes: int | None = None
+    embed_started_after_ms: float | None = None
+
+    def mark_embed_started(self) -> None:
+        """Record the real pre-embed offset once for interruption calibration."""
+        if self.embed_started_after_ms is None:
+            self.embed_started_after_ms = round(
+                max(0.0, time.perf_counter() - self._started_at) * 1000,
+                2,
+            )
 
     def sample_peak_rss(self) -> None:
         observed = _process_peak_rss_bytes()
@@ -108,6 +118,7 @@ class BuildMetrics:
                 self.repeated_work_upper_bound_items
             ),
             "peak_rss_mb": peak_rss_mb,
+            "embed_started_after_ms": self.embed_started_after_ms,
         }
 
     def persistent_dict(self) -> dict[str, object]:

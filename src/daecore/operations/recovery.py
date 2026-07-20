@@ -200,6 +200,16 @@ _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
         "daecore.cli.store.encrypt.cleanup",
         "plaintext-cleanup-v1",
     ): _CONTINUATION_ADAPTER,
+    # An interrupted resource-escalated refresh attests the current durable
+    # index as its one proven continuation (the build kernel retains a
+    # resumable candidate and never tears the serving pointer). Refresh writes
+    # no store journal, so the shared continuation adapter — whose per-kind
+    # reason table is keyed to store-journal kinds — does not apply; a thin
+    # attest-current adapter owns this kind instead.
+    (
+        "daecore.cli.refresh.offline",
+        "resource-escalated-refresh-v1",
+    ): ("daecore.operations.resource_posture", "RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER"),
 }
 
 

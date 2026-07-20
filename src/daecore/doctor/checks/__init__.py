@@ -63,6 +63,12 @@ from daecore.doctor.checks.encryption import (  # noqa: F401
     _check_projection_outbox_lag,
     _check_tpm_unavailable_after_opt_in,
 )
+from daecore.doctor.checks.generations import (  # noqa: F401
+    _check_generation_artifacts,
+    _check_generation_integrity,
+    _check_generation_pointer,
+    _check_generation_publication,
+)
 from daecore.doctor.checks.index import (  # noqa: F401
     _INGEST_PERF_WARN_FACTOR,
     _check_config,
@@ -72,6 +78,8 @@ from daecore.doctor.checks.index import (  # noqa: F401
     _check_index,
     _check_ingest_perf,
     _check_overlapping_sources,
+    _check_residency_decision,
+    _check_residency_skip,
     _check_sample_query,
     _check_schema,
     _check_source_quality,
@@ -164,6 +172,10 @@ for _n in (
     '_check_embed_geometry',
     '_check_embedder_cache',
     '_check_env_shadow',
+    '_check_generation_artifacts',
+    '_check_generation_integrity',
+    '_check_generation_pointer',
+    '_check_generation_publication',
     '_check_index',
     '_check_ingest_perf',
     '_check_keychain_unreachable_at_startup',
@@ -180,6 +192,8 @@ for _n in (
     '_check_python',
     '_check_read_audit_rate',
     '_check_reconciler_readback',
+    '_check_residency_decision',
+    '_check_residency_skip',
     '_check_reranker_cache',
     '_check_runtime_current',
     '_check_runtime_install_isolation',
@@ -1578,6 +1592,13 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('admission-prototypes', _check_admission_prototypes, ARG_CONFIG),
     ('gpu', _check_gpu, ARG_NONE),
     ('index', _check_index, ARG_CONFIG),
+    # Generational index health — which generation is served, what residue is
+    # reclaimable around it, whether it verifies, and whether its publication
+    # completed. Grouped with `index` because they share the same snapshot.
+    ('generation-pointer', _check_generation_pointer, ARG_CONFIG),
+    ('generation-artifacts', _check_generation_artifacts, ARG_CONFIG),
+    ('generation-integrity', _check_generation_integrity, ARG_CONFIG),
+    ('generation-publication', _check_generation_publication, ARG_CONFIG),
     ('schema', _check_schema, ARG_CONFIG),
     ('embed-geometry', _check_embed_geometry, ARG_CONFIG),
     ('source-quality', _check_source_quality, ARG_CONFIG),
@@ -1585,6 +1606,8 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('source-globs', _check_overlapping_sources, ARG_CONFIG),
     ('discovery-cascade-notice', _check_discovery_cascade_notice, ARG_CONFIG),
     ('ingest-perf', _check_ingest_perf, ARG_CONFIG),
+    ('residency-decision', _check_residency_decision, ARG_CONFIG),
+    ('residency-skip', _check_residency_skip, ARG_CONFIG),
     ('sample-query', _check_sample_query, ARG_CONFIG),
     ('memory-store', _check_memory_store_from_stats, ARG_MEMORY_STATS),
     ('setup-split-scope', _check_setup_split_scope, ARG_PROJECT_ROOT),

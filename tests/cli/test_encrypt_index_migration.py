@@ -162,6 +162,67 @@ def test_apply_runs_complete_cutover_and_emits_flat_verdict(
     assert 'lifecycle:' not in rendered
 
 
+def test_encryption_cutover_reports_incomplete_index_publication_as_a_gap(
+    monkeypatch, tmp_path,
+) -> None:
+    config = _config(tmp_path / 'home')
+    inv = SimpleNamespace(outbox_pending=0, deadletters=0)
+
+    class _Backend:
+        @staticmethod
+        def clear_projection_outbox():
+            return 0
+
+    class _Store:
+        backend = _Backend()
+        memory_dir = tmp_path / 'memory'
+
+        @contextmanager
+        def _locked(self):
+            yield
+
+    store = _Store()
+    monkeypatch.setattr(migrate, '_render_inventory', lambda _inv: None)
+    monkeypatch.setattr(migrate, 'inventory_index_migration', lambda _cfg: inv)
+    monkeypatch.setattr(migrate, '_assert_preconditions', lambda *_args: None)
+    monkeypatch.setattr(migrate, 'MemoryStore', lambda *_args, **_kwargs: store)
+    monkeypatch.setattr(migrate, '_ingest_legacy_queue', lambda *_a, **_k: (0, 0))
+    monkeypatch.setattr(migrate, '_import_stamp_ledger', lambda *_a: 0)
+    monkeypatch.setattr(migrate, '_encrypt_plaintext_forget_snapshots', lambda *_a: 0)
+    monkeypatch.setattr(migrate, '_remove_plaintext_queue_and_ledger', lambda *_a: 0)
+    monkeypatch.setattr(
+        migrate,
+        '_rebuild_encrypted_index',
+        lambda *_a: {
+            'chunk_count': 3,
+            'publication_incomplete': 'post-flip sources did not settle',
+        },
+    )
+    monkeypatch.setattr(
+        migrate, '_verify_encrypted_index', lambda *_a: (tmp_path / 'gen-1', 0),
+    )
+    monkeypatch.setattr(migrate, '_purge_plaintext_index_artifacts', lambda *_a: 0)
+    monkeypatch.setattr(migrate, '_post_migration_gaps', lambda *_a: [])
+    monkeypatch.setattr(
+        'daecore.storage.index_generations.resolve_index_path',
+        lambda _base: tmp_path / 'plaintext-index.db',
+    )
+    monkeypatch.setattr(
+        'daecore.storage.index_key.is_plaintext_sqlite', lambda _path: True,
+    )
+
+    _result, gaps = migrate._apply_index_encryption_owned(
+        SimpleNamespace(ingest_deadletter=False),
+        config,
+        SimpleNamespace(
+            mark_cutover=lambda: None,
+            operation_context=SimpleNamespace(require=lambda *_args: None),
+        ),
+    )
+
+    assert any('publication' in gap and 'post-flip' in gap for gap in gaps)
+
+
 def test_preview_does_not_enter_offline_maintenance_when_store_is_relocated(
     monkeypatch, tmp_path,
 ) -> None:

@@ -480,6 +480,45 @@ def cmd_version(args):
 _STATUS_JSON_SCHEMA = 1
 
 
+def _read_served_generation() -> tuple[int | None, float | None]:
+    """The served index generation and when its pointer was installed.
+
+    Reads the generation pointer directly rather than the daemon's ``/health``
+    snapshot: the generation is a property of the INDEX, not of the daemon, so
+    it must still answer after a `daecore refresh` with no daemon running —
+    which is precisely when an operator checks whether the rebuild landed.
+
+    The index location honours ``DAECORE_INDEX`` and otherwise takes the
+    installation default. A ``[index] path`` relocation declared in a
+    ``daecore.toml`` is not resolved here: ``status`` loads no config, and
+    reporting nothing is the correct degrade — the daemon's ``/health``
+    reflects the real configured location for that case.
+
+    Tolerant: the pointer read RAISES in the fail-closed state (generations
+    activated, pointer unusable), and `status` must report rather than crash.
+    """
+    from daecore.storage.index_generations import (
+        observed_index_base,
+        served_generation_state,
+    )
+
+    return served_generation_state(observed_index_base())
+
+
+def _fmt_generation(number: int, last_flip: float | None) -> str:
+    """``7 (flipped 2h 15m ago)`` — the served generation and its flip age."""
+    import time
+
+    from daecore.doctor.live_status import _fmt_duration
+
+    if not last_flip:
+        return str(number)
+    age = time.time() - float(last_flip)
+    if age < 0:
+        return str(number)
+    return f'{number} (flipped {_fmt_duration(age)} ago)'
+
+
 def cmd_status(args):
     """Report per-scope enabled/disabled state + memory-store presence.
 
@@ -526,6 +565,18 @@ def cmd_status(args):
             from daecore.daemon.maintenance.status import read_maintenance_status
 
             _maintenance = read_maintenance_status().as_dict()
+        # Residency observability: per-model warmth from /health, plus the durable
+        # daemon skip marker (a deferred background rebuild). The marker is
+        # home-scoped and independent of daemon liveness, read through the shared
+        # tolerant reader as the consuming seam.
+        _d_model_residency = _snap.get('model_residency')
+        from daecore.operations import resource_posture as _resource_posture
+        _residency_skip = _resource_posture.read_daemon_residency_skip(None)
+        # Served index generation. Read from the pointer on disk, NOT from the
+        # daemon snapshot: the generation is a property of the index, so it
+        # must still report after a refresh with no daemon running — the same
+        # shape as the durable residency-skip marker above.
+        _generation, _last_flip = _read_served_generation()
         return (
             report,
             project_root,
@@ -538,6 +589,10 @@ def cmd_status(args):
             _d_countdown,
             _d_locked,
             _maintenance,
+            _d_model_residency,
+            _residency_skip,
+            _generation,
+            _last_flip,
         )
 
     gathered_ok, gathered = machine.guard_json_call(
@@ -560,7 +615,22 @@ def cmd_status(args):
         _d_countdown,
         _d_locked,
         _maintenance,
+        _d_model_residency,
+        _residency_skip,
+        _generation,
+        _last_flip,
     ) = gathered
+
+    # Compact residency-skip JSON: only the neutral note + timestamp cross the
+    # machine surface — never the decision's raw vram/ram telemetry.
+    _residency_skip_json = (
+        {
+            'recorded_at': _residency_skip.get('recorded_at'),
+            'note': _residency_skip.get('note'),
+        }
+        if isinstance(_residency_skip, dict)
+        else None
+    )
 
     if as_json:
         payload = {
@@ -572,6 +642,23 @@ def cmd_status(args):
                 'models_warm': _d_models_warm if _daemon_alive else None,
                 'idle_countdown_sec': _d_countdown if _daemon_alive else None,
                 'locked': _d_locked if _daemon_alive else None,
+            },
+            # Residency observability. Top-level (not under `daemon`) so the
+            # exact-dict `daemon` contract stays intact; additive, so the
+            # envelope schema_version is unchanged. model_residency reflects the
+            # live daemon; skip is a durable marker independent of liveness.
+            'residency': {
+                'model_residency': _d_model_residency if _daemon_alive else None,
+                'skip': _residency_skip_json,
+            },
+            # Served index generation. Top-level for the same reason as
+            # `residency`: the `daemon` object is pinned by exact-dict
+            # equality, so an additive field must not land inside it. Both
+            # members are None before anything is published and in the
+            # fail-closed state where the pointer no longer resolves.
+            'generation': {
+                'number': _generation,
+                'last_flip': _last_flip,
             },
             'maintenance': _maintenance,
             'user': {
@@ -594,11 +681,13 @@ def cmd_status(args):
 
     if _daemon_alive:
         from daecore.doctor.live_status import _fmt_duration as _dfmt
+        from daecore.doctor.live_status import _fmt_model_residency
         term.panel('daemon', [
             ('state', 'running', ('green',)),
             ('bind', f'{_d_host}:{_d_port}'),
             ('accelerator', _d_accel_label),
             ('models', _d_models_str),
+            ('model residency', _fmt_model_residency(_d_model_residency)),
             ('idle shutdown in', _dfmt(_d_countdown)),
             (
                 'store',
@@ -632,6 +721,16 @@ def cmd_status(args):
             maintenance_rows.append(('detail', _maintenance['detail']))
         term.panel('maintenance', maintenance_rows, stream=sys.stdout)
 
+    # Durable residency-skip marker: a background rebuild the daemon deferred
+    # because the host could not fit the models. Neutral one-liner — no path, no
+    # telemetry — independent of daemon liveness.
+    if isinstance(_residency_skip, dict):
+        term.step(
+            'info', 'background index rebuild deferred',
+            detail='run `daecore refresh` to perform it',
+            stream=sys.stdout,
+        )
+
     # One aligned block; a deliberately disabled scope is an operator choice,
     # not a failure — it renders as plain state, with the re-enable action as
     # a single hint below. Sentinel paths stay in --json (diagnostic detail).
@@ -640,6 +739,10 @@ def cmd_status(args):
         ('memory store', 'present' if report.memory_store_present else 'absent'),
         ('user scope', 'disabled' if report.user_disabled else 'enabled'),
     ]
+    # Served generation belongs to the environment panel, not the daemon panel:
+    # it is an on-disk property and must render whether or not a daemon is up.
+    if _generation is not None:
+        env_rows.append(('generation', _fmt_generation(_generation, _last_flip)))
     project_disabled = report.project_disabled and report.project_sentinel is not None
     if report.project_sentinel is not None:
         env_rows.append(('project scope', 'disabled' if project_disabled else 'enabled'))

@@ -941,6 +941,41 @@ def _accelerator_info_cached() -> dict | None:
         return _ACCEL_INFO_CACHE
 
 
+def _read_generation_state() -> tuple[int | None, float | None]:
+    """The served index generation and when its pointer was installed.
+
+    Deliberately CHEAP: this reads the generation pointer — a few dozen bytes
+    of JSON — and never opens the index. `/health` is polled on a ~1s budget by
+    the status and refresh-notice surfaces, so an index open (or worse, an
+    integrity check) on this path would stall the event loop.
+
+    The index location comes from the already-published daemon config when
+    there is one, read WITHOUT ``_state._singleton_lock``. That lock is held
+    across the multi-second model/store construction in server/lifecycle, so
+    acquiring it here would stall a /health GET through a cold load — the same
+    lock-free discipline the model_residency block follows. The read is a
+    single atomic attribute lookup on already-published state. Before the
+    config is published, the installation default location is used.
+
+    Deliberately NOT memoized, unlike the accelerator block above: that is
+    static for a process lifetime, whereas the generation changes on every
+    flip. Caching it would make the one field whose purpose is observing flips
+    report a stale generation.
+    """
+    from daecore.storage.index_generations import (
+        observed_index_base,
+        served_generation_state,
+    )
+
+    try:
+        from daecore.server import _state
+        config = getattr(_state, '_config', None)
+        base = observed_index_base(config)
+    except Exception:  # noqa: BLE001 — /health must stay serializable
+        return (None, None)
+    return served_generation_state(base)
+
+
 def _build_health_snapshot() -> dict:
     """Compose the /health response payload.
 
@@ -1001,9 +1036,39 @@ def _build_health_snapshot() -> dict:
     except Exception:  # noqa: BLE001
         models_warm = False
 
+    # Per-model residency booleans — purely explanatory visibility for the status
+    # and doctor surfaces. These must NEVER feed a resource budget: the
+    # free-memory probe (daecore.operations.resource_posture) is the sole
+    # authority on whether a build fits. Read WITHOUT _state._singleton_lock: that
+    # lock is held across the multi-second model/store construction in
+    # server/lifecycle, so acquiring it here would stall a /health GET through a
+    # cold load. Each read is a single atomic `is not None` check on
+    # already-published state, safe to observe lock-free — the same lock-free
+    # shape as the models_warm read above.
+    try:
+        from daecore.server import _state as _residency_state
+        _embedder_resident = _residency_state._model is not None
+        _searcher_resident = _residency_state._searcher is not None
+    except Exception:  # noqa: BLE001 — /health must stay serializable if state is broken
+        _embedder_resident = _searcher_resident = False
+    try:
+        from daecore.memory import engine as _mem_engine
+        _write_classifier_resident = bool(_mem_engine._write_classifier_loaded)
+    except Exception:  # noqa: BLE001 — independent path; a broken read degrades to False
+        _write_classifier_resident = False
+    model_residency = {
+        'embedder': _embedder_resident,
+        'searcher': _searcher_resident,
+        'write_classifier': _write_classifier_resident,
+    }
+
     # Static per process — detected once + cached so /health never re-spawns the
     # GPU-detection subprocesses on the event loop.
     accelerator_info = _accelerator_info_cached()
+
+    # Served-generation observability. Pointer-only read: no index open, no
+    # memoization (see _read_generation_state).
+    generation, last_flip = _read_generation_state()
 
     idle_timeout_sec: int | None
     try:
@@ -1033,7 +1098,13 @@ def _build_health_snapshot() -> dict:
         'last_update': last_update,
         'last_index_duration_ms': _read_last_index_duration_ms(),
         'models_warm': models_warm,
+        'model_residency': model_residency,
         'accelerator': accelerator_info,
+        # Which index generation is served, and when its pointer was installed
+        # (the last atomic flip). None before anything is published, and in the
+        # fail-closed state where the pointer no longer resolves.
+        'generation': generation,
+        'last_flip': last_flip,
         'idle_timeout_sec': idle_timeout_sec,
         'locked': {
             'active': _locked.locked,
