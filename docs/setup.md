@@ -3,16 +3,16 @@
 `daecore setup` is the host-wiring step inside the normal
 `daecore install` bootstrap. It is still callable directly when you only
 need to refresh host adapters. It writes host-specific adapter files so
-every MCP-aware agent treats Daecore as the workspace's augmented memory
-layer — not a passive search server.
+every MCP-aware agent receives the same versioned Daecore policy for context
+orientation, evidence retrieval, and generated-memory lifecycle actions.
 
 Without `daecore setup`, the MCP `instructions=` block delivers framing at
 session handshake; that framing fades from the agent's working context
 after ~10-20 turns. `daecore setup` installs per-turn reinforcement
 (SessionStart banner, SessionStart daemon auto-spawn, daemon-backed
 UserPromptSubmit reflex injection with local telemetry and dedup, Stop-time
-write nudge, and PreToolUse subagent reminder) plus a cross-host `AGENTS.md`
-primer.
+adoption evidence, and PreToolUse subagent boundary reminder) plus a cross-host
+`AGENTS.md` primer.
 
 ## Quick start
 
@@ -148,8 +148,8 @@ agent discipline — install once per machine) and **project-scope**
 ### Scope rationale
 
 - **User-scope** for hooks, settings patches, and the Cursor rule:
-  the agent discipline (intent->tool table, write nudge, subagent
-  reminder) is identical across every workspace. Installing once per
+  the agent-use policy, adoption recorder bridge, and subagent boundary are
+  identical across every workspace. Installing once per
   machine means a fresh `git clone` immediately has Daecore framing
   without re-running setup.
 - **User-scope** for `~/.claude/CLAUDE.md`: Claude Code instruction
@@ -270,18 +270,28 @@ marker comments themselves are inert.
 ## Adoption instrumentation
 
 Per-session adoption is recorded automatically at
-`~/.daecore/adoption-ledger.jsonl` by the Stop hook. One line per session:
+`~/.daecore/adoption-ledger.jsonl`. The Stop hook sends bounded counters over
+stdin to an internal Daecore recorder; it never writes or trims the ledger
+itself. One materialized row represents each retained logical session. An
+abridged row looks like this:
 
 ```json
-{"session_id": "...", "ts": "2026-05-12T...", "total_tool_calls": 47,
- "edits": 12, "recall_calls": 8, "remember_calls": 3,
- "brief_calls": 1}
+{"schema_version":2,"fingerprint_version":"hmac-sha256.v1",
+ "policy_version":"agent-use.v1","host_adapter":"claude-code",
+ "session_id_hash":"<keyed digest>","ended_at":"2026-07-20T18:00:00Z",
+ "substantive":true,"brief_calls":1,"history_calls":1,
+ "lifecycle_action_with_prior_daecore_context_call_count":2,
+ "lifecycle_action_without_prior_daecore_context_call_count":0,
+ "finding_codes":[]}
 ```
 
-The session-start banner reads the last 5 entries and shows a rolling
-adoption rate at the top of every session. The Stop hook emits a
-`[DAECORE FINDING]` line at session end when a substantive session
-(>=12 tool calls or >=3 edits) called `remember` zero times.
+The session-start banner asks the same Daecore schema owner for a summary and
+shows context-before-action and lifecycle-preflight coverage. Repeated Stop
+events update the same session row and do not create extra samples. The ledger
+retains the 200 most recently advanced sessions under an OS lock and atomic
+replacement. It stores no raw session identifier, prompt, query, retrieved
+content, memory content, transcript body, or source path. A Stop finding names
+a missing evidence preflight; it never rewards memory-write volume.
 
 The salience relay writes a separate local-only trace at
 `~/.claude/hooks/data/daecore-reflex-trace.jsonl` (or the project-scope

@@ -14,11 +14,21 @@ import re
 import shutil
 import sys
 from dataclasses import dataclass
+from functools import cached_property
 from importlib import import_module, resources
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from daecore.agent_use.policy import (
+    POLICY_VERSION as AGENT_USE_POLICY_VERSION,
+)
+from daecore.agent_use.policy import (
+    RenderProfile as AgentUseRenderProfile,
+)
+from daecore.agent_use.policy import (
+    render_agent_use_policy,
+)
 from daecore.config.schema import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL
 from daecore.paths import relay_script_path
 
@@ -49,7 +59,8 @@ class RenderParams:
     daecore_command: str
     daecore_root: str = ''
 
-    def as_mapping(self) -> dict[str, str]:
+    @cached_property
+    def _mapping(self) -> dict[str, str]:
         """Return the flat string mapping the renderer needs.
 
         Path values use forward slashes so substitution into JSON templates
@@ -78,7 +89,26 @@ class RenderParams:
             'mcp_json_args': self.mcp_json_args,
             'daecore_command': _fwd(self.daecore_command),
             'daecore_root': _fwd(self.daecore_root),
+            'agent_use_policy_version': AGENT_USE_POLICY_VERSION,
+            'agent_use_policy_parent': render_agent_use_policy(
+                AgentUseRenderProfile.PARENT
+            ),
+            'agent_use_policy_server': render_agent_use_policy(
+                AgentUseRenderProfile.SERVER
+            ),
+            'agent_use_policy_banner_json': json.dumps(
+                render_agent_use_policy(AgentUseRenderProfile.BANNER),
+                ensure_ascii=False,
+            ),
+            'agent_use_policy_subagent_json': json.dumps(
+                render_agent_use_policy(AgentUseRenderProfile.SUBAGENT),
+                ensure_ascii=False,
+            ),
         }
+
+    def as_mapping(self) -> dict[str, str]:
+        """Return an isolated render mapping without recomputing policy variants."""
+        return dict(self._mapping)
 
 
 def build_render_params(

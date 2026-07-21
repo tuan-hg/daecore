@@ -16,6 +16,9 @@ from daecore.auto_init.walker import (
     DEFAULT_SKIP_DIRS,
     INDEXABLE_SUFFIXES,
     LARGE_CHANGELOG_BYTES,
+    WALK_DEPTH_CAP,
+    _iter_dir,
+    _walk_root,
     discover_candidates,
 )
 
@@ -124,3 +127,64 @@ def test_discovers_txt_and_jsonl_extensions(tmp_path):
     assert {"docs/a.md", "docs/b.txt", "docs/c.jsonl"} <= paths
     assert "docs/d.py" not in paths
     assert INDEXABLE_SUFFIXES == frozenset({".md", ".txt", ".jsonl"})
+
+
+def test_walk_deduplicates_aliases_that_resolve_to_the_same_file(tmp_path, monkeypatch):
+    """Directory junctions must not yield the same canonical candidate twice."""
+    _seed(tmp_path, {"docs/note.md": "# one canonical document"})
+    (tmp_path / "alias").mkdir()
+    canonical = tmp_path / "docs" / "note.md"
+    aliased = tmp_path / "alias" / ".." / "docs" / "note.md"
+
+    def _aliased_walk(*_args, **_kwargs):
+        yield canonical, 1
+        yield aliased, 1
+
+    monkeypatch.setattr("daecore.auto_init.walker._iter_dir", _aliased_walk)
+    candidates = []
+    _walk_root(
+        root=tmp_path,
+        repo_root=tmp_path,
+        skip_dirs=DEFAULT_SKIP_DIRS,
+        candidates=candidates,
+        excluded=[],
+        seen=set(),
+    )
+
+    assert [candidate.rel_path for candidate in candidates] == ["docs/note.md"]
+
+
+def test_deep_alias_does_not_consume_shallow_directory_identity(tmp_path, monkeypatch):
+    """A depth-rejected alias must not hide an in-cap canonical directory."""
+    shallow = tmp_path / "docs"
+    shallow.mkdir()
+    (shallow / "note.md").write_text("# canonical", encoding="utf-8")
+    deep = tmp_path
+    for index in range(WALK_DEPTH_CAP + 1):
+        deep = deep / f"deep-{index}"
+        deep.mkdir()
+    (deep / "note.md").write_text("# alias", encoding="utf-8")
+
+    from daecore.auto_init import walker
+
+    original_identity = walker._path_identity
+
+    def _alias_identity(path: Path) -> str:
+        if path in {shallow, deep}:
+            return "shared-directory-identity"
+        return original_identity(path)
+
+    monkeypatch.setattr(walker, "_path_identity", _alias_identity)
+    original_iterdir = Path.iterdir
+
+    def _ordered_root_entries(path: Path):
+        if path == tmp_path:
+            return iter((shallow, tmp_path / "deep-0"))
+        return original_iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", _ordered_root_entries)
+    excluded = []
+    walked = list(_iter_dir(tmp_path, tmp_path, frozenset(), excluded))
+
+    assert shallow / "note.md" in {path for path, _depth in walked}
+    assert any("exceeds cap" in item.reason for item in excluded)

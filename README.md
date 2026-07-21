@@ -44,14 +44,18 @@ search box.
 - **Recoverable forget** — `daecore store forget --workspace WORKSPACE`, `--before DATE`, and `--all` schedule generated-memory deletion after a 24-hour delay with exact typed confirmation. `daecore store forget --status` lists pending operations, `--cancel ID` aborts during the delay window, and `daecore store recover --from SNAPSHOT` restores an executed pre-forget snapshot within the 30-day recovery window. Forget is CLI-only and not exposed through MCP.
 - **Security defaults** — model id allow-list, `[[sources]]` repo-root containment, MCP write-tool guard (`refresh_archive` requires `DAECORE_MCP_ALLOW_REFRESH=1`), native MCP tool deadlines (`DAECORE_MCP_TOOL_TIMEOUT_SEC`, default 30s), schema-mismatch errors with non-destructive readers, atomic build + Windows EBUSY recovery, control-char + length / threshold / `max_results` clamps on every MCP input.
 - **Local query log** — MCP recalls and `brief` calls append local NDJSON to `~/.daecore/queries.jsonl` by default so Console can show recent activations and coverage. Nothing is sent to a service. Disable writes with `DAECORE_QUERY_LOG=0`, override the path with `DAECORE_QUERY_LOG_PATH`, and clear from Console settings or `daecore report observability reset` when needed.
-- **Event semantic conventions** — `mcp_events.jsonl`, `daemon_events.jsonl`, `reindex_events.jsonl`, `queries.jsonl`, the Archon audit log, and `adoption-ledger.jsonl` share a checked event-name registry and lightweight payload validation. Runtime writers drop unknown event names for known Daecore logs, and `daecore verify events --home ~/.daecore` lints existing logs for CI or operator checks.
+- **Agent-use policy and local adoption evidence** — server instructions and managed Claude, Codex, Cursor, Copilot, and AGENTS surfaces render one versioned policy for intent routing, bounded query repair, evidence preflight, and memory lifecycle choices. Claude's Stop adapter records content-free counters as one keyed row per logical session. Raw host session identifiers, prompts, queries, retrieved content, and memory content are never stored in the adoption ledger.
+- **Event semantic conventions** — `mcp_events.jsonl`, `daemon_events.jsonl`, `reindex_events.jsonl`, `queries.jsonl`, and the Archon audit log share a checked event-name registry and lightweight payload validation. Runtime writers drop unknown event names for known Daecore logs, and `daecore verify events --home ~/.daecore` lints existing logs for CI or operator checks. The adoption ledger is a materialized local summary, not an event stream.
 - **Operational repair helpers** — `daecore runtime hosts` detects MCP host config drift by default (`--apply` rewrites supported drifted configs), `daecore store relocate --to PATH` moves Daecore state off virtualized filesystems, and the launcher enforces an overall daemon spawn budget so broken auto-spawns fail with an explicit action hint.
 
 ## Why this exists
 
 Long-running coding sessions accumulate hard-won knowledge: bug post-mortems, architectural decisions, governance rules, and how-tos. That knowledge often lives in markdown files that agents do not read automatically. Daecore makes those files queryable through MCP so the agent can retrieve the relevant decision or lesson before repeating old work.
 
-Daecore indexes that markdown corpus once, exposes it to your agent through MCP tool calls, and self-refreshes when the underlying files change. Drop-in via `.mcp.json`; no cloud, no API keys, no recurring cost at query time.
+Daecore indexes that markdown corpus, exposes it to your agent through MCP
+tool calls, and refreshes it when the explicit synchronization command runs.
+The current live watcher is not a synchronization guarantee. Drop-in via
+`.mcp.json`; no cloud, no API keys, no recurring cost at query time.
 
 ## How Daecore compares
 
@@ -247,8 +251,6 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore store import FILE [--force]` | Restore a portable generated-memory archive and refresh the index |
 | `daecore store backup DIR [--force]` | Create a coherent same-host backup directory |
 | `daecore store restore DIR [--force] [--confirm-key-migration]` | Restore a full backup directory |
-| `daecore maintenance status [--json]` | Inspect an active or interrupted installation-maintenance barrier |
-| `daecore maintenance recover [--apply] [--json]` | Preview, then apply, a recovery action proven by sealed operation evidence |
 | `daecore report inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
 | `daecore memory sync-native [--confirm-detected]` | Resynchronize consented Claude/Codex native-memory files into generated memory |
 | `daecore store forget --workspace WORKSPACE \| --before DATE \| --all` | Schedule generated-memory deletion after exact typed confirmation and a 24-hour delay |

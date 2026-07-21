@@ -777,7 +777,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'setup-ledger-writer': RemediationEntry(
         tier=SafetyTier.AUTO,
         fn=_remediate_setup_drift,
-        description='Re-render setup to install the adoption-ledger Stop hook.',
+        description='Re-render setup to install the adoption recorder bridge.',
     ),
     'setup-schema-version': RemediationEntry(
         tier=SafetyTier.AUTO,

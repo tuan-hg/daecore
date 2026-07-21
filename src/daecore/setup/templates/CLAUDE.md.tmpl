@@ -1,30 +1,3 @@
 <!-- daecore-setup:begin section=daecore-memory-layer -->
-## Daecore First
-
-Before non-trivial work, call Daecore, the live agent context layer. It is
-not just memory: it composes the live/configured canonical corpus (rules,
-ADRs, docs, runbooks, design/spec canon; subject to index freshness),
-generated memory, timeline/history context, and lifecycle/conflict
-governance. Tools are intent-routed — pick by question type and use
-several across a task as different questions arise:
-
-- `mcp__daecore__brief("<task>")` — default for planning / cross-cutting changes; retrieval-only packet with canonical corpus + generated memory. Canonical corpus has higher default authority, but conflict is an investigation trigger: canon may be stale and generated memory may be correct.
-- `mcp__daecore__recall_decisions("<topic>")` — ADR rationale; call before Tier-1 surface changes (money-movement, auth, schema).
-- `mcp__daecore__recall_constraints("<topic>")` — active rules, policies, conventions, and invariants that must be followed.
-- `mcp__daecore__recall_mechanism("<topic>")` — how a system works: how a system, component, schema, or API is structured, connected, or behaves.
-- `mcp__daecore__recall_procedure("<topic>")` — how to perform an operation: sequenced steps, commands, or checklists for a task, runbook, or migration.
-- `mcp__daecore__recall_risks("<topic>")` — past TRAPs, resolved errors with root cause + fix, known pitfalls.
-- `mcp__daecore__recall_memory("<topic>")` — generated adaptive memory (lower default authority than canon, but it may be fresher).
-- `mcp__daecore__recall_timeline("<topic>")` — date-ordered stream; "what changed around \<when\>?"
-- `mcp__daecore__recall_history()` — parameter-less recency; "what changed most recently?"
-- `mcp__daecore__remember(content)` — write durable memory proactively, not just at the end and not just for failures. A decision, a preference, an important observation, a constraint, a reusable insight — anything you'd want a future session to know, the way a person keeps notes. Content is free-form; the classifier stamps the facets. Over-write rather than under-write.
-- Lazy-loaded runtimes: if `mcp__daecore__remember` is not visible, use the host's tool discovery/search for "Daecore remember write durable memory", then call it. Do not route write intent through `mcp__daecore__brief("remember: ...")`; `brief` is retrieval-only and will not persist memory.
-- `mcp__daecore__supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` — when a generated memory is wrong or stale: retire it (omit `new_content`) or replace it with corrected content. Reversible at any time via `mcp__daecore__revert_correction(correction_id)`.
-- `mcp__daecore__merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)` — fold ≥2 duplicate or fragment memories into ONE corrected record (the N→1 sibling of supersede). One atomic, reversible correction: a single `revert_correction` restores every merged memory. Prefer this over superseding the same set one at a time.
-- `mcp__daecore__annotate_memory(target_memory_id, annotation_class, content, evidence_refs?)` — attach a non-mutating signal to a generated memory without disposing it. Use class `conflicts_with` (with the canonical chunk id in `evidence_refs`) to record a memory↔canon disagreement when certainty is insufficient to supersede. Other classes: `stale`, `confirmed`, `rejected`, `corrected`, `grounded`, `custom`.
-- Before writing a decision or verdict, `brief` the topic first. If the same decision already exists, `supersede_memory` / `annotate_memory` / `merge_memories` it instead of writing a near-twin — exact-dedup catches identical restatements, but a reworded verdict still lands as a fresh record.
-
-A `recall_X` zero-result is a **semantic answer** ("nothing logged on this topic"), not a routing failure — the body itself routes to the right sibling source.
-
-Full intent table + authority model + write policy: `AGENTS.md § Daecore — live agent context layer`.
+{{agent_use_policy_parent}}
 <!-- daecore-setup:end section=daecore-memory-layer -->

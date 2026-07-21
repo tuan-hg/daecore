@@ -18,6 +18,20 @@ from pathlib import Path
 RELAY_PROTOCOL_VERSION = 1
 
 
+def _fingerprint(
+    package_root: Path,
+    version: str,
+    package_evidence: str,
+) -> str:
+    digest = hashlib.sha256()
+    digest.update(str(package_root).encode("utf-8", errors="surrogateescape"))
+    digest.update(b"\0")
+    digest.update(version.encode("utf-8", errors="surrogateescape"))
+    digest.update(b"\0")
+    digest.update(package_evidence.encode("utf-8", errors="surrogateescape"))
+    return digest.hexdigest()[:32]
+
+
 @lru_cache(maxsize=1)
 def runtime_fingerprint() -> str:
     """Return a stable fingerprint for the Daecore package currently imported.
@@ -31,10 +45,6 @@ def runtime_fingerprint() -> str:
     import daecore
 
     package_root = Path(daecore.__file__).resolve().parent
-    digest = hashlib.sha256()
-    digest.update(str(package_root).encode("utf-8", errors="surrogateescape"))
-    digest.update(b"\0")
-
     try:
         dist = metadata.distribution("daecore")
         version = dist.version
@@ -42,15 +52,54 @@ def runtime_fingerprint() -> str:
         dist = None
         version = getattr(daecore, "__version__", "0.0.0")
 
-    digest.update(version.encode("utf-8", errors="surrogateescape"))
-    digest.update(b"\0")
-
     record = dist.read_text("RECORD") if dist is not None else None
-    if record:
-        digest.update(record.encode("utf-8", errors="surrogateescape"))
-    else:
-        digest.update(_source_tree_snapshot(package_root).encode("utf-8", errors="surrogateescape"))
-    return digest.hexdigest()[:32]
+    evidence = record if record else _source_tree_snapshot(package_root)
+    return _fingerprint(package_root, version, evidence)
+
+
+@lru_cache(maxsize=8)
+def runtime_fingerprint_for_install(runtime_root: Path) -> str | None:
+    """Read the fingerprint a side-by-side runtime will report.
+
+    The stable launcher may itself be imported from a source checkout or an
+    older seed environment while ``runtime/current`` names the daemon it will
+    actually spawn. Reading the target's immutable wheel metadata avoids both
+    importing that runtime into this process and confusing launcher identity
+    with daemon identity.
+    """
+    try:
+        root = Path(runtime_root).expanduser().resolve()
+    except OSError:
+        return None
+
+    candidates = [root / "Lib" / "site-packages"]
+    for base in ("lib", "lib64"):
+        candidates.extend(sorted((root / base).glob("python*/site-packages")))
+    sites = [site for site in candidates if (site / "daecore" / "__init__.py").is_file()]
+    if len(sites) != 1:
+        return None
+
+    site = sites[0]
+    dist_dirs = sorted(path for path in site.glob("daecore-*.dist-info") if path.is_dir())
+    if len(dist_dirs) != 1:
+        return None
+    dist_dir = dist_dirs[0]
+    try:
+        metadata_text = (dist_dir / "METADATA").read_text(encoding="utf-8")
+        record = (dist_dir / "RECORD").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    version = next(
+        (
+            line.partition(":")[2].strip()
+            for line in metadata_text.splitlines()
+            if line.lower().startswith("version:")
+        ),
+        "",
+    )
+    if not version:
+        return None
+    return _fingerprint((site / "daecore").resolve(), version, record)
 
 
 def _source_tree_snapshot(package_root: Path) -> str:
@@ -68,4 +117,8 @@ def _source_tree_snapshot(package_root: Path) -> str:
     return "\n".join(rows)
 
 
-__all__ = ["runtime_fingerprint", "RELAY_PROTOCOL_VERSION"]
+__all__ = [
+    "runtime_fingerprint",
+    "runtime_fingerprint_for_install",
+    "RELAY_PROTOCOL_VERSION",
+]

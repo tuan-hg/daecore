@@ -48,6 +48,7 @@ _CLI_PATHS = (
     "use", "setup", "install", "uninstall", "disable", "version", "update",
     "reconcile", "migrate-schema", "restart", "enable", "status", "doctor", "serve",
     "maintenance status", "maintenance recover",
+    "_adoption-record", "_adoption-summary",
     "console", "search", "remember", "brief", "memory search", "memory activate",
     "memory decay", "memory resolve-conflicts", "memory conflicts",
     "memory apply-resolution", "memory synthesize", "memory budget", "memory graph",
@@ -255,8 +256,10 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "version": _SAFE_OBSERVE,
     "status": _SAFE_OBSERVE,
     "maintenance status": _SAFE_OBSERVE,
+    "_adoption-summary": _SAFE_OBSERVE,
     "disable": _SAFE_CONTROL_MUTATE,
     "serve": _SAFE_CONTROL_MUTATE,
+    "_adoption-record": _SAFE_CONTROL_MUTATE,
     "maintenance recover": {
         "preview": _SAFE_CONTROL_MUTATE,
         "apply": _SAFE_CONTROL_MUTATE,

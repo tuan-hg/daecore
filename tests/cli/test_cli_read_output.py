@@ -77,6 +77,51 @@ def test_search_zero_state_is_a_precondition_with_exact_refresh_fix(
     assert "Traceback" not in captured.err
 
 
+@pytest.mark.usefixtures("generation_publication_authority")
+def test_search_accepts_a_generational_index_without_a_legacy_base_file(
+    monkeypatch, tmp_path, capsys,
+):
+    from daecore import storage
+    from daecore.retrieval import indexer, searcher
+    from daecore.storage.index_generations import begin_generation, commit_generation
+
+    index_base = tmp_path / "index.db"
+    generation = begin_generation(index_base)
+    conn = storage.open_db(generation)
+    try:
+        storage.init_schema(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    commit_generation(index_base, generation)
+    assert not index_base.exists()
+    monkeypatch.setattr(retrieval, "_load_config", lambda _args: _config(index_base))
+    monkeypatch.setattr(indexer, "_index_is_stale", lambda _config: False)
+
+    class _Model:
+        def embed(self, _texts):
+            return [[0.0]]
+
+    class _Searcher:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def search(self, *_args, **_kwargs):
+            return []
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(indexer, "make_embedder", lambda **_kwargs: _Model())
+    monkeypatch.setattr(searcher, "SemanticSearcher", _Searcher)
+
+    code = retrieval.cmd_search(_search_args())
+
+    captured = capsys.readouterr()
+    assert code == exit_codes.OK
+    assert "no index" not in captured.err
+
+
 def test_search_auto_refresh_refuses_resource_escalation_without_a_crash(
     monkeypatch, tmp_path, capsys,
 ):

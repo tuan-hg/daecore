@@ -82,6 +82,33 @@ def test_show_dev_reveals_dev_only_commands() -> None:
         assert visible in commands
 
 
+def test_internal_machine_bridges_never_appear_in_help() -> None:
+    for env in (None, {'DAECORE_SHOW_DEV': '1'}):
+        root = _run_cli('--help', env=env)
+        assert root.returncode == 0
+        commands = _screen_commands(root.stdout)
+        assert 'maintenance' not in commands
+        assert '_adoption-record' not in commands
+        assert '_adoption-summary' not in commands
+
+        maintenance = _run_cli('maintenance', '--help', env=env)
+        assert maintenance.returncode == 0
+        maintenance_commands = _screen_commands(maintenance.stdout)
+        assert 'status' not in maintenance_commands
+        assert 'recover' not in maintenance_commands
+
+
+def test_internal_commands_never_appear_in_typo_suggestions() -> None:
+    for argv, hidden in (
+        (('_adoption-summray',), '_adoption-summary'),
+        (('maintenanc',), 'maintenance'),
+        (('maintenance', 'statuz'), 'status'),
+    ):
+        result = _run_cli(*argv)
+        assert result.returncode != 0
+        assert hidden not in result.stderr
+
+
 def test_default_memory_help_hides_dev_only_subcommands() -> None:
     result = _run_cli('memory', '--help')
 

@@ -130,3 +130,39 @@ class InstalledLauncherCurrentTargetTests:
 
         assert Path(result) != interp
         assert Path(result).is_file()
+
+    def test_current_target_spawn_env_removes_importing_checkout(
+        self, monkeypatch, tmp_path,
+    ):
+        """A managed daemon must not inherit the launcher's source package path."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        target, interp = _make_target_with_interpreter(tmp_path)
+        _write_pointer(tmp_path, target)
+
+        from daecore.scripts import mcp_launcher
+
+        import_root = Path(mcp_launcher.__file__).resolve().parents[2]
+        unrelated = tmp_path / 'unrelated-pythonpath'
+        monkeypatch.setenv('PYTHONPATH', os.pathsep.join((str(import_root), str(unrelated))))
+
+        spawn_env = mcp_launcher._daemon_spawn_env(str(interp))
+
+        assert spawn_env.get('PYTHONPATH') == str(unrelated)
+
+    def test_expected_fingerprint_follows_current_target(self, monkeypatch, tmp_path):
+        """Trust the runtime the launcher will spawn, not the importing checkout."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        target, _interp = _make_target_with_interpreter(tmp_path)
+        _write_pointer(tmp_path, target)
+
+        from daecore.daemon import identity
+        from daecore.scripts import mcp_launcher
+
+        monkeypatch.setattr(identity, 'runtime_fingerprint', lambda: 'checkout-fingerprint')
+        monkeypatch.setattr(
+            identity,
+            'runtime_fingerprint_for_install',
+            lambda root: 'managed-fingerprint' if Path(root) == target else None,
+        )
+
+        assert mcp_launcher._current_runtime_fingerprint() == 'managed-fingerprint'

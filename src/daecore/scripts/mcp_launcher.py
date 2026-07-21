@@ -519,10 +519,20 @@ def _pidfile_claims_daemon(host: str, port: int, *, adopt_compatible: bool = Fal
 
 
 def _current_runtime_fingerprint() -> str | None:
-    """Return this launcher's Daecore package fingerprint, if available."""
+    """Return the fingerprint of the runtime this launcher will serve."""
     try:
-        from daecore.daemon.identity import runtime_fingerprint
+        from daecore.daemon.identity import (
+            runtime_fingerprint,
+            runtime_fingerprint_for_install,
+        )
 
+        target_python = _current_target_python()
+        if target_python is not None:
+            target_fingerprint = runtime_fingerprint_for_install(
+                Path(target_python).parent.parent,
+            )
+            if target_fingerprint is not None:
+                return target_fingerprint
         return runtime_fingerprint()
     except Exception:
         return None
@@ -696,10 +706,11 @@ def _daemon_spawn_env(daemon_python: str) -> dict[str, str]:
         )
     )
     if is_current_target:
-        # Source-checkout launchers prepend `<repo>/src` so direct-script dev
-        # launches work. A side-by-side runtime is the isolation boundary;
-        # carrying that PYTHONPATH forward would make the "stable" daemon
-        # import the live checkout anyway.
+        # A side-by-side runtime is the isolation boundary. Remove the package
+        # root that imported this launcher even when it arrived through
+        # ``python -m daecore`` rather than direct-script bootstrap (the latter
+        # is the only path that defines ``SRC_ROOT``).
+        _remove_pythonpath_entry(env, Path(__file__).resolve().parents[2])
         source_root = globals().get("SRC_ROOT")
         if isinstance(source_root, Path):
             _remove_pythonpath_entry(env, source_root)

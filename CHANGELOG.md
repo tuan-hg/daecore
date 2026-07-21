@@ -6,6 +6,46 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: installation machinery stays out of command discovery (2026-07-20).**
+  Maintenance status/recovery remains callable when Doctor or a structured
+  refusal supplies the exact action, but it no longer appears in normal or
+  developer help. Host-only adoption bridges remain hidden under the same
+  internal visibility class.
+
+- **Changed: agent guidance now follows one evidence-first policy (2026-07-20).**
+  Server instructions and managed Claude, Codex, Cursor, Copilot, and AGENTS
+  surfaces now render the same versioned rules for history orientation,
+  natural-language evidence questions, intent routing, bounded query repair,
+  and memory lifecycle choices. Subagents retain targeted recall and return
+  durable findings to the parent; the parent remains writer of record. Claude
+  Code cannot enforce per-child MCP grants, so that boundary is described as
+  advisory rather than server-enforced.
+
+- **Fixed: local adoption evidence counts logical sessions instead of Stop callbacks (2026-07-20).**
+  Claude's Stop hook now sends bounded content-free counters over stdin to a
+  hidden Daecore recorder. The recorder derives a keyed session fingerprint,
+  validates and upserts one row per host session under an OS lock, atomically
+  retains the newest 200 sessions, and converts the legacy append-only ledger
+  while preserving one encrypted recovery copy. Raw session identifiers,
+  prompts, queries, retrieved content, memory content, transcript bodies, and
+  source paths do not enter the ledger. Doctor and the SessionStart banner use
+  the same schema owner and report context/preflight coverage, not write volume.
+
+- **Fixed: refresh handles junction aliases and search recognizes generation pointers (2026-07-20).**
+  Discovery now identifies files and directories by their resolved physical
+  path, so two junction aliases to the same source tree cannot collide in the
+  frozen admission snapshot. An incomplete snapshot is refused before model
+  inference instead of after a long build. The search command also tests the
+  generation-aware index identity rather than requiring the retired logical
+  base file to exist beside its pointer.
+
+- **Fixed: source-invoked daemon replacement preserves managed-runtime isolation (2026-07-20).**
+  When a command runs from a source checkout but `runtime/current` names a
+  managed installation, the launcher now removes the importing checkout from
+  the child `PYTHONPATH` and validates the fingerprint of the runtime it will
+  actually spawn. A successful managed daemon is no longer misreported as an
+  unhealthy source daemon after refresh or restart.
+
 - **Added: index builds fit themselves to available memory before any model loads (2026-07-19).**
   A build that needs both the embedder and the comprehension classifier now probes free
   VRAM and host RAM first and picks one of four execution shapes: both models resident
@@ -1723,9 +1763,8 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   hook.
 
 - **Hook operability (2026-05-23).**
-  Claude Code SessionStart banners now honor `DAECORE_BANNER=0`
-  as the public opt-out while keeping `DAECORE_FIRST_BANNER=0` as a
-  legacy alias. Reflex chunk rendering now returns no output for
+  Claude Code SessionStart banners honor `DAECORE_BANNER=0` as the
+  public opt-out. Reflex chunk rendering now returns no output for
   zero-hit/empty filtered results, preventing noisy `0 hits` banners.
 
 - **Consumer auto-repair hardening (2026-05-23).**

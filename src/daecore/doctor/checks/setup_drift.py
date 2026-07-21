@@ -5,6 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from daecore.agent_use.adoption import (
+    AdoptionLedgerError,
+    read_adoption_summary,
+    resolve_installation_adoption_key,
+)
 from daecore.doctor.checks._common import DoctorFinding, _store_presence
 from daecore.doctor.setup_drift import HOOK_TARGETS, collect_setup_sentinel_issues
 from daecore.doctor.signals import EncStoreFailure
@@ -109,12 +114,11 @@ def _check_setup_sentinel_orphans(project_root: Path) -> DoctorFinding:
 
 
 def _check_setup_ledger_writer() -> DoctorFinding:
-    """Surface the adoption-ledger silent-fail class.
+    """Verify the host recorder bridge and materialized ledger schema.
 
     States:
-        OK     — ``~/.daecore/adoption-ledger.jsonl`` exists and has entries.
-        WARN   — Stop hook installed but lacks ``appendLedger``; ledger
-                 writes will silently no-op.
+        OK     — the v2 ledger has at least one validated logical session.
+        WARN   — Stop hook installed but lacks the internal recorder bridge.
         WARN   — Stop hook code is current but ledger file empty/missing
                  (no Stop boundary fired yet, or hook chain not wired).
         SKIP   — No Stop hook installed at any known target path.
@@ -129,11 +133,11 @@ def _check_setup_ledger_writer() -> DoctorFinding:
         hook_src = stop_hook.read_text(encoding='utf-8')
     except OSError as exc:
         return DoctorFinding('setup-ledger-writer', 'WARN', f'could not read {stop_hook}: {exc}')
-    has_writer = 'appendLedger' in hook_src or 'adoption-ledger.jsonl' in hook_src
+    has_writer = '_adoption-record' in hook_src
     if not has_writer:
         return DoctorFinding(
             'setup-ledger-writer', 'WARN',
-            f'{stop_hook} lacks ledger-writing code. '
+            f'{stop_hook} lacks the Daecore adoption recorder bridge. '
             f'Re-run `daecore setup --refresh-templates` to refresh.',
         )
     if not ledger.exists():
@@ -144,15 +148,26 @@ def _check_setup_ledger_writer() -> DoctorFinding:
             f'dispatcher is wired and fire one Claude Code Stop event.',
         )
     try:
-        line_count = sum(1 for _ in ledger.open(encoding='utf-8'))
-    except OSError as exc:
-        return DoctorFinding('setup-ledger-writer', 'WARN', f'could not read {ledger}: {exc}')
-    if line_count == 0:
+        summary = read_adoption_summary(
+            ledger,
+            fingerprint_key=resolve_installation_adoption_key(),
+        )
+    except (AdoptionLedgerError, OSError, ValueError) as exc:
+        return DoctorFinding(
+            'setup-ledger-writer', 'WARN',
+            f'{ledger} could not be validated ({type(exc).__name__}).',
+        )
+    if summary.distinct_sessions == 0:
         return DoctorFinding(
             'setup-ledger-writer', 'WARN',
             f'{ledger} exists but is empty.',
         )
-    return DoctorFinding('setup-ledger-writer', 'OK', f'{ledger} ({line_count} entries)')
+    return DoctorFinding(
+        'setup-ledger-writer', 'OK',
+        f'{ledger} ({summary.distinct_sessions} logical sessions; '
+        f'{summary.sessions_with_context_before_material_action} established '
+        'context before material action)',
+    )
 
 
 def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:

@@ -277,6 +277,22 @@ def _resolve_node() -> str | None:
     return which('node')
 
 
+def _rendered_hook(template: Path, tmp_path: Path) -> Path:
+    """Render a hook template to a runnable temp file.
+
+    The banner hook embeds `{{agent_use_policy_banner_json}}`, so the raw
+    template is not valid JS until rendered; node must run the rendered form.
+    """
+    from daecore.setup.render import build_render_params, render
+    rendered = render(
+        template.read_text(encoding='utf-8'),
+        build_render_params(daecore_version='0.0.0-test'),
+    )
+    out = tmp_path / template.name
+    out.write_text(rendered, encoding='utf-8')
+    return out
+
+
 @pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
 def test_session_hook_exits_silently_when_user_sentinel_present(
     fake_daecore_home, tmp_path, monkeypatch,
@@ -291,10 +307,8 @@ def test_session_hook_exits_silently_when_user_sentinel_present(
     env['CLAUDE_PROJECT_DIR'] = str(project)
     # Strip Daecore-noise envvars so only the lifecycle branch is under test.
     env.pop('DAECORE_DISABLE', None)
-    env.pop('DAECORE_FIRST_BANNER', None)
-
     proc = subprocess.run(
-        [_resolve_node(), str(SESSION_HOOK)],
+        [_resolve_node(), str(_rendered_hook(SESSION_HOOK, tmp_path))],
         env=env,
         capture_output=True,
         text=True,
@@ -320,10 +334,8 @@ def test_session_hook_exits_silently_when_project_sentinel_present(
     env['DAECORE_HOME'] = str(fake_daecore_home)
     env['CLAUDE_PROJECT_DIR'] = str(project)
     env.pop('DAECORE_DISABLE', None)
-    env.pop('DAECORE_FIRST_BANNER', None)
-
     proc = subprocess.run(
-        [_resolve_node(), str(SESSION_HOOK)],
+        [_resolve_node(), str(_rendered_hook(SESSION_HOOK, tmp_path))],
         env=env,
         capture_output=True,
         text=True,
@@ -346,10 +358,8 @@ def test_session_hook_daecore_banner_env_suppresses_output(
     env['CLAUDE_PROJECT_DIR'] = str(project)
     env['DAECORE_BANNER'] = '0'
     env.pop('DAECORE_DISABLE', None)
-    env.pop('DAECORE_FIRST_BANNER', None)
-
     proc = subprocess.run(
-        [_resolve_node(), str(SESSION_HOOK)],
+        [_resolve_node(), str(_rendered_hook(SESSION_HOOK, tmp_path))],
         env=env,
         capture_output=True,
         text=True,

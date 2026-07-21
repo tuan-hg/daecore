@@ -27,6 +27,7 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "daecore"
 ROOT_LEAVES = {
     "_atomic_file",
     "_branding",
+    "_exclusive_lock",
     "_integrity",
     "_version",
     "envconf",
@@ -52,6 +53,7 @@ ALLOWED: dict[str, set[str]] = {
     # Operator plane: the CLI may wire to any subsystem it fronts.
     "cli": {
         "admission",
+        "agent_use",
         "backup",
         "config",
         "daemon",
@@ -69,7 +71,7 @@ ALLOWED: dict[str, set[str]] = {
     # Operator plane: doctor inspects daemon/inference/setup state; the index
     # check resolves the generational pointer (storage.index_generations)
     # before probing index health.
-    "doctor": {"daemon", "inference", "sentinel", "setup", "storage"},
+    "doctor": {"agent_use", "daemon", "inference", "sentinel", "setup", "storage"},
     "eval": {"memory", "retrieval", "salience"},
     # memory: CLASSIFIER_FACETS in comprehension_classifier — one half of the
     # documented memory<->inference pair (see 'memory' below).
@@ -109,7 +111,7 @@ ALLOWED: dict[str, set[str]] = {
     # operations: key-material mutation guards on the keystore writers.
     "security": {"operations"},
     # operations: host/configuration mutation guards on setup writers.
-    "setup": {"config", "observability", "operations", "sentinel"},
+    "setup": {"agent_use", "config", "observability", "operations", "sentinel"},
     # detect.py's MEMORY_SCHEMA_VERSION compat probe ONLY — pinned by
     # test_storage_memory_edge_is_schema_version_only.
     # operations: canonical-store and recovery-artifact guards on writers.

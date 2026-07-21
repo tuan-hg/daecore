@@ -1118,6 +1118,14 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         "content, section_path, content='chunks', content_rowid='rowid', "
         "tokenize='unicode61')"
     )
+    cur.execute(
+        # fts5vocab companion powering searcher._vocab's lexical-lane preflight.
+        # Derived virtual table over chunks_fts (no stored rows), so it needs no
+        # schema-version bump; an index built before this simply lacks it and the
+        # preflight fail-opens.
+        "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts_vocab "
+        "USING fts5vocab('chunks_fts', 'row')"
+    )
 
     conn.commit()
     set_meta(conn, 'schema_version', str(SCHEMA_VERSION))

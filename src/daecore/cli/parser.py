@@ -25,6 +25,7 @@ def _unstable_json_help(default: str | None = None) -> str:
 class VisibilityClass(str, Enum):
     OPERATOR = 'operator'
     DEV_ONLY = 'dev_only'
+    INTERNAL = 'internal'
 
 
 # Surface taxonomy: a small operator core stays top-level; the long tail nests
@@ -61,7 +62,10 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'store': VisibilityClass.OPERATOR,
     'report': VisibilityClass.OPERATOR,
     'runtime': VisibilityClass.OPERATOR,
-    'maintenance': VisibilityClass.OPERATOR,
+    # Recovery remains invocable by exact name from Doctor/refusal guidance,
+    # but it is installation machinery rather than a command family users
+    # should learn from the general or developer help inventory.
+    'maintenance': VisibilityClass.INTERNAL,
     # Hidden (DEV_ONLY): serve is launcher-spawned (name FROZEN); migrate-schema
     # is the reconcile registry's escape hatch; verify/archon are governance
     # groups an operator never drives directly.
@@ -69,6 +73,10 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'migrate-schema': VisibilityClass.DEV_ONLY,
     'verify': VisibilityClass.DEV_ONLY,
     'archon': VisibilityClass.DEV_ONLY,
+    # Host adapters invoke these exact-runtime bridges. They are machinery,
+    # not operator or developer commands, and never appear in help.
+    '_adoption-record': VisibilityClass.INTERNAL,
+    '_adoption-summary': VisibilityClass.INTERNAL,
 }
 
 _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -103,8 +111,8 @@ _RUNTIME_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 }
 
 _MAINTENANCE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    'status': VisibilityClass.OPERATOR,
-    'recover': VisibilityClass.OPERATOR,
+    'status': VisibilityClass.INTERNAL,
+    'recover': VisibilityClass.INTERNAL,
 }
 
 _VERIFY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -157,7 +165,10 @@ def _is_visible(
     show_dev: bool,
     visibility: dict[str, VisibilityClass],
 ) -> bool:
-    return show_dev or visibility.get(name, VisibilityClass.OPERATOR) is VisibilityClass.OPERATOR
+    classification = visibility.get(name, VisibilityClass.OPERATOR)
+    return classification is VisibilityClass.OPERATOR or (
+        show_dev and classification is VisibilityClass.DEV_ONLY
+    )
 
 
 def _help_for(
@@ -179,12 +190,18 @@ def _finalize_help_surface(
     # No brace-wall: usage lines name a placeholder; the command inventory
     # lives in the designed help screens, grouped and aligned.
     sub.metavar = '<command>'
-    if show_dev:
-        return
     sub._choices_actions = [  # noqa: SLF001 - argparse exposes no public hook for this.
         action for action in sub._choices_actions  # noqa: SLF001
         if _is_visible(action.dest, show_dev, visibility)
     ]
+    # A command group can itself live inside a broader group. Keep this
+    # group's policy on its action so outer help finalization cannot overwrite
+    # the nested typo-suggestion policy.
+    sub._dc_subcommand_visibility = visibility  # noqa: SLF001
+    sub._dc_show_dev = show_dev  # noqa: SLF001
+    for parser in sub.choices.values():
+        parser._dc_subcommand_visibility = visibility  # noqa: SLF001
+        parser._dc_show_dev = show_dev  # noqa: SLF001
 
 
 class _SuggestiveParser(argparse.ArgumentParser):
@@ -199,6 +216,20 @@ class _SuggestiveParser(argparse.ArgumentParser):
         parsed = _parse_invalid_choice(message)
         if parsed is not None:
             bad, choices = parsed
+            visibility = getattr(self, '_dc_subcommand_visibility', None)
+            show_dev = getattr(self, '_dc_show_dev', _show_dev_commands())
+            for action in self._actions:
+                if isinstance(action, argparse._SubParsersAction):  # noqa: SLF001
+                    action_visibility = getattr(action, '_dc_subcommand_visibility', None)
+                    if action_visibility is not None:
+                        visibility = action_visibility
+                        show_dev = getattr(action, '_dc_show_dev', show_dev)
+                    break
+            if visibility is not None:
+                choices = [
+                    choice for choice in choices
+                    if _is_visible(choice, show_dev, visibility)
+                ]
             _render_unknown_choice(self.prog, bad, choices)
             self.exit(exit_codes.USAGE)
         # Every other usage error: one clean line + help pointer instead of
@@ -323,6 +354,16 @@ def build_parser() -> argparse.ArgumentParser:
     # parser_class propagates the suggestion-aware error() to first-level
     # subparsers, so a nested typo (`daecore memory <typo>`) is handled too.
     sub = parser.add_subparsers(dest='cmd', required=True, parser_class=_SuggestiveParser)
+    adoption_record_p = sub.add_parser(
+        '_adoption-record',
+        help=_help_for('_adoption-record', 'Record bounded host adoption evidence'),
+    )
+    adoption_record_p.set_defaults(_skip_autonomous_housekeeping=True)
+    adoption_summary_p = sub.add_parser(
+        '_adoption-summary',
+        help=_help_for('_adoption-summary', 'Read bounded host adoption evidence'),
+    )
+    adoption_summary_p.set_defaults(_skip_autonomous_housekeeping=True)
 
     # --- Noun-group parents ---------------------------------------------------
     # Members attach to these `<group>_sub` handles throughout build_parser.
@@ -1726,6 +1767,8 @@ def build_parser() -> argparse.ArgumentParser:
     # designed screen by parser role — root reference, per-group screen, or
     # restyled verb help for everything untagged.
     parser._dc_role = 'root'  # noqa: SLF001
+    parser._dc_subcommand_visibility = _TOP_LEVEL_VISIBILITY  # noqa: SLF001
+    parser._dc_show_dev = show_dev  # noqa: SLF001
     from daecore.cli.help_screens import _GROUP_ORDER
     for group_name in _GROUP_ORDER:
         group_parser = sub.choices.get(group_name)
@@ -1811,6 +1854,9 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'report': _cmd_report,
         'runtime': _cmd_runtime,
         'maintenance': _cmd_maintenance,
+        # Host-internal, never advertised.
+        '_adoption-record': _cli.cmd_adoption_record,
+        '_adoption-summary': _cli.cmd_adoption_summary,
         # Hidden (DEV_ONLY)
         'serve': _cli.cmd_serve,
         'migrate-schema': _cmd_migrate_schema,
@@ -1992,8 +2038,9 @@ def _dispatch() -> int:
     # rewritten once a live scope has admitted).
     operation_type = _resolve_dispatch_residency(args, operation_type)
     with operation_scope(operation_type, initiator=Initiator.CLI):
-        _maybe_autonomous_forget_sweep(args)
-        _maybe_capture_drift(args)
+        if not getattr(args, '_skip_autonomous_housekeeping', False):
+            _maybe_autonomous_forget_sweep(args)
+            _maybe_capture_drift(args)
         handler = _build_command_handlers()[args.cmd]
         return handler(args)
 

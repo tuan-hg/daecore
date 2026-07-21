@@ -461,7 +461,7 @@ def discover_candidates(
     skip_dirs = DEFAULT_SKIP_DIRS | frozenset(extra_skip_dirs)
     candidates: list[Candidate] = []
     excluded: list[ExcludedPath] = []
-    seen_paths: set[Path] = set()
+    seen_paths: set[str] = set()
 
     # Walk the repo root recursively. `_walk_root` already descends into
     # every non-skip subdirectory (`docs/`, `notes/`, `adr/`, ...) up to
@@ -489,7 +489,7 @@ def _walk_root(
     skip_dirs: frozenset[str],
     candidates: list[Candidate],
     excluded: list[ExcludedPath],
-    seen: set[Path],
+    seen: set[str],
 ) -> None:
     """Recursively walk `root`, populating candidates + excluded.
 
@@ -509,9 +509,10 @@ def _walk_root(
             continue
 
         if path.is_file() and path.suffix.lower() in INDEXABLE_SUFFIXES:
-            if path in seen:
+            identity = _path_identity(path)
+            if identity in seen:
                 continue
-            seen.add(path)
+            seen.add(identity)
             candidate = _consider_md_file(path, repo_root, excluded)
             if candidate is not None:
                 candidates.append(candidate)
@@ -530,6 +531,7 @@ def _iter_dir(
     """
     repo_root_resolved = repo_root.resolve()
     stack: list[tuple[Path, int]] = [(root, _depth_under(root, repo_root_resolved))]
+    visited_dirs: set[str] = set()
     while stack:
         current, depth = stack.pop()
         if depth > WALK_DEPTH_CAP:
@@ -542,6 +544,10 @@ def _iter_dir(
                 reason=f'depth {depth} exceeds cap {WALK_DEPTH_CAP}',
             ))
             continue
+        identity = _path_identity(current)
+        if identity in visited_dirs:
+            continue
+        visited_dirs.add(identity)
         try:
             entries = list(current.iterdir())
         except (PermissionError, OSError) as e:
@@ -569,6 +575,15 @@ def _iter_dir(
                 stack.append((entry, depth + 1))
             else:
                 yield entry, depth
+
+
+def _path_identity(path: Path) -> str:
+    """Return one case-normalized identity across aliases and junctions."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path.absolute()
+    return os.path.normcase(str(resolved))
 
 
 def _depth_under(path: Path, root: Path) -> int:

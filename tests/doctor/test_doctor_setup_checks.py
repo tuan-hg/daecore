@@ -28,6 +28,12 @@ from daecore.doctor.checks import (  # noqa: E402,I001
 )
 from daecore.memory.schema import MEMORY_SCHEMA_VERSION  # noqa: E402
 from daecore.setup.merge import WholeFileSentinelEngine  # noqa: E402
+from daecore.agent_use.adoption import (  # noqa: E402
+    EVENT_SCHEMA_VERSION,
+    POLICY_VERSION,
+    AdoptionEvent,
+    record_adoption_event,
+)
 
 
 class _Cfg:
@@ -254,14 +260,9 @@ class LedgerWriterTests:
         assert 'no user-scope Stop hook installed' in msg
 
     def test_warn_when_hook_lacks_ledger_code(self, fake_home):
-        """A stop-hook that neither calls ``appendLedger`` nor mentions the
-        adoption-ledger path is the pre-ledger silent-fail case — surface
-        a WARN that points the operator at ``daecore setup --refresh-templates``."""
+        """A Stop hook without the recorder bridge is surfaced as drift."""
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
         stop_hook.parent.mkdir(parents=True)
-        # Critically: this stub must contain NEITHER `appendLedger` nor
-        # `adoption-ledger.jsonl` — the substring check is what detects
-        # the pre-ledger version.
         stop_hook.write_text(
             "#!/usr/bin/env node\n'use strict';\n"
             "// Pre-ledger Stop hook; only emits nudge, no durable write.\n",
@@ -270,7 +271,7 @@ class LedgerWriterTests:
         _finding_13 = _doctor_check_setup_ledger_writer()
         _name, status, msg = _finding_13.name, _finding_13.status, _finding_13.message
         assert status == 'WARN'
-        assert 'lacks ledger-writing code' in msg
+        assert 'lacks the Daecore adoption recorder bridge' in msg
         assert 'daecore setup --refresh-templates' in msg
 
     def test_warn_when_hook_current_but_ledger_missing(self, fake_home):
@@ -278,8 +279,7 @@ class LedgerWriterTests:
         stop_hook.parent.mkdir(parents=True)
         stop_hook.write_text(
             '#!/usr/bin/env node\n'
-            "// fs.appendFileSync('~/.daecore/adoption-ledger.jsonl', ...)\n"
-            'function appendLedger() {}\n',
+            "spawnSync('daecore', ['_adoption-record'])\n",
             encoding='utf-8',
         )
         # Don't create the ledger file.
@@ -288,23 +288,52 @@ class LedgerWriterTests:
         assert status == 'WARN'
         assert 'has not been created' in msg
 
-    def test_ok_when_ledger_has_entries(self, fake_home):
+    def test_ok_when_ledger_has_entries(self, fake_home, monkeypatch):
+        from daecore.doctor.checks import setup_drift
+
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
         stop_hook.parent.mkdir(parents=True)
         stop_hook.write_text(
-            '#!/usr/bin/env node\nfunction appendLedger() {}\n',
+            "#!/usr/bin/env node\nspawnSync('daecore', ['_adoption-record'])\n",
             encoding='utf-8',
         )
-        ledger = fake_home / '.daecore' / 'adoption-ledger.jsonl'
-        ledger.parent.mkdir(parents=True)
-        ledger.write_text(
-            '{"session_id":"a","total_tool_calls":12,"edits":3,"remember_calls":0}\n',
-            encoding='utf-8',
+        key = b'k' * 32
+        monkeypatch.setattr(setup_drift, 'resolve_installation_adoption_key', lambda: key)
+        record_adoption_event(
+            AdoptionEvent.from_mapping({
+                'schema_version': EVENT_SCHEMA_VERSION,
+                'policy_version': POLICY_VERSION,
+                'host_adapter': 'claude-code',
+                'raw_session_id': 'session-a',
+                'started_at': None,
+                'ended_at': '2026-07-20T18:00:00Z',
+                'substantive': True,
+                'brief_calls': 1,
+                'history_calls': 0,
+                'decision_calls': 0,
+                'constraint_calls': 0,
+                'mechanism_calls': 0,
+                'procedure_calls': 0,
+                'risk_calls': 0,
+                'timeline_calls': 0,
+                'memory_recall_calls': 0,
+                'remember_calls': 0,
+                'annotate_calls': 0,
+                'supersede_calls': 0,
+                'merge_calls': 0,
+                'revert_calls': 0,
+                'first_daecore_context_call_before_first_material_action': True,
+                'lifecycle_action_with_prior_daecore_context_call_count': 0,
+                'lifecycle_action_without_prior_daecore_context_call_count': 0,
+                'finding_codes': [],
+            }),
+            fingerprint_key=key,
+            home_root=fake_home / '.daecore',
         )
         _finding_15 = _doctor_check_setup_ledger_writer()
         _name, status, msg = _finding_15.name, _finding_15.status, _finding_15.message
         assert status == 'OK'
-        assert '(1 entries)' in msg
+        assert '(1 logical sessions;' in msg
 
 
 class SchemaVersionTests:

@@ -16,15 +16,15 @@ markdown corpus (per daecore.toml [[sources]])
        ├─ universal parser — auto-dispatches Markdown variants,
        │                     JSONL records, and plain text blocks
        ▼
-   retrieval.indexer.build_index()  ← content-hash cache; cold ~2 min on DML GPU,
-       │                              warm ~5s; atomic backup-and-restore on failure
+   retrieval.indexer.build_index()  ← bounded, checkpointed candidate build;
+       │                              exact-contract resume + content-hash reuse
        │
        └─ build_index_incremental() ← opt-in source-file delta planner for
                                       `daecore refresh --incremental`
        ▼
    SQLite + sqlite-vec + FTS5 single file
        │  logical base: ~/.daecore/index.db; immutable generations selected by pointer
-       │  index db schema = 4      (distinct from the user-facing
+       │  index db schema = 13.1   (distinct from the user-facing
        │                            `schema_version = 1` in daecore.toml)
        ▼
    retrieval.searcher.hybrid_search()  → BM25 + dense → RRF/TM2C2 fusion
@@ -50,7 +50,7 @@ dependencies.
 
 ```
 root leaves   paths · envconf · sqlite_identity · time_utils · term · _version · _branding
-              · _atomic_file · _integrity
+              · _atomic_file · _exclusive_lock · _integrity
               (import zero daecore code; freely importable by anyone)
 
 control       operations               (operation registry, admission,
@@ -71,7 +71,8 @@ domain        memory ⇄ inference       (documented pair — see exceptions)
 retrieval     retrieval ─→ memory, inference, storage, config, parsers,
                            observability
 
-policy        salience ─→ memory, retrieval, config
+policy        agent_use  (versioned agent-use policy + materialized adoption evidence)
+              salience ─→ memory, retrieval, config
               agentic  ─→ retrieval, observability
 
 serving       server ─→ retrieval, memory, storage, agentic, workspace,
@@ -180,7 +181,7 @@ Always present:
 - `daecore store backup DIR [--force]` / `daecore store restore DIR [--force] [--confirm-key-migration]` — same-host full backup path. Backup snapshots the currently served index generation with an encryption-preserving SQLite/SQLCipher copy and takes a pinned SQLCipher online snapshot of each encrypted store. The staged store is published only after checkpoint, cipher-integrity, and semantic table-digest checks. Restore holds the external maintenance lease and installation daemon lock across preflight, mutation, verification, and rollback; it refuses non-empty memory without `--force`, restores the index as a verified generation, and requires key-migration confirmation when the manifest names another machine. If automatic rollback fails, the recovery snapshot remains on disk and its path is reported. Backup schema 2 is forward-only; create a fresh backup after the one-time at-rest cutover.
 - `daecore report inspect record MEMORY_ID [--format json]` — operator-only generated-memory inspection path. It displays the record, metadata, linked records, coactivation edges, and lifecycle events, and appends an `inspect_invoked` audit event under the Daecore home. The shortcut `daecore report inspect MEMORY_ID` resolves to record inspection. This is intentionally not exposed through MCP.
 - `daecore store forget --workspace WORKSPACE | --before DATE | --all` / `daecore store recover --from SNAPSHOT` — operator-only recoverable deletion path for generated memory. Forget records the selected memory ids, requires exact typed confirmation, waits 24 hours before execution, writes `forget_*` audit events under the Daecore home, journals `executing` with the recovery snapshot before deleting records and related graph edges, and resumes interrupted executions idempotently from that journal. `daecore store forget --status` lists pending/in-flight operations; `--cancel ID` aborts during the delay window before execution begins.
-- `daecore verify events [--home PATH] [--format markdown|json]` — operator/CI lint for local event logs. It checks Daecore's semantic event-name registry and payload schemas for MCP, daemon, reindex, query, audit, and adoption-ledger logs without sending logs anywhere.
+- `daecore verify events [--home PATH] [--format markdown|json]` — operator/CI lint for local event logs. It checks Daecore's semantic event-name registry and payload schemas for MCP, daemon, reindex, query, and audit logs without sending logs anywhere. The adoption ledger is validated through its own keyed materialized-summary owner because it is not an event stream.
 - `brief(task, max_corpus=10, max_memory=10, source_profile=None, format='markdown')` — composed context packet that combines canonical-corpus retrieval with lifecycle-gated generated memory in one budget-aware bundle. Canonical evidence outranks generated memory. Default budget **10 canonical corpus + 10 generated memory = 20 chunks total**. Corpus side pools all `[[sources]]` and picks top-`max_corpus` by composite score (no per-source quota). Corpus defaults to the request workspace and fails closed when no workspace resolves; memory remains installation-global. Automatic injectors may pass `source_profile="reflex_actionable"` to search learnings only, or `source_profile="reflex_planning"` to prefer decisions/rules/docs plus a small trap budget; handoffs are excluded from both profiles unless the caller requests handoff-specific recall directly.
 - `supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` / `revert_correction(correction_id)` — hard-correction path for generated memory: retire a wrong record (omit `new_content`) or replace it with corrected content. Reversible at any time.
 - `merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)` — N→1 consolidation: supersede ≥2 duplicate or fragment memories in favour of one corrected record, as a single reversible correction (one `revert_correction` restores them all).
@@ -259,9 +260,10 @@ The barrier records identity and ownership, not a generic promise that any
 recovery is safe. Each dangerous operation owns the evidence needed to continue
 or roll back: a verified snapshot, a replayable journal, or an idempotent
 continuation. After a crash, Daecore keeps the installation closed until that
-evidence proves one disposition. `daecore maintenance status` reports the
-current state. `daecore maintenance recover` previews the proven action, and
-`--apply` executes it. There is no force-clear path.
+evidence proves one disposition. Doctor and structured refusals report the
+current state and supply the exact internal recovery action when one is
+required. There is no force-clear path, and maintenance coordination is not
+advertised as an ordinary command family.
 
 Ordinary index refresh remains live. It builds an immutable generation beside
 the served one and publishes it with an atomic pointer change, so readers keep
@@ -295,8 +297,6 @@ moved intact to a journal-bound preserved path before the source is restored.
 | `daecore store import FILE [--force] [--allow-unscanned]` | Restore a portable generated-memory archive and refresh the index |
 | `daecore store backup DIR [--force]` | Create a coherent same-host backup directory |
 | `daecore store restore DIR [--force] [--confirm-key-migration]` | Restore a full backup directory |
-| `daecore maintenance status [--json]` | Inspect an active or interrupted installation-maintenance barrier |
-| `daecore maintenance recover [--apply] [--json]` | Preview, then apply, a recovery action proven by sealed operation evidence |
 | `daecore report inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
 | `daecore store forget --workspace WORKSPACE \| --before DATE \| --all` | Schedule generated-memory deletion after exact typed confirmation and a 24-hour delay |
 | `daecore store forget --status [ID]` / `daecore store forget --cancel ID` | List or cancel pending forget operations |

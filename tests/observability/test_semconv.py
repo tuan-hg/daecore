@@ -13,7 +13,7 @@ def _rows(path):
 
 
 def test_registry_covers_current_event_surfaces() -> None:
-    from daecore.observability.semconv import is_known_event, known_event_names
+    from daecore.observability.semconv import LOG_SCHEMAS, is_known_event, known_event_names
 
     assert 'read_audit' in known_event_names('mcp_events')
     assert 'mcp_tool_timed_out' in known_event_names('mcp_events')
@@ -30,7 +30,8 @@ def test_registry_covers_current_event_surfaces() -> None:
     } <= known_event_names('daemon_events')
     assert 'native_memory_sync' in known_event_names('reindex_events')
     assert is_known_event('queries', 'query_recorded')
-    assert is_known_event('adoption_ledger', 'adoption_session')
+    # The adoption ledger is a keyed materialized summary, not an event log.
+    assert 'adoption_ledger' not in LOG_SCHEMAS
 
 
 def test_maintenance_event_schema_requires_its_identity_fields() -> None:

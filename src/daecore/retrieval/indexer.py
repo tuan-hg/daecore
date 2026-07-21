@@ -125,6 +125,24 @@ def _frozen_discovery_inventory(config: Config) -> dict:
     return _discovery_inventory_payload(frozen)
 
 
+def _require_complete_discovery_snapshot(config: Config):
+    """Reject an authoritative admission receipt before expensive build work."""
+    frozen = getattr(config, 'discovery_inventory', None)
+    if frozen is None:
+        if getattr(config, 'discovery_snapshot_required', False):
+            raise DiscoveryInputsChangedError(
+                'workspace discovery admission snapshot is unavailable; retry the build'
+            )
+        return None
+    if not frozen.complete:
+        cause = f' ({frozen.error})' if frozen.error else ''
+        raise DiscoveryInputsChangedError(
+            'workspace discovery admission snapshot is incomplete'
+            f'{cause}; retry the build'
+        )
+    return frozen
+
+
 def _validated_discovery_inventory(config: Config) -> dict:
     """Revalidate and return the exact snapshot admission evaluated.
 
@@ -132,17 +150,9 @@ def _validated_discovery_inventory(config: Config) -> dict:
     in place of the admission snapshot: if any path, content hash, ignore file,
     or completeness state differs, the build is discarded.
     """
-    frozen = getattr(config, 'discovery_inventory', None)
+    frozen = _require_complete_discovery_snapshot(config)
     if frozen is None:
-        if getattr(config, 'discovery_snapshot_required', False):
-            raise DiscoveryInputsChangedError(
-                'workspace discovery admission snapshot is unavailable; retry the build'
-            )
         return _frozen_discovery_inventory(config)
-    if not frozen.complete:
-        raise DiscoveryInputsChangedError(
-            'workspace discovery admission snapshot is incomplete; retry the build'
-        )
     from daecore.auto_init.walker import capture_discovery_inventory
 
     current = capture_discovery_inventory(Path(config.repo_root))
@@ -3685,6 +3695,7 @@ def _build_global_index_leased(
                     pcfg,
                     workspace_id=entry.workspace_id,
                 )
+            _require_complete_discovery_snapshot(pcfg)
             if pcfg.discovery_content_snapshot_store is None:
                 from daecore.auto_init.walker import DiscoveryContentSnapshotStore
 

@@ -1,6 +1,8 @@
 """Runtime fingerprint regression coverage."""
 from __future__ import annotations
 
+import hashlib
+
 
 class _FakeDist:
     version = "0.1.0"
@@ -64,3 +66,30 @@ def test_runtime_fingerprint_is_cached_for_running_process(monkeypatch, tmp_path
     second = identity.runtime_fingerprint()
 
     assert second == first
+
+
+def test_runtime_fingerprint_for_install_matches_runtime_algorithm(tmp_path):
+    from daecore.daemon import identity
+
+    runtime = tmp_path / "runtime"
+    site = runtime / "Lib" / "site-packages"
+    package = site / "daecore"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    dist = site / "daecore-0.1.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.4\nName: daecore\nVersion: 0.1.0\n",
+        encoding="utf-8",
+    )
+    record = "daecore/__init__.py,sha256=payload,12\n"
+    (dist / "RECORD").write_text(record, encoding="utf-8")
+
+    digest = hashlib.sha256()
+    digest.update(str(package.resolve()).encode("utf-8", errors="surrogateescape"))
+    digest.update(b"\0")
+    digest.update(b"0.1.0")
+    digest.update(b"\0")
+    digest.update(record.encode("utf-8", errors="surrogateescape"))
+
+    assert identity.runtime_fingerprint_for_install(runtime) == digest.hexdigest()[:32]

@@ -165,6 +165,41 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
     assert indexer._index_is_stale(cfg) is False
 
 
+def test_global_build_refuses_incomplete_discovery_before_model_work(tmp_path):
+    from daecore.auto_init.walker import DiscoveryInventory
+
+    repo = tmp_path / "repo"
+    _make_workspace(
+        repo,
+        doc_name="guard.md",
+        body="# Guard\n\nAn incomplete admission snapshot must fail before inference.\n",
+    )
+    register_workspace(_entry("ws-guard", repo, "repo"))
+    cfg = load_config(repo / "daecore.toml", repo_root=repo)
+    incomplete = replace(
+        cfg,
+        workspace_id="ws-guard",
+        discovery_inventory=DiscoveryInventory(
+            candidates=(),
+            ignore_sha256=None,
+            complete=False,
+            error="FileExistsError",
+        ),
+        discovery_snapshot_required=True,
+    )
+
+    with mock.patch.object(
+        indexer, "_resolve_workspace_config", return_value=incomplete,
+    ), mock.patch.object(indexer, "_load_ingest_classifier") as classifier:
+        with pytest.raises(
+            indexer.DiscoveryInputsChangedError,
+            match="FileExistsError",
+        ):
+            _build_global(cfg, load_registry())
+
+    classifier.assert_not_called()
+
+
 def test_global_build_refuses_to_drop_an_unavailable_registered_workspace(tmp_path):
     first = tmp_path / "repo-a"
     second = tmp_path / "repo-b"

@@ -55,24 +55,6 @@ def test_archon_schema_declares_correlation_fields():
     )
 
 
-def test_adoption_ledger_schema_declares_correlation_fields():
-    """adoption_ledger LogSchema must declare both correlation fields in base_optional.
-
-    Mirrors the archon assertion; both schemas were missing the wiring that the
-    other four log surfaces (mcp_events, daemon_events, reindex_events, queries)
-    already had.
-    """
-    from daecore.observability.semconv import LOG_SCHEMAS
-
-    al_optional = LOG_SCHEMAS["adoption_ledger"].base_optional
-    assert "correlation_id" in al_optional, (
-        "adoption_ledger LogSchema missing 'correlation_id' in base_optional"
-    )
-    assert "causality_parent_event_id" in al_optional, (
-        "adoption_ledger LogSchema missing 'causality_parent_event_id' in base_optional"
-    )
-
-
 def test_archon_accepts_correlation_fields_at_runtime():
     """runtime validation accepts optional correlation fields on archon records."""
     from daecore.observability.semconv import validate_event_record
@@ -89,28 +71,6 @@ def test_archon_accepts_correlation_fields_at_runtime():
             "cwd": "/tmp",
             "correlation_id": "corr-archon-1",
             "causality_parent_event_id": "evt-parent-0",
-        },
-    )
-
-    assert issues == []
-
-
-def test_adoption_ledger_accepts_correlation_fields_at_runtime():
-    """runtime validation accepts optional correlation fields on adoption_ledger records."""
-    from daecore.observability.semconv import validate_event_record
-
-    issues = validate_event_record(
-        "adoption_ledger",
-        {
-            "session_id": "sess-1",
-            "ts": "2026-05-26T00:00:00Z",
-            "total_tool_calls": 10,
-            "edits": 2,
-            "recall_calls": 3,
-            "remember_calls": 1,
-            "brief_calls": 0,
-            "correlation_id": "corr-ledger-1",
-            "causality_parent_event_id": "evt-ledger-0",
         },
     )
 

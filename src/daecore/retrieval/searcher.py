@@ -25,6 +25,7 @@ from daecore import envconf, storage
 from daecore.observability import profile_io as _profile_io
 from daecore.retrieval import oci_ranker
 from daecore.retrieval.adaptive_topk import AdaptiveTopKPolicy
+from daecore.storage.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
 
 
 class SearchResults(list):
@@ -255,7 +256,7 @@ def _fetchall_or_degrade(searcher, sql: str, params=()):
     caches) are covered by construction."""
     try:
         return searcher.conn.execute(sql, params).fetchall()
-    except sqlite3.OperationalError as e:
+    except DB_OPERATIONAL_ERRORS as e:
         if 'no such column' not in str(e).lower():
             raise
         _degrade_note(searcher, str(e))
@@ -423,7 +424,7 @@ class SemanticSearcher:
                 "SELECT term FROM chunks_fts_vocab"
             ).fetchall()
             self._vocab_cache = {r[0].lower() for r in rows if r and r[0]}
-        except sqlite3.Error:
+        except DB_ERRORS:
             # FTS5 vocab table can be unavailable (e.g. mid-rebuild,
             # schema variant). Fail open — let the full pipeline run.
             self._vocab_cache = set()
@@ -595,7 +596,7 @@ class SemanticSearcher:
                 'WHERE chunks_fts MATCH ? ORDER BY score LIMIT ?',
                 (_fts_query(query_text), int(top_n)),
             ).fetchall()
-        except sqlite3.OperationalError:
+        except DB_OPERATIONAL_ERRORS:
             return []
         return [(int(r['rowid']), float(r['score'])) for r in rows]
 
@@ -1909,7 +1910,7 @@ class SemanticSearcher:
             self._known_zones_cache = frozenset(
                 str(r['source']).lower() for r in rows if r and r['source']
             )
-        except (sqlite3.Error, AttributeError, TypeError):
+        except DB_ERRORS + (AttributeError, TypeError):
             # AttributeError / TypeError: callers (or unit tests) may
             # plug a non-DB-API object into `self.conn`. The zone
             # vocabulary trigger is the only adaptive feature that

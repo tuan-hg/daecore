@@ -32,11 +32,13 @@ MCP entry.
 
 The rule applies on every Cursor turn (`alwaysApply: true`, `globs: ["**/*"]`):
 
-- Reminds the agent that Daecore is an augmented memory layer, not a
-  passive search server.
-- Lists the intent-routed `recall_*` tools and `brief`.
-- Spells out write policy + conflict handling.
-- Restates the trust boundary on `<corpus-excerpt>` fences.
+- Renders the same versioned agent-use policy as the MCP server and other
+  managed hosts.
+- Routes natural-language evidence questions across `recall_*`,
+  `recall_history`, and `brief`, with a bounded repair/stop rule.
+- Requires evidence preflight before memory lifecycle choices and permits an
+  explicit no-op when nothing new should be stored.
+- Restates authority, provenance, uncertainty, and excerpt trust boundaries.
 
 ## Refresh Templates
 

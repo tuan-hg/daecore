@@ -515,22 +515,6 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
         events=_ARCHON_EVENTS,
         base_optional=_GENERIC_EVENT_OPTIONAL,
     ),
-    'adoption_ledger': LogSchema(
-        filename='adoption-ledger.jsonl',
-        base_required={
-            'session_id': STR,
-            'ts': STR,
-            'total_tool_calls': INT,
-            'edits': INT,
-            'recall_calls': INT,
-            'remember_calls': INT,
-            'brief_calls': INT,
-        },
-        events={'adoption_session': _schema()},
-        event_field=None,
-        synthetic_event='adoption_session',
-        base_optional=_GENERIC_EVENT_OPTIONAL,
-    ),
 }
 
 _LOG_BY_FILENAME = {schema.filename: name for name, schema in LOG_SCHEMAS.items()}

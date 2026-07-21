@@ -29,90 +29,24 @@ lock while issuing them.
 from __future__ import annotations
 
 import contextlib
-import datetime
-import os
 import sys
-from collections.abc import Iterator
 from pathlib import Path
-from typing import IO
 
-
-class LockHeldError(RuntimeError):
-    """Raised when another process holds ``daemon.lock``."""
-
-
-# Windows byte-range locks exclude OTHER handles' reads of the locked
-# bytes — placing the lock byte inside the content area would block
-# ``read_lock_owner`` (a separate handle) with ERROR_LOCK_VIOLATION when
-# reading byte 0. Locking at 4GB-2 sidesteps this: per MS docs ("If a
-# portion to be locked extends beyond the current end of file, this
-# operation locks the requested bytes successfully even though the
-# file may not be that long"), the lock is valid without extending the
-# file.
-_WIN32_LOCK_BYTE = 0xFFFFFFFE
+from daecore._exclusive_lock import (
+    LockHeldError,
+    _WIN32_LOCK_BYTE,
+    acquire_exclusive as _acquire_exclusive,
+)
 
 
 @contextlib.contextmanager
-def acquire_exclusive(lock_path: Path) -> Iterator[IO]:
-    """Acquire an exclusive lock on ``lock_path``.
-
-    Yields the open file handle. On context exit, the handle is closed
-    and the lock is released by the OS.
-
-    Raises ``LockHeldError`` if the lock is already held (non-blocking).
-
-    Locking is platform-conditional:
-
-    - Windows (``msvcrt.locking`` with ``LK_NBLCK``): byte-range lock at
-      offset 4GB-2 (past-EOF; does not extend the file). Content writes
-      happen at offset 0 and are unaffected.
-    - POSIX (``fcntl.flock`` with ``LOCK_EX | LOCK_NB``): whole-file
-      advisory lock. Advisory means non-locking readers still succeed —
-      ``read_lock_owner`` reads freely.
-
-    Both auto-release when the file handle closes — which happens on
-    process exit even on hard kill (the OS closes inherited handles).
-    """
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fh = open(lock_path, "a+")
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-            try:
-                fh.seek(_WIN32_LOCK_BYTE)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError as exc:
-                fh.close()
-                raise LockHeldError("daemon.lock held by another process") from exc
-        else:
-            import fcntl
-            try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                fh.close()
-                raise LockHeldError("daemon.lock held by another process") from exc
-
-        # Write PID + ISO timestamp for diagnostic surfaces. The lock is
-        # already held by this process; this stamps identity into the file body at
-        # offset 0 — well outside the Windows lock byte range.
-        # datetime.now(timezone.utc) — utcnow() is deprecated in 3.12+.
-        ts = datetime.datetime.now(datetime.UTC).isoformat()
-        fh.seek(0)
-        fh.truncate()
-        fh.write(f"{os.getpid()}\n{ts}\n")
-        fh.flush()
-        try:
-            os.fsync(fh.fileno())
-        except OSError:
-            # fsync can fail on non-disk handles (tmpfs etc.); the lock
-            # itself is independent of durability.
-            pass
-
-        yield fh
-    finally:
-        # OS releases the lock when the file handle closes.
-        with contextlib.suppress(Exception):
-            fh.close()
+def acquire_exclusive(lock_path: Path):
+    """Acquire the daemon lock while preserving its public contention text."""
+    with _acquire_exclusive(
+        lock_path,
+        contention_message="daemon.lock held by another process",
+    ) as handle:
+        yield handle
 
 
 def _probe_lock_held(fh) -> bool:

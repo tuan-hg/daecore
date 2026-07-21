@@ -969,10 +969,11 @@ def cmd_search(args):
         query_path_providers,
     )
     from daecore.retrieval.searcher import SemanticSearcher
+    from daecore.storage.index_generations import index_exists
 
     config = _load_config(args)
     db_path = config.index_path
-    if not db_path.exists():
+    if not index_exists(db_path):
         term.step('fail', 'no index', stream=sys.stderr)
         term.fix_hint('daecore refresh', stream=sys.stderr)
         term.summary('search failed', ok=False, stream=sys.stderr)

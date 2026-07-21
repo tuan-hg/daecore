@@ -137,25 +137,25 @@ def test_agents_template_uses_stable_setup_status_text():
     assert 'This section is managed by `daecore setup` for Daecore version 0.0.0-test.' in rendered
 
 
-def test_memory_templates_explain_lazy_loaded_remember_write_path():
+def test_parent_instruction_templates_render_the_versioned_lifecycle_policy():
     templates = [
         ('AGENTS.md.tmpl',),
         ('CLAUDE.md.tmpl',),
         ('cursor', 'rules', '00-daecore-memory-layer.mdc'),
         ('copilot', 'instructions-section.md'),
         ('claude-code', 'hooks', 'session', 'session-daecore-first-banner.js'),
-        ('claude-code', 'hooks', 'pre', 'pre-daecore-subagent-reminder.js'),
-        ('claude-code', 'hooks', 'stop', 'stop-daecore-write-nudge.js'),
     ]
+    params = build_render_params(daecore_version='0.0.0-test')
     for parts in templates:
-        text = _load_setup_template(*parts)
-        assert 'Daecore remember write durable memory' in text, parts
+        text = render(_load_setup_template(*parts), params)
+        assert 'agent-use.v1' in text, parts
+        assert 'AUP-4' in text, parts
         assert 'remember' in text, parts
         assert 'brief' in text, parts
-        assert 'retrieval-only' in text, parts
+        assert 'No new durable information' in text, parts
 
 
-def test_core_adoption_templates_frame_daecore_as_live_context_layer():
+def test_core_instruction_templates_preserve_authority_and_uncertainty():
     templates = [
         ('AGENTS.md.tmpl',),
         ('CLAUDE.md.tmpl',),
@@ -164,36 +164,30 @@ def test_core_adoption_templates_frame_daecore_as_live_context_layer():
         ('claude-code', 'hooks', 'session', 'session-daecore-first-banner.js'),
     ]
     for parts in templates:
-        text = _load_setup_template(*parts)
+        text = render(
+            _load_setup_template(*parts),
+            build_render_params(daecore_version='0.0.0-test'),
+        )
         flat = ' '.join(text.lower().split())
-        assert 'live agent context layer' in flat, parts
-        assert 'not just memory' in flat, parts
-        assert 'live/configured canonical corpus' in flat, parts
-        assert 'subject to index freshness' in flat, parts
-        assert 'generated memory' in flat, parts
-        assert 'timeline/history' in flat, parts
-        assert 'lifecycle/conflict governance' in flat or 'lifecycle controls' in flat, parts
-        assert 'canonical corpus has higher default authority' in flat, parts
-        assert 'conflict is an investigation trigger' in flat, parts
-        assert 'canon may be stale' in flat, parts
-        assert 'generated memory may be correct' in flat, parts
+        assert 'aup-6' in flat, parts
+        assert 'canon has higher default authority' in flat, parts
+        assert 'canon has higher default authority but may be stale' in flat, parts
+        assert 'generated memory may be fresher but lower-trust' in flat, parts
 
 
-def test_short_adoption_hooks_preserve_context_layer_and_authority_model():
-    templates = [
-        ('claude-code', 'hooks', 'pre', 'pre-daecore-subagent-reminder.js'),
-        ('claude-code', 'hooks', 'stop', 'stop-daecore-write-nudge.js'),
-    ]
-    for parts in templates:
-        text = _load_setup_template(*parts)
-        flat = ' '.join(text.lower().split())
-        assert 'live agent context layer' in flat, parts
-        assert 'canonical corpus + generated memory + timeline/history + governance' in flat, parts
-        assert 'not just memory' in flat, parts
-        assert 'canonical corpus has higher default authority' in flat, parts
-        assert 'conflict is an investigation trigger' in flat, parts
-        assert 'canon may be stale' in flat, parts
-        assert 'generated memory may be correct' in flat, parts
+def test_subagent_hook_renders_only_the_parent_owned_recall_boundary():
+    parts = ('claude-code', 'hooks', 'pre', 'pre-daecore-subagent-reminder.js')
+    text = render(
+        _load_setup_template(*parts),
+        build_render_params(daecore_version='0.0.0-test'),
+    )
+    assert 'AUP-7' in text
+    assert 'targeted recall-only' in text
+    assert 'parent remains writer of record' in text
+    assert 'mcp__daecore__remember' not in text
+    assert 'readFileSync(0' in text
+    assert "subagentType === 'Explore'" in text
+    assert "subagentType === 'Plan'" in text
 
 
 def test_render_normalises_backslash_paths_in_substituted_values():

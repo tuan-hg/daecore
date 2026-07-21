@@ -49,7 +49,7 @@ class AcquireExclusiveTests(unittest.TestCase):
         with TemporaryDirectory() as td:
             lock = Path(td) / "daemon.lock"
             with acquire_exclusive(lock):
-                with self.assertRaises(LockHeldError):
+                with self.assertRaisesRegex(LockHeldError, "daemon\\.lock held by another process"):
                     with acquire_exclusive(lock):
                         pass
 

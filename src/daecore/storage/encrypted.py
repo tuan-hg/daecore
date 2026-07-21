@@ -23,6 +23,7 @@ store-key derivation, keystore selection, or WAL-checkpoint cadence.
 """
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,20 @@ except ImportError as _exc:  # pragma: no cover — exercised via test_encrypted
     _sqlcipher_import_error: ImportError | None = _exc
 else:
     _sqlcipher_import_error = None
+
+
+# Unified DB-error classes for code that runs against a connection which may be
+# plaintext (stdlib sqlite3) OR encrypted (sqlcipher3). sqlcipher3 is a separate
+# driver whose exception hierarchy does NOT subclass stdlib sqlite3.Error, so a
+# bare `except sqlite3.Error` silently fails to catch them on an encrypted index.
+DB_ERRORS: tuple[type[BaseException], ...] = (
+    (sqlite3.Error, _sqlcipher.Error) if _sqlcipher is not None else (sqlite3.Error,)
+)
+DB_OPERATIONAL_ERRORS: tuple[type[BaseException], ...] = (
+    (sqlite3.OperationalError, _sqlcipher.OperationalError)
+    if _sqlcipher is not None
+    else (sqlite3.OperationalError,)
+)
 
 
 class EncryptedDbUnavailable(RuntimeError):
