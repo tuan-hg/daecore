@@ -21,6 +21,15 @@ Notable changes to Daecore are recorded here. The format follows
   pending rows keep a delivered slot, newest first when they alone overflow
   the window.
 
+- **Removed: the experimental spreading-activation expansion (2026-07-21).**
+  The opt-in 1-hop co-activation graph expansion
+  (`DAECORE_SPREADING_ACTIVATION`) could return more results than the
+  caller's cap and activate neighbors the composed context never delivered,
+  and it was dormant in practice: off by default, with co-activation edges
+  written only by explicit CLI activation paths. The module, environment
+  flag, and `spread_neighbor` score kind are removed; graph traversal over
+  generated memory is future typed-relation work, not co-activation cliques.
+
 - **Fixed: salience inference no longer activates memories it never delivers (2026-07-21).**
   Proactive salience retrieval recorded a recall event for every candidate it
   merely considered — before the attention gate decided anything — inflating

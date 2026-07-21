@@ -118,7 +118,6 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_RESIDENCY` | str | `auto` | Force the build residency mode: auto (default; decide from probed memory) \| coresident \| sequential \| cpu \| offline. A forced mode is honored verbatim and may overcommit available memory. |
 | `DAECORE_RESIDENCY_PROBE` | str | `auto` | Memory probe for the residency decision: auto (default; probe VRAM/RAM) \| off (kill switch — force an all-unknown snapshot, no GPU/psutil probe). |
 | `DAECORE_RESULT_CACHE` | bool | `True` | Enable in-memory recall result cache |
-| `DAECORE_SPREADING_ACTIVATION` | str | `off` | Opt-in 1-hop generated-memory spreading activation: on \| off |
 | `DAECORE_USE_GPU` | str | `''` | Provider override: "" (auto) \| cuda \| dml \| directml \| cpu \| off |
 | `DAECORE_VRAM_RESERVE_MB` | int | `0` | VRAM (MiB) held back from residency fit checks. 0 (default) = auto: max(1024, 10% of total). >0 pins the reserve explicitly and wins even below the auto floor. |
 | `DAECORE_WARMUP_SKIP_REBUILD` | bool | `False` | Skip rebuild during warmup (debug) |

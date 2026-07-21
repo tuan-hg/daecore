@@ -307,11 +307,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_ADAPTIVE_TOPK', str, 'on',
         'Adaptive retrieval expansion: on | off', OwnerCategory.SEARCH,
     ),
-    'DAECORE_SPREADING_ACTIVATION': EnvVar(
-        'DAECORE_SPREADING_ACTIVATION', str, 'off',
-        'Opt-in 1-hop generated-memory spreading activation: on | off',
-        OwnerCategory.SEARCH,
-    ),
     'DAECORE_USE_GPU': EnvVar(
         'DAECORE_USE_GPU', str, '',
         'Provider override: "" (auto) | cuda | dml | directml | cpu | off',
