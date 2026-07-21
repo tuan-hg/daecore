@@ -528,11 +528,18 @@ def _current_runtime_fingerprint() -> str | None:
 
         target_python = _current_target_python()
         if target_python is not None:
-            target_fingerprint = runtime_fingerprint_for_install(
+            # A separate target install exists: its identity is the only
+            # authoritative one. When resolution fails (interrupted install,
+            # ambiguous or unreadable dist-info), return None — "unknown", which
+            # `_runtime_fingerprint_matches` treats as a match — rather than
+            # falling back to the launcher's OWN fingerprint: the launcher may
+            # be a source checkout or an older seed environment, and a wrong
+            # expected value would reject a healthy daemon and churn
+            # kill/respawn on every relay connection.
+            return runtime_fingerprint_for_install(
                 Path(target_python).parent.parent,
             )
-            if target_fingerprint is not None:
-                return target_fingerprint
+        # No separate target install: the launcher's environment IS the runtime.
         return runtime_fingerprint()
     except Exception:
         return None

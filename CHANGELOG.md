@@ -6,6 +6,29 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: daemon adoption survives an unresolvable target install (2026-07-21).**
+  When a separate target install existed but its identity could not be read
+  (an interrupted update, unreadable metadata), the launcher compared the
+  daemon against its own environment's fingerprint and killed a healthy
+  daemon on every relay connection. An unresolvable target now reads as
+  unknown, adoption proceeds, and health checks still enforce wire
+  compatibility.
+
+- **Fixed: failed workspace admission releases its discovery snapshot (2026-07-21).**
+  In the shared-index build, a workspace whose identity check, admission
+  snapshot, or source-plan freeze raised was never registered for cleanup, so
+  its discovery content snapshot leaked transient on-disk copies on every
+  retried build. The workspace is now registered for release before those
+  checks run.
+
+- **Fixed: the context-nudge opt-out guarantees hook silence (2026-07-21).**
+  The Stop hook emitted a recorder-unavailable notice before consulting
+  `DAECORE_CONTEXT_NUDGE=0`, so suppressed sessions could still see stderr
+  output. The opt-out is now consulted first; recording itself still runs.
+  The SessionStart banner honors `DAECORE_FIRST_BANNER=0` again alongside
+  `DAECORE_BANNER=0`, so configurations from before the rename keep their
+  suppression.
+
 - **Changed: installation machinery stays out of command discovery (2026-07-20).**
   Maintenance status/recovery remains callable when Doctor or a structured
   refusal supplies the exact action, but it no longer appears in normal or

@@ -46,7 +46,12 @@ if (process.env.DAECORE_DISABLE === '1') process.exit(0);
   ) { process.exit(0); }
 })();
 
-if (process.env.DAECORE_BANNER === '0') process.exit(0);
+// DAECORE_FIRST_BANNER is the honored pre-rename name: configs that set it
+// keep their suppression across the rename instead of silently losing it.
+if (
+  process.env.DAECORE_BANNER === '0' ||
+  process.env.DAECORE_FIRST_BANNER === '0'
+) process.exit(0);
 
 const agentUsePolicy = {{agent_use_policy_banner_json}};
 const fs = require('fs');

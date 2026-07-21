@@ -255,15 +255,19 @@ async function main() {
   }
 
   const event = buildEvent(sessionId, session);
+  // Output suppression governs EVERY stderr line this hook can emit — including
+  // the recorder-unavailable notice below — so the opt-out guarantees silence.
+  // The recording itself still runs: the env var suppresses output, not the
+  // recording.
+  const suppressed = process.env.DAECORE_CONTEXT_NUDGE === '0';
   const result = record(event);
   if (!result.ok) {
-    try { fs.writeSync(2, '\n[DAECORE ADOPTION] recorder-unavailable\n'); } catch { /* fail-open */ }
+    if (!suppressed) {
+      try { fs.writeSync(2, '\n[DAECORE ADOPTION] recorder-unavailable\n'); } catch { /* fail-open */ }
+    }
     process.exit(0);
   }
-  if (
-    process.env.DAECORE_CONTEXT_NUDGE === '0' ||
-    alreadyNudged(sessionId)
-  ) process.exit(0);
+  if (suppressed || alreadyNudged(sessionId)) process.exit(0);
   const message = finding(event);
   if (message) {
     markNudged(sessionId);

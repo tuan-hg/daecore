@@ -3685,6 +3685,13 @@ def _build_global_index_leased(
             if pcfg is None:
                 skipped.append(entry.workspace_id)
                 continue
+            # Register for the finally-release IMMEDIATELY: the identity check,
+            # snapshot admission, and source-plan freeze below can all raise
+            # while pcfg's discovery_content_snapshot_store is already live —
+            # an unregistered raise would leak its transient on-disk copies on
+            # every retried build. Re-registered after each transform so the
+            # release always sees the current store.
+            resolved_workspace_configs[entry.workspace_id] = pcfg
             configured_workspace_id = str(pcfg.workspace_id or "")
             if configured_workspace_id and configured_workspace_id != entry.workspace_id:
                 raise ValueError(
@@ -3695,6 +3702,7 @@ def _build_global_index_leased(
                     pcfg,
                     workspace_id=entry.workspace_id,
                 )
+                resolved_workspace_configs[entry.workspace_id] = pcfg
             _require_complete_discovery_snapshot(pcfg)
             if pcfg.discovery_content_snapshot_store is None:
                 from daecore.auto_init.walker import DiscoveryContentSnapshotStore
@@ -3703,6 +3711,7 @@ def _build_global_index_leased(
                     pcfg,
                     discovery_content_snapshot_store=DiscoveryContentSnapshotStore(),
                 )
+                resolved_workspace_configs[entry.workspace_id] = pcfg
             pcfg = _freeze_build_source_plan(pcfg)
             resolved_workspace_configs[entry.workspace_id] = pcfg
             expected_preimages = (
