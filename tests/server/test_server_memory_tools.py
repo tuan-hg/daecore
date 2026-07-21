@@ -115,7 +115,8 @@ class RecallMemoryTests(unittest.TestCase):
                 'tier': 'long',
                 'state': 'validated',
                 'text': 'fee chart for regional payouts is in product spec',
-                'composite_score': 0.91,
+                'score': 0.91,
+                'score_kind': 'hybrid_fused',
                 'lifecycle_score': 0.55,
                 'authority_score': 0.76,
             },
@@ -186,6 +187,59 @@ class RecallMemoryTests(unittest.TestCase):
 
         self.assertIn('memory:mem-pending', body)
         self.assertIn('pending outbox content about topic10', body)
+
+    def test_recall_memory_query_log_reconstructs_rank_and_disposition(self):
+        # Verified live: a query-log read reconstructs a memory
+        # candidate's final rank, pipeline, score kind, and drop disposition
+        # without re-running retrieval — delivered AND computed-only rows.
+        import os
+        from unittest.mock import patch
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        fake_context = {
+            'items': [
+                {'memory_id': 'm-top', 'tier': 'long', 'state': 'active',
+                 'text': 'delivered item', 'score': 0.9,
+                 'score_kind': 'hybrid_fused', 'rank': 1},
+                {'memory_id': 'm-next', 'tier': 'long', 'state': 'active',
+                 'text': 'second delivered item', 'score': 0.4,
+                 'score_kind': 'hybrid_fused', 'rank': 2},
+            ],
+            'ranking_pipeline': 'memory_hybrid',
+            'score_kind': 'hybrid_fused',
+            'degraded': False,
+            'degradation_reason': None,
+            'dropped': [{'memory_id': 'm-gone', 'drop_reason': 'overload'}],
+            'filtered_total': 1,
+            'filtered_reasons': {'overload': 1},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / 'queries.jsonl'
+            with patch.dict(os.environ, {
+                     'DAECORE_QUERY_LOG_PATH': str(log_path),
+                 }), \
+                 patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                       return_value=fake_context), \
+                 patch('daecore.memory.MemoryStore', autospec=True):
+                server.recall_memory('rank disposition probe')
+            lines = [
+                json.loads(line)
+                for line in log_path.read_text(encoding='utf-8').splitlines()
+                if line.strip()
+            ]
+        self.assertEqual(len(lines), 1)
+        rows = {c['memory_id']: c for c in lines[0]['chunks']}
+        top = rows['m-top']
+        self.assertEqual(top['rank'], 1)
+        self.assertEqual(top['ranking_pipeline'], 'memory_hybrid')
+        self.assertEqual(top['score_kind'], 'hybrid_fused')
+        self.assertEqual(top['shown'], 'delivered')
+        self.assertEqual(rows['m-next']['rank'], 2)
+        # The lifecycle-dropped candidate appears as a computed-only row with
+        # its disposition — reconstructable without re-running retrieval.
+        gone = rows['m-gone']
+        self.assertEqual(gone['drop_reason'], 'overload')
+        self.assertEqual(gone['shown'], 'computed_only')
 
     def test_recall_memory_as_of_skips_pending_outbox_overlay(self):
         # The outbox exposes CURRENT canonical records whose derived projection
@@ -448,7 +502,8 @@ class BriefBudgetTests(unittest.TestCase):
                 'tier': 'long',
                 'state': 'active',
                 'text': 'memory context',
-                'composite_score': 0.8,
+                'score': 0.8,
+                'score_kind': 'hybrid_fused',
             }],
             'filtered_total': 1,
             'filtered_reasons': {'unvalidated_candidate': 1},

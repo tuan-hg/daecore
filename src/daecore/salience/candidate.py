@@ -42,6 +42,11 @@ class SalienceCandidate:
     # Origin-workspace attribution (provenance only; generated memory is
     # federated, so this never gates firing).
     workspace_id: str | None = None
+    # Identity of the relevance score ('hybrid_fused' / 'lexical_overlap' /
+    # 'corpus_fused'). Different kinds are different quantities: a threshold
+    # calibrated for one must never be applied to another; the monitor-only
+    # stream records this identity per computed candidate.
+    score_kind: str | None = None
 
     @classmethod
     def from_record(
@@ -50,12 +55,14 @@ class SalienceCandidate:
         *,
         score: float,
         source: str = 'generated_memory',
+        score_kind: str | None = None,
     ) -> SalienceCandidate:
         return cls(
             id=record.id,
             content=record.content,
             score=float(score),
             source=source,
+            score_kind=score_kind,
             epistemic_class=record.epistemic_class,
             validation_status=record.validation_status,
             action_vector=record.action_vector,
@@ -95,6 +102,7 @@ class SalienceCandidate:
             evidence=dict(hit.get('evidence') or {}),
             linked_memory_ids=(),
             workspace_id=None,
+            score_kind='corpus_fused',
         )
 
 

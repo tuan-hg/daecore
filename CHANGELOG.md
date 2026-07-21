@@ -6,6 +6,46 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: the memory recall channel carries the retrieval stack's own order (2026-07-21).**
+  Generated-memory results were re-sorted by a legacy authority+lifecycle
+  composite after retrieval, discarding the hybrid stack's fused/reranked
+  order, and the hybrid call silently inherited corpus authority/recency
+  ranking coefficients. The channel now preserves the primary retrieval order
+  end to end, disables policy coefficients on the memory path, and exposes the
+  carried score with an explicit identity (`score_kind`) plus pipeline and
+  degradation labels — a lexical fallback can no longer present as the hybrid
+  score. Cross-channel precedence (canonical corpus before generated memory)
+  is now structural rather than a numeric score ceiling. Delivery-time
+  activation covers exactly the delivered set, and result-window truncation
+  can no longer starve an acknowledged write awaiting index projection —
+  pending rows keep a delivered slot, newest first when they alone overflow
+  the window.
+
+- **Fixed: salience inference no longer activates memories it never delivers (2026-07-21).**
+  Proactive salience retrieval recorded a recall event for every candidate it
+  merely considered — before the attention gate decided anything — inflating
+  recall counts and candidate promotion evidence. Inference is now
+  activation-free, and the salience backend runs the same shared
+  rank-preserving hybrid retrieval as reactive recall, labeling any forced
+  lexical fallback instead of silently changing score meaning.
+
+- **Changed: generated-memory proactive salience is monitor-only pending score calibration (2026-07-21).**
+  The fixed relevance threshold was never calibrated for the scores the
+  memory channel now carries, so generated-memory candidates are computed and
+  recorded in the salience audit log with their score identity but are not
+  rendered, budgeted, or activated. Reactive memory recall and corpus
+  salience are unchanged. No configuration re-enables proactive memory
+  delivery before calibration.
+
+- **Added: query-log memory rows carry rank and disposition (2026-07-21).**
+  Memory-channel rows in `queries.jsonl` now record the memory id, final
+  rank, retrieval pipeline, score kind, degradation reason, and shown state,
+  plus one computed-only row per lifecycle-dropped candidate — a log read can
+  reconstruct why a memory did or did not surface without re-running
+  retrieval. The training export additionally stamps every row with
+  `ranking_truth: false` / `query_origin: self_content` (schema v2) so those
+  rows can never be mistaken for retrieval ground truth.
+
 - **Fixed: daemon adoption survives an unresolvable target install (2026-07-21).**
   When a separate target install existed but its identity could not be read
   (an interrupted update, unreadable metadata), the launcher compared the

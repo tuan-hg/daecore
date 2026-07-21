@@ -1227,6 +1227,7 @@ def _salience_evaluate_sync(payload: dict) -> dict:
             zone=situation.zone,
             channel=channel_of(situation),
             corpus_workspace_unresolved=result.corpus_workspace_unresolved,
+            monitor_candidates=result.monitor_candidates,
         )
     except Exception:  # noqa: BLE001 — audit logging is best-effort, never fatal.
         pass

@@ -26,12 +26,19 @@ def _cand(
     evidence=None,
     workspace_id=None,
     content_type=None,
+    source='canonical_corpus',
 ):
+    # Default source is the CORPUS surface: generated-memory candidates are
+    # monitor-only (diverted before every other gate) until the relevance
+    # calibration lands, so the floor/relevance/dedup/budget machinery is
+    # exercised through corpus candidates. MonitorOnlyGateTests pins the
+    # memory diversion; _passes_floor keeps its memory clauses unit-tested
+    # directly for the post-calibration return.
     return SalienceCandidate(
         id=cid,
         content=content,
         score=score,
-        source='generated_memory',
+        source=source,
         epistemic_class=epistemic_class,
         validation_status=validation_status,
         action_vector=None,
@@ -39,6 +46,11 @@ def _cand(
         evidence=dict(evidence or {}),
         workspace_id=workspace_id,
     )
+
+
+def _mem_cand(cid='m', **kwargs):
+    """A generated-memory-source candidate (the monitor-only class)."""
+    return _cand(cid, source='generated_memory', **kwargs)
 
 
 def _situation(
@@ -164,14 +176,24 @@ class PedigreeFloorTests:
                        _anchored(), SessionState(), self.cfg)
         assert len(r.survivors) == 1
 
-    def test_imported_memory_fires(self) -> None:
+    def test_imported_memory_clears_floor_but_imported_corpus_does_not(self) -> None:
         # Operator-ratified (2026-06-24): an imported MEMORY (native Claude/Codex
-        # import — a generated-memory record, which is the _cand default source)
-        # clears the floor. An imported-class CORPUS draft does NOT — that
-        # source-aware split is pinned in test_local_corpus_hit_is_outside_salience_floor.
+        # import — a generated-memory record) clears the floor; an imported-class
+        # CORPUS draft does NOT. Both carry epistemic_class='imported'; the source
+        # tag separates them. Unit-tested on _passes_floor directly because
+        # memory-source candidates are diverted monitor-only before the floor
+        # runs — the clause stays load-bearing for the post-calibration return.
+        from daecore.salience.gate import _passes_floor
+        assert _passes_floor(_mem_cand(epistemic_class=EpistemicClass.IMPORTED.value))
+        assert not _passes_floor(_cand(epistemic_class=EpistemicClass.IMPORTED.value))
+
+    def test_imported_corpus_dropped_below_floor_via_gate(self) -> None:
+        # The corpus-side half end-to-end: an imported-class corpus draft is
+        # floor-blocked through apply_gate.
         r = apply_gate([_cand(epistemic_class=EpistemicClass.IMPORTED.value)],
                        _anchored(), SessionState(), self.cfg)
-        assert len(r.survivors) == 1
+        assert r.survivors == ()
+        assert r.drops[0].reason == 'below_floor'
 
     def test_synth_and_expertise_canonical_never_fire(self) -> None:
         # The floor still EXCLUDES auto-synthesized content (the prime indirect-
@@ -524,3 +546,61 @@ class CommitDeltaTests:
         assert not s.was_shown(_content_hash('advice text'))
         assert s.tokens_used == 0
         assert s.last_nudge_at is None
+
+
+class MonitorOnlyGateTests:
+    """Generated-memory proactive salience is monitor-only: every
+    memory-source candidate is diverted with 'monitor_only_uncalibrated'
+    before any other gate — computed and reported, never a survivor, never a
+    corroboration signal, never a budget consumer — until the relevance
+    calibration on held judgments lands."""
+
+    def test_memory_candidate_never_survives(self) -> None:
+        r = apply_gate([_mem_cand(score=0.99)], _anchored(), SessionState(), GateConfig())
+        assert r.survivors == ()
+        assert r.drops[0].reason == 'monitor_only_uncalibrated'
+        assert r.token_cost == 0
+
+    def test_fire_unverified_does_not_bypass_monitor_only(self) -> None:
+        # fire_unverified loosens the PEDIGREE floor; monitor-only is a
+        # score-calibration boundary and no config may re-enable delivery.
+        r = apply_gate([_mem_cand(score=0.99)], _anchored(), SessionState(),
+                       GateConfig(fire_unverified=True))
+        assert r.survivors == ()
+        assert r.drops[0].reason == 'monitor_only_uncalibrated'
+
+    def test_memory_candidates_do_not_corroborate_a_fire(self) -> None:
+        # On a research turn, two memory candidates plus one corpus candidate
+        # must NOT count as >= 2 signals — the lone corpus signal stays
+        # corroboration-suppressed.
+        r = apply_gate(
+            [_mem_cand('m1', content='mem one'), _mem_cand('m2', content='mem two'),
+             _cand('c1', content='lone corpus signal')],
+            _situation(zone='unanchored', prompt='what is x'),
+            SessionState(), GateConfig(corroboration_min_signals=2),
+        )
+        assert r.survivors == ()
+        reasons = {d.candidate_id: d.reason for d in r.drops}
+        assert reasons['m1'] == 'monitor_only_uncalibrated'
+        assert reasons['m2'] == 'monitor_only_uncalibrated'
+        assert reasons['c1'] == 'corroboration_suppressed'
+
+    def test_corpus_fires_alongside_diverted_memory(self) -> None:
+        r = apply_gate(
+            [_mem_cand('m1', score=0.99), _cand('c1', content='corpus advice')],
+            _anchored(), SessionState(), GateConfig(),
+        )
+        assert [c.id for c in r.survivors] == ['c1']
+        assert ('m1', 'monitor_only_uncalibrated') in [
+            (d.candidate_id, d.reason) for d in r.drops
+        ]
+
+    def test_rate_limited_skip_still_reports_monitor_drops(self) -> None:
+        s = SessionState()
+        s.evals_seen, s.last_fire_eval = 3, 0
+        r = apply_gate([_mem_cand('m1'), _cand('c1')], _anchored(), s,
+                       GateConfig(fire_min_gap_evals=5))
+        assert r.skipped and r.skip_reason == 'rate_limited'
+        assert ('m1', 'monitor_only_uncalibrated') in [
+            (d.candidate_id, d.reason) for d in r.drops
+        ]

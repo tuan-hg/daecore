@@ -65,6 +65,11 @@ class SalienceResult:
     # "corpus legitimately had no relevant hits" from "corpus channel was
     # filtered to nothing", which is otherwise invisible in this audit trail.
     corpus_workspace_unresolved: bool = False
+    # Monitor-only stream: every generated-memory candidate computed this
+    # turn, with its ranking/score identity — recorded but never rendered,
+    # never budgeted, never activated. This is the calibration evidence the
+    # future P(relevant) work reads; it is NOT a delivery record.
+    monitor_candidates: tuple[dict, ...] = ()
 
     @property
     def fired(self) -> bool:
@@ -120,6 +125,22 @@ class SalienceEngine:
         # ① Infer (both surfaces). No session access
         #    here, so this stays outside the per-session lock.
         candidates = infer_candidates(situation, self._backend, coeffs=self._coeffs)
+        # Monitor-only stream: record every computed generated-memory
+        # candidate with its score identity. The gate diverts these from
+        # firing (monitor-only until P(relevant) is calibrated); the audit
+        # sink persists this block so the calibration set accrues from real
+        # traffic without any delivery side effect.
+        monitor_candidates = tuple(
+            {
+                'memory_id': c.id,
+                'score': c.score,
+                'score_kind': c.score_kind,
+                'content_type': c.content_type,
+                'epistemic_class': c.epistemic_class,
+            }
+            for c in candidates
+            if c.source == 'generated_memory'
+        )
         # Skip NaN: the generated-memory channel carries no dense floor, so an
         # uncalibrated composite can be NaN, and `max` over a NaN is undefined.
         # top_score is audit-only (gates nothing) — keep it honest regardless.
@@ -152,6 +173,7 @@ class SalienceEngine:
                 if gate.nudge:
                     result = self._commit_nudge(
                         situation, session, now, top_score, reasons, corpus_unresolved,
+                        monitor_candidates,
                     )
                 else:
                     return SalienceResult(
@@ -161,6 +183,7 @@ class SalienceEngine:
                         decision='skip',
                         top_score=top_score,
                         corpus_workspace_unresolved=corpus_unresolved,
+                        monitor_candidates=monitor_candidates,
                     )
             else:
                 # ③ Compose — render the survivors, capturing EXACTLY what renders.
@@ -183,11 +206,13 @@ class SalienceEngine:
                     return SalienceResult(
                         reasons=reasons, decision='skip', top_score=top_score,
                         corpus_workspace_unresolved=corpus_unresolved,
+                        monitor_candidates=monitor_candidates,
                     )
 
                 # Commit only the rendered candidates, only once they surface.
                 result = self._commit(
                     composed, situation, session, now, top_score, corpus_unresolved,
+                    monitor_candidates,
                 )
 
         # on_fire is fire-and-forget (the daemon thread-wraps it) and touches no
@@ -205,6 +230,7 @@ class SalienceEngine:
         now: datetime,
         top_score: float | None,
         corpus_workspace_unresolved: bool = False,
+        monitor_candidates: tuple[dict, ...] = (),
     ) -> SalienceResult:
         fired_record_ids: list[str] = []
         fired_content_types: list[str | None] = []
@@ -228,6 +254,7 @@ class SalienceEngine:
             decision='fire',
             top_score=top_score,
             corpus_workspace_unresolved=corpus_workspace_unresolved,
+            monitor_candidates=monitor_candidates,
         )
 
     def _commit_nudge(
@@ -238,6 +265,7 @@ class SalienceEngine:
         top_score: float | None,
         reasons: tuple[str, ...],
         corpus_workspace_unresolved: bool = False,
+        monitor_candidates: tuple[dict, ...] = (),
     ) -> SalienceResult:
         """Render + commit the generic adoption nudge.
 
@@ -254,6 +282,7 @@ class SalienceEngine:
             decision='nudge',
             top_score=top_score,
             corpus_workspace_unresolved=corpus_workspace_unresolved,
+            monitor_candidates=monitor_candidates,
         )
 
 

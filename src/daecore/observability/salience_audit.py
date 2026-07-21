@@ -26,11 +26,20 @@ Schema:
       "session":    "<session-id?>",
       "zone":       "<zone?>",
       "channel":    "prompt" | "tool" | "code",  // firing lane (per-lane budget telemetry)
-      "corpus_workspace_unresolved": true   // present+true only when the corpus channel
+      "corpus_workspace_unresolved": true,  // present+true only when the corpus channel
                                              // this turn was fail-closed to empty because
                                              // no request/active workspace resolved (the
                                              // same condition the interactive recall tools
                                              // annotate) — omitted otherwise
+      "monitor_candidates": [                // present only when generated-memory candidates
+        {                                    // were computed this turn. MONITOR-ONLY: these
+          "memory_id": "m1",                 // were never rendered, never budgeted, never
+          "score": 0.83,                     // activated — recorded with their score identity
+          "score_kind": "hybrid_fused",      // so the future relevance calibration reads
+          "content_type": "decision",        // real-traffic distributions without any
+          "epistemic_class": "agent_authored"  // delivery side effect.
+        }
+      ]
     }
 
 ``fired_facets`` / ``fired_classes`` make the observation-vs-actionable fire mix and
@@ -83,6 +92,7 @@ def append_decision(
     zone: str | None = None,
     channel: str | None = None,
     corpus_workspace_unresolved: bool = False,
+    monitor_candidates: tuple[dict, ...] | list[dict] = (),
 ) -> bool:
     """Append one fire/nudge/skip audit entry. Returns True if written.
 
@@ -121,6 +131,8 @@ def append_decision(
             entry['channel'] = channel
         if corpus_workspace_unresolved:
             entry['corpus_workspace_unresolved'] = True
+        if monitor_candidates:
+            entry['monitor_candidates'] = [dict(c) for c in monitor_candidates]
         path = log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(entry, ensure_ascii=False, separators=(',', ':')) + '\n'

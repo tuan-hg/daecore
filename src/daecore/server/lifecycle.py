@@ -643,7 +643,16 @@ def _get_salience_engine():
             config = _get_config()
             sal = config.salience
             store = _get_memory_store()
-            backend = DaemonRetrievalBackend(config, store=store)
+            # The shared searcher + embedding singletons give the salience
+            # memory channel the SAME rank-preserving hybrid contract as
+            # reactive recall; without them the backend degrades to the
+            # labeled lexical fallback instead of silently changing score
+            # meaning.
+            backend = DaemonRetrievalBackend(
+                config, store=store,
+                searcher_provider=_get_searcher,
+                embed_provider=_embed,
+            )
 
             _state._salience_engine = SalienceEngine(
                 backend,

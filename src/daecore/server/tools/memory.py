@@ -226,16 +226,44 @@ def recall_memory(
     if as_of_note:
         body = body + as_of_note
     elapsed_ms = (time.perf_counter() - t0) * 1000
+    # Memory rows carry id, final rank (post-rank-preservation order),
+    # pipeline, score kind, degradation reason, and shown state — plus one
+    # computed-only row per lifecycle-dropped candidate — so a log read can
+    # reconstruct why a memory did or did not surface without re-running
+    # retrieval.
+    _pipeline = memory_context.get('ranking_pipeline')
+    _degradation = memory_context.get('degradation_reason')
     log_results = [
         {
             'chunk_id': item.get('memory_id') or '',
+            'memory_id': item.get('memory_id') or '',
             'source': 'generated_memory',
             'source_path': 'generated_memory',
             'section_path': item.get('tier'),
-            'score': item.get('composite_score'),
+            'score': item.get('score'),
+            'rank': item.get('rank'),
+            'ranking_pipeline': _pipeline,
+            'score_kind': item.get('score_kind'),
+            'degradation_reason': _degradation,
+            'pending_projection': item.get('pending_projection'),
+            'shown': 'delivered',
         }
         for item in items
     ]
+    log_results.extend(
+        {
+            'chunk_id': drop.get('memory_id') or '',
+            'memory_id': drop.get('memory_id') or '',
+            'source': 'generated_memory',
+            'source_path': 'generated_memory',
+            'score': None,
+            'ranking_pipeline': _pipeline,
+            'degradation_reason': _degradation,
+            'drop_reason': drop.get('drop_reason'),
+            'shown': 'computed_only',
+        }
+        for drop in memory_context.get('dropped') or []
+    )
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
     query_log.append_recall(
         tool='recall_memory',

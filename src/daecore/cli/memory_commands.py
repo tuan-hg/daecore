@@ -1923,6 +1923,9 @@ def cmd_memory_capture_context(args):
                 ))
             return results
 
+        def memory_query_embedder(query: str):
+            return list(model.embed([storage.EMBED_QUERY_PREFIX + query]))[0]
+
         payload = capture_context_bundles_for_cases(
             cases,
             corpus_retriever=corpus_retriever,
@@ -1930,6 +1933,8 @@ def cmd_memory_capture_context(args):
             max_corpus=args.max_per_source * max(1, len(config.sources)),
             max_memory=args.max_memory,
             include_candidates=args.include_candidates,
+            memory_searcher=searcher,
+            memory_query_embedder=memory_query_embedder,
         )
     finally:
         searcher.close()

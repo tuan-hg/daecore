@@ -35,7 +35,7 @@ class _FakeBackend:
 def test_infer_normalizes_both_surfaces():
     rec = _rec('m1', content='gen lesson', epistemic_class='canonical', zone='payments')
     backend = _FakeBackend(
-        items=[{'memory_id': 'm1', 'composite_score': 0.8}],
+        items=[{'memory_id': 'm1', 'score': 0.8}],
         records={'m1': rec},
         corpus=[{'chunk_id': 'c1', 'text': 'corpus doc', 'score': 0.6}],
     )
@@ -49,12 +49,12 @@ def test_infer_normalizes_both_surfaces():
 
 
 def test_infer_empty_prompt_returns_empty():
-    backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.5}], records={'m1': _rec('m1')})
+    backend = _FakeBackend(items=[{'memory_id': 'm1', 'score': 0.5}], records={'m1': _rec('m1')})
     assert infer_candidates(SituationVector(prompt='   '), backend) == []
 
 
 def test_infer_skips_items_without_a_record():
-    backend = _FakeBackend(items=[{'memory_id': 'ghost', 'composite_score': 0.5}], records={})
+    backend = _FakeBackend(items=[{'memory_id': 'ghost', 'score': 0.5}], records={})
     assert infer_candidates(SituationVector(prompt='x'), backend) == []
 
 
@@ -63,7 +63,7 @@ def test_infer_preserves_raw_scores_and_orders_by_bias():
     # (not the min-max-normalized ranking artifact).
     rec = _rec('m1', content='zone match', epistemic_class='canonical', zone='payments')
     backend = _FakeBackend(
-        items=[{'memory_id': 'm1', 'composite_score': 0.5}],
+        items=[{'memory_id': 'm1', 'score': 0.5}],
         records={'m1': rec},
         corpus=[{'chunk_id': 'c1', 'text': 'top base', 'score': 1.0}],
     )
@@ -95,7 +95,7 @@ def test_infer_withholds_scanner_flagged_record_from_firing():
     flagged = _rec('m1', content='flagged note', epistemic_class='agent_authored',
                    metadata={'scanner_flagged': True})
     backend = _FakeBackend(
-        items=[{'memory_id': 'm1', 'composite_score': 0.9}],
+        items=[{'memory_id': 'm1', 'score': 0.9}],
         records={'m1': flagged},
     )
     assert infer_candidates(SituationVector(prompt='x'), backend) == []
@@ -109,8 +109,8 @@ def test_infer_admits_unflagged_record_alongside_flagged():
     flagged = _rec('bad', content='flagged note', epistemic_class='agent_authored',
                    metadata={'scanner_flagged': True})
     backend = _FakeBackend(
-        items=[{'memory_id': 'ok', 'composite_score': 0.8},
-               {'memory_id': 'bad', 'composite_score': 0.9}],
+        items=[{'memory_id': 'ok', 'score': 0.8},
+               {'memory_id': 'bad', 'score': 0.9}],
         records={'ok': clean, 'bad': flagged},
     )
     out = infer_candidates(SituationVector(prompt='x'), backend)
@@ -157,6 +157,124 @@ def test_daemon_backend_never_passes_a_workspace_filter(monkeypatch):
 
     backend.memory_items('q', limit=5, cwd='C:/repo/alpha')
     assert 'workspace_filter' not in captured['kwargs']
+
+
+def test_daemon_backend_inference_never_activates(monkeypatch):
+    # Salience inference is retrieval, not delivery — the backend must pass
+    # record_activation=False so a candidate that never clears the gate leaves
+    # recall counts and promotion state untouched.
+    from types import SimpleNamespace
+
+    import daecore.retrieval.context_composer as composer
+    from daecore.salience.infer import DaemonRetrievalBackend
+
+    captured = {}
+
+    def fake_retrieve(store, query, *, limit, **kwargs):
+        captured['kwargs'] = kwargs
+        return {'items': []}
+
+    monkeypatch.setattr(composer, 'retrieve_memory_context', fake_retrieve)
+    backend = DaemonRetrievalBackend(SimpleNamespace(), store=object())
+    backend.memory_items('q', limit=5)
+    assert captured['kwargs']['record_activation'] is False
+
+
+def test_daemon_backend_activation_free_on_a_real_store(tmp_path, canonical_store_authority):
+    # Activation-neutrality end-to-end against a real MemoryStore: retrieving through the salience
+    # backend leaves recall_count / distinct-query promotion evidence unchanged
+    # (gated, computed-only, and monitor-only candidates never look delivered).
+    from types import SimpleNamespace
+
+    from daecore.memory import MemoryEventType, MemoryStore
+    from daecore.salience.infer import DaemonRetrievalBackend
+
+    store = MemoryStore(SimpleNamespace(repo_root=tmp_path))
+    record = store.remember('Ledger postings must use Decimal precision.')
+    store.activate(record.id, MemoryEventType.VALIDATED)
+    before = store.get(record.id)
+
+    backend = DaemonRetrievalBackend(SimpleNamespace(), store=store)
+    items = backend.memory_items('ledger decimal precision', limit=5)
+    assert any(item['memory_id'] == record.id for item in items)
+
+    after = store.get(record.id)
+    assert after.recall_count == before.recall_count
+    assert after.distinct_recall_queries == before.distinct_recall_queries
+
+
+def test_daemon_backend_uses_injected_searcher_and_embedder(monkeypatch):
+    # The daemon injects its shared searcher/embedding singletons so
+    # the salience memory channel runs the same rank-preserving hybrid path as
+    # reactive recall; the embedder receives the query.
+    from types import SimpleNamespace
+
+    import daecore.retrieval.context_composer as composer
+    from daecore.salience.infer import DaemonRetrievalBackend
+
+    captured = {}
+    sentinel_searcher = object()
+
+    def fake_retrieve(store, query, *, limit, **kwargs):
+        captured['kwargs'] = kwargs
+        return {'items': [], 'degraded': False, 'degradation_reason': None}
+
+    monkeypatch.setattr(composer, 'retrieve_memory_context', fake_retrieve)
+    backend = DaemonRetrievalBackend(
+        SimpleNamespace(), store=object(),
+        searcher_provider=lambda: sentinel_searcher,
+        embed_provider=lambda q: [0.5, float(len(q))],
+    )
+    backend.memory_items('refund policy', limit=5)
+    assert captured['kwargs']['searcher'] is sentinel_searcher
+    assert captured['kwargs']['query_embedding'] == [0.5, float(len('refund policy'))]
+    assert backend.memory_pipeline_degraded() is False
+
+
+def test_daemon_backend_labels_forced_fallback(monkeypatch):
+    # Without providers (or when they fail) the channel degrades to the labeled
+    # lexical fallback and the backend reports it instead of silently changing
+    # score meaning.
+    from types import SimpleNamespace
+
+    import daecore.retrieval.context_composer as composer
+    from daecore.salience.infer import DaemonRetrievalBackend
+
+    def fake_retrieve(store, query, *, limit, **kwargs):
+        assert kwargs['searcher'] is None
+        return {'items': [], 'degraded': True,
+                'degradation_reason': 'searcher_unavailable'}
+
+    monkeypatch.setattr(composer, 'retrieve_memory_context', fake_retrieve)
+    backend = DaemonRetrievalBackend(SimpleNamespace(), store=object())
+    backend.memory_items('q', limit=5)
+    assert backend.memory_pipeline_degraded() is True
+
+
+def test_infer_lexical_fallback_items_contribute_no_candidate():
+    # Degradation identity: a lexically-scored memory item is availability
+    # behavior for explicit reactive recall only — it must not become a
+    # proactive candidate (its score can never be honestly thresholded).
+    rec = _rec('m1', content='lexically recalled note', epistemic_class='canonical')
+    backend = _FakeBackend(
+        items=[{'memory_id': 'm1', 'score': 2.4, 'score_kind': 'lexical_overlap'}],
+        records={'m1': rec},
+    )
+    assert infer_candidates(SituationVector(prompt='x'), backend) == []
+
+
+def test_infer_threads_score_kind_onto_candidates():
+    rec = _rec('m1', content='hybrid note', epistemic_class='canonical')
+    backend = _FakeBackend(
+        items=[{'memory_id': 'm1', 'score': 0.7, 'score_kind': 'hybrid_fused'}],
+        records={'m1': rec},
+        corpus=[{'chunk_id': 'c1', 'text': 'corpus doc', 'score': 0.6}],
+    )
+    out = infer_candidates(SituationVector(prompt='x'), backend)
+    gen = next(c for c in out if c.source == 'generated_memory')
+    corp = next(c for c in out if c.source == 'canonical_corpus')
+    assert gen.score_kind == 'hybrid_fused' and gen.score == 0.7
+    assert corp.score_kind == 'corpus_fused'
 
 
 def test_daemon_backend_reports_corpus_workspace_unresolved(monkeypatch):

@@ -7,7 +7,7 @@ from typing import Any
 
 from daecore.memory.schema import MemoryRecord, MemoryState
 
-MEMORY_TRAINING_SCHEMA_VERSION = 1
+MEMORY_TRAINING_SCHEMA_VERSION = 2
 HARD_NEGATIVE_STATES = {
     MemoryState.EXPIRED,
     MemoryState.QUARANTINED,
@@ -89,6 +89,13 @@ def _base_example(
         ),
         'query': record.content,
         'text': record.content,
+        # The query IS the record body, so a row in this export can never
+        # serve as retrieval-ranking ground truth: hit@k against a query
+        # copied from the target is tautological. Machine-readable so a
+        # downstream memory-ranking eval fails closed instead of silently
+        # inheriting these rows as qrels.
+        'ranking_truth': False,
+        'query_origin': 'self_content',
         'memory_id': record.id,
         'tier': record.tier.value,
         'state': record.state.value,

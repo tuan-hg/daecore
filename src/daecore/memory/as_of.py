@@ -307,7 +307,8 @@ def resolve_history(
             'state': rec.state.value,
             'linked_memory_ids': list(rec.linked_memory_ids),
             'content_types': kinds,
-            'composite_score': h.score,
+            'score': h.score,
+            'score_kind': 'lexical_overlap',
         })
         if admitted >= limit:
             break

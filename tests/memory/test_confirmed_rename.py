@@ -52,9 +52,15 @@ class TestFloorMembership:
         """Regression guard: the rename must not disturb canonical."""
         assert 'canonical' in _FLOOR_CLASSES
 
-    def test_confirmed_candidate_passes_gate(self):
-        """A candidate with 'confirmed' must clear the floor and fire."""
-        cand = SalienceCandidate(
+    def test_confirmed_candidate_clears_floor_and_corpus_confirmed_fires(self):
+        """'confirmed' clears the pedigree floor. A memory-source candidate is
+        currently diverted monitor-only before the floor runs (uncalibrated
+        relevance scores), so the floor membership is pinned directly on
+        `_passes_floor`; a corpus-source confirmed candidate still fires
+        end-to-end through the gate."""
+        from daecore.salience.gate import _passes_floor
+
+        mem_cand = SalienceCandidate(
             id='c1',
             content='operator-seeded rule content',
             score=0.9,
@@ -64,6 +70,7 @@ class TestFloorMembership:
             action_vector='recommend',
             evidence={},
         )
+        assert _passes_floor(mem_cand)
         sit = SituationVector(
             zone='ledger',
             recent_edit_paths=('ledger/x.py',),
@@ -72,9 +79,22 @@ class TestFloorMembership:
             estimated_used_tokens=0,
             prompt='harden the ledger path',
         )
-        result = apply_gate([cand], sit, SessionState(), GateConfig())
+        result = apply_gate([mem_cand], sit, SessionState(), GateConfig())
+        assert result.survivors == ()
+        assert result.drops[0].reason == 'monitor_only_uncalibrated'
+        corpus_cand = SalienceCandidate(
+            id='c2',
+            content='operator-seeded rule content',
+            score=0.9,
+            source='canonical_corpus',
+            epistemic_class=EpistemicClass.CONFIRMED.value,
+            validation_status='empirically_validated',
+            action_vector='recommend',
+            evidence={},
+        )
+        result = apply_gate([corpus_cand], sit, SessionState(), GateConfig())
         assert len(result.survivors) == 1, (
-            f"'confirmed' floor candidate must fire; drops={result.drops}"
+            f"'confirmed' corpus floor candidate must fire; drops={result.drops}"
         )
 
 

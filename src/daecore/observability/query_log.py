@@ -39,7 +39,12 @@ Schema:
           "source_path":  "<repo-relative posix>",
           "section_path": "## ...",
           "score":        <float 0-1>,
-          "score_layers": { "final": <float> }
+          "score_layers": { "final": <float> },
+          // memory-channel rows additionally carry (all optional):
+          //   memory_id, rank (1-based final rank), ranking_pipeline,
+          //   score_kind, degradation_reason, drop_reason,
+          //   shown ("delivered" | "computed_only"),
+          //   pending_projection
         }
       ]
     }
@@ -251,6 +256,18 @@ def _chunk_summary(result: dict[str, Any]) -> dict[str, Any]:
     oci = result.get('oci')
     if isinstance(oci, dict):
         out.setdefault('score_layers', {})['oci'] = oci
+    # Memory-channel rows carry their ranking identity and disposition so a
+    # log read reconstructs rank, pipeline, score kind, degradation, and why
+    # a memory did or did not surface — without re-running retrieval. All
+    # optional: corpus rows and older writers simply omit them.
+    for key in (
+        'memory_id', 'rank', 'ranking_pipeline', 'score_kind',
+        'degradation_reason', 'drop_reason', 'shown',
+        'pending_projection',
+    ):
+        value = result.get(key)
+        if value is not None:
+            out[key] = value
     return out
 
 

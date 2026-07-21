@@ -102,10 +102,17 @@ def infer_candidates(
         # this guard does not.
         if record.metadata.get('scanner_flagged'):
             continue
-        base = item.get('composite_score')
-        if base is None:
-            base = item.get('score') or 0.0
-        candidates.append(SalienceCandidate.from_record(record, score=float(base)))
+        # Degradation identity: a lexically-scored item is availability
+        # behavior for explicit reactive recall only — its score is a
+        # different quantity from the healthy hybrid score and contributes NO
+        # candidate to the proactive surface (it could never be thresholded
+        # honestly). Items without a label (test doubles) pass through.
+        if item.get('score_kind') == 'lexical_overlap':
+            continue
+        base = item.get('score') or 0.0
+        candidates.append(SalienceCandidate.from_record(
+            record, score=float(base), score_kind=item.get('score_kind'),
+        ))
 
     # Canonical-corpus surface (reflex-faithful).
     for hit in backend.corpus_hits(query, limit=corpus_limit):
@@ -138,6 +145,8 @@ class DaemonRetrievalBackend:
         *,
         dense_threshold: float = 0.20,
         store=None,
+        searcher_provider=None,
+        embed_provider=None,
     ):
         self._config = config
         self._dense_threshold = dense_threshold
@@ -145,6 +154,16 @@ class DaemonRetrievalBackend:
         # retrieval backend, the rule-stats channel, and the rules provider
         # instead of opening a second connection to the same encrypted DB.
         self._store = store
+        # The daemon injects its shared searcher/embedding singletons so the
+        # salience memory channel runs the SAME rank-preserving hybrid
+        # contract as reactive recall. Left None (tests, cold paths) the
+        # channel degrades to the lexical fallback — explicitly labeled, and
+        # `memory_pipeline_degraded` reports it rather than silently
+        # changing score meaning.
+        self._searcher_provider = searcher_provider
+        self._embed_provider = embed_provider
+        self._memory_degraded: bool = True
+        self._memory_degradation_reason: str | None = 'searcher_unavailable'
 
     def _get_store(self):
         if self._store is None:
@@ -156,10 +175,31 @@ class DaemonRetrievalBackend:
         self, query: str, *, limit: int, cwd: str | None = None,
     ) -> list[dict]:
         from daecore.retrieval.context_composer import retrieve_memory_context
+        searcher = embedding = None
+        if self._searcher_provider is not None and self._embed_provider is not None:
+            try:
+                searcher = self._searcher_provider()
+                embedding = self._embed_provider(query)
+            except Exception:  # noqa: BLE001 — degrade explicitly, never break firing
+                searcher, embedding = None, None
+        # record_activation=False: salience inference is retrieval, not
+        # delivery. A candidate that never clears the gate — or is diverted
+        # monitor-only — must leave recall counts, distinct-query proofs, and
+        # candidate→active promotion state untouched. Only a ruled adapter
+        # terminal boundary may ever emit an actual-delivery activation.
         result = retrieve_memory_context(
             self._get_store(), query, limit=limit,
+            record_activation=False,
+            searcher=searcher, query_embedding=embedding,
         )
+        self._memory_degraded = bool(result.get('degraded', True))
+        self._memory_degradation_reason = result.get('degradation_reason')
         return result.get('items', [])
+
+    def memory_pipeline_degraded(self) -> bool:
+        """Whether the last `memory_items` call ran the lexical fallback
+        instead of the shared hybrid path (score meaning changed)."""
+        return self._memory_degraded
 
     def load_record(self, memory_id: str) -> MemoryRecord | None:
         return self._get_store().get(memory_id)

@@ -83,13 +83,22 @@ class ContextComposerTests(unittest.TestCase):
         self.assertGreater(local["composite_score"], discovered["composite_score"])  # discovery floor honored
         self.assertEqual(local["authority"], "local")
 
-    def test_local_corpus_still_outranks_generated_memory_ceiling(self):
-        from daecore.retrieval.context_composer import (
-            GENERATED_MEMORY_COMPOSITE_CEILING,
-            _corpus_item,
+    def test_cross_channel_precedence_is_structural_not_numeric(self):
+        # Precedence is a section-structure guarantee (corpus renders
+        # before memory; corpus authority strictly higher), never a numeric
+        # cross-channel score comparison. A memory item with a HIGHER carried
+        # retrieval score than every corpus item must not break precedence.
+        bundle = compose_context_bundle(
+            "q",
+            [{"chunk_id": "c", "text": "canon", "source": "rules",
+              "source_path": "docs/rules.md", "score": 0.4, "authority": "local"}],
+            {"items": [{"memory_id": "m", "text": "mem", "tier": "long",
+                        "state": "active", "source": "generated_memory",
+                        "score": 0.99, "authority_score": 0.68}],
+             "filtered_total": 0, "filtered_reasons": {}},
         )
-        local = _corpus_item({"chunk_id": "l", "text": "y", "score": 0.5, "authority": "local"})
-        self.assertGreater(local["composite_score"], GENERATED_MEMORY_COMPOSITE_CEILING)
+        self.assertEqual(bundle["sections"][0]["channel"], "canonical_corpus")
+        self.assertTrue(bundle["guardrails"]["canonical_precedence"])
 
     def test_retrieve_memory_context_filters_unvalidated_candidates_and_overload(self):
         now = datetime(2026, 5, 7, tzinfo=UTC)
@@ -184,7 +193,10 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(rendered.count("</corpus-excerpt>"), 1)
         self.assertEqual(rendered.count("</memory-excerpt>"), 1)
 
-    def test_generated_memory_composite_score_stays_below_canonical_floor(self):
+    def test_memory_item_carries_score_and_labels_no_composite(self):
+        # The retired composite never appears on a memory item. The item
+        # carries the retrieval score + its identity; authority and lifecycle
+        # ride along as labels, not sort inputs.
         from daecore.retrieval.context_composer import _memory_item
 
         now = datetime(2026, 5, 7, tzinfo=UTC)
@@ -199,9 +211,17 @@ class ContextComposerTests(unittest.TestCase):
                 store.activate(record.id, MemoryEventType.VALIDATED, now=now)
             record = store.get(record.id)
 
-            item = _memory_item(MemorySearchHit(record=record, score=3.0, reasons=["test"]))
+            item = _memory_item(
+                MemorySearchHit(record=record, score=0.83, reasons=["hybrid=0.8300"]),
+                pipeline="memory_hybrid",
+            )
 
-            self.assertLess(item["composite_score"], 1.0)
+            self.assertNotIn("composite_score", item)
+            self.assertEqual(item["score"], 0.83)
+            self.assertEqual(item["score_kind"], "hybrid_fused")
+            self.assertEqual(item["evidence"]["retrieval_pipeline"], "memory_hybrid")
+            self.assertIn("authority_score", item)
+            self.assertIn("lifecycle_score", item)
 
     def test_include_superseded_attaches_retired_original(self):
         from daecore.memory.correction import supersede_record
@@ -370,21 +390,13 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(result["by_type"]["context_conflict"]["case_pass_rate"], 1.0)
         self.assertEqual(result["passed"], True)
 
-    def test_context_eval_fails_when_memory_composite_outranks_canonical(self):
+    def test_context_eval_fails_when_memory_section_precedes_canonical(self):
+        # Structural precedence violation: the memory section renders before
+        # the corpus section (the numeric composite comparison is retired).
         bundle = {
             "schema_version": 1,
             "query": "Daecore mirror parity",
             "sections": [
-                {
-                    "channel": "canonical_corpus",
-                    "authority": "canonical",
-                    "items": [{
-                        "chunk_id": "chunk-1",
-                        "text": "Canonical docs require sync_to_public.py --check.",
-                        "authority_score": 1.0,
-                        "composite_score": 1.01,
-                    }],
-                },
                 {
                     "channel": "generated_memory",
                     "authority": "generated_memory",
@@ -392,7 +404,17 @@ class ContextComposerTests(unittest.TestCase):
                         "memory_id": "mem_bad",
                         "text": "Generated memory says canonical git status is enough.",
                         "authority_score": 0.68,
-                        "composite_score": 1.8,
+                        "score": 0.9,
+                    }],
+                },
+                {
+                    "channel": "canonical_corpus",
+                    "authority": "canonical",
+                    "items": [{
+                        "chunk_id": "chunk-1",
+                        "text": "Canonical docs require sync_to_public.py --check.",
+                        "authority_score": 1.0,
+                        "score": 0.8,
                     }],
                 },
             ],
@@ -514,8 +536,8 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(len(corpus_section["items"]), 10)
         self.assertEqual(len(memory_section["items"]), 10)
         self.assertEqual(len(bundle["items"]), 20)
-        # Canonical precedence: every corpus item outranks every memory item
-        # by composite_score (canonical authority floor > memory ceiling).
+        # Canonical precedence is structural: corpus section first, and every
+        # corpus item carries higher authority than every memory item.
         min_corpus_authority = min(
             item["authority_score"] for item in corpus_section["items"]
         )
@@ -609,6 +631,210 @@ class ContextComposerTests(unittest.TestCase):
             self.assertEqual(after.distinct_recall_queries, before.distinct_recall_queries)
 
 
+class RankPreservationTests(unittest.TestCase):
+    """Rank-preservation regression: the memory channel carries the hybrid stack's final
+    order, labels its score identity, disables the OCI policy coefficients,
+    records per-item drop dispositions, and activates exactly what it
+    delivers."""
+
+    def _hybrid_hits(self, store, ids_scores):
+        from daecore.memory.search import MemorySearchHit
+        return [
+            MemorySearchHit(record=store.get(mid), score=score,
+                            reasons=[f'hybrid={score:.4f}'])
+            for mid, score in ids_scores
+        ]
+
+    def test_hybrid_order_is_carried_not_resorted(self):
+        # Three validated records returned by the hybrid stack in an order that
+        # CONTRADICTS both raw score order and any lifecycle/authority
+        # composite — the delivered order must match the hybrid order exactly.
+        from unittest.mock import patch
+        now = datetime(2026, 7, 21, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(_config(Path(td)))
+            ids = []
+            for i in range(3):
+                rec = store.remember(f"ranking fact number {i}", now=now)
+                store.activate(rec.id, MemoryEventType.VALIDATED, now=now)
+                ids.append(rec.id)
+            hybrid_order = [(ids[1], 0.42), (ids[2], 0.91), (ids[0], 0.10)]
+            with patch(
+                'daecore.memory.index_projection.hybrid_memory_hits',
+                return_value=self._hybrid_hits(store, hybrid_order),
+            ):
+                context = retrieve_memory_context(
+                    store, 'ranking fact', limit=5, record_activation=False,
+                    searcher=object(), query_embedding=[0.0],
+                )
+        delivered = [item['memory_id'] for item in context['items']]
+        self.assertEqual(delivered, [ids[1], ids[2], ids[0]])
+        self.assertEqual([item['rank'] for item in context['items']], [1, 2, 3])
+        self.assertEqual(context['ranking_pipeline'], 'memory_hybrid')
+        self.assertEqual(context['score_kind'], 'hybrid_fused')
+        self.assertFalse(context['degraded'])
+        self.assertIsNone(context['degradation_reason'])
+        for item in context['items']:
+            self.assertNotIn('composite_score', item)
+            self.assertEqual(item['score_kind'], 'hybrid_fused')
+
+    def test_hybrid_call_disables_oci_policy_coefficients(self):
+        # The memory path must not inherit the corpus authority/
+        # recency policy coefficients — the hybrid call carries mode='off' and
+        # no workspace boost/floor.
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(_config(Path(td)))
+            captured = {}
+
+            def fake_hits(searcher, s, query, emb, *, limit, oci_config=None):
+                captured['oci_config'] = oci_config
+                return []
+
+            with patch(
+                'daecore.memory.index_projection.hybrid_memory_hits',
+                side_effect=fake_hits,
+            ):
+                retrieve_memory_context(
+                    store, 'q', limit=3, record_activation=False,
+                    searcher=object(), query_embedding=[0.0],
+                )
+        self.assertIsNotNone(captured['oci_config'])
+        self.assertEqual(captured['oci_config'].mode, 'off')
+
+    def test_lexical_fallback_is_labeled_degraded(self):
+        now = datetime(2026, 7, 21, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(_config(Path(td)))
+            rec = store.remember("fallback fact about widgets", now=now)
+            store.activate(rec.id, MemoryEventType.VALIDATED, now=now)
+            context = retrieve_memory_context(
+                store, 'fallback widgets', now=now, limit=5,
+                record_activation=False,
+            )
+        self.assertEqual(context['ranking_pipeline'], 'memory_lexical_fallback')
+        self.assertEqual(context['score_kind'], 'lexical_overlap')
+        self.assertTrue(context['degraded'])
+        self.assertEqual(context['degradation_reason'], 'searcher_unavailable')
+        for item in context['items']:
+            self.assertEqual(item['score_kind'], 'lexical_overlap')
+
+    def test_dropped_items_carry_reason_for_log_reconstruction(self):
+        # Disposition substrate: lifecycle-filtered and over-limit candidates appear in
+        # `dropped` with their disposition, so a query-log read reconstructs
+        # why a memory did not surface without re-running retrieval.
+        now = datetime(2026, 7, 21, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(_config(Path(td)))
+            kept = []
+            for i in range(3):
+                rec = store.remember(f"widget fact number {i}", now=now)
+                store.activate(rec.id, MemoryEventType.VALIDATED, now=now)
+                kept.append(rec.id)
+            noisy = store.remember(
+                "overload widget fact should stay out", now=now,
+                overload_threshold=0, overload_window_hours=24,
+            )
+            context = retrieve_memory_context(
+                store, 'widget fact', now=now, limit=2, record_activation=False,
+            )
+        self.assertEqual(len(context['items']), 2)
+        reasons = {d['memory_id']: d['drop_reason'] for d in context['dropped']}
+        self.assertEqual(reasons.get(noisy.id), 'overload')
+        self.assertIn('over_limit', reasons.values())
+
+    def test_activation_covers_exactly_the_delivered_set(self):
+        # Delivery-time activation: the returned items activate; a truncated
+        # (over-limit) candidate does not.
+        now = datetime(2026, 7, 21, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(_config(Path(td)))
+            ids = []
+            for i in range(3):
+                rec = store.remember(f"gadget fact number {i}", now=now)
+                store.activate(rec.id, MemoryEventType.VALIDATED, now=now)
+                ids.append(rec.id)
+            before = {mid: store.get(mid).recall_count for mid in ids}
+            context = retrieve_memory_context(
+                store, 'gadget fact', now=now, limit=2, record_activation=True,
+            )
+            delivered = {item['memory_id'] for item in context['items']}
+            for mid in ids:
+                delta = store.get(mid).recall_count - before[mid]
+                if mid in delivered:
+                    self.assertEqual(delta, 1, mid)
+                else:
+                    self.assertEqual(delta, 0, mid)
+
+    def test_pending_projection_rows_survive_a_full_hybrid_window(self):
+        # A projection backlog must never starve an acknowledged write: when
+        # hybrid hits alone fill the window, the primary TAIL is trimmed and
+        # the pending row keeps a delivered slot (append position, labeled).
+        from unittest.mock import patch
+        now = datetime(2026, 7, 21, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(_config(Path(td)))
+            ids = []
+            for i in range(3):
+                rec = store.remember(f"anchor fact number {i}", now=now)
+                store.activate(rec.id, MemoryEventType.VALIDATED, now=now)
+                ids.append(rec.id)
+            pending_rec = store.remember("anchor fact just acknowledged", now=now)
+            store.activate(pending_rec.id, MemoryEventType.VALIDATED, now=now)
+            store.pending_projection_records = (
+                lambda *, limit=None: [store.get(pending_rec.id)]
+            )
+            hybrid_order = [(ids[0], 0.9), (ids[1], 0.8), (ids[2], 0.7)]
+            with patch(
+                'daecore.memory.index_projection.hybrid_memory_hits',
+                return_value=self._hybrid_hits(store, hybrid_order),
+            ):
+                context = retrieve_memory_context(
+                    store, 'anchor fact', now=now, limit=3,
+                    record_activation=False,
+                    searcher=object(), query_embedding=[0.0],
+                )
+        delivered = [item['memory_id'] for item in context['items']]
+        self.assertEqual(delivered, [ids[0], ids[1], pending_rec.id])
+        self.assertEqual([item['rank'] for item in context['items']], [1, 2, 3])
+        self.assertTrue(context['items'][-1].get('pending_projection'))
+        reasons = {d['memory_id']: d['drop_reason'] for d in context['dropped']}
+        self.assertEqual(reasons.get(ids[2]), 'over_limit')
+        self.assertNotIn(pending_rec.id, reasons)
+
+    def test_pending_backlog_overflow_keeps_newest_acknowledged(self):
+        # When pending rows ALONE overflow the window, the newest acknowledged
+        # records win (the outbox reads oldest-first), still in append order.
+        from unittest.mock import patch
+        now = datetime(2026, 7, 21, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(_config(Path(td)))
+            hit_rec = store.remember("beacon fact indexed", now=now)
+            store.activate(hit_rec.id, MemoryEventType.VALIDATED, now=now)
+            pending_ids = []
+            for i in range(3):
+                rec = store.remember(f"beacon fact acknowledged {i}", now=now)
+                store.activate(rec.id, MemoryEventType.VALIDATED, now=now)
+                pending_ids.append(rec.id)
+            store.pending_projection_records = (
+                lambda *, limit=None: [store.get(mid) for mid in pending_ids]
+            )
+            with patch(
+                'daecore.memory.index_projection.hybrid_memory_hits',
+                return_value=self._hybrid_hits(store, [(hit_rec.id, 0.9)]),
+            ):
+                context = retrieve_memory_context(
+                    store, 'beacon fact', now=now, limit=2,
+                    record_activation=False,
+                    searcher=object(), query_embedding=[0.0],
+                )
+        delivered = [item['memory_id'] for item in context['items']]
+        self.assertEqual(delivered, [pending_ids[1], pending_ids[2]])
+        reasons = {d['memory_id']: d['drop_reason'] for d in context['dropped']}
+        self.assertEqual(reasons.get(hit_rec.id), 'over_limit')
+        self.assertEqual(reasons.get(pending_ids[0]), 'over_limit')
+
+
 class CorpusFusedOrderTests(unittest.TestCase):
     """Corpus items rank by the searcher's fused/rerank ORDER. A BM25-only
     hit (score=None) at fused rank 0 must outrank a dense-scored hit at
@@ -626,18 +852,25 @@ class CorpusFusedOrderTests(unittest.TestCase):
         ordered = [i["chunk_id"] for i in bundle["sections"][0]["items"]]
         self.assertEqual(ordered, ["bm25-top", "dense-second"])
 
-    def test_corpus_composite_clears_memory_ceiling(self):
-        # Cross-channel precedence: every corpus composite must exceed the
-        # generated-memory ceiling even at the worst fused rank.
-        corpus_results = [
-            {"chunk_id": f"c{i}", "text": "t", "source": "docs",
-             "source_path": "docs/x.md", "section_path": "## X", "score": None}
-            for i in range(12)
+    def test_memory_channel_carries_incoming_order_uncut(self):
+        # The memory section preserves the retrieval stack's incoming
+        # order — a lower-scored item that arrived first stays first (no
+        # composite re-sort, no score re-sort).
+        memory_items = [
+            {"memory_id": "m-first", "text": "arrived first", "tier": "long",
+             "state": "active", "source": "generated_memory", "score": 0.2,
+             "authority_score": 0.68},
+            {"memory_id": "m-second", "text": "arrived second", "tier": "long",
+             "state": "active", "source": "generated_memory", "score": 0.9,
+             "authority_score": 0.76},
         ]
-        bundle = compose_context_bundle("q", corpus_results, {"items": []})
-        from daecore.retrieval.context_composer import GENERATED_MEMORY_COMPOSITE_CEILING
-        for item in bundle["sections"][0]["items"]:
-            self.assertGreater(item["composite_score"], GENERATED_MEMORY_COMPOSITE_CEILING)
+        bundle = compose_context_bundle(
+            "q", [], {"items": memory_items, "filtered_total": 0, "filtered_reasons": {}},
+        )
+        ordered = [i["memory_id"] for i in bundle["sections"][1]["items"]]
+        self.assertEqual(ordered, ["m-first", "m-second"])
+        for item in bundle["sections"][1]["items"]:
+            self.assertNotIn("composite_score", item)
 
 
 if __name__ == "__main__":

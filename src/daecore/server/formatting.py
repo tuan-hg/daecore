@@ -87,10 +87,12 @@ def format_history_results(items: list[dict]) -> list[str]:
 def format_memory_results(label: str, items: list[dict]) -> list[str]:
     """Render generated-memory items returned by `retrieve_memory_context`.
 
-    Memory items carry `memory_id`, `tier`, `state`, `lifecycle_score`,
-    `authority_score`, and `composite_score` instead of the corpus-style
-    `chunk_id`/`source_path` shape. Authority is signalled in the suffix line
-    so agents can weigh memory against canonical evidence.
+    Memory items carry `memory_id`, `tier`, `state`, `score` (the carried
+    retrieval score in the rank-preserved order), `score_kind`,
+    `lifecycle_score`, and `authority_score` instead of the corpus-style
+    `chunk_id`/`source_path` shape. Items render in the carried retrieval
+    order; authority and lifecycle are labels in the suffix line so agents
+    can weigh memory against canonical evidence.
     """
     if not items:
         return []
@@ -101,11 +103,9 @@ def format_memory_results(label: str, items: list[dict]) -> list[str]:
         state = item.get('state', '?')
         lifecycle = item.get('lifecycle_score')
         authority = item.get('authority_score')
-        # `score` here is the raw similarity; `composite_score` adds
-        # authority + lifecycle. Agents care about composite for ranking.
-        composite = item.get('composite_score')
+        score = item.get('score')
         score_token = (
-            f"{composite:.2f}" if isinstance(composite, int | float)
+            f"{score:.2f}" if isinstance(score, int | float)
             else score_str(item)
         )
         parts.append(f"### [{score_token}] memory:{memory_id} ({tier}, {state})")
@@ -116,6 +116,8 @@ def format_memory_results(label: str, items: list[dict]) -> list[str]:
             f"state={state}",
             "authority=generated_memory",
         ]
+        if item.get('score_kind'):
+            suffix_bits.append(f"score_kind={item['score_kind']}")
         if isinstance(lifecycle, int | float):
             suffix_bits.append(f"lifecycle_score={lifecycle:.3f}")
         if isinstance(authority, int | float):

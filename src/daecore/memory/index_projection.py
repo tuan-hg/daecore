@@ -206,6 +206,7 @@ def hybrid_memory_hits(
     query_embedding,
     *,
     limit: int,
+    oci_config=None,
 ):
     """Retrieve memory records through the hybrid index.
 
@@ -217,7 +218,15 @@ def hybrid_memory_hits(
     every governance decision reads the store copy.
 
     Store-owned memory is installation-global. Workspace attribution never
-    changes candidates, scores, or order on this path.
+    changes candidates, scores, or order on this path — no workspace boost
+    or foreign floor is threaded, so the returned order is workspace-
+    invariant by construction.
+
+    ``oci_config`` is the caller-supplied path-local ranking config (this
+    module cannot import the retrieval layer). The composed memory path
+    passes mode='off' so the searcher's default authority/recency policy
+    coefficients never perturb memory ranking; left None the searcher would
+    silently apply its corpus defaults.
     """
     from daecore.memory.search import MemorySearchHit
 
@@ -233,6 +242,7 @@ def hybrid_memory_hits(
         top_n=max(limit * 4, 20),
         dense_threshold=None,
         facet_rowids=rowids,
+        oci_config=oci_config,
     )
     hits = []
     seen: set[str] = set()

@@ -266,6 +266,24 @@ def apply_gate(
     if _context_pressure(situation) >= cfg.context_pressure_ratio:
         return GateResult(skipped=True, skip_reason='context_pressure_skip')
 
+    # Interim ruling: generated-memory proactive salience is MONITOR-ONLY.
+    # The fixed relevance threshold was calibrated against nothing the memory
+    # channel now carries — dense similarity, fused rank, and the lexical
+    # fallback are different quantities, and none of them is a calibrated
+    # P(relevant). Until the calibration on held judgments lands, every
+    # generated-memory candidate is computed and recorded (the engine logs
+    # its ranking/score identity) but never fires, never corroborates a
+    # fire, never reserves budget, and never activates. `fire_unverified`
+    # does not bypass this: it loosens the PEDIGREE floor, and this is a
+    # score-calibration boundary, not a trust one. Reactive generated-memory
+    # recall and healthy corpus salience continue unchanged.
+    monitor_drops = tuple(
+        GateDrop(candidate.id, 'monitor_only_uncalibrated')
+        for candidate in candidates
+        if candidate.source == 'generated_memory'
+    )
+    candidates = [c for c in candidates if c.source != 'generated_memory']
+
     research_turn = _is_research_turn(situation)
     # Corroboration strength: count candidates that clear floor + relevance AND
     # would survive dedup. A duplicate of an already-shown (or repeated-in-call)
@@ -354,7 +372,9 @@ def apply_gate(
         and cfg.fire_min_gap_evals > 0
         and session.evals_since_fire() < cfg.fire_min_gap_evals
     ):
-        return GateResult(skipped=True, skip_reason='rate_limited')
+        return GateResult(
+            skipped=True, skip_reason='rate_limited', drops=monitor_drops,
+        )
 
     # No FIRE survivors → consider the generic adoption nudge. The nudge is a
     # fixed reminder (not one of the candidates), gated only by its own
@@ -365,7 +385,7 @@ def apply_gate(
         survivors=tuple(survivors),
         token_cost=call_cost,
         shown_hashes=tuple(shown),
-        drops=tuple(drops),
+        drops=(*monitor_drops, *drops),
         nudge=nudge,
     )
 
