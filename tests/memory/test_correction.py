@@ -38,6 +38,12 @@ def _store(td: str) -> MemoryStore:
 def _remember(store, content, **kw):
     kw.setdefault('tier', MemoryTier.LONG)
     kw.setdefault('now', NOW)
+    test_facet_confidence = kw.pop('confidence', None)
+    if test_facet_confidence is not None:
+        kw['types'] = ['trap']
+        kw['facet_posteriors'] = {'trap': test_facet_confidence}
+        kw['classifier_version'] = 'test-classifier-v1'
+        kw['tau_version'] = 'test-tau-v1'
     return store.remember(content, **kw)
 
 
@@ -94,7 +100,9 @@ class SupersedeRetireTests(unittest.TestCase):
             # Snapshot captures the pre-supersession state for revert.
             self.assertEqual(meta['snapshot']['state'], 'active')
             self.assertEqual(meta['snapshot']['lifecycle_state'], 'active')
-            self.assertAlmostEqual(meta['snapshot']['confidence'], 0.8, places=5)
+            self.assertAlmostEqual(
+                meta['snapshot']['facet_confidence'], 0.8, places=5
+            )
 
     def test_retire_records_authorship_entry(self):
         with tempfile.TemporaryDirectory() as td:
@@ -213,8 +221,32 @@ class RevertTests(unittest.TestCase):
             self.assertEqual(after.lifecycle_state, 'active')
             self.assertIsNone(after.superseded_by)
             self.assertIsNone(after.superseded_at)
-            self.assertAlmostEqual(after.confidence, 0.75, places=5)
+            self.assertAlmostEqual(after.facet_confidence, 0.75, places=5)
             self.assertEqual(author_chain(after)[-1]['action'], 'reverted')
+
+    def test_revert_preserves_a_newer_classifier_stamp(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            rec = _remember(store, 'Restamp while corrected.', confidence=0.75)
+            result = supersede_record(store, rec.id, reason='retire it', now=NOW)
+
+            superseded = store.get(rec.id)
+            superseded.types = ['constraint']
+            superseded.facet_posteriors = {'constraint': 0.43}
+            superseded.classifier_version = 'test-classifier-v2'
+            superseded.tau_version = 'test-tau-v2'
+            superseded.facet_confidence = 0.43
+            store.save_record(superseded)
+
+            revert_correction(
+                store,
+                result['correction_id'],
+                now=NOW + timedelta(days=1),
+            )
+
+            after = store.get(rec.id)
+            self.assertEqual(after.classifier_version, 'test-classifier-v2')
+            self.assertAlmostEqual(after.facet_confidence, 0.43, places=5)
 
     def test_revert_cycles_back_authored_replacement(self):
         with tempfile.TemporaryDirectory() as td:
@@ -278,7 +310,7 @@ class AnnotateTests(unittest.TestCase):
             # Non-mutating: all four protected fields untouched.
             self.assertEqual(after.state, before_state)
             self.assertEqual(after.lifecycle_state, before_lifecycle)
-            self.assertAlmostEqual(after.confidence, 0.8, places=5)
+            self.assertAlmostEqual(after.facet_confidence, 0.8, places=5)
             self.assertEqual(after.conflict_count, 0)
             anns = annotations_for(after)
             self.assertEqual(len(anns), 1)

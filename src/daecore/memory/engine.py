@@ -1,4 +1,4 @@
-"""Lifecycle engine: state transitions, scoring, confidence, and edge maintenance.
+"""Lifecycle engine: state transitions, scoring, facet stamps, and edge maintenance.
 
 The Engine operates on a MemoryStore owner for locking and a backend adapter
 for file I/O. All locking is acquired via ``store._locked()`` so that tests
@@ -41,6 +41,7 @@ from daecore.memory.schema import (
     MemoryRecord,
     MemoryState,
     MemoryTier,
+    derive_facet_confidence,
     memory_edge_id,
     memory_id,
     normalize_query,
@@ -473,10 +474,8 @@ class Engine:
         *,
         tags: list[str] | None,
         evidence: dict[str, Any] | None,
-        confidence: float,
         source: str,
         resolved_origin: str,
-        resolved_types: list[str],
         created_at,
         reason: str,
         alternate_phrasing: str | None = None,
@@ -486,10 +485,9 @@ class Engine:
 
         The single reinforcement path shared by the exact-id-dup branch (the
         content-only memory_id collapse) and the near-duplicate suppress.
-        Both must apply IDENTICAL corroboration / producer-history / confidence
-        semantics so the two paths cannot drift — in particular the rule that
-        a duplicate (exact OR near) can never RAISE confidence (held flat; only
-        an `attempted`/`accepted` audit line is recorded).
+        Both apply identical corroboration and producer-history semantics.
+        Duplicate evidence never changes the target's classifier stamp or
+        ``facet_confidence``; a later reclassification owns that transition.
 
         On the near-dup path the incoming wording differs from the matched
         record's stored content, so it is preserved verbatim as an alternate
@@ -506,7 +504,7 @@ class Engine:
         # workspaces (workspace_id) that have
         # independently written it. Increment only on a genuinely NEW origin — a
         # same-origin re-remember must not bump it. This is an observed signal;
-        # it does NOT touch confidence (held flat below) and nothing reads it for
+        # it does NOT touch facet confidence and nothing reads it for
         # ranking yet. The origin definition here is IDENTICAL to the one the
         # content-rekey migration uses, so a migrated count and live increments
         # agree.
@@ -539,18 +537,6 @@ class Engine:
                 if len(seen_origins) > _CORROBORATION_ORIGINS_CAP:
                     seen_origins = seen_origins[-_CORROBORATION_ORIGINS_CAP:]
                 target.metadata['corroboration_origins'] = seen_origins
-        attempted_confidence = max(0.0, min(1.0, float(confidence)))
-        target.metadata.setdefault('confidence_sources', []).append({
-            'source': source,
-            'source_origin': resolved_origin,
-            'attempted_confidence': attempted_confidence,
-            'accepted_confidence': target.confidence,
-            'reason': 'duplicate remember cannot raise confidence',
-            'ts': created_at.isoformat(),
-        })
-        new_types = [t for t in resolved_types if t not in target.types]
-        if new_types:
-            target.types = list(target.types) + new_types
         history = list(target.metadata.get('producer_history', []))
         history.append({
             'source': source,
@@ -627,7 +613,6 @@ class Engine:
         tier: MemoryTier | str | None = None,
         source: str = 'agent',
         types: list[str] | None = None,
-        confidence: float | None = None,
         tags: list[str] | None = None,
         evidence: dict[str, Any] | None = None,
         now=None,
@@ -678,7 +663,7 @@ class Engine:
         # content. A bare `types=` WITHOUT precomputed posteriors is ignored:
         # an agent cannot declare a facet, and the classifier owns the routing.
         # An empty posterior map is treated as absent (→ classify), never a
-        # posterior-less routed record.
+        # restamp-pending routed record.
         if facet_posteriors:
             resolved_types = list(types) if types else ['observation']
         else:
@@ -708,18 +693,12 @@ class Engine:
         # rule to surface tier-aware bundles.
         if tier is None:
             tier = tier_for_types(resolved_types)
-        # Confidence is system-driven: an explicitly pinned value (internal
-        # callers carrying a prior record's confidence) wins; otherwise it tracks
-        # the classifier — the primary asserted facet's posterior — so confidence
-        # reflects how strongly the content classified, not a fixed default.
-        # Neutral default when no facet is asserted (observation residual) or the
-        # classifier was unavailable.
-        if confidence is None:
-            primary = _primary_content_type(resolved_types)
-            if facet_posteriors and primary in facet_posteriors:
-                confidence = round(float(facet_posteriors[primary]), 4)
-            else:
-                confidence = 0.70
+        facet_confidence = derive_facet_confidence(
+            resolved_types,
+            facet_posteriors,
+            classifier_version,
+            tau_version,
+        )
 
         # Resolve `source` + `source_origin` across three provenance branches:
         # `_stamped_source` set → server stamped from MCP clientInfo (trustworthy)
@@ -748,7 +727,6 @@ class Engine:
             metadata['content_budget'] = content_budget
             if state == MemoryState.ACTIVE:
                 state = MemoryState.CANDIDATE
-            confidence = min(confidence, 0.65)
         record_id = memory_id(content)
         if scanner_flagged:
             # Persist the scanner verdict on the durable record so
@@ -769,10 +747,8 @@ class Engine:
                     existing,
                     tags=tags,
                     evidence=evidence,
-                    confidence=confidence,
                     source=source,
                     resolved_origin=resolved_origin,
-                    resolved_types=resolved_types,
                     created_at=created_at,
                     reason='duplicate remember reinforced existing memory',
                     workspace_id=workspace_id,
@@ -807,10 +783,8 @@ class Engine:
                         matched,
                         tags=tags,
                         evidence=evidence,
-                        confidence=confidence,
                         source=source,
                         resolved_origin=resolved_origin,
-                        resolved_types=resolved_types,
                         created_at=created_at,
                         reason='near-duplicate remember reinforced existing memory',
                         alternate_phrasing=content,
@@ -908,7 +882,7 @@ class Engine:
                 source=source,
                 source_origin=resolved_origin,
                 types=list(resolved_types),
-                confidence=confidence,
+                facet_confidence=facet_confidence,
                 strength=strength,
                 base_half_life_hours=half_life,
                 tags=list(tags or []),
@@ -1091,10 +1065,6 @@ class Engine:
             record.successful_use_count += 1
         if event_type == MemoryEventType.VALIDATED:
             record.validated_use_count += 1
-            record.confidence = min(
-                1.0,
-                max(record.confidence, record.confidence + 0.05),
-            )
         if event_type == MemoryEventType.CONTRADICTED:
             record.conflict_count += 1
         if coactivated_ids:

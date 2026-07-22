@@ -234,7 +234,6 @@ def supersede_memory(
         # orphan compensation.
         winner = store.remember(
             new_content,
-            confidence=target.confidence,
             source=agent_runtime,
             source_origin='override',
             epistemic_class=EpistemicClass.AGENT_AUTHORED.value,
@@ -476,11 +475,6 @@ def merge_memories(
             "would hide it. Revert that record's correction first, or use different content."
         )
     flagged, unavailable = _scan_new_content(new_content)
-    # The consolidated record asserts a single truth at least as strong as its
-    # strongest part — take the max confidence across the merged targets.
-    confs = [t.confidence for t in targets if t.confidence is not None]
-    winner_confidence = max(confs) if confs else 0.70
-
     replacement_meta = {
         AUTHORS_KEY: [
             # Inherit the primary (first sorted) target's lineage + a fresh authored
@@ -504,7 +498,6 @@ def merge_memories(
     # (activate_winner) flips it ACTIVE in the SAME write that hides the targets.
     winner = store.remember(
         new_content,
-        confidence=winner_confidence,
         source=agent_runtime,
         source_origin='override',
         epistemic_class=EpistemicClass.AGENT_AUTHORED.value,
@@ -662,7 +655,7 @@ def annotate_memory(
     flag a memory↔canonical disagreement, annotate the *memory* with class
     ``conflicts_with`` and reference the canonical chunk in ``evidence_refs``.
 
-    **Non-mutating.** Lifecycle, state, confidence, and ranking are untouched —
+    **Non-mutating.** Lifecycle, state, facet confidence, and ranking are untouched —
     the signal is denormalised onto the record and surfaces on future recalls. If
     the core durable claim itself is actually *wrong or stale*, use
     ``supersede_memory`` (hard correction), not annotate.

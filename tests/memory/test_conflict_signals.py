@@ -42,6 +42,17 @@ def _config(root: Path):
     return types.SimpleNamespace(repo_root=root)
 
 
+def _remember_with_facet(store, content: str, score: float, **kwargs):
+    return store.remember(
+        content,
+        types=['trap'],
+        facet_posteriors={'trap': score},
+        classifier_version='test-classifier-v1',
+        tau_version='test-tau-v1',
+        **kwargs,
+    )
+
+
 class TokenizationTests(unittest.TestCase):
     def test_tokens_filter_stopwords_and_short_terms(self):
         self.assertEqual(
@@ -260,15 +271,17 @@ class ConflictPacketIntegrationTests(unittest.TestCase):
     def test_packet_includes_detection_evidence_with_signals(self):
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            store.remember(
+            _remember_with_facet(
+                store,
                 'Agents must use parity-check before mirror push',
+                0.85,
                 tier=MemoryTier.SHORT,
-                confidence=0.85,
             )
-            store.remember(
+            _remember_with_facet(
+                store,
                 'Agents must not use parity-check before mirror push',
+                0.60,
                 tier=MemoryTier.SHORT,
-                confidence=0.60,
             )
             packets = build_conflict_packets(store)
             detection = packets[0]['evidence']['detection']
@@ -313,16 +326,18 @@ class ConflictPacketIntegrationTests(unittest.TestCase):
     def test_resolve_conflicts_uses_multi_signal_evaluator(self):
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            winner = store.remember(
+            winner = _remember_with_facet(
+                store,
                 'Agents must use parity-check before mirror push',
+                0.90,
                 tier=MemoryTier.SHORT,
-                confidence=0.90,
                 evidence={'source': 'test'},
             )
-            loser = store.remember(
+            loser = _remember_with_facet(
+                store,
                 'Agents must not use parity-check before mirror push',
+                0.50,
                 tier=MemoryTier.SHORT,
-                confidence=0.50,
             )
             decisions = resolve_conflicts(store, apply=True)
             self.assertTrue(any(d.action.value == 'supersede' for d in decisions))
@@ -333,15 +348,17 @@ class ConflictPacketIntegrationTests(unittest.TestCase):
     def test_apply_agent_resolution_revalidates_active_conflict_pair(self):
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            winner = store.remember(
+            winner = _remember_with_facet(
+                store,
                 'Agents must use parity-check before mirror push',
+                0.90,
                 tier=MemoryTier.SHORT,
-                confidence=0.90,
             )
-            loser = store.remember(
+            loser = _remember_with_facet(
+                store,
                 'Agents must not use parity-check before mirror push',
+                0.55,
                 tier=MemoryTier.SHORT,
-                confidence=0.55,
             )
             packet = build_conflict_packets(store)[0]
             result = apply_agent_resolution(store, {

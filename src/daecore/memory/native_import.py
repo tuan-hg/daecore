@@ -759,7 +759,6 @@ def _import_chunk(
         source_origin='imported',
         types=routing_types,
         workspace_id=source.workspace_id,
-        confidence=0.55,
         recall_count=prior.recall_count if prior else 0,
         successful_use_count=prior.successful_use_count if prior else 0,
         validated_use_count=prior.validated_use_count if prior else 0,

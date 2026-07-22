@@ -77,11 +77,6 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
     kinds = index_content_types(record)
     posteriors = record.facet_posteriors or None
     primary = primary_content_type(kinds)
-    facet_confidence = None
-    if posteriors:
-        facet_confidence = posteriors.get(
-            primary, max(posteriors.values(), default=None),
-        )
     observed = record.observed_at or record.created_at
     return {
         'memory_id': record.id,
@@ -103,7 +98,7 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
         'content_types': kinds,
         'lifecycle_state': record.lifecycle_state,
         'authority': 'imported' if klass == 'imported' else 'generated',
-        'facet_confidence': facet_confidence,
+        'facet_confidence': record.facet_confidence,
         'action_vector': record.action_vector,
         'facet_posteriors': posteriors,
         'classifier_version': record.classifier_version,
@@ -266,7 +261,11 @@ def hybrid_memory_hits(
             reasons=[
                 f'hybrid={score:.4f}',
                 f'tier={record.tier.value}',
-                f'confidence={record.confidence:.2f}',
+                (
+                    f'facet_confidence={record.facet_confidence:.2f}'
+                    if record.facet_confidence is not None
+                    else 'facet_confidence=null'
+                ),
             ],
         ))
         seen.add(record.id)

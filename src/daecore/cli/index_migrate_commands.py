@@ -283,7 +283,6 @@ def _remember_legacy_row(store: MemoryStore, row: dict[str, Any]) -> str:
         'types': row.get('types') or None,
         'tier': tier,
         'tags': row.get('tags'),
-        'confidence': row.get('confidence'),
         'state': MemoryState.CANDIDATE,
         'epistemic_class': row.get('epistemic_class'),
         'memory_kind': row.get('memory_kind'),

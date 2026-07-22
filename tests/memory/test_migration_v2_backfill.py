@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from daecore.memory.migrations.migration_v2 import migrate_records_to_v2
+from daecore.memory.schema import MEMORY_SCHEMA_VERSION
 
 
 def _write_records(jsonl_path: Path, records: list[dict]) -> None:
@@ -32,7 +33,7 @@ def test_v1_records_get_v2_fields_after_migration(tmp_path: Path) -> None:
     counters = migrate_records_to_v2(records)
     assert counters['migrated'] == 1
     rec = _read_records(records)[0]
-    assert rec['schema_version'] == 3
+    assert rec['schema_version'] == MEMORY_SCHEMA_VERSION
     assert rec['content_type'] == 'trap'
     assert rec['lifecycle_state'] == 'active'
     assert rec['memory_kind'] == 'semantic'
@@ -67,7 +68,7 @@ def test_v2_records_with_missing_coordinates_are_normalized(tmp_path: Path) -> N
     counters = migrate_records_to_v2(records)
     rec = _read_records(records)[0]
     assert counters == {'migrated': 1, 'already_v2': 0}
-    assert rec['schema_version'] == 3
+    assert rec['schema_version'] == MEMORY_SCHEMA_VERSION
     assert rec['content_type'] == 'trap'
     assert rec['action_vector'] == 'guard'
     assert rec['memory_kind'] == 'semantic'

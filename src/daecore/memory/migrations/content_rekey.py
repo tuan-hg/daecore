@@ -30,6 +30,7 @@ from daecore.memory.schema import (
     MemoryEventType,
     MemoryRecord,
     MemoryState,
+    derive_facet_confidence,
     memory_edge_id,
     memory_id,
     utc_now,
@@ -398,7 +399,6 @@ def content_rekey(
             survivor.validated_use_count = sum(int(r.validated_use_count) for r in group)
             survivor.activation_count = sum(int(r.activation_count) for r in group)
             survivor.conflict_count = sum(int(r.conflict_count) for r in group)
-            survivor.confidence = max(float(r.confidence) for r in group)
             survivor.strength = max(float(r.strength or 0.0) for r in group)
             survivor.created_at = min(r.created_at for r in group)
             survivor.last_activated_at = max(
@@ -413,6 +413,17 @@ def content_rekey(
                     if t not in union_types:
                         union_types.append(t)
             survivor.types = union_types
+            # The type union can change the primary facet.  Keep the selected
+            # survivor's classifier stamp, but always re-derive its optional
+            # score from that stamp; a newly-primary facet absent from the
+            # survivor map becomes restamp-pending instead of inheriting a
+            # stale or loser-derived score.
+            survivor.facet_confidence = derive_facet_confidence(
+                survivor.types,
+                survivor.facet_posteriors,
+                survivor.classifier_version,
+                survivor.tau_version,
+            )
             survivor.tags = sorted({t for r in group for t in r.tags})
             for r in losers:
                 if r.evidence:

@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from daecore.memory.schema import MemoryEventType
+from daecore.memory.schema import MemoryEventType, has_complete_facet_stamp
 from daecore.time_utils import utc_now
 
 # Bracket-structure tells: a leading [TAG] marker or section markers like
@@ -53,9 +53,13 @@ def is_structured(content: str) -> bool:
 
 
 def needs_migration(record) -> bool:
-    """A record needs the migration when it predates classifier stamping:
-    no posteriors on file means its types were declared, not inferred."""
-    return record.facet_posteriors is None and record.classifier_version is None
+    """Return whether a record lacks a complete attributable classifier stamp."""
+    return not has_complete_facet_stamp(
+        record.types,
+        record.facet_posteriors,
+        record.classifier_version,
+        record.tau_version,
+    )
 
 
 _STORE_META_FILENAME = 'meta.json'
@@ -276,7 +280,6 @@ def apply_rewrite_plan(
                 content=part['content'],
                 workspace_id=record.workspace_id,
                 tags=list(record.tags or []),
-                confidence=record.confidence,
                 source=record.source,
                 source_origin='migration',
                 epistemic_class=record.epistemic_class,
@@ -300,6 +303,7 @@ def restamp_record(store, record, *, classifier=None) -> None:
     from daecore.memory.schema import (
         TIER_DEFAULT_HALF_LIFE_HOURS,
         MemoryTier,
+        derive_facet_confidence,
         tier_for_types,
     )
 
@@ -335,6 +339,12 @@ def restamp_record(store, record, *, classifier=None) -> None:
         fresh.facet_posteriors = dict(stamps.posteriors)
         fresh.classifier_version = stamps.classifier_version
         fresh.tau_version = stamps.tau_version
+        fresh.facet_confidence = derive_facet_confidence(
+            fresh.types,
+            fresh.facet_posteriors,
+            fresh.classifier_version,
+            fresh.tau_version,
+        )
         fresh.content_type = primary_content_type(fresh.types)
         fresh.tier = tier_for_types(fresh.types)
         fresh.base_half_life_hours = max(
@@ -368,6 +378,7 @@ def restamp_records(store, records, *, classifier=None, on_progress=None) -> int
     from daecore.memory.schema import (
         TIER_DEFAULT_HALF_LIFE_HOURS,
         MemoryTier,
+        derive_facet_confidence,
         tier_for_types,
     )
 
@@ -414,6 +425,12 @@ def restamp_records(store, records, *, classifier=None, on_progress=None) -> int
         fresh.facet_posteriors = dict(stamps.posteriors)
         fresh.classifier_version = stamps.classifier_version
         fresh.tau_version = stamps.tau_version
+        fresh.facet_confidence = derive_facet_confidence(
+            fresh.types,
+            fresh.facet_posteriors,
+            fresh.classifier_version,
+            fresh.tau_version,
+        )
         fresh.content_type = primary_content_type(fresh.types)
         fresh.tier = tier_for_types(fresh.types)
         fresh.base_half_life_hours = max(

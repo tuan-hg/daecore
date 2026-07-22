@@ -35,7 +35,12 @@ def _render_record_markdown(payload: dict) -> str:
         f"- types: `{', '.join(record['types'])}`",
         f"- source: `{record['source']}` ({record.get('source_origin', 'unknown')})",
         f"- workspace: `{record.get('workspace_id') or ''}`",
-        f"- confidence: `{record['confidence']:.3f}`",
+        '- facet_confidence: `'
+        + (
+            f"{record['facet_confidence']:.3f}"
+            if record.get('facet_confidence') is not None else 'null'
+        )
+        + '`',
         f"- strength: `{record['strength']:.3f}`",
         f"- created_at: `{record['created_at']}`",
         f"- updated_at: `{record['updated_at']}`",

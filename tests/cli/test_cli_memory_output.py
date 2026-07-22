@@ -525,13 +525,19 @@ def _seed_conflict(store):
         "Daecore mirror validation can rely on canonical git status.",
         tier=MemoryTier.LONG,
         workspace_id="daecore",
-        confidence=0.45,
+        types=['trap'],
+        facet_posteriors={'trap': 0.45},
+        classifier_version='test-classifier-v1',
+        tau_version='test-tau-v1',
     )
     new = store.remember(
         "Daecore mirror validation must use sync_to_public.py --check, not canonical git status.",
         tier=MemoryTier.LONG,
         workspace_id="daecore",
-        confidence=0.92,
+        types=['trap'],
+        facet_posteriors={'trap': 0.92},
+        classifier_version='test-classifier-v1',
+        tau_version='test-tau-v1',
     )
     packet = build_conflict_packets(store)[0]
     decision = {

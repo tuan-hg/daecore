@@ -76,14 +76,18 @@ def score_memory(
         + (0.12 * record.successful_use_count)
         + (0.18 * record.validated_use_count)
         + (0.08 * min(record.recall_count, 10))
-        + (0.15 * record.confidence)
+        + (0.15 * (record.facet_confidence or 0.0))
         - (0.25 * record.conflict_count)
     )
     reasons = [
         f'overlap={len(overlap)}',
         f'strength={strength:.3f}',
         f'tier={record.tier.value}',
-        f'confidence={record.confidence:.2f}',
+        (
+            f'facet_confidence={record.facet_confidence:.2f}'
+            if record.facet_confidence is not None
+            else 'facet_confidence=null'
+        ),
     ]
     if record.validated_use_count:
         reasons.append(f'validated={record.validated_use_count}')

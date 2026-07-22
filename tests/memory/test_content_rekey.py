@@ -45,7 +45,10 @@ _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    test_facet_confidence = kw.pop('confidence', None)
     posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+    if test_facet_confidence is not None:
+        posteriors[types[0]] = test_facet_confidence
     return store.remember(
         content, types=list(types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
@@ -110,18 +113,18 @@ class CrossWorkspaceReinforceTests(unittest.TestCase):
         recs = self.store.list_records(include_inactive=True)
         self.assertEqual(len(recs), 1)
 
-    def test_cross_origin_remember_bumps_corroboration_confidence_flat(self):
+    def test_cross_origin_remember_keeps_classifier_score_stable(self):
         c = 'cross-origin corroboration body'
         self._patch_origin('ws-aaaa')
         first = _remember_typed(self.store, c, ['trap'], confidence=0.8)
         self.assertEqual(first.corroboration_count, 1)
-        base_conf = first.confidence
-        # New origin -> corroboration_count climbs to 2, confidence stays flat.
+        base_conf = first.facet_confidence
+        # New origin -> corroboration_count climbs; the first stamp stays fixed.
         import daecore.workspace.registry as reg
         reg.resolve_active_workspace = lambda: 'ws-bbbb'
         again = _remember_typed(self.store, c, ['trap'], confidence=0.99)
         self.assertEqual(again.corroboration_count, 2)
-        self.assertAlmostEqual(again.confidence, base_conf, places=6)
+        self.assertAlmostEqual(again.facet_confidence, base_conf, places=6)
 
     def test_same_origin_re_remember_does_not_bump_corroboration(self):
         c = 'same-origin re-remember body'
@@ -191,11 +194,17 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         a = _record(content, workspace_id='ws-a', idx=0)
         a.id = 'mem_old_a'
         a.recall_count = 2
-        a.confidence = 0.6
+        a.facet_posteriors = {'trap': 0.6}
+        a.classifier_version = 'test-classifier-v1'
+        a.tau_version = 'test-tau-v1'
+        a.facet_confidence = 0.6
         b = _record(content, workspace_id='ws-b', idx=5)
         b.id = 'mem_old_b'
         b.recall_count = 3
-        b.confidence = 0.9
+        b.facet_posteriors = {'trap': 0.9}
+        b.classifier_version = 'test-classifier-v1'
+        b.tau_version = 'test-tau-v1'
+        b.facet_confidence = 0.9
         return a, b
 
     def test_dry_run_reports_group_and_does_not_mutate(self):
@@ -247,7 +256,9 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         self.assertEqual(s.id, memory_id('merge-fold body'))
         self.assertEqual(s.recall_count, 5)          # 2 + 3 summed
         self.assertEqual(s.successful_use_count, 5)   # 1 + 4 summed
-        self.assertAlmostEqual(s.confidence, 0.9)     # max
+        # Rekey preserves the selected survivor's own classifier stamp; it no
+        # longer max-merges an unrelated record's posterior.
+        self.assertAlmostEqual(s.facet_confidence, 0.6)
         self.assertEqual(s.corroboration_count, 2)    # ws-a + ws-b
         self.assertIn('ws-a', s.metadata['corroboration_origins'])
         self.assertIn('ws-b', s.metadata['corroboration_origins'])
@@ -270,6 +281,26 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         content_rekey(self.store, apply=True)
         s = self.store.list_records(include_inactive=True)[0]
         self.assertEqual(s.epistemic_class, 'expertise_canonical')
+
+    def test_type_union_rederives_score_from_survivor_stamp(self):
+        a, b = self._two_workspace_dups('primary-facet-change body')
+        a.types = ['mechanism']
+        a.facet_posteriors = {'mechanism': 0.6}
+        a.facet_confidence = 0.6
+        b.types = ['constraint']
+        b.facet_posteriors = {'constraint': 0.9}
+        b.facet_confidence = 0.9
+        self._seed([a, b])
+
+        from daecore.memory.migrations.content_rekey import content_rekey
+
+        content_rekey(self.store, apply=True)
+        survivor = self.store.list_records(include_inactive=True)[0]
+        self.assertEqual(survivor.types, ['mechanism', 'constraint'])
+        # Constraint becomes primary, but it is not present in the selected
+        # survivor's stamp.  The record must be marked for re-stamping rather
+        # than borrowing the loser's posterior or retaining 0.6.
+        self.assertIsNone(survivor.facet_confidence)
 
     def test_apply_remaps_event_and_link_fk_ids(self):
         a, b = self._two_workspace_dups('fk body')

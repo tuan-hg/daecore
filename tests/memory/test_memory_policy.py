@@ -408,9 +408,10 @@ class MultiTypeAndAutoTierTests(unittest.TestCase):
             )
             self.assertEqual(r.tier, MemoryTier.SHORT)
 
-    def test_remember_dedup_unions_types(self):
-        # Same content hashes to the same (content-only) record_id; the
-        # second writer asserting `pattern` should append, not replace.
+    def test_remember_dedup_preserves_original_classifier_stamp(self):
+        # Same content hashes to the same (content-only) record_id. A later
+        # duplicate reinforces the record but cannot merge caller-controlled
+        # types into the original classifier stamp.
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
             _remember_typed(
@@ -421,13 +422,13 @@ class MultiTypeAndAutoTierTests(unittest.TestCase):
                 store, "shared insight", ['pattern'],
                 tier=MemoryTier.SHORT,
             )
-            self.assertEqual(second.types, ['trap', 'pattern'])
+            self.assertEqual(second.types, ['trap'])
             # Re-asserting an already-known type should be idempotent.
             third = _remember_typed(
                 store, "shared insight", ['trap'],
                 tier=MemoryTier.SHORT,
             )
-            self.assertEqual(third.types, ['trap', 'pattern'])
+            self.assertEqual(third.types, ['trap'])
 
 
 

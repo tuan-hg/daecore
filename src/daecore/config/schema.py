@@ -371,7 +371,8 @@ class MemoryConfig:
     the incoming content and (when the daemon wired a probe) reinforces the
     nearest PROJECTED memory whose cosine clears ``near_dup_threshold`` instead
     of accumulating a twin; the incoming wording is preserved as an alternate
-    phrasing and confidence stays flat (a near-dup can never RAISE confidence).
+    phrasing, while the existing record's classifier stamp and facet confidence
+    remain unchanged.
     Set False to restore the pre-gate baseline (probe never consulted; every
     reworded write inserts a brand-new record). The gate is doubly inert without
     a wired probe (bare engine / cold daemon), so it always fails safe to INSERT.

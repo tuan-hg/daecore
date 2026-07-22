@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, ClassVar
 
 from daecore.memory.coordinates import (
+    CLASSIFIER_FACETS,
     DEFAULT_ACTION_VECTOR,
     DEFAULT_MEMORY_KIND,
     ActionVector,
@@ -16,6 +18,7 @@ from daecore.memory.coordinates import (
     EpistemicClass,
     LifecycleState,
     ValidationStatus,
+    primary_content_type,
 )
 from daecore.time_utils import format_time, utc_now
 
@@ -23,7 +26,89 @@ from daecore.time_utils import format_time, utc_now
 # See docs/schema-versioning.md for the three-version coordination rules.
 # v3: classifier stamp provenance (facet_posteriors + classifier/tau versions
 # + declared_types). Additive — v2 records read in with all four as None.
-MEMORY_SCHEMA_VERSION = 3
+# v4: replaces the overloaded confidence value with optional
+# facet_confidence, derived exclusively from a complete classifier stamp.
+MEMORY_SCHEMA_VERSION = 4
+
+
+def _normalize_facet_posteriors(
+    facet_posteriors: dict[str, Any] | None,
+) -> dict[str, float] | None:
+    """Return a finite probability map or raise on invalid stamp data."""
+    if facet_posteriors is None:
+        return None
+    normalized: dict[str, float] = {}
+    for key, raw_value in facet_posteriors.items():
+        if isinstance(raw_value, bool):
+            raise ValueError(f"facet posterior for {key!r} must be a number")
+        value = float(raw_value)
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError(
+                f"facet posterior for {key!r} must be finite and between 0 and 1"
+            )
+        normalized[str(key)] = value
+    return normalized
+
+
+def has_complete_facet_stamp(
+    types: list[str] | tuple[str, ...] | set[str] | None,
+    facet_posteriors: dict[str, float] | None,
+    classifier_version: str | None,
+    tau_version: str | None,
+) -> bool:
+    """Return whether a record carries a complete attributable classifier stamp.
+
+    ``observation`` is the residual when no classifier facet clears its
+    threshold.  It therefore has no posterior of its own: a complete residual
+    stamp is the full five-facet posterior map plus both artifact identities.
+    """
+    if not facet_posteriors or not classifier_version or not tau_version:
+        return False
+    primary = primary_content_type(types)
+    if primary is None:
+        return False
+    if primary == ContentType.OBSERVATION.value:
+        return all(facet in facet_posteriors for facet in CLASSIFIER_FACETS)
+    return primary in facet_posteriors
+
+
+def derive_facet_confidence(
+    types: list[str] | tuple[str, ...] | set[str] | None,
+    facet_posteriors: dict[str, float] | None,
+    classifier_version: str | None,
+    tau_version: str | None,
+) -> float | None:
+    """Return the primary facet's posterior for one complete stamp.
+
+    ``facet_confidence`` is classifier metadata, not a general trust score.
+    Incomplete stamps produce ``None`` so reclassification can repair the
+    row.  A complete ``observation`` residual stamp also produces ``None``
+    because observation is not a classifier facet and has no posterior of its
+    own.  The legacy ``confidence`` value is never used as a fallback.
+    """
+    normalized = _normalize_facet_posteriors(facet_posteriors)
+    if not has_complete_facet_stamp(
+        types, normalized, classifier_version, tau_version,
+    ):
+        return None
+    primary = primary_content_type(types)
+    if primary == ContentType.OBSERVATION.value:
+        return None
+    return normalized[primary]
+
+
+def _coerce_persisted_facet_posteriors(
+    raw_value: Any,
+) -> tuple[dict[str, float] | None, bool]:
+    """Fail soft on one malformed persisted stamp at the read boundary."""
+    if raw_value is None:
+        return None, False
+    if not isinstance(raw_value, dict):
+        return None, True
+    try:
+        return _normalize_facet_posteriors(raw_value), False
+    except (TypeError, ValueError, OverflowError):
+        return None, True
 
 def origin_workspaces(record) -> frozenset:
     """Every workspace ``record``'s content is attributed to.
@@ -175,8 +260,9 @@ _READ_COERCION_LOGGED: set[str] = set()
 
 def _emit_read_coercion(record_id: str, coerced: list[str]) -> None:
     """Surface a read-time repair of a legacy record (a retired enum value or a
-    malformed ``invalid_at < valid_at`` interval that `validate_record` would
-    otherwise reject). De-duplicated per distinct coerced-field-set per process:
+    malformed ``invalid_at < valid_at`` interval, or an invalid persisted
+    posterior map that `validate_record` would otherwise reject). De-duplicated
+    per distinct coerced-field-set per process:
     a full-store read of thousands of legacy rows logs ONCE per KIND of repair,
     not per row — enough signal that stored fields were auto-migrated (and, on
     the JSONL backend, will persist on the next write) without flooding output.
@@ -364,7 +450,11 @@ class MemoryRecord:
     # backward-compat with single-value readers (resolver, training exporter).
     # The primary read alias preserves single-value reader compatibility.
     types: list[str] = field(default_factory=lambda: ['observation'])
-    confidence: float = 0.70
+    # Classifier posterior for the primary stamped facet.  This is recomputed
+    # in ``__post_init__`` from the complete stamp below, so callers cannot use
+    # this field as a trust override. Missing/incomplete stamps and complete
+    # observation-residual stamps yield None.
+    facet_confidence: float | None = None
     strength: float | None = None
     base_half_life_hours: float | None = None
     created_at: datetime = field(default_factory=utc_now)
@@ -421,8 +511,8 @@ class MemoryRecord:
     # independently wrote this exact content. With
     # the content-only `memory_id`, the same insight from two repos collapses
     # onto one record; this counts how many such origins corroborated it. It is
-    # an OBSERVED signal only — it does NOT feed confidence (duplicate-remember
-    # keeps confidence flat) and nothing reads it for ranking yet; it is
+    # an OBSERVED signal only — it does NOT feed facet confidence and nothing
+    # reads it for ranking yet; it is
     # available for future ranking. Min 1 (the record's own first write). The
     # set of seen origins is tracked in `metadata['corroboration_origins']`
     # (capped) so the live reinforce path increments only on a genuinely new
@@ -435,13 +525,21 @@ class MemoryRecord:
             self.strength = TIER_DEFAULT_STRENGTH[self.tier]
         if self.base_half_life_hours is None:
             self.base_half_life_hours = TIER_DEFAULT_HALF_LIFE_HOURS[self.tier]
-        self.confidence = max(0.0, min(1.0, float(self.confidence)))
         self.strength = max(0.0, min(1.0, float(self.strength)))
         self.base_half_life_hours = max(1.0, float(self.base_half_life_hours))
         # Empty types list collapses to ['observation'] so downstream
         # `record.types[0]` and tier_for_types() always have a value.
         if not self.types:
             self.types = ['observation']
+        self.facet_posteriors = _normalize_facet_posteriors(
+            self.facet_posteriors
+        )
+        self.facet_confidence = derive_facet_confidence(
+            self.types,
+            self.facet_posteriors,
+            self.classifier_version,
+            self.tau_version,
+        )
 
     @property
     def type(self) -> str:
@@ -469,7 +567,7 @@ class MemoryRecord:
             'source': self.source,
             'source_origin': self.source_origin,
             'types': list(self.types),
-            'confidence': self.confidence,
+            'facet_confidence': self.facet_confidence,
             'strength': self.strength,
             'base_half_life_hours': self.base_half_life_hours,
             'created_at': format_time(self.created_at),
@@ -525,6 +623,9 @@ class MemoryRecord:
         else:
             single = data.get('type', data.get('kind', 'observation'))
             record_types = [single]
+        facet_posteriors, posteriors_coerced = _coerce_persisted_facet_posteriors(
+            data.get('facet_posteriors')
+        )
 
         # Backfill cascade for v1 records reading into the v2 schema.
         # Provenance string → EpistemicClass derivation table.
@@ -621,7 +722,13 @@ class MemoryRecord:
             source=data.get('source', 'agent'),
             source_origin=data.get('source_origin', 'unknown'),
             types=record_types,
-            confidence=float(data.get('confidence', 0.70)),
+            # Do not read the legacy ``confidence`` key here.  The value mixed
+            # classifier evidence with trust mutations and is not migration
+            # authority; __post_init__ recomputes from the complete stamp.
+            facet_confidence=(
+                float(data['facet_confidence'])
+                if data.get('facet_confidence') is not None else None
+            ),
             strength=float(data.get('strength')) if data.get('strength') is not None else None,
             base_half_life_hours=(
                 float(data.get('base_half_life_hours'))
@@ -654,10 +761,7 @@ class MemoryRecord:
             invalid_at=parse_time(data.get('invalid_at')) if data.get('invalid_at') else None,
             observed_at=parse_time(data.get('observed_at')) if data.get('observed_at') else parse_time(data.get('created_at')),
             superseded_at=parse_time(data.get('superseded_at')) if data.get('superseded_at') else None,
-            facet_posteriors=(
-                {str(k): float(v) for k, v in data['facet_posteriors'].items()}
-                if isinstance(data.get('facet_posteriors'), dict) else None
-            ),
+            facet_posteriors=facet_posteriors,
             classifier_version=data.get('classifier_version'),
             tau_version=data.get('tau_version'),
             declared_types=(
@@ -678,7 +782,8 @@ class MemoryRecord:
         # make the whole store unreadable. `reclassify --all` re-stamps coerced
         # facets; the write path stays strict. `coerced` is surfaced for
         # telemetry (a silent, durably-persisted rewrite of stored fields).
-        coerced = coerce_record_for_read(record)
+        coerced = ['facet_posteriors'] if posteriors_coerced else []
+        coerced.extend(coerce_record_for_read(record))
         if coerced:
             _emit_read_coercion(record.id, coerced)
         validate_record(record)

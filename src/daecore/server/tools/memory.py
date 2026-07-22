@@ -344,10 +344,10 @@ def remember(
     invented identity. Attribution is provenance plus a soft ranking prior;
     it never hides the memory from other workspaces.
 
-    **System-driven fields:** `confidence` and `tags` are not agent-settable —
-    confidence derives from the classifier's facet posterior, and tags carry
+    **System-driven fields:** `facet_confidence` and `tags` are not agent-settable —
+    facet confidence derives from the classifier's primary-facet posterior, and tags carry
     system provenance (coactivation, import). State the insight; the routing,
-    durability, and confidence follow from the classification.
+    durability, and facet confidence follow from the classification.
 
     Args:
         content: the memory body — coherent free-form prose. State the

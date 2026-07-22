@@ -39,14 +39,14 @@ def _make_v2_record() -> MemoryRecord:
     )
 
 
-def test_memory_schema_version_is_2() -> None:
-    assert MEMORY_SCHEMA_VERSION == 3
+def test_memory_schema_version_is_current() -> None:
+    assert MEMORY_SCHEMA_VERSION == 4
 
 
 def test_v2_record_round_trips_through_dict() -> None:
     rec = _make_v2_record()
     payload = rec.to_dict()
-    assert payload['schema_version'] == 3
+    assert payload['schema_version'] == MEMORY_SCHEMA_VERSION
     assert payload['content_type'] == 'trap'
     assert payload['memory_kind'] == 'semantic'
     assert payload['zone'] == 'api.transactions'

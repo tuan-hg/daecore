@@ -12,7 +12,7 @@ const SESSION_TERMINATED_RE = /MCP error\s+32600:\s+Session terminated|Session t
 
 function stableInput(input) {
   const clean = {};
-  for (const key of ['content', 'types', 'tier', 'scope', 'tags', 'confidence']) {
+  for (const key of ['content', 'types', 'tier', 'scope', 'tags']) {
     if (Object.prototype.hasOwnProperty.call(input || {}, key)) clean[key] = input[key];
   }
   return clean;
@@ -147,7 +147,9 @@ async function flushPending({
         timeoutMs,
         clientName: 'daecore-write-recovery',
         toolName: 'remember',
-        args: row.input,
+        // Sanitize again at replay so an outbox row captured by an older
+        // template cannot send a parameter the current remember API retired.
+        args: stableInput(row.input),
       });
       const text = resultText(toolResult);
       if (/^ERROR:/i.test(text)) {

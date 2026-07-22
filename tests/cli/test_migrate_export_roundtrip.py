@@ -89,7 +89,10 @@ def _make_record_dict(idx: int) -> dict:
         state=MemoryState.ACTIVE,
         source='test',
         types=['trap'],
-        confidence=0.80,
+        facet_confidence=0.80,
+        facet_posteriors={'trap': 0.80},
+        classifier_version='test-classifier-v1',
+        tau_version='test-tau-v1',
         workspace_id='roundtrip-test',
         created_at=created,
         updated_at=created,
@@ -428,7 +431,7 @@ class MigrateExportImportRoundtripTests(unittest.TestCase):
         for rid, src_rec in src_records.items():
             self.assertEqual(dest_records[rid].content, src_rec.content)
             self.assertEqual(
-                dest_records[rid].confidence, src_rec.confidence,
+                dest_records[rid].facet_confidence, src_rec.facet_confidence,
             )
 
         # K_A's project key must not open the destination store;

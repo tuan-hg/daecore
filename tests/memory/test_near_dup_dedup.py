@@ -10,8 +10,8 @@ Coverage:
     change vs the dedup-disabled baseline).
   * ENABLED + probe-hit >= threshold: SUPPRESSED (no new record), the matched
     record is reinforced (strength up), corroboration_count bumped for a new
-    origin, the incoming wording preserved in alternate_phrasings, confidence
-    FLAT (a near-dup can never raise confidence).
+    origin, the incoming wording preserved in alternate_phrasings, and the
+    first classifier stamp remains unchanged.
   * ENABLED + below threshold: inserts as new.
   * ENABLED + no probe wired: fail-soft insert as new.
   * EXACT-dup still reinforces via the content-id path (the near-dup probe is
@@ -37,7 +37,10 @@ _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    test_facet_confidence = kw.pop('confidence', None)
     posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+    if test_facet_confidence is not None:
+        posteriors[types[0]] = test_facet_confidence
     return store.remember(
         content, types=list(types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
@@ -120,7 +123,7 @@ class EnabledSuppressTests(_NearDupTestBase):
     def test_near_dup_suppressed_and_reinforced(self):
         first = _remember_typed(self.store, INSIGHT_A, ['trap'], confidence=0.80)
         self.assertEqual(first.corroboration_count, 1)
-        base_conf = first.confidence
+        base_conf = first.facet_confidence
         base_strength = first.strength if first.strength is not None else 0.0
         before = len(self._active_records())
 
@@ -144,8 +147,8 @@ class EnabledSuppressTests(_NearDupTestBase):
         self.assertIn(
             INSIGHT_B, returned.metadata.get('alternate_phrasings', []),
         )
-        # Confidence FLAT -- a near-dup can never raise confidence.
-        self.assertAlmostEqual(returned.confidence, base_conf, places=6)
+        # The duplicate attempt does not replace the first classifier stamp.
+        self.assertAlmostEqual(returned.facet_confidence, base_conf, places=6)
         # The suppressed write is preserved, not destroyed: the matched record's
         # own content is unchanged (the incoming text lives in alternate_phrasings).
         self.assertEqual(returned.content, first.content)

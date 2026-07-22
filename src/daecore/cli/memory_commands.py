@@ -666,7 +666,7 @@ def _cmd_reclassify_locked(
     classifier swap (the self-reconciling reconcile registry).
 
     Classify-only backfill, now a full re-stamp: every in-scope record/chunk
-    is re-classified, not just the posterior-less ones, so a classifier or
+    is re-classified, not just the restamp-pending ones, so a classifier or
     embedder update can be rolled onto memory the same way an embedder swap
     rolls onto the indexed corpus. The classifier is the sole source of
     routing facets; a record's declared types are preserved as
@@ -758,7 +758,7 @@ def _cmd_reclassify_locked(
         'info', 'memory',
         detail=(
             f'{len(memory_records)} installation-global record(s), '
-            f'{stale} posterior-less'
+            f'{stale} restamp-pending'
         ),
         stream=sys.stdout,
     )
@@ -828,7 +828,7 @@ def _cmd_reclassify_locked(
             )
         term.summary(
             f'{len(memory_records)} record(s) and {len(corpus_rows)} corpus chunk(s) would be '
-            f're-stamped ({stale} posterior-less) -- dry-run, nothing mutated',
+            f're-stamped ({stale} restamp-pending) -- dry-run, nothing mutated',
             ok=True, stream=sys.stdout,
         )
         return exit_codes.OK

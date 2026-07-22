@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore.memory.migrations.facet_confidence import read_migrating_record
 from daecore.memory.schema import MemoryRecord
 from daecore.memory.store import MemoryStore
 from daecore.paths import home
@@ -172,7 +173,7 @@ def _read_portable_records(config, archive_path: Path) -> list[MemoryRecord]:
         # and cannot collide with a content-keyed twin; it IS that twin, and
         # `from_dict` ignores the dead field. The record imports unattributed.
         try:
-            record = MemoryRecord.from_dict(restored)
+            record = read_migrating_record(restored)
         except (KeyError, TypeError, ValueError) as exc:
             raise PortableImportError(
                 f'portable archive line {lineno} is not a supported memory record: {exc}'

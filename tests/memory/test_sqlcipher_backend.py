@@ -27,7 +27,10 @@ def _make_record(idx: int):
         state=MemoryState.ACTIVE,
         source='test',
         types=['trap', 'pattern'],
-        confidence=0.85,
+        facet_confidence=0.85,
+        facet_posteriors={'trap': 0.85, 'pattern': 0.40},
+        classifier_version='test-classifier-v1',
+        tau_version='test-tau-v1',
         workspace_id='ws-unit-test',
         created_at=created,
         updated_at=created,
@@ -131,7 +134,9 @@ class SqlcipherBackendTests(unittest.TestCase):
                 self.assertEqual(got.tier, orig.tier)
                 self.assertEqual(got.types, orig.types)
                 self.assertEqual(got.zone, orig.zone)
-                self.assertAlmostEqual(got.confidence, orig.confidence, places=4)
+                self.assertAlmostEqual(
+                    got.facet_confidence, orig.facet_confidence, places=4
+                )
                 # observed_at survives the JSON serialization boundary.
                 self.assertEqual(got.observed_at, orig.observed_at)
                 # multi-axis fields preserved

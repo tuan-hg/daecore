@@ -28,7 +28,7 @@ from daecore.memory.native_import import (
     sync_native_memory_sources,
     write_import_tombstone,
 )
-from daecore.memory.schema import MemoryState
+from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryState
 from daecore.memory.store import MemoryStore
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -194,7 +194,7 @@ def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monke
     assert record.facet_posteriors is not None
     assert record.facet_posteriors['constraint'] == 0.93
     assert record.classifier_version == 'test-clf'
-    assert record.schema_version == 3
+    assert record.schema_version == MEMORY_SCHEMA_VERSION
     assert record.epistemic_class == 'imported'
     assert record.lifecycle_state == 'active'
     assert record.validation_status == 'unverified'

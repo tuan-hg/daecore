@@ -170,10 +170,15 @@ class TokenizerEdgePunctuationTests(unittest.TestCase):
         at = datetime(2026, 2, 1, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            old = store.remember('Adopt the alphaproto protocol.',
-                                 tier=MemoryTier.LONG, now=now)
-            old.types = ['decision']
-            store.save_record(old)
+            old = store.remember(
+                'Adopt the alphaproto protocol.',
+                tier=MemoryTier.LONG,
+                now=now,
+                types=['decision'],
+                facet_posteriors={'decision': 0.95},
+                classifier_version='test-classifier-v1',
+                tau_version='test-tau-v1',
+            )
             winner = store.remember('Adopt the betaproto protocol.', tier=MemoryTier.LONG)
             supersede_record(store, old.id, reason='changed', winner=winner,
                              winner_created=True)

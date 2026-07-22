@@ -1212,7 +1212,13 @@ def _record_row(record: MemoryRecord) -> tuple:
         d['state'],
         d.get('source'),
         d.get('source_origin'),
-        float(d.get('confidence', 0.0)),
+        # The physical column keeps its pre-cutover name until the coordinated
+        # store-schema migration.  The canonical payload/model already carries
+        # only classifier-derived facet_confidence; no legacy value is read.
+        (
+            float(d['facet_confidence'])
+            if d.get('facet_confidence') is not None else None
+        ),
         float(d.get('strength', 0.0)),
         float(d.get('base_half_life_hours', 1.0)),
         d['created_at'],

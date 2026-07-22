@@ -78,14 +78,14 @@ def _evaluate_pair(
 
 def _pick_winner(a: MemoryRecord, b: MemoryRecord) -> tuple[MemoryRecord, MemoryRecord, float]:
     score_a = (
-        a.confidence
+        (a.facet_confidence or 0.0)
         + (0.05 * a.validated_use_count)
         + (0.03 * a.successful_use_count)
         + (0.10 if a.evidence else 0.0)
         + (0.05 if a.updated_at > b.updated_at else 0.0)
     )
     score_b = (
-        b.confidence
+        (b.facet_confidence or 0.0)
         + (0.05 * b.validated_use_count)
         + (0.03 * b.successful_use_count)
         + (0.10 if b.evidence else 0.0)
@@ -171,7 +171,13 @@ def build_conflict_packets(
                 'evidence': {
                     'shared_terms': _shared_terms(left, right),
                     'same_workspace': left.workspace_id == right.workspace_id,
-                    'confidence_delta': round(abs(left.confidence - right.confidence), 4),
+                    'facet_confidence_delta': round(
+                        abs(
+                            (left.facet_confidence or 0.0)
+                            - (right.facet_confidence or 0.0)
+                        ),
+                        4,
+                    ),
                     'left_validation_count': left.validated_use_count,
                     'right_validation_count': right.validated_use_count,
                     'left_successful_use_count': left.successful_use_count,
@@ -187,7 +193,7 @@ def build_conflict_packets(
                     'minimum_confidence': min_confidence,
                 },
                 'agent_instructions': [
-                    'Decide using current repo evidence when available, not only memory confidence.',
+                    'Decide using current repo evidence when available, not only facet confidence.',
                     'Prefer supersede when one memory is clearly stale or contradicted.',
                     'Prefer merge when both memories contain compatible useful details.',
                     'Prefer quarantine when the conflict is real but evidence is insufficient.',
@@ -360,7 +366,6 @@ def apply_agent_resolution(
                 tier=winner.tier,
                 source='agent-resolution',
                 declared_types=list(winner.types),
-                confidence=confidence,
                 now=now,
                 state=MemoryState.CANDIDATE,
                 linked_memory_ids=[winner.id, loser.id],

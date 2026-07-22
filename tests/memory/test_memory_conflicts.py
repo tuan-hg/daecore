@@ -22,21 +22,34 @@ from daecore.memory import (
 def _config(root: Path):
     return types.SimpleNamespace(repo_root=root)
 
+
+def _remember_with_facet(store, content: str, score: float, **kwargs):
+    return store.remember(
+        content,
+        types=['trap'],
+        facet_posteriors={'trap': score},
+        classifier_version='test-classifier-v1',
+        tau_version='test-tau-v1',
+        **kwargs,
+    )
+
 class ConflictResolutionTests(unittest.TestCase):
     def test_conflict_packets_expose_agent_decision_contract(self):
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            old = store.remember(
+            old = _remember_with_facet(
+                store,
                 "Daecore mirror validation can rely on canonical git status.",
+                0.45,
                 tier=MemoryTier.LONG,
-                confidence=0.45,
                 now=now - timedelta(days=40),
             )
-            new = store.remember(
+            new = _remember_with_facet(
+                store,
                 "Daecore mirror validation must use sync_to_public.py --check, not canonical git status.",
+                0.92,
                 tier=MemoryTier.LONG,
-                confidence=0.92,
                 now=now,
                 evidence={"command": "sync_to_public.py --check"},
             )
@@ -57,16 +70,18 @@ class ConflictResolutionTests(unittest.TestCase):
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            old = store.remember(
+            old = _remember_with_facet(
+                store,
                 "Daecore mirror validation can rely on canonical git status.",
+                0.45,
                 tier=MemoryTier.LONG,
-                confidence=0.45,
                 now=now - timedelta(days=40),
             )
-            new = store.remember(
+            new = _remember_with_facet(
+                store,
                 "Daecore mirror validation must use sync_to_public.py --check, not canonical git status.",
+                0.92,
                 tier=MemoryTier.LONG,
-                confidence=0.92,
                 now=now,
                 evidence={"command": "sync_to_public.py --check"},
             )
@@ -98,16 +113,18 @@ class ConflictResolutionTests(unittest.TestCase):
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            old = store.remember(
+            old = _remember_with_facet(
+                store,
                 "Daecore mirror validation can rely on canonical git status.",
+                0.45,
                 tier=MemoryTier.LONG,
-                confidence=0.45,
                 now=now - timedelta(days=40),
             )
-            new = store.remember(
+            new = _remember_with_facet(
+                store,
                 "Daecore mirror validation must use sync_to_public.py --check, not canonical git status.",
+                0.92,
                 tier=MemoryTier.LONG,
-                confidence=0.92,
                 now=now,
             )
             packet = build_conflict_packets(store, now=now)[0]
@@ -128,16 +145,18 @@ class ConflictResolutionTests(unittest.TestCase):
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            first = store.remember(
+            first = _remember_with_facet(
+                store,
                 "Use parity checks after Daecore mirror sync.",
+                0.80,
                 tier=MemoryTier.LONG,
-                confidence=0.80,
                 now=now,
             )
-            second = store.remember(
+            second = _remember_with_facet(
+                store,
                 "Use ruff after Daecore mirror sync.",
+                0.82,
                 tier=MemoryTier.LONG,
-                confidence=0.82,
                 now=now,
             )
 
@@ -157,16 +176,18 @@ class ConflictResolutionTests(unittest.TestCase):
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            old = store.remember(
+            old = _remember_with_facet(
+                store,
                 "Daecore mirror validation can rely on canonical git status.",
+                0.45,
                 tier=MemoryTier.LONG,
-                confidence=0.45,
                 now=now - timedelta(days=40),
             )
-            new = store.remember(
+            new = _remember_with_facet(
+                store,
                 "Daecore mirror validation must use sync_to_public.py --check, not canonical git status.",
+                0.92,
                 tier=MemoryTier.LONG,
-                confidence=0.92,
                 now=now,
                 evidence={"command": "sync_to_public.py --check"},
             )

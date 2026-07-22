@@ -32,6 +32,17 @@ def _isolate_daemon_endpoint(monkeypatch):
 def _config(root: Path):
     return types.SimpleNamespace(repo_root=root)
 
+
+def _remember_with_facet(store, content: str, score: float, **kwargs):
+    return store.remember(
+        content,
+        types=['trap'],
+        facet_posteriors={'trap': score},
+        classifier_version='test-classifier-v1',
+        tau_version='test-tau-v1',
+        **kwargs,
+    )
+
 class MemoryCliTests(unittest.TestCase):
     # `load_config` resolves
     # memory_root from `DAECORE_MEMORY_HOME` env / user-home default. CLI
@@ -64,7 +75,6 @@ class MemoryCliTests(unittest.TestCase):
                 tier="short",
                 source="agent",
                 tag=["decay"],
-                confidence=0.8,
                 format="json",
             )
             search_args = types.SimpleNamespace(
@@ -121,15 +131,17 @@ class MemoryCliTests(unittest.TestCase):
             store = MemoryStore(types.SimpleNamespace(
                 repo_root=root, memory_root=memory_home,
             ))
-            old = store.remember(
+            old = _remember_with_facet(
+                store,
                 "Daecore mirror validation can rely on canonical git status.",
+                0.45,
                 tier=MemoryTier.LONG,
-                confidence=0.45,
             )
-            new = store.remember(
+            new = _remember_with_facet(
+                store,
                 "Daecore mirror validation must use sync_to_public.py --check, not canonical git status.",
+                0.92,
                 tier=MemoryTier.LONG,
-                confidence=0.92,
             )
             conflicts_args = types.SimpleNamespace(config=str(cfg), format="json")
             packet = build_conflict_packets(store)[0]
@@ -210,7 +222,7 @@ def _reclassify_args(tmp_path, monkeypatch):
 
 
 def _seed_posterior_less(args, *, record_id, declared, workspace_id=None):
-    """Seed a legacy posterior-less record (declared type, no classifier stamp)."""
+    """Seed a legacy restamp-pending record (declared type, no classifier stamp)."""
     from daecore.cli.common import _load_config
     from daecore.memory.schema import MemoryRecord
 
@@ -251,7 +263,7 @@ def test_cmd_reclassify_restamps_posterior_less_records(tmp_path, monkeypatch):
 
     assert cli.cmd_reclassify(args) == 0
     # All-records mode re-stamps every in-scope record on every run, not just
-    # posterior-less ones -- but re-stamping is idempotent IN EFFECT: the same
+    # restamp-pending ones -- but re-stamping is idempotent IN EFFECT: the same
     # content through the same classifier reproduces the same stamps, so a
     # second run leaves these fields exactly where the first run left them.
     assert cli.cmd_reclassify(args) == 0

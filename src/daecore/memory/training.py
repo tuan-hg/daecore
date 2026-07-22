@@ -7,7 +7,7 @@ from typing import Any
 
 from daecore.memory.schema import MemoryRecord, MemoryState
 
-MEMORY_TRAINING_SCHEMA_VERSION = 2
+MEMORY_TRAINING_SCHEMA_VERSION = 3
 HARD_NEGATIVE_STATES = {
     MemoryState.EXPIRED,
     MemoryState.QUARANTINED,
@@ -102,7 +102,7 @@ def _base_example(
         'type': record.type,
         'types': list(record.types),
         'workspace_id': record.workspace_id,
-        'confidence': record.confidence,
+        'facet_confidence': record.facet_confidence,
         'strength': record.strength,
         'recall_count': record.recall_count,
         'successful_use_count': record.successful_use_count,

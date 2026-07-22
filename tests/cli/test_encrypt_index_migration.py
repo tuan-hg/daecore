@@ -513,3 +513,61 @@ def test_legacy_wal_reader_refuses_a_corrupt_complete_line(tmp_path) -> None:
 
     with pytest.raises(ValueError, match=r'write_queue\.wal\.jsonl:2: invalid JSON'):
         pending_legacy_entries(tmp_path)
+
+
+def test_legacy_wal_ingest_does_not_copy_retired_confidence() -> None:
+    captured: dict = {}
+
+    class _Store:
+        @staticmethod
+        def get(_record_id):
+            return None
+
+        @staticmethod
+        def remember(content, **kwargs):
+            captured['content'] = content
+            captured['kwargs'] = kwargs
+            return SimpleNamespace(id='mem-legacy')
+
+    result = migrate._remember_legacy_row(_Store(), {
+        'id': 'mem-legacy',
+        'content': 'Legacy queued memory.',
+        'types': ['constraint'],
+        'confidence': 0.99,
+    })
+
+    assert result == 'mem-legacy'
+    assert captured['content'] == 'Legacy queued memory.'
+    assert 'confidence' not in captured['kwargs']
+
+
+def test_legacy_queue_ingest_replays_historical_confidence_with_real_store(
+    tmp_path,
+) -> None:
+    from daecore.memory import MemoryStore
+    from daecore.memory.schema import memory_id
+
+    home = tmp_path / 'legacy-home'
+    home.mkdir()
+    content = 'Legacy queued memory reaches the canonical store.'
+    expected = memory_id(content)
+    (home / 'write_queue.wal.jsonl').write_text(
+        json.dumps({
+            'id': expected,
+            'content': content,
+            'types': ['constraint'],
+            'confidence': 0.99,
+        }) + '\n',
+        encoding='utf-8',
+    )
+    store = MemoryStore(SimpleNamespace(repo_root=tmp_path / 'workspace'))
+
+    ingested, dead_ingested = migrate._ingest_legacy_queue(
+        _config(home), store, ingest_deadletter=False,
+    )
+
+    assert (ingested, dead_ingested) == (1, 0)
+    stored = store.get(expected)
+    assert stored is not None
+    assert stored.content == content
+    assert 'confidence' not in stored.to_dict()

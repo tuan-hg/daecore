@@ -48,7 +48,6 @@ def synthesize_coactivations(
                 state=MemoryState.CANDIDATE,
                 source='coactivation',
                 epistemic_class=EpistemicClass.DERIVED_SYNTHESIS.value,
-                confidence=min(0.95, 0.55 + (0.10 * count)),
                 linked_memory_ids=list(group),
                 tags=['coactivation', 'synthesis'],
                 now=now,

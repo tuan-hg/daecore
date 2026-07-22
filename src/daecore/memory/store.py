@@ -791,7 +791,6 @@ class MemoryStore:
         tier: MemoryTier | str | None = None,
         source: str = 'agent',
         types: list[str] | None = None,
-        confidence: float | None = None,
         tags: list[str] | None = None,
         evidence: dict[str, Any] | None = None,
         now=None,
@@ -827,7 +826,7 @@ class MemoryStore:
         return self._engine.remember(
             content,
             tier=tier, source=source, types=types,
-            confidence=confidence, tags=tags, evidence=evidence,
+            tags=tags, evidence=evidence,
             now=now, state=state, linked_memory_ids=linked_memory_ids,
             metadata=metadata, content_byte_limit=content_byte_limit,
             overload_threshold=overload_threshold,

@@ -224,7 +224,7 @@ def capture_snapshot(record: MemoryRecord) -> dict[str, Any]:
         'superseded_by': record.superseded_by,
         'superseded_at': format_time(record.superseded_at) if record.superseded_at else None,
         'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
-        'confidence': record.confidence,
+        'facet_confidence': record.facet_confidence,
     }
 
 
@@ -238,8 +238,10 @@ def _restore_snapshot(record: MemoryRecord, snapshot: dict[str, Any], *, now: da
     record.invalid_at = (
         parse_time(snapshot['invalid_at']) if snapshot.get('invalid_at') else None
     )
-    if snapshot.get('confidence') is not None:
-        record.confidence = float(snapshot['confidence'])
+    # The snapshot's score is audit evidence, not restore authority.  A record
+    # may have been re-stamped while the correction was active; its current
+    # classifier stamp remains the sole source of facet_confidence.  Earlier
+    # snapshots may also carry the retired overloaded ``confidence`` key.
     record.updated_at = now
 
 
@@ -837,7 +839,7 @@ def _revert_merge(
     """
     winner_id = (events[0].metadata or {}).get('winner_id')
     # Each merged target restores from ITS OWN event's snapshot (targets were
-    # authored at different times / had different confidence). Keyed by target id.
+    # authored at different times / had different facet stamps). Keyed by target id.
     snap_by_target = {
         (e.metadata or {})['target_id']: (e.metadata or {})['snapshot']
         for e in events
@@ -1027,7 +1029,7 @@ def annotate_record(
     """Record a non-mutating signal against a memory record.
 
     Denormalises a capped entry onto the record (so recall surfaces it O(1)) and
-    appends an ``ANNOTATED`` audit event. Lifecycle, state, confidence, and
+    appends an ``ANNOTATED`` audit event. Lifecycle, state, facet confidence, and
     ``conflict_count`` are deliberately untouched — a memory that is *wrong* is
     fixed with supersede, not nudged. Refused only for the corpus-anchored
     classes (``canonical`` / ``expertise_canonical``): their content re-syncs

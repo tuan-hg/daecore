@@ -16,7 +16,7 @@ from daecore.memory.coordinates import (
     MemoryKind,
     ValidationStatus,
 )
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.schema import MemoryRecord, derive_facet_confidence
 
 
 class RecordValidationError(ValueError):
@@ -47,6 +47,21 @@ def validate_record(rec: MemoryRecord) -> None:
     _check_enum_value(rec.validation_status, ValidationStatus, 'validation_status')
     _check_enum_value(rec.action_vector, ActionVector, 'action_vector')
     _check_enum_value(rec.memory_kind, MemoryKind, 'memory_kind')
+
+    try:
+        expected_facet_confidence = derive_facet_confidence(
+            rec.types,
+            rec.facet_posteriors,
+            rec.classifier_version,
+            rec.tau_version,
+        )
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RecordValidationError(str(exc)) from exc
+    if rec.facet_confidence != expected_facet_confidence:
+        raise RecordValidationError(
+            'facet_confidence must equal the primary facet posterior from '
+            'the complete classifier/tau stamp'
+        )
 
     if rec.valid_at and rec.invalid_at and rec.invalid_at < rec.valid_at:
         raise RecordValidationError(

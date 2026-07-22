@@ -1,4 +1,4 @@
-"""v1 record reads via from_dict get sensible v2 defaults backfilled."""
+"""Legacy record reads get current-schema defaults without trust inflation."""
 from __future__ import annotations
 
 from daecore.memory.coordinates import (
@@ -8,7 +8,7 @@ from daecore.memory.coordinates import (
     MemoryKind,
     ValidationStatus,
 )
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryRecord
 
 
 def _v1_payload(extra: dict | None = None) -> dict:
@@ -162,11 +162,11 @@ def test_unknown_provenance_falls_back_to_lowest_trust_class() -> None:
     assert rec.epistemic_class == EpistemicClass.DERIVED_SYNTHESIS.value
 
 
-def test_v2_emit_after_v1_read_is_complete() -> None:
-    # Reading v1 then re-emitting must produce v2 payload with all new fields.
+def test_current_emit_after_v1_read_is_complete() -> None:
+    # Reading v1 then re-emitting must produce the current payload shape.
     rec = MemoryRecord.from_dict(_v1_payload())
     payload = rec.to_dict()
-    assert payload['schema_version'] == 3
+    assert payload['schema_version'] == MEMORY_SCHEMA_VERSION
     for field in [
         'content_type', 'epistemic_class', 'lifecycle_state',
         'validation_status', 'action_vector', 'memory_kind',

@@ -108,7 +108,10 @@ def _make_record(
         state=MemoryState.ACTIVE,
         source='test',
         types=['trap'],
-        confidence=0.9,
+        facet_confidence=0.9,
+        facet_posteriors={'trap': 0.9},
+        classifier_version='test-classifier-v1',
+        tau_version='test-tau-v1',
         workspace_id=project_scope,
         created_at=created,
         updated_at=created,
@@ -1079,7 +1082,10 @@ class PortableEncryptedExportTests(unittest.TestCase):
         self.assertEqual(set(dest_records.keys()), set(src_records.keys()))
         for rid, src_rec in src_records.items():
             self.assertEqual(dest_records[rid].content, src_rec.content)
-            self.assertEqual(dest_records[rid].confidence, src_rec.confidence)
+            self.assertEqual(
+                dest_records[rid].facet_confidence,
+                src_rec.facet_confidence,
+            )
             self.assertEqual(dest_records[rid].tier, src_rec.tier)
             self.assertEqual(dest_records[rid].observed_at, src_rec.observed_at)
         self.assertEqual(len(dest_events), len(src_events))
