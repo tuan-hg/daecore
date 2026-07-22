@@ -28,7 +28,9 @@ SENTINEL_RE = re.compile(r'^\s*#\s*_daecore_owned:\s*(?P<sentinel>[A-Za-z0-9_.@-
 TEMPLATE_MARKER_RE = re.compile(
     r'^\s*#\s*daecore-setup-template:\s*(?P<body>.+?)\s*$'
 )
-TABLE_HEADER_RE = re.compile(r'^\s*\[(?!\[)(?P<table>[^\]]+)\]\s*(?:#.*)?$')
+TABLE_HEADER_RE = re.compile(
+    r'^\s*\[(?P<array>\[)?(?P<table>[^\]]+)\](?(array)\])\s*(?:#.*)?$'
+)
 
 
 @dataclass(frozen=True)
@@ -375,17 +377,20 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
         sentinel = match.group('sentinel')
         start = i
         j = i + 1
-        seen_table_header = False
+        owned_table: str | None = None
         while j < len(lines):
             stripped = lines[j].strip()
             if not stripped:
                 break  # blank line ends the block
             if SENTINEL_RE.match(lines[j].rstrip('\n')):
                 break  # next sentinel
-            if TABLE_HEADER_RE.match(lines[j].rstrip('\n')):
-                if seen_table_header:
-                    break  # next non-sentinel table
-                seen_table_header = True
+            table_match = TABLE_HEADER_RE.match(lines[j].rstrip('\n'))
+            if table_match:
+                table = table_match.group('table').strip()
+                if owned_table is None:
+                    owned_table = table
+                elif not table.startswith(owned_table + '.'):
+                    break  # next non-child table
             j += 1
         block_text = ''.join(lines[start:j])
         if not block_text.endswith('\n'):
@@ -509,7 +514,9 @@ def _replace_legacy_table_collisions(
     template_by_table: dict[str, SentinelBlock] = {}
     for block in template_blocks:
         table = _first_table_name(block.text)
-        if table is not None:
+        if table is not None and (
+            table == 'mcp_servers' or table.startswith('mcp_servers.')
+        ):
             template_by_table[table] = block
     if not template_by_table:
         return lines

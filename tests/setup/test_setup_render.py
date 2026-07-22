@@ -137,22 +137,44 @@ def test_agents_template_uses_stable_setup_status_text():
     assert 'This section is managed by `daecore setup` for Daecore version 0.0.0-test.' in rendered
 
 
-def test_parent_instruction_templates_render_the_versioned_lifecycle_policy():
-    templates = [
+def test_instruction_templates_render_the_truthful_host_capability_policy():
+    receipt_capable_templates = [
         ('AGENTS.md.tmpl',),
         ('CLAUDE.md.tmpl',),
+    ]
+    fallback_templates = [
         ('cursor', 'rules', '00-daecore-memory-layer.mdc'),
         ('copilot', 'instructions-section.md'),
-        ('claude-code', 'hooks', 'session', 'session-daecore-first-banner.js'),
     ]
     params = build_render_params(daecore_version='0.0.0-test')
-    for parts in templates:
+    for parts in receipt_capable_templates:
         text = render(_load_setup_template(*parts), params)
-        assert 'agent-use.v1' in text, parts
+        assert 'agent-use.v3' in text, parts
+        assert 'conversation receipt' in text, parts
         assert 'AUP-4' in text, parts
         assert 'remember' in text, parts
         assert 'brief' in text, parts
         assert 'No new durable information' in text, parts
+    for parts in fallback_templates:
+        text = render(_load_setup_template(*parts), params)
+        assert 'agent-use.v3' in text, parts
+        assert 'session receipt delivery is not proven' in text, parts
+        assert 'Do not assume broad orientation was established' in text, parts
+        assert 'AUP-4' in text, parts
+
+
+def test_shared_session_hook_renders_context_bind_adapter():
+    parts = ('shared', 'host-context-bind.js')
+    text = render(
+        _load_setup_template(*parts),
+        build_render_params(daecore_version='0.0.0-test'),
+    )
+
+    assert "policy_id: 'agent-use.v3'" in text
+    assert "['_context-bind']" in text
+    assert "hookEventName: 'SessionStart'" in text
+    assert 'additionalContext: bound.value.capsule' in text
+    assert 'raw_host_session_id: sessionId' in text
 
 
 def test_core_instruction_templates_preserve_authority_and_uncertainty():
@@ -161,7 +183,6 @@ def test_core_instruction_templates_preserve_authority_and_uncertainty():
         ('CLAUDE.md.tmpl',),
         ('cursor', 'rules', '00-daecore-memory-layer.mdc'),
         ('copilot', 'instructions-section.md'),
-        ('claude-code', 'hooks', 'session', 'session-daecore-first-banner.js'),
     ]
     for parts in templates:
         text = render(

@@ -58,6 +58,9 @@ class RenderParams:
     mcp_json_args: str
     daecore_command: str
     daecore_root: str = ''
+    host_adapter_id: str = ''
+    host_hook_sentinel: str = ''
+    host_context_hook_command: str = ''
 
     @cached_property
     def _mapping(self) -> dict[str, str]:
@@ -89,6 +92,9 @@ class RenderParams:
             'mcp_json_args': self.mcp_json_args,
             'daecore_command': _fwd(self.daecore_command),
             'daecore_root': _fwd(self.daecore_root),
+            'host_adapter_id': self.host_adapter_id,
+            'host_hook_sentinel': self.host_hook_sentinel,
+            'host_context_hook_command': _fwd(self.host_context_hook_command),
             'agent_use_policy_version': AGENT_USE_POLICY_VERSION,
             'agent_use_policy_parent': render_agent_use_policy(
                 AgentUseRenderProfile.PARENT
@@ -96,9 +102,8 @@ class RenderParams:
             'agent_use_policy_server': render_agent_use_policy(
                 AgentUseRenderProfile.SERVER
             ),
-            'agent_use_policy_banner_json': json.dumps(
-                render_agent_use_policy(AgentUseRenderProfile.BANNER),
-                ensure_ascii=False,
+            'agent_use_policy_fallback': render_agent_use_policy(
+                AgentUseRenderProfile.FALLBACK
             ),
             'agent_use_policy_subagent_json': json.dumps(
                 render_agent_use_policy(AgentUseRenderProfile.SUBAGENT),

@@ -294,15 +294,11 @@ def derive_index_key(master_key: bytes) -> bytes:
     )
 
 
-def derive_adoption_key(master_key: bytes) -> bytes:
-    """Derive the installation-local adoption evidence key.
+def derive_context_receipt_key(master_key: bytes) -> bytes:
+    """Derive the installation-local AgentUse V3 receipt identity key."""
 
-    Session fingerprints and encrypted legacy-ledger recovery material share
-    this installation-scoped root, while their final uses remain separated by
-    the adoption module's own versioned HMAC and AEAD domains.
-    """
     return _derive_key32(
         master_key,
-        salt=b'daecore-installation-adoption-evidence-v1',
-        info=b'daecore-agent-use-adoption-key-v1',
+        salt=b'daecore-installation-conversation-receipts-v1',
+        info=b'daecore-agent-use-context-receipt-key-v1',
     )

@@ -5,6 +5,15 @@
 # adjacent table entries. The `_daecore_owned` sentinel comment makes
 # the block identifiable across version updates.
 
+# _daecore_owned: codex.hooks.session-context-bind@1
+[[hooks.SessionStart]]
+matcher = 'startup|resume|clear|compact'
+[[hooks.SessionStart.hooks]]
+type = 'command'
+command = '{{host_context_hook_command}}'
+timeout = 8
+statusMessage = 'Establishing Daecore conversation context'
+
 # _daecore_owned: codex.mcp_servers.daecore@1
 # Paths are TOML literal strings ('...') so Windows backslashes pass through
 # without `\U` / `\\` ambiguity. Do not switch to basic-strings ("...") here.

@@ -1406,6 +1406,28 @@ def _print_plan_summary(
                 _shorten_path(item.target_path),
                 f'[{ACTION_SYMBOL[action]}] {item.merge_plan.rationale}',
             ))
+        if host_plan.host == 'claude':
+            session_item = next(
+                (
+                    item
+                    for item in host_plan.items
+                    if item.target_path.name == 'session-daecore-first-banner.js'
+                ),
+                None,
+            )
+            if session_item is not None:
+                claude_root = session_item.target_path.parents[2]
+                retired = (
+                    claude_root / 'hooks' / 'stop'
+                    / 'stop-daecore-write-nudge.js'
+                )
+                if retired.exists():
+                    rows.append((
+                        'warn',
+                        _shorten_path(retired),
+                        '[ORPHAN] retired claude.hooks.stop-write-nudge@1 '
+                        'file remains; run `daecore doctor --fix`',
+                    ))
     term.report(rows, stream=sys.stdout)
 
 

@@ -75,7 +75,7 @@ SignalName = Literal[
     'memory-store',
     'setup-split-scope',
     'setup-sentinel-orphans',
-    'setup-ledger-writer',
+    'setup-context-binding',
     'setup-schema-version',
     'setup-template-drift',
     'bi_temporal_skew_detected',

@@ -12,7 +12,6 @@ _KNOWN_KEYS: Mapping[str, str] = {
     'claude.hooks.user-prompt-salience': '1',
     'claude.hooks.posttooluse-salience': '1',
     'claude.hooks.pre-agent-daecore-reminder': '1',
-    'claude.hooks.stop-write-nudge': '1',
     'claude.hooks.salience-budget-reset': '1',
     'claude.hooks.lib-daecore-client': '1',
     'claude.hooks.lib-daecore-write-outbox': '1',
@@ -24,7 +23,10 @@ _KNOWN_KEYS: Mapping[str, str] = {
     'codex.mcp_servers.daecore.tools.recall_decisions': '1',
     'codex.mcp_servers.daecore.tools.brief': '1',
     'codex.mcp_servers.daecore.tools.remember': '1',
+    'codex.hooks.session-context-bind': '1',
     'cursor.mcp.daecore': '1',
+    'cursor.hooks.schema': '1',
+    'cursor.hooks.session-context-bind': '1',
     'cursor.rules.memory-layer': '1',
 }
 
@@ -37,6 +39,7 @@ _KNOWN_KEYS: Mapping[str, str] = {
 # accepts their presence in a removal op rather than flagging an unknown key.
 _RETIRED_KEYS: Mapping[str, str] = {
     'claude.hooks.user-prompt-intent-hint': '1',  # renamed -> claude.hooks.user-prompt-salience@1
+    'claude.hooks.stop-write-nudge': '1',
 }
 
 

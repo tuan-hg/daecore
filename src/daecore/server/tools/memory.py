@@ -358,6 +358,12 @@ def remember(
     """
     import daecore.server as _s
     from daecore.memory import MemoryStoreWriteError
+    from daecore.memory.action_preflight import (
+        MemoryActionIntent,
+        MemoryActionRefusal,
+        prepare_memory_action,
+    )
+    from daecore.memory.engine import RememberWriteResult
 
     _s._check_mcp_rate_limit('remember', ctx)
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
@@ -391,17 +397,34 @@ def remember(
     except Exception:  # noqa: BLE001 — unexpected scan failure; flag and continue
         scanner_flagged = True
 
+    store = _s._get_memory_store()
+    remember_kwargs = {
+        'state': MemoryState.CANDIDATE,
+        'workspace_id': resolved_workspace_id,
+        '_stamped_source': agent_runtime,
+        'epistemic_class': EpistemicClass.AGENT_AUTHORED.value,
+        'scanner_flagged': scanner_flagged,
+        'scanner_unavailable': scanner_unavailable,
+    }
+    prepared = prepare_memory_action(
+        MemoryActionIntent.REMEMBER,
+        store=store,
+        content=content,
+        remember_kwargs=remember_kwargs,
+    )
+    if isinstance(prepared, MemoryActionRefusal):
+        return prepared.as_text()
+    assert prepared.content is not None
+
     try:
-        store = _s._get_memory_store()
-        stored = store.remember(
-            content,
-            state=MemoryState.CANDIDATE,
-            workspace_id=resolved_workspace_id,
-            _stamped_source=agent_runtime,
-            epistemic_class=EpistemicClass.AGENT_AUTHORED.value,
-            scanner_flagged=scanner_flagged,
-            scanner_unavailable=scanner_unavailable,
+        outcome = store.remember(
+            prepared.content,
+            _return_result=True,
+            **prepared.remember_kwargs(),
         )
+        if not isinstance(outcome, RememberWriteResult):
+            raise TypeError("remember engine did not return a typed result")
+        stored = outcome.record
         _s._notify_projection_drainer()
     except (MemoryStoreWriteError, OSError) as e:
         return f"ERROR: memory write was not persisted: {e}"
@@ -415,6 +438,9 @@ def remember(
         agent_runtime=agent_runtime,
         durable_outbox=(store.backend_kind == 'sqlcipher'),
     )
+    body += f'\ndisposition: {outcome.disposition.value}'
+    if outcome.degradation_codes:
+        body += f"\ndegraded: {', '.join(outcome.degradation_codes)}"
     return _s._wrap_with_banner(
         'remember',
         body,

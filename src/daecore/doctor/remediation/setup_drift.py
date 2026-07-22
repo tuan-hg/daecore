@@ -170,6 +170,14 @@ def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOut
     from daecore import _version
 
     backup_paths = {backup.target for backup in backups}
+    planned_targets = {
+        item.target_path
+        for host_plan in setup_plan.host_plans
+        for item in host_plan.items
+    }
+    retired_backups = [
+        backup for backup in backups if backup.target not in planned_targets
+    ]
     for host_plan in setup_plan.host_plans:
         for item in host_plan.items:
             if item.target_path not in backup_paths:
@@ -216,6 +224,27 @@ def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOut
         return RemediationOutcome(
             status='error', detail=f'setup re-render exited with code {rc}',
         )
+    if not ctx.dry_run:
+        for backup in retired_backups:
+            try:
+                current = backup.target.read_bytes()
+            except OSError as exc:
+                return RemediationOutcome(
+                    status='error',
+                    detail=f'retired orphan target changed: {exc}',
+                )
+            if hashlib.sha256(current).hexdigest() != backup.target_hash:
+                return RemediationOutcome(
+                    status='error',
+                    detail=f'retired orphan target changed: {backup.target}',
+                )
+            try:
+                backup.target.unlink()
+            except OSError as exc:
+                return RemediationOutcome(
+                    status='error',
+                    detail=f'could not retire orphan hook: {exc}',
+                )
     parts: list[str] = []
     if backups:
         parts.append(
@@ -245,16 +274,3 @@ def _next_orphan_backup_path(path: Path) -> Path:
         candidate = path.with_name(f'{path.name}.daecore-orphan-backup.{idx}')
         idx += 1
     return candidate
-
-
-def _restore_backups(backups: list[tuple[Path, Path]]) -> int:
-    restored = 0
-    for target, backup in reversed(backups):
-        if target.exists() or not backup.exists():
-            continue
-        try:
-            backup.replace(target)
-            restored += 1
-        except OSError:
-            continue
-    return restored

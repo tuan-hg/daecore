@@ -357,6 +357,19 @@ def _user_scope_targets() -> list[UninstallItem]:
         rationale='Daecore Cursor MDC rule',
     ))
     out.append(UninstallItem(
+        target_path=user_cursor / 'hooks' / 'daecore-context-bind.js',
+        kind='delete-file',
+        sentinel_substring='_daecore_owned: cursor.hooks.session-context-bind@1',
+        rationale='Daecore Cursor session context hook',
+    ))
+    out.append(UninstallItem(
+        target_path=user_cursor / 'hooks.json',
+        kind='json-remove-by-sentinel',
+        sentinels=['cursor.hooks.session-context-bind@1'],
+        json_paths=['/hooks/sessionStart'],
+        rationale='Daecore Cursor sessionStart hook entry in hooks.json',
+    ))
+    out.append(UninstallItem(
         target_path=user_cursor / 'mcp.json',
         kind='json-remove-by-key',
         sentinels=['cursor.mcp.daecore@1'],
@@ -368,8 +381,17 @@ def _user_scope_targets() -> list[UninstallItem]:
     out.append(UninstallItem(
         target_path=user_codex / 'config.toml',
         kind='toml-remove-blocks',
-        sentinels=['codex.mcp_servers.daecore@1'],
-        rationale='Daecore Codex MCP block in config.toml',
+        sentinels=[
+            'codex.hooks.session-context-bind@1',
+            'codex.mcp_servers.daecore@1',
+        ],
+        rationale='Daecore Codex context hook and MCP blocks in config.toml',
+    ))
+    out.append(UninstallItem(
+        target_path=user_codex / 'hooks' / 'daecore-context-bind.js',
+        kind='delete-file',
+        sentinel_substring='_daecore_owned: codex.hooks.session-context-bind@1',
+        rationale='Daecore Codex SessionStart context hook',
     ))
     return out
 
@@ -439,6 +461,31 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
         sentinels=['cursor.mcp.daecore@1'],
         json_paths=['/mcpServers/daecore'],
         rationale='Daecore Cursor MCP server entry in project .cursor/mcp.json',
+    ))
+    out.append(UninstallItem(
+        target_path=project_root / '.cursor' / 'hooks' / 'daecore-context-bind.js',
+        kind='delete-file',
+        sentinel_substring='_daecore_owned: cursor.hooks.session-context-bind@1',
+        rationale='Daecore project Cursor session context hook',
+    ))
+    out.append(UninstallItem(
+        target_path=project_root / '.cursor' / 'hooks.json',
+        kind='json-remove-by-sentinel',
+        sentinels=['cursor.hooks.session-context-bind@1'],
+        json_paths=['/hooks/sessionStart'],
+        rationale='Daecore project Cursor sessionStart hook entry',
+    ))
+
+    # Setup repairs an existing project-local Codex Daecore shadow without
+    # creating one. Uninstall must therefore unwind that same owned surface.
+    out.append(UninstallItem(
+        target_path=project_root / '.codex' / 'config.toml',
+        kind='toml-remove-blocks',
+        sentinels=[
+            'codex.hooks.session-context-bind@1',
+            'codex.mcp_servers.daecore@1',
+        ],
+        rationale='Daecore project Codex context hook and MCP blocks',
     ))
 
     # AGENTS.md daecore framing section.

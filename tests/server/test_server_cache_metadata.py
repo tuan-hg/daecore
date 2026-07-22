@@ -241,16 +241,15 @@ class MetadataPropagationTests(unittest.TestCase):
         # **_kwargs; assert the instructions string was passed through.
         self.assertTrue(hasattr(server, '_INSTRUCTIONS'))
         text = server._INSTRUCTIONS
-        # Spot-check the actionable sentences agents need to read.
-        # Case-insensitive — phrasing may evolve, the semantic anchor is
-        # the proactive-call guidance.
+        # Spot-check the actionable V3 policy anchors agents need to read.
         lower = text.lower()
-        self.assertIn('call proactively', lower)
+        self.assertIn('route by evidence intent', lower)
+        self.assertIn('server owns mechanical preflight', lower)
         # Fixed recall surface: no per-source recall_<name> tools; the
         # instructions enumerate the intent tools by name.
         self.assertIn('recall_decisions', text)
         self.assertIn('recall_risks', text)
         self.assertIn('brief', text)
-        # Post-2026-05-06 routing redesign: instructions must enumerate
-        # source intents so agents pick by intent rather than reflex.
-        self.assertIn('INTENT-TO-TOOL TABLE', text)
+        # The policy enumerates intent routing so agents choose by evidence
+        # relation rather than reflex or broad fan-out.
+        self.assertIn('AUP-3', text)

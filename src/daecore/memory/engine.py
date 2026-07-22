@@ -8,6 +8,8 @@ and have the intercept fire correctly.
 from __future__ import annotations
 
 import threading
+from dataclasses import dataclass
+from enum import Enum
 from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
@@ -71,6 +73,39 @@ from daecore.memory.zone import derive_zone as _derive_zone
 _write_classifier = None
 _write_classifier_loaded = False
 _write_classifier_lock = threading.Lock()
+
+
+class RememberDisposition(str, Enum):
+    """Authoritative outcome of the in-lock duplicate/write decision."""
+
+    CREATED = 'created'
+    REINFORCED_EXACT = 'reinforced_exact'
+    REINFORCED_NEAR = 'reinforced_near'
+
+
+@dataclass(frozen=True)
+class RememberWriteResult:
+    """Typed remember result used by the agent-facing V3 preflight adapter."""
+
+    record: MemoryRecord
+    disposition: RememberDisposition
+    degradation_codes: tuple[str, ...] = ()
+
+
+def _remember_output(
+    record: MemoryRecord,
+    disposition: RememberDisposition,
+    degradation_codes: tuple[str, ...],
+    *,
+    return_result: bool,
+) -> MemoryRecord | RememberWriteResult:
+    if return_result:
+        return RememberWriteResult(
+            record=record,
+            disposition=disposition,
+            degradation_codes=degradation_codes,
+        )
+    return record
 
 # Sentinel distinguishing "caller supplied no workspace origin" (resolve it from
 # the active-workspace pointer -- the legacy path for direct callers like the
@@ -548,8 +583,8 @@ class Engine:
         self,
         content: str,
         records: dict[str, MemoryRecord],
-    ) -> MemoryRecord | None:
-        """Return a live, activatable record the incoming content near-duplicates.
+    ) -> tuple[MemoryRecord | None, str | None]:
+        """Return a near-duplicate record and any fail-soft degradation code.
 
         Consults the injected probe (which embeds ``content`` and returns the
         nearest PROJECTED memory's ``(record_id, cosine)`` or None). The probe
@@ -569,21 +604,21 @@ class Engine:
         try:
             hit = self._near_dup_probe(content)
             if not hit:
-                return None
+                return None, None
             # A malformed probe return (non-2-tuple, non-float cosine) must
             # fail soft to INSERT, never raise out of the write path — so the
             # unpack + validation stay INSIDE this guard, not after it.
             matched_id, cosine = hit
             if not matched_id or float(cosine) < float(self._near_dup_threshold):
-                return None
+                return None, None
         except Exception:  # noqa: BLE001 — a probe error must never block a write
-            return None
+            return None, 'near_duplicate_probe_unavailable'
         target = records.get(matched_id)
         if target is None:
-            return None
+            return None, None
         if target.state not in ACTIVATABLE_STATES or target.state in TERMINAL_STATES:
-            return None
-        return target
+            return None, None
+        return target, None
 
     def remember(
         self,
@@ -633,7 +668,8 @@ class Engine:
         # relay-stamped cwd and threaded through the WAL (see the remember MCP
         # tool). Unset for direct callers -> resolve from the pointer below.
         workspace_id=_WORKSPACE_UNSET,
-    ) -> MemoryRecord:
+        _return_result: bool = False,
+    ) -> MemoryRecord | RememberWriteResult:
         # Classify-only write policy: the
         # comprehension classifier is the SOLE source of a written record's
         # content_types. A precomputed stamp (facet_posteriors passed in — the
@@ -728,7 +764,7 @@ class Engine:
             records = self._b._read_records()
             existing = records.get(record_id)
             if existing:
-                return self._reinforce_existing_locked(
+                reinforced = self._reinforce_existing_locked(
                     records,
                     existing,
                     tags=tags,
@@ -741,6 +777,12 @@ class Engine:
                     reason='duplicate remember reinforced existing memory',
                     workspace_id=workspace_id,
                 )
+                return _remember_output(
+                    reinforced,
+                    RememberDisposition.REINFORCED_EXACT,
+                    (),
+                    return_result=_return_result,
+                )
             # Near-duplicate gate. Reached ONLY on an exact-id MISS (the
             # exact-dup path above already returned). DEFAULT-OFF and fail-soft:
             # inert unless an operator enabled it AND the daemon wired a probe.
@@ -752,10 +794,15 @@ class Engine:
             # id which is re-fetched from THIS in-lock snapshot, so a record that
             # vanished or went terminal between projection and now is never
             # reinforced against a tombstone.
-            if self._near_dup_enabled and self._near_dup_probe is not None:
-                matched = self._near_dup_match(content, records)
+            degradation_codes: list[str] = []
+            if self._near_dup_enabled and self._near_dup_probe is None:
+                degradation_codes.append('near_duplicate_probe_unavailable')
+            elif self._near_dup_enabled:
+                matched, degradation = self._near_dup_match(content, records)
+                if degradation is not None:
+                    degradation_codes.append(degradation)
                 if matched is not None:
-                    return self._reinforce_existing_locked(
+                    reinforced = self._reinforce_existing_locked(
                         records,
                         matched,
                         tags=tags,
@@ -768,6 +815,12 @@ class Engine:
                         reason='near-duplicate remember reinforced existing memory',
                         alternate_phrasing=content,
                         workspace_id=workspace_id,
+                    )
+                    return _remember_output(
+                        reinforced,
+                        RememberDisposition.REINFORCED_NEAR,
+                        tuple(degradation_codes),
+                        return_result=_return_result,
                     )
             overload = self.intake_pressure(
                 now=created_at,
@@ -914,7 +967,12 @@ class Engine:
                 self._b._append_event_unlocked(created_event)
                 if stamp_entry is not None:
                     self._append_stamp_ledger_entry(stamp_entry)
-            return record
+            return _remember_output(
+                record,
+                RememberDisposition.CREATED,
+                tuple(degradation_codes),
+                return_result=_return_result,
+            )
 
     @staticmethod
     def _stamp_ledger_entry(record: MemoryRecord, created_at) -> dict[str, Any]:

@@ -1,6 +1,57 @@
 {
   "schema_version": 4,
   "commands": {
+    "_context-bind": {
+      "handler": "daecore.cli.context_binding_commands.cmd_context_bind",
+      "output_variants": {
+        "internal-json": {
+          "mode": "machine_data",
+          "grammar": "machine",
+          "predicate": {
+            "argv": ["_context-bind"],
+            "required_state": "a bounded host session event is supplied on stdin",
+            "assertion": "one bounded content-free receipt envelope with an ephemeral capsule and no human chrome"
+          },
+          "handler_tests": ["tests/agent_use/test_binding_cli.py::test_wired_command_reads_only_stdin"],
+          "tty_tests": ["tests/agent_use/test_binding_cli.py::test_wired_command_reads_only_stdin"],
+          "captured_tests": ["tests/agent_use/test_binding_cli.py::test_wired_command_reads_only_stdin"]
+        }
+      },
+      "dimensions": {
+        "zero_state": {
+          "expectation": "A first valid conversation creates one content-free receipt and returns its capsule.",
+          "tests": ["tests/agent_use/test_binding_cli.py::test_bind_payload_emits_bounded_capsule_without_raw_identity_or_path"]
+        },
+        "partial_state": {
+          "expectation": "Missing host identity degrades ephemerally and creates no durable receipt.",
+          "tests": ["tests/agent_use/test_binding_cli.py::test_missing_session_identity_degrades_without_durable_receipt"]
+        },
+        "drift": {
+          "expectation": "A serving-generation or selected-revision change refreshes the same logical receipt.",
+          "tests": ["tests/agent_use/test_binding.py::test_generation_or_selected_revision_change_refreshes_same_receipt"]
+        },
+        "locked_busy": {
+          "expectation": "Receipt lock contention is typed and the host bridge degrades without a plaintext fallback.",
+          "tests": ["tests/agent_use/test_binding.py::test_busy_state_is_typed"]
+        },
+        "concurrency": {
+          "expectation": "Concurrent first binds materialize exactly one logical receipt.",
+          "tests": ["tests/agent_use/test_binding.py::test_concurrent_first_bind_materializes_one_logical_receipt"]
+        },
+        "dependency_chain": {
+          "expectation": "Malformed or oversize input is rejected before orientation or receipt state access.",
+          "tests": ["tests/agent_use/test_binding_cli.py::test_malformed_or_oversize_input_returns_content_free_failure"]
+        },
+        "external_failure": {
+          "expectation": "Key failure preserves the capsule as an explicitly degraded attempt and writes no fallback receipt.",
+          "tests": ["tests/agent_use/test_binding_cli.py::test_key_failure_degrades_without_plaintext_fallback"]
+        },
+        "interrupt": {
+          "expectation": "Ctrl-C exits 130 at the shared dispatch boundary.",
+          "tests": ["tests/cli/test_dispatch_boundary.py::test_each_parser_leaf_keyboard_interrupt_exits_130[_context-bind]"]
+        }
+      }
+    },
     "absorb": {
       "handler": "daecore.cli.absorb_commands.cmd_absorb",
       "output_variants": {
@@ -5005,7 +5056,7 @@
         "dependency_chain": {
           "expectation": "Foreign sentinels and non-interactive mutation without explicit approval are refused before writes.",
           "tests": [
-            "tests/setup/test_setup_cli.py::CliTests::test_user_scope_setup_refuses_foreign_hook_sentinel",
+            "tests/setup/test_setup_cli.py::CliTests::test_user_scope_setup_warns_about_retired_stop_path",
             "tests/setup/test_setup_cli.py::ScopeAndDelegationRegressionTests::test_explicit_host_non_tty_requires_yes_before_any_write"
           ]
         },

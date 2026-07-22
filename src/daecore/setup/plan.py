@@ -349,35 +349,38 @@ def _plan_claude(
     discipline_root = user_claude if scope == 'user' else project_claude
 
     hook_files = [
-        ('hooks/session/session-daecore-first-banner.js',
+        (template_root() / 'shared' / 'host-context-bind.js',
          'hooks/session/session-daecore-first-banner.js'),
-        ('hooks/session/session-start-daecore-daemon.js',
+        (base / 'hooks/session/session-start-daecore-daemon.js',
          'hooks/session/session-start-daecore-daemon.js'),
-        ('hooks/prompt/prompt-salience-relay.js',
+        (base / 'hooks/prompt/prompt-salience-relay.js',
          'hooks/prompt/prompt-salience-relay.js'),
-        ('hooks/post/post-tooluse-salience-relay.js',
+        (base / 'hooks/post/post-tooluse-salience-relay.js',
          'hooks/post/post-tooluse-salience-relay.js'),
-        ('hooks/stop/stop-daecore-write-nudge.js',
-         'hooks/stop/stop-daecore-write-nudge.js'),
-        ('hooks/pre/pre-daecore-subagent-reminder.js',
+        (base / 'hooks/pre/pre-daecore-subagent-reminder.js',
          'hooks/pre/pre-daecore-subagent-reminder.js'),
-        ('hooks/precompact/precompact-salience-budget-reset.js',
+        (base / 'hooks/precompact/precompact-salience-budget-reset.js',
          'hooks/precompact/precompact-salience-budget-reset.js'),
-        ('hooks/lib/daecore-client.js',
+        (base / 'hooks/lib/daecore-client.js',
          'hooks/lib/daecore-client.js'),
-        ('hooks/lib/daecore-write-outbox.js',
+        (base / 'hooks/lib/daecore-write-outbox.js',
          'hooks/lib/daecore-write-outbox.js'),
-        ('hooks/lib/daecore-dedup.js',
+        (base / 'hooks/lib/daecore-dedup.js',
          'hooks/lib/daecore-dedup.js'),
-        ('hooks/lib/daecore-telemetry.js',
+        (base / 'hooks/lib/daecore-telemetry.js',
          'hooks/lib/daecore-telemetry.js'),
     ]
     js_engine = WholeFileSentinelEngine('.js')
-    hook_params = replace(params, config_path='') if scope == 'user' else params
-    for tmpl_rel, target_rel in hook_files:
+    hook_params = replace(
+        params,
+        config_path='' if scope == 'user' else params.config_path,
+        host_adapter_id='claude-code',
+        host_hook_sentinel='claude.hooks.session-start-banner@1',
+    )
+    for tmpl_path, target_rel in hook_files:
         items.append(
             _plain_file_item(
-                base / tmpl_rel,
+                tmpl_path,
                 discipline_root / target_rel,
                 hook_params,
                 engine=js_engine,
@@ -512,8 +515,26 @@ def _plan_codex(
     user-scope install. Setup never creates project-local Codex config
     from scratch.
     """
+    hook_target = signal.user_paths[0].parent / 'hooks' / 'daecore-context-bind.js'
+    codex_params = replace(
+        params,
+        host_adapter_id='codex-cli',
+        host_hook_sentinel='codex.hooks.session-context-bind@1',
+        host_context_hook_command=f'node "{str(hook_target).replace(chr(92), "/")}"',
+    )
+    hook_source = template_root() / 'shared' / 'host-context-bind.js'
+    items: list[PlanItem] = [
+        _plain_file_item(
+            hook_source,
+            hook_target,
+            codex_params,
+            engine=WholeFileSentinelEngine('.js'),
+            scope='user',
+            strip_render=True,
+        )
+    ]
     tmpl_path = template_root() / 'codex' / 'config.toml.patch'
-    tmpl = render(tmpl_path.read_text(encoding='utf-8'), params)
+    tmpl = render(tmpl_path.read_text(encoding='utf-8'), codex_params)
     tmpl_hash = compute_content_hash(normalise_newlines(tmpl_path.read_text(encoding='utf-8')))
     engine = TomlBlockEngine()
 
@@ -528,7 +549,6 @@ def _plan_codex(
         ):
             targets.append((project_path, 'project', project_snapshot))
 
-    items: list[PlanItem] = []
     for target, item_scope, existing_snapshot in targets:
         snapshot = existing_snapshot or _read_target_snapshot(target)
         plan = engine.plan(
@@ -582,8 +602,9 @@ def _plan_cursor(
     `.cursor/` directory for adopters who intentionally keep all editor
     config in-project.
     """
+    cursor_root = Path.home() / '.cursor' if scope == 'user' else project_root / '.cursor'
     if scope == 'user':
-        target = Path.home() / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc'
+        target = cursor_root / 'rules' / '00-daecore-memory-layer.mdc'
     else:
         target = signal.project_paths[0]
     tmpl_path = template_root() / 'cursor' / 'rules' / '00-daecore-memory-layer.mdc'
@@ -610,6 +631,57 @@ def _plan_cursor(
             snapshot=snapshot,
         )
     ]
+
+    hook_target = cursor_root / 'hooks' / 'daecore-context-bind.js'
+    hook_params = replace(
+        params,
+        config_path='' if scope == 'user' else params.config_path,
+        host_adapter_id='cursor-agent',
+        host_hook_sentinel='cursor.hooks.session-context-bind@1',
+    )
+    items.append(
+        _plain_file_item(
+            template_root() / 'shared' / 'host-context-bind.js',
+            hook_target,
+            hook_params,
+            engine=WholeFileSentinelEngine('.js'),
+            scope=scope,
+            strip_render=True,
+        )
+    )
+
+    hooks_target = cursor_root / 'hooks.json'
+    hooks_tmpl_path = template_root() / 'cursor' / 'hooks.json.patch'
+    hooks_tmpl_raw = hooks_tmpl_path.read_text(encoding='utf-8')
+    cursor_hooks_root = (
+        str(cursor_root / 'hooks').replace('\\', '\\\\')
+        if scope == 'user'
+        else '.cursor/hooks'
+    )
+    hooks_tmpl = render(hooks_tmpl_raw, params).replace(
+        '{{cursor_hooks_root}}', cursor_hooks_root,
+    )
+    hooks_tmpl_hash = compute_content_hash(normalise_newlines(hooks_tmpl_raw))
+    hooks_engine = JsonPatchEngine()
+    hooks_snapshot = _read_target_snapshot(hooks_target)
+    hooks_plan = hooks_engine.plan(
+        hooks_snapshot.text,
+        hooks_tmpl,
+        params.daecore_version,
+        template_hash=hooks_tmpl_hash,
+    )
+    hooks_plan.target_path = hooks_target
+    items.append(
+        _plan_item(
+            target_path=hooks_target,
+            engine=hooks_engine,
+            template_text=hooks_tmpl,
+            template_hash=hooks_tmpl_hash,
+            merge_plan=hooks_plan,
+            scope=scope,
+            snapshot=hooks_snapshot,
+        )
+    )
 
     mcp_targets: list[tuple[Path, str, _TargetSnapshot | None]] = []
     user_mcp = Path.home() / '.cursor' / 'mcp.json'

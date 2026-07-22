@@ -73,10 +73,9 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'migrate-schema': VisibilityClass.DEV_ONLY,
     'verify': VisibilityClass.DEV_ONLY,
     'archon': VisibilityClass.DEV_ONLY,
-    # Host adapters invoke these exact-runtime bridges. They are machinery,
-    # not operator or developer commands, and never appear in help.
-    '_adoption-record': VisibilityClass.INTERNAL,
-    '_adoption-summary': VisibilityClass.INTERNAL,
+    # Host adapters invoke this exact-runtime bridge. It is machinery, not an
+    # operator or developer command, and never appears in help.
+    '_context-bind': VisibilityClass.INTERNAL,
 }
 
 _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -354,16 +353,11 @@ def build_parser() -> argparse.ArgumentParser:
     # parser_class propagates the suggestion-aware error() to first-level
     # subparsers, so a nested typo (`daecore memory <typo>`) is handled too.
     sub = parser.add_subparsers(dest='cmd', required=True, parser_class=_SuggestiveParser)
-    adoption_record_p = sub.add_parser(
-        '_adoption-record',
-        help=_help_for('_adoption-record', 'Record bounded host adoption evidence'),
+    context_bind_p = sub.add_parser(
+        '_context-bind',
+        help=_help_for('_context-bind', 'Establish bounded conversation context'),
     )
-    adoption_record_p.set_defaults(_skip_autonomous_housekeeping=True)
-    adoption_summary_p = sub.add_parser(
-        '_adoption-summary',
-        help=_help_for('_adoption-summary', 'Read bounded host adoption evidence'),
-    )
-    adoption_summary_p.set_defaults(_skip_autonomous_housekeeping=True)
+    context_bind_p.set_defaults(_skip_autonomous_housekeeping=True)
 
     # --- Noun-group parents ---------------------------------------------------
     # Members attach to these `<group>_sub` handles throughout build_parser.
@@ -1855,8 +1849,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'runtime': _cmd_runtime,
         'maintenance': _cmd_maintenance,
         # Host-internal, never advertised.
-        '_adoption-record': _cli.cmd_adoption_record,
-        '_adoption-summary': _cli.cmd_adoption_summary,
+        '_context-bind': _cli.cmd_context_bind,
         # Hidden (DEV_ONLY)
         'serve': _cli.cmd_serve,
         'migrate-schema': _cmd_migrate_schema,

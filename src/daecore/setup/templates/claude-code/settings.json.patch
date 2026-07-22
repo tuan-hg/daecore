@@ -9,7 +9,7 @@
       "sentinel": "claude.hooks.session-start-banner@1",
       "value": {
         "_daecore_owned": "claude.hooks.session-start-banner@1",
-        "matcher": "*",
+        "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
             "type": "command",
@@ -89,20 +89,10 @@
       }
     },
     {
-      "op": "upsert-by-sentinel",
+      "op": "remove-by-sentinel",
       "path": "/hooks/Stop",
       "sentinel": "claude.hooks.stop-write-nudge@1",
-      "value": {
-        "_daecore_owned": "claude.hooks.stop-write-nudge@1",
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{claude_hooks_root}}/stop/stop-daecore-write-nudge.js\"",
-            "timeout": 10
-          }
-        ]
-      }
+      "_comment": "Retire the V2 Stop-time adoption observer. V3 records receipt creation and bounded handoff acknowledgements at SessionStart; an explicit-recall Stop heuristic would measure the behavior V3 replaces."
     },
     {
       "op": "upsert-by-sentinel",

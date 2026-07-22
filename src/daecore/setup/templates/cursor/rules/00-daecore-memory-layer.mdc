@@ -7,5 +7,5 @@ _daecore_setup_version: "{{daecore_version}}"
 ---
 
 <!-- daecore-setup:begin section=daecore-memory-layer version={{daecore_version}} -->
-{{agent_use_policy_parent}}
+{{agent_use_policy_fallback}}
 <!-- daecore-setup:end section=daecore-memory-layer -->

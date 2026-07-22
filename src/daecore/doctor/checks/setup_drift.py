@@ -5,11 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from daecore.agent_use.adoption import (
-    AdoptionLedgerError,
-    read_adoption_summary,
-    resolve_installation_adoption_key,
-)
 from daecore.doctor.checks._common import DoctorFinding, _store_presence
 from daecore.doctor.setup_drift import HOOK_TARGETS, collect_setup_sentinel_issues
 from daecore.doctor.signals import EncStoreFailure
@@ -113,60 +108,116 @@ def _check_setup_sentinel_orphans(project_root: Path) -> DoctorFinding:
     )
 
 
-def _check_setup_ledger_writer() -> DoctorFinding:
-    """Verify the host recorder bridge and materialized ledger schema.
+def _check_setup_context_binding(project_root: Path) -> DoctorFinding:
+    """Verify the installed V3 SessionStart hook reaches validated receipts."""
 
-    States:
-        OK     — the v2 ledger has at least one validated logical session.
-        WARN   — Stop hook installed but lacks the internal recorder bridge.
-        WARN   — Stop hook code is current but ledger file empty/missing
-                 (no Stop boundary fired yet, or hook chain not wired).
-        SKIP   — No Stop hook installed at any known target path.
-    """
-    ledger = home() / 'adoption-ledger.jsonl'
-    stop_hook = Path.home() / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-    if not stop_hook.exists():
-        stop_hook = None  # type: ignore[assignment]
-    if stop_hook is None:
-        return DoctorFinding('setup-ledger-writer', 'SKIP', 'no user-scope Stop hook installed')
+    from daecore.agent_use.binding import read_receipts
+
+    hook_candidates = {
+        'claude-code': (
+            Path.home() / '.claude' / 'hooks' / 'session'
+            / 'session-daecore-first-banner.js',
+            project_root / '.claude' / 'hooks' / 'session'
+            / 'session-daecore-first-banner.js',
+        ),
+        'codex-cli': (
+            Path.home() / '.codex' / 'hooks' / 'daecore-context-bind.js',
+        ),
+        'cursor-agent': (
+            Path.home() / '.cursor' / 'hooks' / 'daecore-context-bind.js',
+            project_root / '.cursor' / 'hooks' / 'daecore-context-bind.js',
+        ),
+    }
+    installed: dict[str, Path] = {}
+    for adapter, candidates in hook_candidates.items():
+        target = next((path for path in candidates if path.is_file()), None)
+        if target is not None:
+            installed[adapter] = target
+    if not installed:
+        return DoctorFinding(
+            'setup-context-binding',
+            'SKIP',
+            'no AgentUse V3 context-binding hook is installed',
+        )
+
+    stale: list[str] = []
+    for adapter, path in installed.items():
+        try:
+            text = path.read_text(encoding='utf-8')
+        except OSError as exc:
+            return DoctorFinding(
+                'setup-context-binding',
+                'WARN',
+                f'could not inspect {adapter} context-binding hook: {exc}',
+            )
+        if "['_context-bind']" not in text:
+            stale.append(adapter)
+    if stale:
+        return DoctorFinding(
+            'setup-context-binding',
+            'WARN',
+            'installed SessionStart hook does not invoke the AgentUse V3 '
+            f'context-binding bridge for: {", ".join(sorted(stale))}. '
+            'Run `daecore setup --refresh-templates`.',
+        )
+
+    receipts_path = home() / 'conversation-receipts.jsonl'
     try:
-        hook_src = stop_hook.read_text(encoding='utf-8')
-    except OSError as exc:
-        return DoctorFinding('setup-ledger-writer', 'WARN', f'could not read {stop_hook}: {exc}')
-    has_writer = '_adoption-record' in hook_src
-    if not has_writer:
+        receipts = read_receipts(receipts_path)
+    except Exception as exc:  # noqa: BLE001 - malformed state must become a finding
         return DoctorFinding(
-            'setup-ledger-writer', 'WARN',
-            f'{stop_hook} lacks the Daecore adoption recorder bridge. '
-            f'Re-run `daecore setup --refresh-templates` to refresh.',
+            'setup-context-binding',
+            'WARN',
+            f'conversation receipt state is not valid: {type(exc).__name__}: {exc}',
         )
-    if not ledger.exists():
+    if not receipts:
         return DoctorFinding(
-            'setup-ledger-writer', 'WARN',
-            f'Stop hook is current but {ledger} has not been created. '
-            f'The hook fires on Stop boundaries — confirm the hook chain '
-            f'dispatcher is wired and fire one Claude Code Stop event.',
+            'setup-context-binding',
+            'WARN',
+            f'V3 hooks are installed but {receipts_path} has no validated receipts. '
+            'Start a fresh host session after running `daecore setup`.',
         )
-    try:
-        summary = read_adoption_summary(
-            ledger,
-            fingerprint_key=resolve_installation_adoption_key(),
-        )
-    except (AdoptionLedgerError, OSError, ValueError) as exc:
+
+    by_host: dict[str, list] = {}
+    for receipt in receipts:
+        by_host.setdefault(receipt.host_adapter_id, []).append(receipt)
+    missing = sorted(set(installed) - set(by_host))
+    if missing:
         return DoctorFinding(
-            'setup-ledger-writer', 'WARN',
-            f'{ledger} could not be validated ({type(exc).__name__}).',
+            'setup-context-binding',
+            'WARN',
+            'no validated conversation receipt exists for installed host(s): '
+            f'{", ".join(missing)}. Start each host in a fresh session.',
         )
-    if summary.distinct_sessions == 0:
+
+    latest = [by_host[adapter][-1] for adapter in sorted(installed)]
+    unhanded = [
+        receipt.host_adapter_id
+        for receipt in latest
+        if receipt.last_handoff_status != 'handed_off'
+    ]
+    degraded = [
+        receipt.host_adapter_id
+        for receipt in latest
+        if receipt.status == 'degraded' or receipt.degradation_codes
+    ]
+    if unhanded or degraded:
+        details: list[str] = []
+        if unhanded:
+            details.append(f'no successful latest handoff: {", ".join(unhanded)}')
+        if degraded:
+            details.append(f'latest receipt degraded: {", ".join(degraded)}')
         return DoctorFinding(
-            'setup-ledger-writer', 'WARN',
-            f'{ledger} exists but is empty.',
+            'setup-context-binding',
+            'WARN',
+            '; '.join(details) + '. Re-run setup and start a fresh session.',
         )
+
     return DoctorFinding(
-        'setup-ledger-writer', 'OK',
-        f'{ledger} ({summary.distinct_sessions} logical sessions; '
-        f'{summary.sessions_with_context_before_material_action} established '
-        'context before material action)',
+        'setup-context-binding',
+        'OK',
+        f'{len(receipts)} validated conversation receipt(s); latest handoff '
+        f'succeeded for {len(installed)} installed host(s)',
     )
 
 

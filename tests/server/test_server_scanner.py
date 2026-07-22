@@ -50,18 +50,26 @@ class _CapturingStore:
         self.backend_kind = 'sqlcipher'
 
     def remember(self, content: str, **kwargs):
+        from daecore.memory.engine import RememberDisposition, RememberWriteResult
+
         self.calls.append({'content': content, **kwargs})
         metadata = {}
         if kwargs.get('scanner_flagged'):
             metadata['scanner_flagged'] = True
         if kwargs.get('scanner_unavailable'):
             metadata['scanner_unavailable'] = True
-        return types.SimpleNamespace(
+        record = types.SimpleNamespace(
             id='mem_scanner_test',
             state=types.SimpleNamespace(value='candidate'),
             types=['observation'],
             metadata=metadata,
         )
+        if kwargs.get('_return_result'):
+            return RememberWriteResult(
+                record=record,
+                disposition=RememberDisposition.CREATED,
+            )
+        return record
 
 
 def _install_fake_store(server):

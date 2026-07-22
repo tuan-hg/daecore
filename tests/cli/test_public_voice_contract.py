@@ -107,8 +107,8 @@ def test_shipped_agent_instructions_use_neutral_professional_voice() -> None:
         / 'rules' / '00-daecore-memory-layer.mdc',
         root / 'src' / 'daecore' / 'setup' / 'templates' / 'copilot'
         / 'instructions-section.md',
-        root / 'src' / 'daecore' / 'setup' / 'templates' / 'claude-code'
-        / 'hooks' / 'session' / 'session-daecore-first-banner.js',
+        root / 'src' / 'daecore' / 'setup' / 'templates' / 'shared'
+        / 'host-context-bind.js',
     )
     for path in paths:
         text = path.read_text(encoding='utf-8')

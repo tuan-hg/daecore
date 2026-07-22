@@ -93,7 +93,6 @@ class RegistryShapeTests:
     def test_known_checks_have_expected_tier_breakdown(self):
         assert classify('setup-split-scope').tier == SafetyTier.AUTO
         assert classify('setup-sentinel-orphans').tier == SafetyTier.AUTO
-        assert classify('setup-ledger-writer').tier == SafetyTier.AUTO
         assert classify('setup-schema-version').tier == SafetyTier.AUTO
         assert classify('reranker').tier == SafetyTier.PROMPT
         assert classify('gpu').tier == SafetyTier.PROMPT
@@ -120,7 +119,6 @@ class RegistryShapeTests:
         assert set(setup_auto) == {
             'setup-split-scope',
             'setup-sentinel-orphans',
-            'setup-ledger-writer',
             'setup-schema-version',
         }
         assert {entry.fn for entry in setup_auto.values()} <= {
@@ -208,6 +206,23 @@ class SetupDriftRemediationTests:
 
 
 class SetupSentinelOrphanRemediationTests:
+    @staticmethod
+    def _write_retired_stop_hook(path: Path) -> None:
+        from daecore.sentinel import SentinelKey, render_owned_block
+
+        key = SentinelKey.parse('claude.hooks.stop-write-nudge')
+        assert key is not None
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            render_owned_block(
+                key,
+                '1',
+                "'use strict';\nconsole.log('retired');\n",
+                comment_prefix='//',
+            ),
+            encoding='utf-8',
+        )
+
     def test_dry_run_reports_backup_and_setup(self, fake_home, monkeypatch, tmp_path):
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
         stop_hook.parent.mkdir(parents=True)
@@ -237,10 +252,42 @@ class SetupSentinelOrphanRemediationTests:
 
         assert outcome.status == 'fixed'
         assert 'backed up 1 orphan hook file' in outcome.detail
-        assert stop_hook.exists()
-        assert '_daecore_owned:' in stop_hook.read_text(encoding='utf-8')
+        assert not stop_hook.exists()
         backup = stop_hook.with_name(stop_hook.name + '.daecore-orphan-backup')
         assert backup.read_text(encoding='utf-8').startswith('#!/usr/bin/env node')
+
+    def test_backups_valid_retired_sentinel_then_reruns_setup(
+        self, fake_home, monkeypatch, tmp_path,
+    ):
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        self._write_retired_stop_hook(stop_hook)
+        monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
+
+        outcome = _remediate_setup_sentinel_orphans(
+            RemediationContext(project_root=tmp_path),
+        )
+
+        assert outcome.status == 'fixed'
+        assert 'backed up 1 orphan hook file' in outcome.detail
+        assert not stop_hook.exists()
+        backup = stop_hook.with_name(stop_hook.name + '.daecore-orphan-backup')
+        assert "console.log('retired')" in backup.read_text(encoding='utf-8')
+
+    def test_blocks_modified_retired_sentinel(self, fake_home, tmp_path):
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        self._write_retired_stop_hook(stop_hook)
+        stop_hook.write_text(
+            stop_hook.read_text(encoding='utf-8').replace('retired', 'modified'),
+            encoding='utf-8',
+        )
+
+        outcome = _remediate_setup_sentinel_orphans(
+            RemediationContext(project_root=tmp_path),
+        )
+
+        assert outcome.status == 'prompt-required'
+        assert 'content_hash_mismatch' in outcome.detail
+        assert stop_hook.exists()
 
     def test_restores_orphan_when_setup_fails(self, fake_home, monkeypatch, tmp_path):
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'

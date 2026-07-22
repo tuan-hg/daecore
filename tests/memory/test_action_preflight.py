@@ -1,0 +1,386 @@
+"""Agent-facing lifecycle mutation preparation contract (AgentUse V3)."""
+from __future__ import annotations
+
+import ast
+import inspect
+from dataclasses import FrozenInstanceError
+from pathlib import Path
+
+import pytest
+
+from daecore.memory import MemoryStore
+from daecore.memory.action_preflight import (
+    MemoryActionIntent,
+    MemoryActionRefusal,
+    PreparedMemoryAction,
+    prepare_memory_action,
+)
+from daecore.memory.correction import (
+    CorrectionError,
+    annotate_record,
+    annotations_for,
+    merge_records,
+    supersede_record,
+)
+from daecore.memory.engine import RememberDisposition, RememberWriteResult
+from daecore.memory.schema import MemoryState
+
+
+def _prepared(result: PreparedMemoryAction | MemoryActionRefusal) -> PreparedMemoryAction:
+    assert isinstance(result, PreparedMemoryAction)
+    return result
+
+
+def _refusal(result: PreparedMemoryAction | MemoryActionRefusal) -> MemoryActionRefusal:
+    assert isinstance(result, MemoryActionRefusal)
+    return result
+
+
+def _execute_remember(store: MemoryStore, prepared: PreparedMemoryAction) -> RememberWriteResult:
+    assert prepared.content is not None
+    result = store.remember(
+        prepared.content,
+        _return_result=True,
+        **prepared.remember_kwargs(),
+    )
+    assert isinstance(result, RememberWriteResult)
+    return result
+
+
+def test_action_registry_is_exactly_the_five_public_agent_mutations() -> None:
+    assert {action.value for action in MemoryActionIntent} == {
+        "remember",
+        "annotate_memory",
+        "supersede_memory",
+        "merge_memories",
+        "revert_correction",
+    }
+
+
+def test_unknown_action_fails_closed_with_typed_refusal(tmp_path: Path) -> None:
+    result = _refusal(prepare_memory_action("forget", store=MemoryStore(tmp_path)))
+
+    assert result.code == "action_preflight.unknown_action"
+    assert result.as_text().startswith("REFUSED [action_preflight.unknown_action]")
+
+
+def test_remember_reports_created_exact_and_near_reinforcement(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path)
+    first_text = "retry budgets must be bounded so an outage cannot amplify load"
+    near_text = "cap retry budgets because unlimited retries magnify an outage"
+
+    first = _prepared(
+        prepare_memory_action(MemoryActionIntent.REMEMBER, store=store, content=first_text)
+    )
+    created = _execute_remember(store, first)
+    assert created.disposition is RememberDisposition.CREATED
+
+    duplicate = _prepared(
+        prepare_memory_action(MemoryActionIntent.REMEMBER, store=store, content=first_text)
+    )
+    reinforced = _execute_remember(store, duplicate)
+    assert reinforced.disposition is RememberDisposition.REINFORCED_EXACT
+    assert reinforced.record.id == created.record.id
+
+    store._engine._near_dup_enabled = True
+    store._engine._near_dup_threshold = 0.94
+    store._engine._near_dup_probe = lambda _content: (created.record.id, 0.97)
+    near = _prepared(
+        prepare_memory_action(MemoryActionIntent.REMEMBER, store=store, content=near_text)
+    )
+    near_result = _execute_remember(store, near)
+    assert near_result.disposition is RememberDisposition.REINFORCED_NEAR
+    assert near_result.record.id == created.record.id
+
+
+def test_near_duplicate_probe_failure_is_fail_soft_and_visible(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path)
+    store._engine._near_dup_enabled = True
+    store._engine._near_dup_probe = lambda _content: (_ for _ in ()).throw(
+        RuntimeError("probe unavailable")
+    )
+    prepared = _prepared(
+        prepare_memory_action(
+            MemoryActionIntent.REMEMBER,
+            store=store,
+            content="a genuinely new durable observation",
+        )
+    )
+
+    result = _execute_remember(store, prepared)
+
+    assert result.disposition is RememberDisposition.CREATED
+    assert result.degradation_codes == ("near_duplicate_probe_unavailable",)
+
+
+def test_annotate_allows_candidate_and_decayed_targets_and_requires_evidence(
+    tmp_path: Path,
+) -> None:
+    store = MemoryStore(tmp_path)
+    target = store.remember(
+        "the worker polls every ten seconds",
+        state=MemoryState.CANDIDATE,
+    )
+    evidence = store.remember("the deployed worker config confirms ten seconds")
+
+    ready = prepare_memory_action(
+        MemoryActionIntent.ANNOTATE,
+        store=store,
+        target_memory_ids=[target.id],
+        annotation_class="confirmed",
+        content="checked against the deployed config",
+        evidence_refs=[evidence.id],
+    )
+    assert isinstance(ready, PreparedMemoryAction)
+
+    missing = _refusal(
+        prepare_memory_action(
+            MemoryActionIntent.ANNOTATE,
+            store=store,
+            target_memory_ids=[target.id],
+            annotation_class="confirmed",
+            content="checked",
+            evidence_refs=["missing-evidence"],
+        )
+    )
+    assert missing.code == "action_preflight.evidence_unavailable"
+
+    target.state = MemoryState.DECAYED
+    store.save_record(target)
+    decayed = prepare_memory_action(
+        MemoryActionIntent.ANNOTATE,
+        store=store,
+        target_memory_ids=[target.id],
+        annotation_class="grounded",
+        content="used during recovery",
+    )
+    assert isinstance(decayed, PreparedMemoryAction)
+
+
+def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    store = MemoryStore(tmp_path)
+    target = store.remember("the old worker interval was sixty seconds")
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
+        authority=Authority.CANONICAL_STORE,
+        effect=Effect.MUTATE,
+    ):
+        supersede_record(store, target.id, reason="the interval changed")
+    prepared = _prepared(
+        prepare_memory_action(
+            MemoryActionIntent.ANNOTATE,
+            store=store,
+            target_memory_ids=[target.id],
+            annotation_class="corrected",
+            content="historical correction verified",
+        )
+    )
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
+        authority=Authority.CANONICAL_STORE,
+        effect=Effect.MUTATE,
+    ):
+        annotate_record(
+            store,
+            prepared.target_memory_ids[0],
+            annotation_class=prepared.annotation_class or "",
+            content=prepared.content or "",
+            evidence_refs=list(prepared.evidence_refs),
+        )
+
+    after = store.get(target.id)
+    assert after is not None
+    assert after.state is MemoryState.SUPERSEDED
+    assert annotations_for(after)[0]["class"] == "corrected"
+
+
+def test_prepared_values_are_normalized_immutable_and_commit_exactly(
+    tmp_path: Path,
+) -> None:
+    store = MemoryStore(tmp_path)
+    target = store.remember("the worker polls every ten seconds")
+    evidence = store.remember("the deployed config confirms ten seconds")
+    raw_ref = f"  memory:{evidence.id}  "
+    prepared = _prepared(
+        prepare_memory_action(
+            MemoryActionIntent.ANNOTATE,
+            store=store,
+            target_memory_ids=[f"  {target.id}  "],
+            annotation_class="confirmed",
+            content="  checked against current evidence  ",
+            evidence_refs=[raw_ref, raw_ref],
+        )
+    )
+
+    assert prepared.target_memory_ids == (target.id,)
+    assert prepared.content == "checked against current evidence"
+    assert prepared.evidence_refs == (f"memory:{evidence.id}",)
+    with pytest.raises(FrozenInstanceError):
+        prepared.content = "changed"  # type: ignore[misc]
+
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
+        authority=Authority.CANONICAL_STORE,
+        effect=Effect.MUTATE,
+    ):
+        annotate_record(
+            store,
+            prepared.target_memory_ids[0],
+            annotation_class=prepared.annotation_class or "",
+            content=prepared.content,
+            evidence_refs=list(prepared.evidence_refs),
+        )
+    stored = store.get(target.id)
+    assert stored is not None
+    assert stored.metadata["annotations"][0]["content"] == prepared.content
+    assert stored.metadata["annotations"][0]["evidence_refs"] == list(
+        prepared.evidence_refs
+    )
+
+
+def test_remember_preparation_carries_resolved_workspace_and_origin(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path)
+    content = "  a durable observation with an attested origin  "
+    prepared = _prepared(
+        prepare_memory_action(
+            MemoryActionIntent.REMEMBER,
+            store=store,
+            content=content,
+            remember_kwargs={"workspace_id": "ws-a", "_stamped_source": "codex"},
+        )
+    )
+
+    assert prepared.content == content
+    assert prepared.remember_kwargs() == {
+        "_stamped_source": "codex",
+        "workspace_id": "ws-a",
+    }
+
+
+def test_merge_refuses_cross_workspace_targets_before_winner_mint(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path)
+    first = store.remember("fragment one", workspace_id="ws-aaaa")
+    second = store.remember("fragment two", workspace_id="ws-bbbb")
+
+    result = _refusal(
+        prepare_memory_action(
+            MemoryActionIntent.MERGE,
+            store=store,
+            target_memory_ids=[first.id, second.id],
+            content="one consolidated fact",
+            correction_reason="these are fragments",
+        )
+    )
+
+    assert result.code == "action_preflight.workspace_mismatch"
+    assert store.get(first.id).state is MemoryState.ACTIVE
+    assert store.get(second.id).state is MemoryState.ACTIVE
+
+
+def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path) -> None:
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    store = MemoryStore(tmp_path)
+    first = store.remember("fragment one", workspace_id="ws-aaaa")
+    second = store.remember("fragment two", workspace_id="ws-aaaa")
+    prepared = _prepared(
+        prepare_memory_action(
+            MemoryActionIntent.MERGE,
+            store=store,
+            target_memory_ids=[first.id, second.id],
+            content="one consolidated fact",
+            correction_reason="these are fragments",
+        )
+    )
+    second.workspace_id = "ws-bbbb"
+    store.save_record(second)
+    winner = store.remember(prepared.content or "")
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
+        authority=Authority.CANONICAL_STORE,
+        effect=Effect.MUTATE,
+    ), pytest.raises(CorrectionError, match="different workspace"):
+        merge_records(
+            store,
+            list(prepared.target_memory_ids),
+            reason=prepared.correction_reason or "",
+            winner=winner,
+            evidence_refs=list(prepared.evidence_refs),
+        )
+
+
+def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path)
+    target = store.remember("outdated fact")
+
+    result = _refusal(
+        prepare_memory_action(
+            MemoryActionIntent.SUPERSEDE,
+            store=store,
+            target_memory_ids=[target.id],
+            content=object(),  # type: ignore[arg-type]
+            correction_reason="the durable fact changed",
+        )
+    )
+
+    assert result.code == "action_preflight.invalid_content"
+
+
+def test_commit_rechecks_stale_corpus_evidence(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path)
+    target = store.remember("active target")
+    available = {"chunk-current"}
+    prepared = _prepared(
+        prepare_memory_action(
+            MemoryActionIntent.ANNOTATE,
+            store=store,
+            target_memory_ids=[target.id],
+            annotation_class="confirmed",
+            content="checked",
+            evidence_refs=["chunk-current"],
+            evidence_ref_exists=lambda ref: ref in available,
+        )
+    )
+    available.clear()
+
+    with pytest.raises(CorrectionError, match="evidence became unavailable"):
+        annotate_record(
+            store,
+            prepared.target_memory_ids[0],
+            annotation_class=prepared.annotation_class or "",
+            content=prepared.content or "",
+            evidence_refs=list(prepared.evidence_refs),
+            evidence_ref_exists=lambda ref: ref in available,
+        )
+
+
+def test_every_public_agent_mutation_adapter_prepares_its_request() -> None:
+    from daecore.server.tools import correction, memory
+
+    handlers = (
+        memory.remember,
+        correction.annotate_memory,
+        correction.supersede_memory,
+        correction.merge_memories,
+        correction.revert_correction,
+    )
+    for handler in handlers:
+        tree = ast.parse(inspect.getsource(inspect.unwrap(handler)))
+        calls = {
+            node.func.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        assert "prepare_memory_action" in calls, handler.__name__

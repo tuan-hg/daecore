@@ -71,6 +71,8 @@ def test_registry_names_are_unique():
     assert len(names) == len(set(names)), (
         f'duplicate registry names: {[n for n in names if names.count(n) > 1]}'
     )
+    assert 'setup-ledger-writer' not in names
+    assert 'setup-context-binding' in names
 
 
 def test_find_check_resolves_every_registered_name():

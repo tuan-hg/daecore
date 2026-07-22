@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = ROOT / "src" / "daecore" / "setup" / "templates"
 
 
-def test_policy_v1_owns_every_required_clause() -> None:
-    assert POLICY_VERSION == "agent-use.v1"
+def test_policy_v3_owns_every_required_capability_clause() -> None:
+    assert POLICY_VERSION == "agent-use.v3"
     assert tuple(clause.clause_id for clause in AGENT_USE_POLICY.clauses) == (
         "AUP-1",
         "AUP-2",
@@ -54,7 +54,7 @@ def test_parent_render_names_current_public_policy_tools() -> None:
         assert re.search(rf"\b{re.escape(tool_name)}\b", rendered)
 
 
-def test_every_parent_surface_preserves_clause_ids_without_write_quota_language() -> None:
+def test_parent_and_server_preserve_every_clause_without_write_quota_language() -> None:
     banned = (
         "over-write",
         "no downside to over-writing",
@@ -62,16 +62,27 @@ def test_every_parent_surface_preserves_clause_ids_without_write_quota_language(
         "write early and often",
         "rolling adoption rate",
     )
-    for profile in (
-        RenderProfile.PARENT,
-        RenderProfile.SERVER,
-        RenderProfile.BANNER,
-    ):
+    for profile in (RenderProfile.PARENT, RenderProfile.SERVER):
         rendered = render_agent_use_policy(profile)
         for clause_id in ("AUP-1", "AUP-2", "AUP-3", "AUP-3a", "AUP-4", "AUP-5", "AUP-6", "AUP-7"):
             assert clause_id in rendered
         lowered = rendered.lower()
         assert not any(fragment in lowered for fragment in banned)
+
+
+def test_policy_v3_uses_receipt_orientation_without_routine_history_calls() -> None:
+    rendered = render_agent_use_policy(RenderProfile.PARENT)
+    assert POLICY_VERSION == "agent-use.v3"
+    for phrase in (
+        "conversation receipt",
+        "explicit `recall_history()` only for recovery",
+        "direct natural-language",
+        "Retrieve only when a material need remains",
+        "server owns mechanical preflight",
+        "a compulsory extra recall is not required",
+    ):
+        assert phrase in rendered
+    assert "call `recall_history()` before planning" not in rendered.lower()
 
 
 def test_subagent_render_is_recall_only_and_returns_durable_findings_to_parent() -> None:
@@ -93,11 +104,18 @@ def test_subagent_render_is_recall_only_and_returns_durable_findings_to_parent()
 
 def test_policy_encodes_bounded_query_repair_and_lifecycle_noop() -> None:
     rendered = render_agent_use_policy(RenderProfile.PARENT)
-    assert "Do not add guesses, parenthetical examples, slash-separated alternatives" in rendered
+    assert "shortest faithful evidence question" in rendered
+    assert "Do not invent a mechanism" in rendered
+    assert "front-load speculative alternatives" in rendered
+    assert "use AUP-3a" in rendered
     assert "same-intent repair at most once" in rendered
     assert "justified adjacent-evidence pivot at most once" in rendered
     assert "No new durable information" in rendered
     assert "do nothing" in rendered
+    assert "additive qualification or side note" in rendered
+    assert 'annotation_class="custom"' in rendered
+    assert "does not rewrite the memory" in rendered
+    assert "core durable claim itself is wrong or stale" in rendered
     assert 'annotation_class="conflicts_with"' in rendered
 
 
@@ -139,22 +157,31 @@ def test_render_params_cache_policy_renderings(monkeypatch) -> None:
     assert len(calls) == 4
 
 
-def test_owned_host_templates_render_the_policy_version_and_required_clauses() -> None:
+def test_owned_parent_templates_render_the_receipt_capable_policy() -> None:
     params = build_render_params(daecore_version="0.0.0-test")
     text_templates = (
         TEMPLATES / "AGENTS.md.tmpl",
         TEMPLATES / "CLAUDE.md.tmpl",
-        TEMPLATES / "cursor" / "rules" / "00-daecore-memory-layer.mdc",
-        TEMPLATES / "copilot" / "instructions-section.md",
-        TEMPLATES
-        / "claude-code"
-        / "hooks"
-        / "session"
-        / "session-daecore-first-banner.js",
     )
     for path in text_templates:
         rendered = render(path.read_text(encoding="utf-8"), params)
         assert POLICY_VERSION in rendered, path
+        assert "conversation receipt" in rendered, path
+        for clause_id in ("AUP-1", "AUP-2", "AUP-3", "AUP-3a", "AUP-4", "AUP-5", "AUP-6", "AUP-7"):
+            assert clause_id in rendered, (path, clause_id)
+
+
+def test_owned_fallback_templates_do_not_claim_receipt_delivery() -> None:
+    params = build_render_params(daecore_version="0.0.0-test")
+    text_templates = (
+        TEMPLATES / "cursor" / "rules" / "00-daecore-memory-layer.mdc",
+        TEMPLATES / "copilot" / "instructions-section.md",
+    )
+    for path in text_templates:
+        rendered = render(path.read_text(encoding="utf-8"), params)
+        assert POLICY_VERSION in rendered, path
+        assert "session receipt delivery is not proven" in rendered, path
+        assert "Do not assume broad orientation was established" in rendered, path
         for clause_id in ("AUP-1", "AUP-2", "AUP-3", "AUP-3a", "AUP-4", "AUP-5", "AUP-6", "AUP-7"):
             assert clause_id in rendered, (path, clause_id)
 
@@ -193,43 +220,14 @@ def test_subagent_hook_emits_only_the_subagent_policy_profile() -> None:
         assert forbidden not in rendered
 
 
-def test_stop_hook_delegates_materialization_to_hidden_recorder() -> None:
+def test_shared_context_hook_delegates_receipt_binding_to_hidden_bridge() -> None:
     params = build_render_params(daecore_version="0.0.0-test")
-    hook = TEMPLATES / "claude-code" / "hooks" / "stop" / "stop-daecore-write-nudge.js"
+    hook = TEMPLATES / "shared" / "host-context-bind.js"
     rendered = render(hook.read_text(encoding="utf-8"), params)
-    assert "_adoption-record" in rendered
-    assert "spawnSync" in rendered
-    assert "input: JSON.stringify(event)" in rendered
-    assert params.daecore_command.replace("\\", "/") in rendered
-    assert "DAECORE_CLI" in rendered
-    assert "alreadyNudged(sessionId)" in rendered
-    assert "markNudged(sessionId)" in rendered
-    assert "DAECORE_CONTEXT_NUDGE" in rendered
-    for forbidden in (
-        "DAECORE_WRITE_NUDGE",
-        "appendLedger",
-        "trimLedger",
-        "appendFileSync(LEDGER_PATH",
-        "over-write",
-        "Zero remember calls",
-        "write quota",
-    ):
-        assert forbidden not in rendered
-
-
-def test_session_banner_reads_bounded_local_adoption_summary_without_a_subprocess() -> None:
-    params = build_render_params(daecore_version="0.0.0-test")
-    hook = (
-        TEMPLATES
-        / "claude-code"
-        / "hooks"
-        / "session"
-        / "session-daecore-first-banner.js"
-    )
-    rendered = render(hook.read_text(encoding="utf-8"), params)
-    assert "adoption-ledger.jsonl" in rendered
-    assert "context before material action" in rendered
+    assert "adoption-ledger.jsonl" not in rendered
+    assert "raw_host_session_id" in rendered
     assert "JSON.parse" in rendered
-    assert "spawnSync" not in rendered
-    assert "_adoption-summary" not in rendered
-    assert "remember;" not in rendered
+    assert "spawnSync" in rendered
+    assert "_context-bind" in rendered
+    assert params.daecore_command.replace("\\", "/") in rendered
+    assert "additionalContext" in rendered

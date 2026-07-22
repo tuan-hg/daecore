@@ -19,6 +19,7 @@ from daecore.retrieval.reconstitution import (
     reconstitute_errors_entries as _reconstitute_errors_entries,
 )
 from daecore.server.scoping import (
+    CorpusWorkspaceSelection,
     _resolve_scoping,
     _resolve_workspace_ids,  # noqa: F401 — re-exported via daecore.server
     _workspace_rowids_for,
@@ -555,8 +556,36 @@ def _to_utc_iso(dt) -> str:
     return aware.astimezone(UTC).isoformat()
 
 
+def _memory_history_item(rec, klass: str) -> dict | None:
+    """Shape one currently eligible memory record for history/orientation."""
+
+    if (getattr(rec, 'metadata', None) or {}).get('scanner_flagged') is True:
+        return None
+    if klass == 'derived':
+        return None
+    updated = getattr(rec, 'updated_at', None)
+    if updated is None:
+        return None
+    state = getattr(rec, 'state', None)
+    revision = _to_utc_iso(updated)
+    return {
+        'title': f'memory:{rec.id}',
+        'text': rec.content,
+        'source_path': 'generated_memory',
+        'memory_class': klass,
+        'memory_id': rec.id,
+        'lifecycle_state': getattr(state, 'value', None) or (
+            str(state) if state else None
+        ),
+        'last_modified': revision,
+        'evidence_ref': f'memory:{rec.id}',
+        'revision': revision,
+        'authority': 'generated-memory',
+    }
+
+
 def _recent_memory_items(
-    max_results: int, *, request_cwd: str | None = None
+    max_results: int, *, request_cwd: str | None = None, strict: bool = False,
 ) -> list[dict]:
     """Active written/imported memory records, most-recently-MODIFIED first.
 
@@ -568,40 +597,46 @@ def _recent_memory_items(
     from daecore.memory.index_projection import memory_class_for_record
     try:
         records = _s._get_memory_store().list_records(include_inactive=False)
-    except Exception:  # noqa: BLE001 — memory best-effort; degrade to corpus-only
+    except Exception:  # noqa: BLE001 — public history is best-effort
+        if strict:
+            raise
         return []
 
     rows = []
     for rec in records:
-        if (getattr(rec, 'metadata', None) or {}).get('scanner_flagged') is True:
-            # Content-safety: withhold a scanner-flagged body from the recency
-            # browse (see memory.policy.is_scanner_flagged).
-            continue
         klass = memory_class_for_record(rec)
-        if klass == 'derived':
+        item = _memory_history_item(rec, klass)
+        if item is None:
             continue
-        updated = getattr(rec, 'updated_at', None)
-        if updated is None:
-            continue
-        rows.append((updated, rec, klass))
+        rows.append((rec.updated_at, item))
     rows.sort(key=lambda t: t[0], reverse=True)
-    items = []
-    for updated, rec, klass in rows[:max_results]:
-        state = getattr(rec, 'state', None)
-        items.append({
-            'title': f'memory:{rec.id}',
-            'text': rec.content,
-            'source_path': 'generated_memory',
-            'memory_class': klass,
-            'memory_id': rec.id,
-            'lifecycle_state': getattr(state, 'value', None) or (str(state) if state else None),
-            'last_modified': _to_utc_iso(updated),
-        })
-    return items
+    return [item for _updated, item in rows[:max_results]]
+
+
+def _row_col(row, key: str, idx: int):
+    return row[key] if hasattr(row, 'keys') else row[idx]
+
+
+def _corpus_history_item(row) -> dict:
+    chunk_id = _row_col(row, 'id', 0)
+    cd = _row_col(row, 'corpus_date', 4)
+    return {
+        'title': _row_col(row, 'source_path', 2)
+        or _row_col(row, 'source', 1)
+        or '?',
+        'text': _row_col(row, 'content', 3) or '',
+        'source_path': _row_col(row, 'source_path', 2),
+        'memory_class': 'corpus',
+        'last_modified': f'{cd}T00:00:00+00:00' if cd else None,
+        'evidence_ref': f'corpus:{chunk_id}',
+        'revision': str(chunk_id),
+        'authority': _row_col(row, 'authority', 5) or 'canonical',
+    }
 
 
 def _recent_corpus_items(
     max_results: int, *, request_cwd: str | None = None,
+    workspace_ref: str | None = None, strict: bool = False,
 ) -> list[dict]:
     """Most-recently-dated corpus documents, one row per source_path.
 
@@ -615,9 +650,14 @@ def _recent_corpus_items(
     if conn is None:
         return []
     config = _s._get_config()
-    selection, _local, _floor = _resolve_scoping(
-        config, None, cwd=request_cwd,
-    )
+    if workspace_ref is None:
+        selection, _local, _floor = _resolve_scoping(
+            config, None, cwd=request_cwd,
+        )
+    else:
+        # Conversation binding is stricter than configurable recall posture:
+        # its attested cwd selects exactly one registered corpus workspace.
+        selection = CorpusWorkspaceSelection.pinned(workspace_ref)
     allowed = _workspace_rowids_for(selection, config)
     if allowed == set():
         return []
@@ -630,30 +670,90 @@ def _recent_corpus_items(
     params.append(max_results)
     try:
         rows = conn.execute(
-            "SELECT source, source_path, content, MAX(corpus_date) AS corpus_date "
+            "SELECT id, source, source_path, content, corpus_date, authority FROM ("
+            "SELECT id, source, source_path, content, corpus_date, authority, "
+            "ROW_NUMBER() OVER (PARTITION BY source_path "
+            "ORDER BY corpus_date DESC, id ASC) AS recency_rank "
             "FROM chunks "
-            f"WHERE {predicate} "
-            "GROUP BY source_path ORDER BY corpus_date DESC LIMIT ?",
+            f"WHERE {predicate}"
+            ") WHERE recency_rank = 1 "
+            "ORDER BY corpus_date DESC, source_path ASC, id ASC LIMIT ?",
             params,
         ).fetchall()
-    except Exception:  # noqa: BLE001 — corpus recency best-effort
+    except Exception:  # noqa: BLE001 — public history is best-effort
+        if strict:
+            raise
         return []
-    def _col(row, key: str, idx: int):
-        # sqlite3.Row supports key access; a plain-tuple fallback keeps the
-        # shape tolerant of row_factory differences.
-        return row[key] if hasattr(row, 'keys') else row[idx]
+    return [_corpus_history_item(row) for row in rows]
 
-    items = []
-    for row in rows:
-        cd = _col(row, 'corpus_date', 3)
-        items.append({
-            'title': _col(row, 'source_path', 1) or _col(row, 'source', 0) or '?',
-            'text': _col(row, 'content', 2) or '',
-            'source_path': _col(row, 'source_path', 1),
-            'memory_class': 'corpus',
-            'last_modified': f'{cd}T00:00:00+00:00' if cd else None,
-        })
-    return items
+
+def _orientation_items_for_refs(
+    refs: tuple[tuple[str, str], ...],
+    *,
+    request_cwd: str,
+    workspace_ref: str,
+) -> list[dict]:
+    """Rehydrate only exact receipt refs without a new broad recency browse."""
+
+    import daecore.server as _s
+    from daecore.memory.index_projection import memory_class_for_record
+
+    requested = {evidence_ref for evidence_ref, _revision in refs}
+    if len(requested) != len(refs):
+        raise ValueError('orientation receipt contains duplicate evidence refs')
+
+    memory_refs = {
+        evidence_ref[len('memory:'):]: evidence_ref
+        for evidence_ref in requested
+        if evidence_ref.startswith('memory:')
+    }
+    corpus_refs = {
+        evidence_ref[len('corpus:'):]: evidence_ref
+        for evidence_ref in requested
+        if evidence_ref.startswith('corpus:')
+    }
+    if len(memory_refs) + len(corpus_refs) != len(requested):
+        raise ValueError('orientation receipt contains an unknown evidence lane')
+
+    by_ref: dict[str, dict] = {}
+    if memory_refs:
+        records = _s._get_memory_store().list_records(include_inactive=False)
+        for rec in records:
+            evidence_ref = memory_refs.get(str(rec.id))
+            if evidence_ref is None:
+                continue
+            item = _memory_history_item(rec, memory_class_for_record(rec))
+            if item is not None:
+                by_ref[evidence_ref] = item
+
+    if corpus_refs:
+        searcher = _s._get_searcher()
+        conn = getattr(searcher, 'conn', None)
+        if conn is None:
+            raise RuntimeError('corpus index is unavailable')
+        config = _s._get_config()
+        allowed = _workspace_rowids_for(
+            CorpusWorkspaceSelection.pinned(workspace_ref), config
+        )
+        placeholders = ','.join('?' for _ in corpus_refs)
+        rows = conn.execute(
+            "SELECT id, source, source_path, content, corpus_date, authority, rowid "
+            f"FROM chunks WHERE id IN ({placeholders}) AND memory_class = 'corpus'",
+            tuple(corpus_refs),
+        ).fetchall()
+        for row in rows:
+            chunk_id = str(_row_col(row, 'id', 0))
+            evidence_ref = corpus_refs.get(chunk_id)
+            if evidence_ref is None:
+                continue
+            rowid = int(_row_col(row, 'rowid', 6))
+            if allowed is not None and rowid not in allowed:
+                continue
+            by_ref[evidence_ref] = _corpus_history_item(row)
+
+    if set(by_ref) != requested:
+        raise LookupError('one or more orientation refs are unavailable')
+    return [by_ref[evidence_ref] for evidence_ref, _revision in refs]
 
 
 def _search_history_merged(
@@ -675,7 +775,10 @@ def _search_history_merged(
         )
         if it.get('last_modified')
     ]
-    items.sort(key=lambda it: it['last_modified'], reverse=True)
+    items.sort(
+        key=lambda it: (it['last_modified'], it.get('evidence_ref') or it.get('title') or ''),
+        reverse=True,
+    )
     return items[:max_results]
 
 

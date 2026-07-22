@@ -144,10 +144,12 @@ class SentinelRegistryTests(unittest.TestCase):
     def test_known_keys_are_non_empty(self):
         self.assertGreater(len(known_keys()), 0)
 
-    def test_registry_versions_current_keys(self):
+    def test_registry_excludes_retired_keys_from_current_versions(self):
         key = SentinelKey.parse('claude.hooks.stop-write-nudge')
         self.assertIsNotNone(key)
-        self.assertEqual(SentinelRegistry().version_for(key), '1')
+        registry = SentinelRegistry()
+        self.assertIsNone(registry.version_for(key))
+        self.assertIn(key, registry.retired_keys())
 
     def test_registry_matches_setup_template_sentinels(self):
         sentinel_re = re.compile(
@@ -214,7 +216,7 @@ class OwnershipLineTests(unittest.TestCase):
 
 class OwnedBlockVerifyTests(unittest.TestCase):
     def test_render_parse_verify_roundtrip(self):
-        key = SentinelKey.parse('claude.hooks.stop-write-nudge')
+        key = SentinelKey.parse('claude.hooks.session-start-banner')
         self.assertIsNotNone(key)
         text = render_owned_block(
             key,
@@ -296,7 +298,7 @@ class OwnedBlockVerifyTests(unittest.TestCase):
         self.assertEqual(report.breach_kind, BreachKind.VERSION_FROM_FUTURE)
 
     def test_content_hash_mismatch_breach(self):
-        key = SentinelKey.parse('claude.hooks.stop-write-nudge')
+        key = SentinelKey.parse('claude.hooks.session-start-banner')
         self.assertIsNotNone(key)
         block = OwnedBlock(key=key, version='1', content='body', content_hash='badcafe0')
         report = verify_owned_block(block, registry=SentinelRegistry())

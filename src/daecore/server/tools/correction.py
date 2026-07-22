@@ -32,6 +32,22 @@ def _scan_new_content(content: str) -> tuple[bool, bool]:
         return True, False
 
 
+def _canonical_evidence_ref_exists(ref: str) -> bool:
+    """Resolve a corpus evidence id against the currently served generation."""
+    try:
+        import daecore.server as _s
+
+        chunk_id = ref[len('corpus:'):] if ref.startswith('corpus:') else ref
+        searcher = _s._get_searcher()
+        row = searcher.conn.execute(
+            "SELECT 1 FROM chunks WHERE id = ? AND memory_class = 'corpus' LIMIT 1",
+            (chunk_id,),
+        ).fetchone()
+        return row is not None
+    except Exception:  # noqa: BLE001 - unavailable generation fails closed
+        return False
+
+
 @mcp.tool()
 @mcp_tool_guard('supersede_memory')
 def supersede_memory(
@@ -81,6 +97,11 @@ def supersede_memory(
     mode (retire/replace), and the replacement id when one was authored.
     """
     import daecore.server as _s
+    from daecore.memory.action_preflight import (
+        MemoryActionIntent,
+        MemoryActionRefusal,
+        prepare_memory_action,
+    )
     from daecore.memory.coordinates import EpistemicClass
     from daecore.memory.correction import (
         AUTHORS_KEY,
@@ -102,6 +123,22 @@ def supersede_memory(
         return "ERROR: correction_reason must be a non-empty string explaining the correction."
 
     store = _s._get_memory_store()
+    prepared = prepare_memory_action(
+        MemoryActionIntent.SUPERSEDE,
+        store=store,
+        target_memory_ids=[target_memory_id],
+        content=new_content,
+        correction_reason=correction_reason,
+        evidence_refs=evidence_refs,
+        evidence_ref_exists=_canonical_evidence_ref_exists,
+    )
+    if isinstance(prepared, MemoryActionRefusal):
+        return prepared.as_text()
+    target_memory_id = prepared.target_memory_ids[0]
+    new_content = prepared.content
+    assert prepared.correction_reason is not None
+    correction_reason = prepared.correction_reason
+    evidence_refs = list(prepared.evidence_refs)
     target = store.get(target_memory_id)
     if target is None:
         return f"ERROR: memory record {target_memory_id!r} not found."
@@ -226,6 +263,7 @@ def supersede_memory(
             runtime=agent_runtime,
             session=agent_session,
             evidence_refs=evidence_refs,
+            evidence_ref_exists=_canonical_evidence_ref_exists,
             now=now,
         )
     except (CorrectionError, OSError) as e:
@@ -310,6 +348,11 @@ def merge_memories(
     consolidated memory id, and the merged target ids.
     """
     import daecore.server as _s
+    from daecore.memory.action_preflight import (
+        MemoryActionIntent,
+        MemoryActionRefusal,
+        prepare_memory_action,
+    )
     from daecore.memory.coordinates import EpistemicClass
     from daecore.memory.correction import (
         AUTHORS_KEY,
@@ -342,6 +385,23 @@ def merge_memories(
         return "ERROR: correction_reason must be a non-empty string explaining the merge."
 
     store = _s._get_memory_store()
+    prepared = prepare_memory_action(
+        MemoryActionIntent.MERGE,
+        store=store,
+        target_memory_ids=distinct,
+        content=new_content,
+        correction_reason=correction_reason,
+        evidence_refs=evidence_refs,
+        evidence_ref_exists=_canonical_evidence_ref_exists,
+    )
+    if isinstance(prepared, MemoryActionRefusal):
+        return prepared.as_text()
+    distinct = list(prepared.target_memory_ids)
+    assert prepared.content is not None
+    new_content = prepared.content
+    assert prepared.correction_reason is not None
+    correction_reason = prepared.correction_reason
+    evidence_refs = list(prepared.evidence_refs)
 
     # Pre-mint validation of EVERY target (cheap deterministic guards before any
     # mint): exists, generated, not already retired, one shared workspace
@@ -470,6 +530,7 @@ def merge_memories(
             runtime=agent_runtime,
             session=agent_session,
             evidence_refs=evidence_refs,
+            evidence_ref_exists=_canonical_evidence_ref_exists,
             now=now,
         )
     except (CorrectionError, OSError) as e:
@@ -521,6 +582,11 @@ def revert_correction(
     replacement was retired.
     """
     import daecore.server as _s
+    from daecore.memory.action_preflight import (
+        MemoryActionIntent,
+        MemoryActionRefusal,
+        prepare_memory_action,
+    )
 
     # Aliased: this MCP tool is itself named `revert_correction`, so import the
     # core under a private name to keep the call unambiguous (not self-recursive).
@@ -532,6 +598,15 @@ def revert_correction(
         return "ERROR: correction_id must be a non-empty string."
 
     store = _s._get_memory_store()
+    prepared = prepare_memory_action(
+        MemoryActionIntent.REVERT,
+        store=store,
+        correction_id=correction_id,
+    )
+    if isinstance(prepared, MemoryActionRefusal):
+        return prepared.as_text()
+    assert prepared.correction_id is not None
+    correction_id = prepared.correction_id
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
 
     try:
@@ -581,16 +656,16 @@ def annotate_memory(
     """Attach a non-mutating signal to a generated memory.
 
     **Intent it answers:** "a recalled memory needs a signal recorded about
-    it WITHOUT changing it" — it's stale, it was confirmed, it conflicts with a
-    canonical chunk, an agent grounded an action on it, etc. This is the successor
-    to ``flag_conflict``: to flag a memory↔canonical disagreement, annotate the
-    *memory* with class ``conflicts_with`` and reference the canonical chunk in
-    ``evidence_refs``.
+    it WITHOUT changing it" — the core claim remains correct but needs an additive
+    qualification, it was confirmed, it conflicts with a canonical chunk, or an
+    agent grounded an action on it. This is the successor to ``flag_conflict``: to
+    flag a memory↔canonical disagreement, annotate the *memory* with class
+    ``conflicts_with`` and reference the canonical chunk in ``evidence_refs``.
 
     **Non-mutating.** Lifecycle, state, confidence, and ranking are untouched —
     the signal is denormalised onto the record and surfaces on future recalls. If
-    a memory is actually *wrong*, use ``supersede_memory`` (hard correction), not
-    annotate.
+    the core durable claim itself is actually *wrong or stale*, use
+    ``supersede_memory`` (hard correction), not annotate.
 
     **Refused for corpus-anchored memory.** ``canonical`` and
     ``expertise_canonical`` records are refused — their content re-syncs from a
@@ -610,6 +685,11 @@ def annotate_memory(
     Returns: a confirmation with the class and the record's annotation count.
     """
     import daecore.server as _s
+    from daecore.memory.action_preflight import (
+        MemoryActionIntent,
+        MemoryActionRefusal,
+        prepare_memory_action,
+    )
     from daecore.memory.correction import (
         ANNOTATION_CLASSES,
         CorrectionError,
@@ -631,6 +711,23 @@ def annotate_memory(
         return "ERROR: content must be a non-empty string explaining the signal."
 
     store = _s._get_memory_store()
+    prepared = prepare_memory_action(
+        MemoryActionIntent.ANNOTATE,
+        store=store,
+        target_memory_ids=[target_memory_id],
+        annotation_class=annotation_class,
+        content=content,
+        evidence_refs=evidence_refs,
+        evidence_ref_exists=_canonical_evidence_ref_exists,
+    )
+    if isinstance(prepared, MemoryActionRefusal):
+        return prepared.as_text()
+    target_memory_id = prepared.target_memory_ids[0]
+    assert prepared.annotation_class is not None
+    annotation_class = prepared.annotation_class
+    assert prepared.content is not None
+    content = prepared.content
+    evidence_refs = list(prepared.evidence_refs)
     target = store.get(target_memory_id)
     if target is None:
         return f"ERROR: memory record {target_memory_id!r} not found."
@@ -656,6 +753,7 @@ def annotate_memory(
             session=agent_session,
             scanner_flagged=flagged,
             scanner_unavailable=unavailable,
+            evidence_ref_exists=_canonical_evidence_ref_exists,
         )
     except CorrectionError as e:
         return f"ERROR: {e}"

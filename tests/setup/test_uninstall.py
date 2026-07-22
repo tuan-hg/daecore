@@ -90,6 +90,26 @@ def _seed_install(fake_home: Path, project_root: Path) -> None:
             'puppeteer': {'command': 'node', 'args': ['puppeteer.js']},
         },
     }, indent=2), encoding='utf-8')
+    cursor_hook = fake_home / '.cursor' / 'hooks' / 'daecore-context-bind.js'
+    cursor_hook.parent.mkdir(parents=True)
+    cursor_hook.write_text(
+        '// _daecore_owned: cursor.hooks.session-context-bind@1\n',
+        encoding='utf-8',
+    )
+    cursor_hooks = fake_home / '.cursor' / 'hooks.json'
+    cursor_hooks.write_text(json.dumps({
+        'version': 1,
+        'hooks': {
+            'sessionStart': [
+                {
+                    '_daecore_owned': 'cursor.hooks.session-context-bind@1',
+                    'command': 'node C:/hooks/daecore-context-bind.js',
+                    'timeout': 5,
+                },
+                {'command': 'node C:/hooks/user.js'},
+            ],
+        },
+    }, indent=2), encoding='utf-8')
 
     # User-scope Codex config.toml with daecore block + sibling user table.
     codex = fake_home / '.codex' / 'config.toml'
@@ -100,9 +120,23 @@ def _seed_install(fake_home: Path, project_root: Path) -> None:
         '\n'
         '# daecore-setup-template: v1.0.0 sha:abc12345 content_hash:def67890\n'
         '\n'
+        '# _daecore_owned: codex.hooks.session-context-bind@1\n'
+        '[[hooks.SessionStart]]\n'
+        "matcher = 'startup|resume|clear|compact'\n"
+        '[[hooks.SessionStart.hooks]]\n'
+        "type = 'command'\n"
+        "command = 'node C:/hooks/daecore-context-bind.js'\n"
+        '\n'
         '# _daecore_owned: codex.mcp_servers.daecore@1\n'
         '[mcp_servers.daecore]\n'
         "command = 'daecore-mcp'\n",
+        encoding='utf-8',
+    )
+    codex_hook = fake_home / '.codex' / 'hooks' / 'daecore-context-bind.js'
+    codex_hook.parent.mkdir(parents=True)
+    codex_hook.write_text(
+        '// _daecore_owned: codex.hooks.session-context-bind@1\n'
+        "'use strict';\n",
         encoding='utf-8',
     )
 
@@ -181,6 +215,38 @@ def test_uninstall_preserves_memory_store_by_default(fake_home, tmp_path):
     records = fake_home / '.daecore' / 'memory' / 'records.jsonl'
     assert records.exists()
     assert 'durable signal' in records.read_text(encoding='utf-8')
+
+
+def test_uninstall_removes_codex_context_hook_and_owned_config_blocks(fake_home, tmp_path):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+
+    items = build_uninstall_plan(project, scope='all')
+    apply_uninstall(items, dry_run=False)
+
+    assert not (fake_home / '.codex' / 'hooks' / 'daecore-context-bind.js').exists()
+    config = (fake_home / '.codex' / 'config.toml').read_text(encoding='utf-8')
+    assert 'codex.hooks.session-context-bind@1' not in config
+    assert 'codex.mcp_servers.daecore@1' not in config
+    assert 'hooks.SessionStart' not in config
+    assert '[mcp_servers.daecore]' not in config
+    assert '[mcp_servers.other]' in config
+
+
+def test_uninstall_removes_cursor_context_hook_and_preserves_peer(fake_home, tmp_path):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+
+    apply_uninstall(build_uninstall_plan(project, scope='all'), dry_run=False)
+
+    assert not (fake_home / '.cursor' / 'hooks' / 'daecore-context-bind.js').exists()
+    hooks = json.loads(
+        (fake_home / '.cursor' / 'hooks.json').read_text(encoding='utf-8')
+    )
+    assert hooks['version'] == 1
+    assert hooks['hooks']['sessionStart'] == [{'command': 'node C:/hooks/user.js'}]
 
 
 def test_uninstall_preserves_daecore_toml(fake_home, tmp_path):

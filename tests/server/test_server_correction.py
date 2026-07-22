@@ -89,7 +89,8 @@ class SupersedeValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             result = server.supersede_memory(target_memory_id='mem_phantom', correction_reason='x')
-        self.assertEqual(result, "ERROR: memory record 'mem_phantom' not found.")
+        self.assertIn('action_preflight.target_missing', result)
+        self.assertIn("memory record 'mem_phantom'", result)
 
 
 class SupersedeEndToEndTests(unittest.TestCase):
@@ -132,6 +133,34 @@ class SupersedeEndToEndTests(unittest.TestCase):
             self.assertEqual(winner.metadata.get('_sac_corrects'), rec.id)
             self.assertIn('replaced by', result)
 
+    def test_replace_commits_prepared_normalized_values(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember('Web portal is on port 3001.')
+            evidence = _fresh_store(server).remember('Deployment record.')
+            raw_ref = f'  memory:{evidence.id}  '
+
+            server.supersede_memory(
+                target_memory_id=f'  {rec.id}  ',
+                correction_reason='  corrected from deployment evidence  ',
+                new_content='  The web portal runs on port 3000.  ',
+                evidence_refs=[raw_ref, raw_ref],
+            )
+
+            store = _fresh_store(server)
+            after = store.get(rec.id)
+            winner = store.get(after.superseded_by)
+            event = next(
+                item
+                for item in store.list_events()
+                if (item.metadata or {}).get('target_id') == rec.id
+                and (item.metadata or {}).get('correction_id')
+            )
+        self.assertEqual(winner.content, 'The web portal runs on port 3000.')
+        self.assertEqual(event.reason, 'corrected from deployment evidence')
+        self.assertEqual(event.metadata['evidence_refs'], [f'memory:{evidence.id}'])
+
     def test_source_anchored_refused_with_redirect(self):
         from daecore.memory.schema import MemoryState
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -159,7 +188,7 @@ class RevertToolTests(unittest.TestCase):
             server.supersede_memory(target_memory_id=rec.id, correction_reason='retire it')
             cid = _correction_id(server)
 
-            result = server.revert_correction(correction_id=cid)
+            result = server.revert_correction(correction_id=f'  {cid}  ')
 
             self.assertEqual(_fresh_store(server).get(rec.id).state, MemoryState.ACTIVE)
             self.assertIn('Reverted correction', result)
@@ -197,7 +226,7 @@ class RevertToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             result = server.revert_correction(correction_id='corr_nope')
-        self.assertIn('ERROR', result)
+        self.assertIn('action_preflight.correction_missing', result)
         self.assertIn('no supersession', result)
 
 
@@ -227,14 +256,83 @@ class AnnotateToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             rec = _fresh_store(server).remember('Outbox polled every 60s.')
+            evidence = _fresh_store(server).remember(
+                'The canonical deployment record says the interval is 10 seconds.'
+            )
             result = server.annotate_memory(
                 target_memory_id=rec.id, annotation_class='conflicts_with',
-                content='canonical says 10s', evidence_refs=['canon.md::chunk-3'],
+                content='canonical says 10s', evidence_refs=[evidence.id],
             )
             after = _fresh_store(server).get(rec.id)
             self.assertEqual(after.metadata['annotations'][0]['class'], 'conflicts_with')
             self.assertIn('Annotated', result)
             self.assertIn('conflicts_with', result)
+
+    def test_annotate_accepts_immediate_candidate(self):
+        from daecore.memory.schema import MemoryState
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember(
+                'A newly written candidate.',
+                state=MemoryState.CANDIDATE,
+            )
+
+            result = server.annotate_memory(
+                target_memory_id=rec.id,
+                annotation_class='confirmed',
+                content='verified immediately after capture',
+            )
+
+            after = _fresh_store(server).get(rec.id)
+        self.assertIn('Annotated', result)
+        self.assertEqual(after.state, MemoryState.CANDIDATE)
+        self.assertEqual(after.metadata['annotations'][0]['class'], 'confirmed')
+
+    def test_annotate_accepts_superseded_historical_record(self):
+        from daecore.memory.schema import MemoryState
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember('The old interval was sixty seconds.')
+            correction = server.supersede_memory(
+                target_memory_id=rec.id,
+                correction_reason='the interval changed',
+            )
+
+            result = server.annotate_memory(
+                target_memory_id=rec.id,
+                annotation_class='corrected',
+                content='historical correction independently verified',
+            )
+
+            after = _fresh_store(server).get(rec.id)
+        self.assertIn('Retired', correction)
+        self.assertIn('Annotated', result)
+        self.assertEqual(after.state, MemoryState.SUPERSEDED)
+        self.assertEqual(after.metadata['annotations'][0]['class'], 'corrected')
+
+    def test_annotate_persists_normalized_evidence_refs(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember('Outbox polled every 60s.')
+            evidence = _fresh_store(server).remember('Deployment evidence.')
+            raw_ref = f'  memory:{evidence.id}  '
+
+            result = server.annotate_memory(
+                target_memory_id=rec.id,
+                annotation_class='confirmed',
+                content='  checked in deployment  ',
+                evidence_refs=[raw_ref, raw_ref],
+            )
+
+            entry = _fresh_store(server).get(rec.id).metadata['annotations'][0]
+        self.assertIn('Annotated', result)
+        self.assertEqual(entry['content'], 'checked in deployment')
+        self.assertEqual(entry['evidence_refs'], [f'memory:{evidence.id}'])
 
     def test_source_anchored_refused(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -590,7 +688,8 @@ class MergeToolTests(unittest.TestCase):
                 target_memory_ids=[a.id, 'mem_ghost'], new_content='Merged.',
                 correction_reason='y',
             )
-        self.assertIn("'mem_ghost' not found", result)
+        self.assertIn('action_preflight.target_missing', result)
+        self.assertIn("'mem_ghost'", result)
 
     def test_merge_refuses_source_anchored_target(self):
         from daecore.memory.schema import MemoryState

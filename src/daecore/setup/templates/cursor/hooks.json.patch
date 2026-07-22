@@ -1,0 +1,23 @@
+{
+  "$schema": "https://daecore.dev/schemas/setup/settings-patch-v1.json",
+  "_daecore_setup_version": "{{daecore_version}}",
+  "description": "Cursor session-start receipt bridge. The hook writes Cursor's additional_context response shape and records only a handed-off acknowledgement; the always-applied rule and MCP server remain the fallback when Cursor does not bind the output into model context.",
+  "patches": [
+    {
+      "op": "ensure-value",
+      "path": "/version",
+      "sentinel": "cursor.hooks.schema@1",
+      "value": 1
+    },
+    {
+      "op": "upsert-by-sentinel",
+      "path": "/hooks/sessionStart",
+      "sentinel": "cursor.hooks.session-context-bind@1",
+      "value": {
+        "_daecore_owned": "cursor.hooks.session-context-bind@1",
+        "command": "node \"{{cursor_hooks_root}}/daecore-context-bind.js\"",
+        "timeout": 5
+      }
+    }
+  ]
+}

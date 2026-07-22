@@ -127,7 +127,7 @@ from daecore.doctor.checks.scope import (  # noqa: F401
 )
 from daecore.doctor.checks.setup_drift import (  # noqa: F401
     _check_bi_temporal_skew,
-    _check_setup_ledger_writer,
+    _check_setup_context_binding,
     _check_setup_schema_version,
     _check_setup_sentinel_orphans,
     _check_setup_split_scope,
@@ -202,8 +202,8 @@ for _n in (
     '_check_sample_query',
     '_check_scanner_flagged',
     '_check_schema',
-    '_check_setup_ledger_writer',
     '_check_setup_schema_version',
+    '_check_setup_context_binding',
     '_check_setup_sentinel_orphans',
     '_check_setup_split_scope',
     '_check_setup_template_drift',
@@ -1612,7 +1612,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('memory-store', _check_memory_store_from_stats, ARG_MEMORY_STATS),
     ('setup-split-scope', _check_setup_split_scope, ARG_PROJECT_ROOT),
     ('setup-sentinel-orphans', _check_setup_sentinel_orphans, ARG_PROJECT_ROOT),
-    ('setup-ledger-writer', _check_setup_ledger_writer, ARG_NONE),
+    ('setup-context-binding', _check_setup_context_binding, ARG_PROJECT_ROOT),
     ('setup-schema-version', _check_setup_schema_version, ARG_CONFIG),
     ('bi_temporal_skew_detected', _check_bi_temporal_skew, ARG_CONFIG),
     ('daecore-on-path', _check_daecore_on_path, ARG_NONE),

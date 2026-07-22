@@ -125,6 +125,38 @@ def classify_setup_sentinel_text(
             breach_kind=BreachKind.UNKNOWN_KEY,
         )
 
+    if observed_key in registry.retired_keys():
+        # A retired key is not active ownership, so the ordinary verifier must
+        # reject it. For cleanup only, validate it against the frozen retired
+        # version and content hash before allowing backup/removal. Modified or
+        # version-drifted files still fail closed.
+        cleanup_registry = SentinelRegistry(
+            keys={str(key): version for key, version in registry.all_items().items()},
+            retired={},
+        )
+        report = verify_owned_text(
+            text,
+            comment_prefix='//',
+            registry=cleanup_registry,
+        )
+        if report is None:
+            return SetupSentinelIssue(
+                path=path,
+                expected_key=expected_key,
+                detail=(
+                    f'{path.name} carries retired sentinel {observed_key}; '
+                    'backup and removal required'
+                ),
+                action=SentinelFixAction.BACKUP_THEN_SETUP,
+            )
+        return SetupSentinelIssue(
+            path=path,
+            expected_key=expected_key,
+            detail=_report_detail(path, report),
+            action=SentinelFixAction.BLOCK,
+            breach_kind=report.breach_kind,
+        )
+
     report = verify_owned_text(text, comment_prefix='//', registry=registry)
     if report is None:
         return None

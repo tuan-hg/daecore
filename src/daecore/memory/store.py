@@ -822,7 +822,8 @@ class MemoryStore:
         tau_version: str | None = None,
         declared_types: list[str] | None = None,
         workspace_id=_WORKSPACE_UNSET,
-    ) -> MemoryRecord:
+        _return_result: bool = False,
+    ):
         return self._engine.remember(
             content,
             tier=tier, source=source, types=types,
@@ -844,6 +845,7 @@ class MemoryStore:
             tau_version=tau_version,
             declared_types=declared_types,
             workspace_id=workspace_id,
+            _return_result=_return_result,
         )
 
     @_canonical_store_mutation

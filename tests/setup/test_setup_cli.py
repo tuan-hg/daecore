@@ -6,6 +6,7 @@ round-trip, and the AGENT(s).md singular/plural disambiguation.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -446,13 +447,27 @@ class CliTests:
         assert (fake_home / '.claude' / 'hooks' / 'lib' / 'daecore-write-outbox.js').exists()
         assert (fake_home / '.claude' / 'hooks' / 'lib' / 'daecore-dedup.js').exists()
         assert (fake_home / '.claude' / 'hooks' / 'lib' / 'daecore-telemetry.js').exists()
+        assert not (
+            fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        ).exists()
         assert (fake_home / '.claude' / 'settings.json').exists()
+        assert 'claude.hooks.stop-write-nudge@1' not in (
+            fake_home / '.claude' / 'settings.json'
+        ).read_text(encoding='utf-8')
         user_claude_md = fake_home / '.claude' / 'CLAUDE.md'
         assert user_claude_md.exists()
         assert 'daecore-setup:begin section=daecore-memory-layer' in (
             user_claude_md.read_text(encoding='utf-8')
         )
         assert (fake_home / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc').exists()
+        assert (fake_home / '.cursor' / 'hooks' / 'daecore-context-bind.js').exists()
+        cursor_hooks = json.loads(
+            (fake_home / '.cursor' / 'hooks.json').read_text(encoding='utf-8')
+        )
+        assert cursor_hooks['version'] == 1
+        assert cursor_hooks['hooks']['sessionStart'][0][
+            '_daecore_owned'
+        ] == 'cursor.hooks.session-context-bind@1'
         cursor_mcp = fake_home / '.cursor' / 'mcp.json'
         assert cursor_mcp.exists()
         cursor_mcp_doc = json.loads(cursor_mcp.read_text(encoding='utf-8'))
@@ -502,7 +517,8 @@ class CliTests:
         assert (fake_home / '.claude' / 'settings.json').exists()
         user_claude_md = fake_home / '.claude' / 'CLAUDE.md'
         assert user_claude_md.exists()
-        assert 'Daecore First' in user_claude_md.read_text(encoding='utf-8')
+        assert 'Daecore agent-use policy (agent-use.v3)' in user_claude_md.read_text(encoding='utf-8')
+        assert (fake_home / '.codex' / 'hooks' / 'daecore-context-bind.js').exists()
 
     def test_setup_help_hides_legacy_migrate_escape_hatch(self):
         from daecore.setup import cli
@@ -512,7 +528,7 @@ class CliTests:
         assert '--migrate' not in parser.format_help()
         assert parser.parse_args(['--migrate']).migrate is True
 
-    def test_user_scope_setup_refuses_foreign_hook_sentinel(self, scaffolded, capsys):
+    def test_user_scope_setup_warns_about_retired_stop_path(self, scaffolded, capsys):
         from daecore.setup import cli
         target = (
             scaffolded / '_home' / '.claude' / 'hooks' / 'stop'
@@ -534,7 +550,6 @@ class CliTests:
         assert target.read_text(encoding='utf-8') == existing
         out = capsys.readouterr().out
         assert '[ORPHAN]' in out
-        assert 'claude.hooks.session-start-banner' in out
         assert 'claude.hooks.stop-write-nudge' in out
 
     def test_project_scope_artefacts_warn_then_migrate(self, scaffolded, capsys):
@@ -592,7 +607,7 @@ class CliTests:
         assert rc == 0
 
         out = capsys.readouterr().out
-        assert 'Ready — host configuration verified; written=18; unchanged=0' in out
+        assert 'Ready — host configuration verified; written=20; unchanged=0' in out
 
         survivors = json.loads(settings_path.read_text(encoding='utf-8'))
         stop_entries = survivors['hooks']['Stop']
@@ -625,7 +640,7 @@ class CliTests:
         assert rc == 0
 
         out = capsys.readouterr().out
-        assert 'Ready — host configuration verified; written=18; unchanged=0' in out
+        assert 'Ready — host configuration verified; written=20; unchanged=0' in out
 
         survivor = dispatcher.read_text(encoding='utf-8')
         assert 'stop-daecore-write-nudge' not in survivor
@@ -701,6 +716,8 @@ class CliTests:
         assert (scaffolded / '.claude' / 'hooks' / 'lib' / 'daecore-write-outbox.js').exists()
         assert (scaffolded / '.claude' / 'settings.json').exists()
         assert (scaffolded / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc').exists()
+        assert (scaffolded / '.cursor' / 'hooks' / 'daecore-context-bind.js').exists()
+        assert (scaffolded / '.cursor' / 'hooks.json').exists()
         assert (scaffolded / '.cursor' / 'mcp.json').exists()
         # Fake home should be empty of daecore artefacts under --scope project.
         fake_home = scaffolded / '_home'
@@ -1404,8 +1421,17 @@ class ScopeAndDelegationRegressionTests:
         assert interactive_rc == yes_rc == 0
         assert interactive_files.keys() == yes_files.keys()
         for path in interactive_files:
-            left = interactive_files[path].replace(b'interactive', b'<root>')
-            right = yes_files[path].replace(b'unattended', b'<root>')
+            interactive_root = str(tmp_path / 'interactive').replace('\\', '/').encode()
+            unattended_root = str(tmp_path / 'unattended').replace('\\', '/').encode()
+            left = interactive_files[path].replace(interactive_root, b'<root>')
+            right = yes_files[path].replace(unattended_root, b'<root>')
+            if path.endswith('.codex/config.toml'):
+                left = re.sub(
+                    rb'content_hash:[0-9a-f]+', b'content_hash:<rendered>', left
+                )
+                right = re.sub(
+                    rb'content_hash:[0-9a-f]+', b'content_hash:<rendered>', right
+                )
             assert left == right, path
 
     def test_setup_upgrade_flag_is_removed(self):

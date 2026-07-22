@@ -27,6 +27,9 @@ DIMENSIONS = {
 }
 OUTPUT_MODES = {"human_chrome", "human_data", "machine_data"}
 OUTPUT_GRAMMARS = {"flat", "streaming", "lifecycle", "data", "machine"}
+INTERNAL_MACHINE_ONLY = {
+    "_context-bind",
+}
 BATCH_READ_LEAVES = {
     "discover",
     "report info",
@@ -221,7 +224,10 @@ def test_every_leaf_accounts_for_all_state_dimensions():
     for command, row in commands.items():
         variants = row["output_variants"]
         assert variants, command
-        assert any(item["mode"].startswith("human_") for item in variants.values()), command
+        assert (
+            command in INTERNAL_MACHINE_ONLY
+            or any(item["mode"].startswith("human_") for item in variants.values())
+        ), command
         for variant, binding in variants.items():
             assert binding["mode"] in OUTPUT_MODES, (command, variant)
             assert binding["grammar"] in OUTPUT_GRAMMARS, (command, variant)
@@ -392,7 +398,10 @@ def test_output_variants_bind_exact_live_machine_surface():
             for binding in row["output_variants"].values()
         )
     }
-    assert declared_machine == set(machine.CONTRACTED | machine.UNSTABLE)
+    assert INTERNAL_MACHINE_ONLY <= declared_machine
+    assert declared_machine - INTERNAL_MACHINE_ONLY == set(
+        machine.CONTRACTED | machine.UNSTABLE
+    )
 
 
 def test_every_output_variant_references_real_tty_and_captured_tests():

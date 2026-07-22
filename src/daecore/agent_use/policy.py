@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-POLICY_VERSION = "agent-use.v1"
+POLICY_VERSION = "agent-use.v3"
 
 
 class RenderProfile(str, Enum):
@@ -13,8 +13,8 @@ class RenderProfile(str, Enum):
 
     PARENT = "parent"
     SERVER = "server"
-    BANNER = "banner"
     SUBAGENT = "subagent"
+    FALLBACK = "fallback"
 
 
 @dataclass(frozen=True)
@@ -44,19 +44,24 @@ AGENT_USE_POLICY = AgentUsePolicy(
     clauses=(
         PolicyClause(
             "AUP-1",
-            "Orient when continuity matters",
-            "For a resumed, ongoing, or otherwise longitudinal non-trivial workspace "
-            "session, call `recall_history()` before planning. Skip this for clearly "
-            "trivial or self-contained work. History is orientation, not task-specific proof.",
+            "Use receipt-established orientation",
+            "On a receipt-capable host, Daecore establishes bounded workspace orientation "
+            "once per supported conversation and identifies it with a conversation receipt. "
+            "Do not assume orientation was established when no receipt is present. Reuse "
+            "a present receipt across retry, resume, and supported compaction re-entry. Use "
+            "explicit `recall_history()` only for recovery or a materially new recency "
+            "need; it is not a routine opening step and is not task-specific proof.",
         ),
         PolicyClause(
             "AUP-2",
-            "Formulate an evidence question",
-            "Ask one direct natural-language question using vocabulary already present in "
-            "the task. Name the task or decision, system boundary, evidence sought, and a "
-            "condition, failure mode, or time boundary only when it is known and changes the "
-            "answer. Do not add guesses, parenthetical examples, slash-separated alternatives, "
-            "or presumed mechanisms. Avoid keyword piles and exhaustive query wording.",
+            "Ask the shortest faithful evidence question",
+            "Ask one direct natural-language task question that states the real information "
+            "need in task vocabulary and matches the routed evidence relation. Include a "
+            "system boundary, condition, failure mode, or time boundary only when it is "
+            "known and changes the answer. Do not invent a mechanism, front-load "
+            "speculative alternatives, or stuff every possibly related term into the first "
+            "query. When one faithful wording misses, use AUP-3a rather than making the "
+            "initial question exhaustive.",
         ),
         PolicyClause(
             "AUP-3",
@@ -76,14 +81,15 @@ AGENT_USE_POLICY = AgentUsePolicy(
         ),
         PolicyClause(
             "AUP-4",
-            "Preflight every durable-memory candidate",
-            "Before choosing `remember`, `supersede_memory`, `merge_memories`, "
-            "`annotate_memory`, or `revert_correction`, establish whether sufficiently recent evidence in the "
-            "current task already covers the topic. Retrieve first only when it does not. "
-            "This is a duplicate and conflict check, not a compulsory extra call. If a "
+            "Use authoritative memory preflight",
+            "Choose among `remember`, `supersede_memory`, `merge_memories`, "
+            "`annotate_memory`, and `revert_correction` from the evidence already "
+            "available for the task. Retrieve only when a material need remains. The "
+            "server owns mechanical preflight, duplicate checks, target validation, and "
+            "commit revalidation; a compulsory extra recall is not required. If a "
             "lazy-loaded host does not expose `remember`, use that host's tool discovery "
-            "for \"Daecore remember write durable memory\"; brief is retrieval-only and "
-            "must not carry write intent.",
+            "for \"Daecore remember write durable memory\". brief is retrieval-only "
+            "and must not carry write intent.",
         ),
         PolicyClause(
             "AUP-5",
@@ -91,7 +97,10 @@ AGENT_USE_POLICY = AgentUsePolicy(
             "No new durable information: do nothing. Confirmed current record: "
             "`annotate_memory(..., annotation_class=\"confirmed\", ...)`. Existing memory "
             "that informed an action: annotate with `grounded` without claiming outcome "
-            "proof. Wrong or stale memory: `supersede_memory(...)`. Duplicate fragments: "
+            "proof. If the core claim remains correct but needs an additive qualification "
+            "or side note, use `annotate_memory(..., annotation_class=\"custom\", ...)`; "
+            "annotation does not rewrite the memory. If the core durable claim itself is "
+            "wrong or stale, use `supersede_memory(...)`. Duplicate fragments: "
             "`merge_memories(...)`. Unresolved canon conflict: "
             "`annotate_memory(..., annotation_class=\"conflicts_with\", ...)`. Genuinely "
             "new durable reusable information: `remember(...)`. When exact recovery "
@@ -123,6 +132,18 @@ AGENT_USE_POLICY = AgentUsePolicy(
 )
 
 
+_FULL_PROFILE_CLAUSE_IDS = tuple(
+    clause.clause_id for clause in AGENT_USE_POLICY.clauses
+)
+
+_PROFILE_CLAUSE_IDS: dict[RenderProfile, tuple[str, ...]] = {
+    RenderProfile.PARENT: _FULL_PROFILE_CLAUSE_IDS,
+    RenderProfile.SERVER: _FULL_PROFILE_CLAUSE_IDS,
+    RenderProfile.SUBAGENT: ("AUP-7",),
+    RenderProfile.FALLBACK: _FULL_PROFILE_CLAUSE_IDS,
+}
+
+
 def _render_clause(clause: PolicyClause) -> str:
     return f"### {clause.clause_id} — {clause.title}\n\n{clause.body}"
 
@@ -131,16 +152,34 @@ def render_agent_use_policy(profile: RenderProfile | str) -> str:
     """Render the versioned policy for one owned host surface."""
 
     selected = RenderProfile(profile)
+    clauses_by_id = {
+        clause.clause_id: clause for clause in AGENT_USE_POLICY.clauses
+    }
+    clauses = tuple(
+        clauses_by_id[clause_id] for clause_id in _PROFILE_CLAUSE_IDS[selected]
+    )
+    if selected is RenderProfile.FALLBACK:
+        clauses = (
+            PolicyClause(
+                "AUP-1",
+                "Use the host's truthful context tier",
+                "This host exposes Daecore through managed instructions and MCP fallback; "
+                "session receipt delivery is not proven. Do not assume broad orientation "
+                "was established. Use explicit `recall_history()` only for recovery or a "
+                "materially new recency need, and use typed task recall when the current "
+                "task has a specific evidence need.",
+            ),
+            *clauses[1:],
+        )
     if selected is RenderProfile.SUBAGENT:
-        clause = AGENT_USE_POLICY.clauses[-1]
-        return f"Daecore policy {POLICY_VERSION}\n\n{_render_clause(clause)}\n"
+        return f"Daecore policy {POLICY_VERSION}\n\n{_render_clause(clauses[0])}\n"
 
     heading = {
         RenderProfile.PARENT: "## Daecore agent-use policy",
         RenderProfile.SERVER: "DAECORE AGENT-USE POLICY",
-        RenderProfile.BANNER: "[DAECORE — agent-use policy]",
+        RenderProfile.FALLBACK: "## Daecore agent-use fallback capability profile",
     }[selected]
-    body = "\n\n".join(_render_clause(clause) for clause in AGENT_USE_POLICY.clauses)
+    body = "\n\n".join(_render_clause(clause) for clause in clauses)
     return f"{heading} ({POLICY_VERSION})\n\n{body}\n"
 
 

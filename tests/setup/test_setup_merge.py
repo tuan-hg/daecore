@@ -134,6 +134,51 @@ class JsonPatchTests:
         assert plan.action == MergeAction.CREATE
         assert '"s@1"' in plan.payload
 
+    def test_ensure_value_adds_required_host_schema_without_owning_it(self):
+        patch = json.dumps({
+            'patches': [
+                {
+                    'op': 'ensure-value',
+                    'path': '/version',
+                    'sentinel': 'cursor.hooks.schema@1',
+                    'value': 1,
+                },
+                json.loads(JSON_PATCH)['patches'][0],
+            ],
+        })
+
+        plan = JsonPatchEngine().plan(None, patch, '1.0.0', template_hash='h1')
+        doc = json.loads(plan.payload)
+
+        assert doc['version'] == 1
+        with pytest.raises(SetupError, match='must equal'):
+            JsonPatchEngine().plan(
+                json.dumps({'version': 2}),
+                patch,
+                '1.0.0',
+                template_hash='h1',
+            )
+
+    @pytest.mark.parametrize('existing', [True, False])
+    def test_ensure_value_distinguishes_json_booleans_from_numbers(self, existing):
+        expected = 1 if existing else 0
+        patch = json.dumps({
+            'patches': [{
+                'op': 'ensure-value',
+                'path': '/version',
+                'sentinel': 'cursor.hooks.schema@1',
+                'value': expected,
+            }],
+        })
+
+        with pytest.raises(SetupError, match='must equal'):
+            JsonPatchEngine().plan(
+                json.dumps({'version': existing}),
+                patch,
+                '1.0.0',
+                template_hash='h1',
+            )
+
     def test_merge_preserves_user_keys(self):
         existing = json.dumps({'permissions': {'allow': ['*']}}, indent=2)
         plan = JsonPatchEngine().plan(existing, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
@@ -899,6 +944,66 @@ class TomlBlockTests:
         plan = TomlBlockEngine().plan(None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         assert plan.action == MergeAction.CREATE
         assert '[mcp_servers.daecore]' in plan.payload
+
+    @pytest.mark.parametrize('malformed', ['[[table]', '[table]]'])
+    def test_malformed_table_headers_are_rejected(self, malformed):
+        template = (
+            '# _daecore_owned: codex.mcp_servers.daecore@1\n'
+            '[mcp_servers.daecore]\n'
+            "command = 'new'\n"
+        )
+        existing = f"{malformed}\nvalue = 'user'\n"
+
+        with pytest.raises(SetupError):
+            TomlBlockEngine().plan(
+                existing,
+                template,
+                '1.0.0',
+                template_hash='aa11bb22',
+            )
+
+    def test_array_of_tables_owned_block_includes_child_hook_table(self):
+        template = (
+            '# _daecore_owned: codex.hooks.session-context-bind@1\n'
+            '[[hooks.SessionStart]]\n'
+            "matcher = 'startup|resume|clear|compact'\n"
+            '[[hooks.SessionStart.hooks]]\n'
+            "type = 'command'\n"
+            "command = 'node C:/hooks/daecore-context-bind.js'\n"
+        )
+        eng = TomlBlockEngine()
+        plan = eng.plan(None, template, '1.0.0', template_hash='aa11bb22')
+        assert plan.payload.count('[[hooks.SessionStart]]') == 1
+        assert plan.payload.count('[[hooks.SessionStart.hooks]]') == 1
+
+        second = eng.plan(
+            plan.payload, template, '1.0.0', template_hash='aa11bb22'
+        )
+        assert second.action == MergeAction.NOOP
+
+    def test_context_hook_merge_preserves_unowned_session_start_hook(self):
+        template = (
+            '# _daecore_owned: codex.hooks.session-context-bind@1\n'
+            '[[hooks.SessionStart]]\n'
+            "matcher = 'startup|resume|clear|compact'\n"
+            '[[hooks.SessionStart.hooks]]\n'
+            "type = 'command'\n"
+            "command = 'node C:/hooks/daecore-context-bind.js'\n"
+        )
+        existing = (
+            '[[hooks.SessionStart]]\n'
+            "matcher = 'startup'\n"
+            '[[hooks.SessionStart.hooks]]\n'
+            "type = 'command'\n"
+            "command = 'node C:/hooks/user-owned.js'\n"
+        )
+        plan = TomlBlockEngine().plan(
+            existing, template, '1.0.0', template_hash='aa11bb22'
+        )
+        assert plan.action == MergeAction.MERGE_KEYS
+        assert "command = 'node C:/hooks/user-owned.js'" in plan.payload
+        assert "command = 'node C:/hooks/daecore-context-bind.js'" in plan.payload
+        assert plan.payload.count('[[hooks.SessionStart]]') == 2
 
     def test_merge_keys_with_unrelated_user_tables(self):
         existing = "[mcp_servers.other]\ncommand = 'other'\n"

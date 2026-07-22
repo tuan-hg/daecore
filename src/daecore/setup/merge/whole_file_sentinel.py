@@ -19,8 +19,8 @@ The ownership sentinel is the second comment line below the marker:
 
 Engine refuses to overwrite a file whose target path is occupied by an
 unsentinel'd file. This is the safety primitive that prevents
-`stop-daecore-write-nudge.js`-class drift bugs where a pre-marker install
-file at the engine's target path would otherwise be merged into JS+HTML
+pre-marker hook drift where an existing install file at the engine's target
+path would otherwise be merged into JS+HTML
 hybrid garbage by `MarkdownSectionEngine.MERGE_SECTION`.
 
 Refusal is per-item (returns `MergeAction.ORPHAN_FILE_NO_MARKER`) so

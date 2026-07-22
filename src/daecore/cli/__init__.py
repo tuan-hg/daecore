@@ -26,7 +26,6 @@ _term.enable_windows_vt()
 from daecore.cli import approval as approval
 from daecore.cli import daemon_commands as daemon_commands
 from daecore.cli.absorb_commands import cmd_absorb
-from daecore.cli.adoption_commands import cmd_adoption_record, cmd_adoption_summary
 from daecore.cli.align_commands import cmd_hosts
 from daecore.cli.archon_commands import (
     BREACH_ACKNOWLEDGE_SENTENCE,
@@ -38,6 +37,7 @@ from daecore.cli.archon_commands import (
 )
 from daecore.cli.backup_commands import cmd_backup, cmd_restore
 from daecore.cli.common import _load_config
+from daecore.cli.context_binding_commands import cmd_context_bind
 from daecore.cli.daemon_commands import (
     _check_singleton,
     _daecore_version,

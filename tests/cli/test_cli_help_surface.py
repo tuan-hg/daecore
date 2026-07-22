@@ -88,8 +88,7 @@ def test_internal_machine_bridges_never_appear_in_help() -> None:
         assert root.returncode == 0
         commands = _screen_commands(root.stdout)
         assert 'maintenance' not in commands
-        assert '_adoption-record' not in commands
-        assert '_adoption-summary' not in commands
+        assert '_context-bind' not in commands
 
         maintenance = _run_cli('maintenance', '--help', env=env)
         assert maintenance.returncode == 0
@@ -100,13 +99,19 @@ def test_internal_machine_bridges_never_appear_in_help() -> None:
 
 def test_internal_commands_never_appear_in_typo_suggestions() -> None:
     for argv, hidden in (
-        (('_adoption-summray',), '_adoption-summary'),
         (('maintenanc',), 'maintenance'),
         (('maintenance', 'statuz'), 'status'),
     ):
         result = _run_cli(*argv)
         assert result.returncode != 0
         assert hidden not in result.stderr
+
+
+def test_retired_adoption_bridges_are_not_parseable() -> None:
+    for command in ('_adoption-record', '_adoption-summary'):
+        result = _run_cli(command)
+        assert result.returncode != 0
+        assert command not in _screen_commands(_run_cli('--help').stdout)
 
 
 def test_default_memory_help_hides_dev_only_subcommands() -> None:

@@ -51,7 +51,6 @@ from daecore.doctor.remediation.setup_drift import (  # noqa: F401
     _next_orphan_backup_path,
     _remediate_setup_drift,
     _remediate_setup_sentinel_orphans,
-    _restore_backups,
 )
 from daecore.inference.accelerator import (
     choose_runtime_install,
@@ -774,10 +773,14 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_setup_sentinel_orphans,
         description='Back up orphan hook files, then re-run setup.',
     ),
-    'setup-ledger-writer': RemediationEntry(
-        tier=SafetyTier.AUTO,
-        fn=_remediate_setup_drift,
-        description='Re-render setup to install the adoption recorder bridge.',
+    'setup-context-binding': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description=(
+            'Run `daecore setup --refresh-templates`, then start a fresh '
+            'session in each installed host so the SessionStart bridge can '
+            'record a validated receipt and handoff acknowledgement.'
+        ),
     ),
     'setup-schema-version': RemediationEntry(
         tier=SafetyTier.AUTO,
@@ -1270,7 +1273,6 @@ def resolve_remediation(
         )
     if check_name in {
         'setup-split-scope',
-        'setup-ledger-writer',
         'setup-schema-version',
     }:
         # The setup plan (and its one-shot apply) is scoped per workspace root:

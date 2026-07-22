@@ -1,10 +1,11 @@
 """Setup deploy-manifest consistency.
 
 Every hook script that ``settings.json.patch`` registers in the host must have a
-matching entry in ``plan.py``'s deploy manifest (``hook_files``) AND a real
-template on disk — otherwise ``daecore setup`` patches the host to invoke a file
-it never copies, and the hook fails at runtime with a Node ``MODULE_NOT_FOUND``
-on every matched event. This is the regression guard for the
+matching target in ``plan.py``'s deploy manifest (``hook_files``) AND a real
+template source on disk. A target may intentionally render from a shared source;
+otherwise ``daecore setup`` patches the host to invoke a file it never copies,
+and the hook fails at runtime with a Node ``MODULE_NOT_FOUND`` on every matched
+event. This is the regression guard for the
 ``post-tooluse-salience-relay`` gap (2026-06-26): the patch registered the
 PostToolUse salience relay but ``hook_files`` omitted it, so the script was
 never deployed.
@@ -23,7 +24,8 @@ from pathlib import Path
 from daecore.setup.uninstall import build_uninstall_plan
 
 _SRC = Path(__file__).resolve().parents[2] / 'src'
-_TEMPLATES = _SRC / 'daecore' / 'setup' / 'templates' / 'claude-code'
+_TEMPLATE_ROOT = _SRC / 'daecore' / 'setup' / 'templates'
+_TEMPLATES = _TEMPLATE_ROOT / 'claude-code'
 _PATCH = _TEMPLATES / 'settings.json.patch'
 _PLAN_PY = _SRC / 'daecore' / 'setup' / 'plan.py'
 _DETECTION_PY = _SRC / 'daecore' / 'setup' / 'detection.py'
@@ -37,6 +39,11 @@ _MANIFEST = re.compile(r"'(hooks/[\w./-]+\.(?:js|mjs|py|sh))'")
 _DETECTION_REF = re.compile(
     r"'hooks'\s*/\s*'([\w-]+)'\s*/\s*'([\w.-]+\.(?:js|mjs|py|sh))'"
 )
+_SHARED_TARGET_SOURCES = {
+    'hooks/session/session-daecore-first-banner.js': (
+        _TEMPLATE_ROOT / 'shared' / 'host-context-bind.js'
+    ),
+}
 
 
 def _referenced_hook_files() -> set[str]:
@@ -117,7 +124,7 @@ class HookManifestConsistencyTests(unittest.TestCase):
     def test_referenced_hook_templates_exist_on_disk(self):
         missing = sorted(
             rel for rel in _referenced_hook_files()
-            if not (_TEMPLATES / rel).is_file()
+            if not _SHARED_TARGET_SOURCES.get(rel, _TEMPLATES / rel).is_file()
         )
         self.assertEqual(
             missing, [],

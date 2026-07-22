@@ -122,7 +122,7 @@ EXPECTED_BUCKET: dict[str, str] = {
     # --- setup checks ---
     'setup-split-scope':    'upstream_patch_required',
     'setup-sentinel-orphans': 'upstream_patch_required',
-    'setup-ledger-writer':  'upstream_patch_required',
+    'setup-context-binding': 'upstream_patch_required',
     'setup-schema-version': 'upstream_patch_required',
     # --- internal / Archon-handled signals ---
     'bi_temporal_skew_detected': 'internal_handling',

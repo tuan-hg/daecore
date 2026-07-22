@@ -14,7 +14,7 @@ Patch file shape:
       "_daecore_setup_version": "<v>",
       "patches": [
         {
-          "op": "upsert-by-sentinel" | "remove-by-sentinel",
+          "op": "upsert-by-sentinel" | "remove-by-sentinel" | "ensure-value",
           "path": "/hooks/SessionStart",
           "sentinel": "claude.hooks.session-start-banner@1",
           "value": { "_daecore_owned": "claude.hooks.session-start-banner@1", ... }
@@ -51,6 +51,7 @@ VALID_OPS = frozenset({
     'remove-by-sentinel',
     'upsert-by-key',
     'remove-by-key',
+    'ensure-value',
 })
 
 
@@ -218,6 +219,18 @@ class JsonPatchEngine:
 
         if op in ('upsert-by-key', 'remove-by-key'):
             self._apply_key_op(doc, op, pointer, sentinel, patch)
+            return
+
+        if op == 'ensure-value':
+            parent, leaf = _resolve_pointer(doc, pointer, create_missing=True)
+            expected = patch.get('value')
+            if leaf not in parent:
+                parent[leaf] = expected
+            elif type(parent[leaf]) is not type(expected) or parent[leaf] != expected:
+                raise SetupError(
+                    f'JSON pointer {pointer} must equal {expected!r}; '
+                    f'found {parent[leaf]!r}.'
+                )
             return
 
         parent, leaf = _resolve_pointer(doc, pointer, create_missing=True)

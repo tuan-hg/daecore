@@ -20,7 +20,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.doctor.checks import (  # noqa: E402,I001
-    _check_setup_ledger_writer as _doctor_check_setup_ledger_writer,
+    _check_setup_context_binding as _doctor_check_setup_context_binding,
     _check_setup_schema_version as _doctor_check_setup_schema_version,
     _check_setup_sentinel_orphans as _doctor_check_setup_sentinel_orphans,
     _check_setup_split_scope as _doctor_check_setup_split_scope,
@@ -28,11 +28,11 @@ from daecore.doctor.checks import (  # noqa: E402,I001
 )
 from daecore.memory.schema import MEMORY_SCHEMA_VERSION  # noqa: E402
 from daecore.setup.merge import WholeFileSentinelEngine  # noqa: E402
-from daecore.agent_use.adoption import (  # noqa: E402
-    EVENT_SCHEMA_VERSION,
-    POLICY_VERSION,
-    AdoptionEvent,
-    record_adoption_event,
+from daecore.agent_use.binding import (  # noqa: E402
+    FINGERPRINT_VERSION,
+    POLICY_ID,
+    RECEIPT_SCHEMA_VERSION,
+    ConversationContextReceipt,
 )
 
 
@@ -157,7 +157,9 @@ class SentinelOrphanTests:
         assert 'stop-daecore-write-nudge.js' in msg
         assert 'daecore setup' in msg
 
-    def test_ok_when_hook_carries_sentinel(self, fake_home, tmp_path):
+    def test_warn_when_retired_hook_still_carries_valid_old_sentinel(
+        self, fake_home, tmp_path,
+    ):
         from daecore.sentinel import SentinelKey, render_owned_block
 
         project = tmp_path / 'project'
@@ -176,8 +178,9 @@ class SentinelOrphanTests:
             encoding='utf-8',
         )
         _finding_7 = _doctor_check_setup_sentinel_orphans(project)
-        _name, status, _msg = _finding_7.name, _finding_7.status, _finding_7.message
-        assert status == 'OK'
+        _name, status, msg = _finding_7.name, _finding_7.status, _finding_7.message
+        assert status == 'WARN'
+        assert 'retired sentinel' in msg
 
     def test_ok_when_hook_was_written_by_whole_file_setup_engine(self, fake_home, tmp_path):
         project = tmp_path / 'project'
@@ -252,88 +255,93 @@ class SentinelOrphanTests:
         assert 'stop-daecore-write-nudge.js' in msg
 
 
-class LedgerWriterTests:
-    def test_skip_when_no_stop_hook(self, fake_home):
-        _finding_12 = _doctor_check_setup_ledger_writer()
-        _name, status, msg = _finding_12.name, _finding_12.status, _finding_12.message
-        assert status == 'SKIP'
-        assert 'no user-scope Stop hook installed' in msg
+class ContextBindingTests:
+    @staticmethod
+    def _install_hook(fake_home: Path, adapter: str = 'claude-code') -> None:
+        if adapter == 'claude-code':
+            target = (
+                fake_home / '.claude' / 'hooks' / 'session'
+                / 'session-daecore-first-banner.js'
+            )
+        elif adapter == 'codex-cli':
+            target = fake_home / '.codex' / 'hooks' / 'daecore-context-bind.js'
+        else:
+            target = fake_home / '.cursor' / 'hooks' / 'daecore-context-bind.js'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("spawnSync(command, ['_context-bind']);\n", encoding='utf-8')
 
-    def test_warn_when_hook_lacks_ledger_code(self, fake_home):
-        """A Stop hook without the recorder bridge is surfaced as drift."""
-        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-        stop_hook.parent.mkdir(parents=True)
-        stop_hook.write_text(
-            "#!/usr/bin/env node\n'use strict';\n"
-            "// Pre-ledger Stop hook; only emits nudge, no durable write.\n",
-            encoding='utf-8',
+    @staticmethod
+    def _write_receipt(
+        fake_home: Path,
+        adapter: str = 'claude-code',
+        *,
+        degraded: bool = False,
+    ) -> None:
+        timestamp = '2026-07-22T12:00:00.000000Z'
+        receipt = ConversationContextReceipt(
+            receipt_schema_version=RECEIPT_SCHEMA_VERSION,
+            policy_id=POLICY_ID,
+            receipt_id=f'receipt-{adapter}',
+            host_adapter_id=adapter,
+            host_version='1.0.0',
+            adapter_contract_version='agent-use.v3.2',
+            fingerprint_version=FINGERPRINT_VERSION,
+            session_fingerprint='a' * 64,
+            workspace_ref='workspace-1',
+            served_generation=1,
+            generation_token='generation-1',
+            orientation_refs=(),
+            orientation_digest='b' * 64,
+            delivery_mode='additional_context',
+            status='degraded' if degraded else 'fresh',
+            degradation_codes=('orientation-unavailable',) if degraded else (),
+            snapshot_captured_at=timestamp,
+            handoff_attempt_count=1,
+            handed_off_count=1,
+            last_handoff_status='handed_off',
+            last_handoff_at=timestamp,
+            created_at=timestamp,
+            refreshed_at=None,
+            last_seen_at=timestamp,
         )
-        _finding_13 = _doctor_check_setup_ledger_writer()
-        _name, status, msg = _finding_13.name, _finding_13.status, _finding_13.message
-        assert status == 'WARN'
-        assert 'lacks the Daecore adoption recorder bridge' in msg
-        assert 'daecore setup --refresh-templates' in msg
+        target = fake_home / '.daecore' / 'conversation-receipts.jsonl'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(receipt.as_mapping()) + '\n', encoding='utf-8')
 
-    def test_warn_when_hook_current_but_ledger_missing(self, fake_home):
-        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-        stop_hook.parent.mkdir(parents=True)
-        stop_hook.write_text(
-            '#!/usr/bin/env node\n'
-            "spawnSync('daecore', ['_adoption-record'])\n",
-            encoding='utf-8',
-        )
-        # Don't create the ledger file.
-        _finding_14 = _doctor_check_setup_ledger_writer()
-        _name, status, msg = _finding_14.name, _finding_14.status, _finding_14.message
-        assert status == 'WARN'
-        assert 'has not been created' in msg
+    def test_skip_without_installed_v3_hook(self, fake_home, tmp_path):
+        finding = _doctor_check_setup_context_binding(tmp_path)
+        assert finding.status == 'SKIP'
 
-    def test_ok_when_ledger_has_entries(self, fake_home, monkeypatch):
-        from daecore.doctor.checks import setup_drift
+    def test_warn_when_installed_hook_has_no_receipt(self, fake_home, tmp_path):
+        self._install_hook(fake_home)
+        finding = _doctor_check_setup_context_binding(tmp_path)
+        assert finding.status == 'WARN'
+        assert 'no validated receipts' in finding.message
 
-        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-        stop_hook.parent.mkdir(parents=True)
-        stop_hook.write_text(
-            "#!/usr/bin/env node\nspawnSync('daecore', ['_adoption-record'])\n",
-            encoding='utf-8',
+    def test_warn_when_installed_hook_is_not_v3(self, fake_home, tmp_path):
+        target = (
+            fake_home / '.claude' / 'hooks' / 'session'
+            / 'session-daecore-first-banner.js'
         )
-        key = b'k' * 32
-        monkeypatch.setattr(setup_drift, 'resolve_installation_adoption_key', lambda: key)
-        record_adoption_event(
-            AdoptionEvent.from_mapping({
-                'schema_version': EVENT_SCHEMA_VERSION,
-                'policy_version': POLICY_VERSION,
-                'host_adapter': 'claude-code',
-                'raw_session_id': 'session-a',
-                'started_at': None,
-                'ended_at': '2026-07-20T18:00:00Z',
-                'substantive': True,
-                'brief_calls': 1,
-                'history_calls': 0,
-                'decision_calls': 0,
-                'constraint_calls': 0,
-                'mechanism_calls': 0,
-                'procedure_calls': 0,
-                'risk_calls': 0,
-                'timeline_calls': 0,
-                'memory_recall_calls': 0,
-                'remember_calls': 0,
-                'annotate_calls': 0,
-                'supersede_calls': 0,
-                'merge_calls': 0,
-                'revert_calls': 0,
-                'first_daecore_context_call_before_first_material_action': True,
-                'lifecycle_action_with_prior_daecore_context_call_count': 0,
-                'lifecycle_action_without_prior_daecore_context_call_count': 0,
-                'finding_codes': [],
-            }),
-            fingerprint_key=key,
-            home_root=fake_home / '.daecore',
-        )
-        _finding_15 = _doctor_check_setup_ledger_writer()
-        _name, status, msg = _finding_15.name, _finding_15.status, _finding_15.message
-        assert status == 'OK'
-        assert '(1 logical sessions;' in msg
+        target.parent.mkdir(parents=True)
+        target.write_text("console.log('old banner');\n", encoding='utf-8')
+        finding = _doctor_check_setup_context_binding(tmp_path)
+        assert finding.status == 'WARN'
+        assert 'does not invoke' in finding.message
+
+    def test_ok_after_validated_handoff(self, fake_home, tmp_path):
+        self._install_hook(fake_home)
+        self._write_receipt(fake_home)
+        finding = _doctor_check_setup_context_binding(tmp_path)
+        assert finding.status == 'OK'
+        assert 'latest handoff succeeded' in finding.message
+
+    def test_warn_when_latest_receipt_is_degraded(self, fake_home, tmp_path):
+        self._install_hook(fake_home)
+        self._write_receipt(fake_home, degraded=True)
+        finding = _doctor_check_setup_context_binding(tmp_path)
+        assert finding.status == 'WARN'
+        assert 'latest receipt degraded' in finding.message
 
 
 class SchemaVersionTests:

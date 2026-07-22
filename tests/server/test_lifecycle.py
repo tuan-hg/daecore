@@ -266,7 +266,10 @@ def test_invalid_scope_raises(fake_daecore_home, tmp_path):
 # ----------------------------------------------------------------------
 
 HOOK_TEMPLATES = ROOT / 'src' / 'daecore' / 'setup' / 'templates' / 'claude-code' / 'hooks'
-SESSION_HOOK = HOOK_TEMPLATES / 'session' / 'session-daecore-first-banner.js'
+SESSION_HOOK = (
+    ROOT / 'src' / 'daecore' / 'setup' / 'templates' / 'shared'
+    / 'host-context-bind.js'
+)
 PROMPT_SALIENCE_RELAY = HOOK_TEMPLATES / 'prompt' / 'prompt-salience-relay.js'
 DAEMON_AUTOSTART_HOOK = HOOK_TEMPLATES / 'session' / 'session-start-daecore-daemon.js'
 
@@ -280,8 +283,8 @@ def _resolve_node() -> str | None:
 def _rendered_hook(template: Path, tmp_path: Path) -> Path:
     """Render a hook template to a runnable temp file.
 
-    The banner hook embeds `{{agent_use_policy_banner_json}}`, so the raw
-    template is not valid JS until rendered; node must run the rendered form.
+    The shared context-binding hook contains setup placeholders, so node must
+    run the rendered form rather than the raw template.
     """
     from daecore.setup.render import build_render_params, render
     rendered = render(

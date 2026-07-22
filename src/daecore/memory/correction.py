@@ -33,6 +33,10 @@ import secrets
 from datetime import datetime
 from typing import Any
 
+from daecore.memory.action_preflight import (
+    MemoryActionValidationError,
+    ensure_evidence_refs_available,
+)
 from daecore.memory.policy import TERMINAL_STATES
 from daecore.memory.schema import (
     MemoryEvent,
@@ -124,6 +128,21 @@ _REASON_MAX = 256
 class CorrectionError(ValueError):
     """A supersede/revert was structurally refused — unknown/already-superseded
     target, source-anchored class, or unknown correction."""
+
+
+def _recheck_evidence_refs(
+    records: dict[str, MemoryRecord],
+    evidence_refs: list[str] | None,
+    evidence_ref_exists: Any | None,
+) -> None:
+    try:
+        ensure_evidence_refs_available(
+            records,
+            evidence_refs,
+            evidence_ref_exists,
+        )
+    except MemoryActionValidationError as exc:
+        raise CorrectionError(str(exc)) from exc
 
 
 def is_source_anchored(record: MemoryRecord) -> bool:
@@ -328,6 +347,7 @@ def supersede_record(
     runtime: str | None = None,
     session: str | None = None,
     evidence_refs: list[str] | None = None,
+    evidence_ref_exists: Any | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Retire ``target_id`` from recall, losslessly and reversibly.
@@ -365,6 +385,7 @@ def supersede_record(
     winner_id = winner.id if winner is not None else None
 
     def _mutate(records):
+        _recheck_evidence_refs(records, evidence_refs, evidence_ref_exists)
         # Re-read + validate the target INSIDE the commit lock so the precondition
         # is authoritative against a concurrent supersede/forget, not stale.
         target = records.get(target_id)
@@ -472,6 +493,7 @@ def merge_records(
     runtime: str | None = None,
     session: str | None = None,
     evidence_refs: list[str] | None = None,
+    evidence_ref_exists: Any | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Merge ≥2 memories into one winner — supersede every target in favour of a
@@ -516,6 +538,7 @@ def merge_records(
     winner_id = winner.id
 
     def _mutate(records):
+        _recheck_evidence_refs(records, evidence_refs, evidence_ref_exists)
         # Mutate the winner object that lives in `records` so winner-side writes
         # (linked_memory_ids, activation, markers) persist; fall back to the passed
         # winner only if it vanished (concurrent forget) — its back-links then
@@ -541,6 +564,16 @@ def merge_records(
                     'source document instead — a merge would be undone by the next reindex'
                 )
             resolved.append(target)
+
+        attributed = {
+            target.workspace_id
+            for target in resolved
+            if target.workspace_id is not None
+        }
+        if len(attributed) > 1:
+            raise CorrectionError(
+                "merge targets have different workspace attributions"
+            )
 
         # All validated — hide each target and emit its SUPERSEDED event (carrying
         # its own pre-mutation snapshot, captured BEFORE the field mutation).
@@ -988,6 +1021,7 @@ def annotate_record(
     session: str | None = None,
     scanner_flagged: bool = False,
     scanner_unavailable: bool = False,
+    evidence_ref_exists: Any | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Record a non-mutating signal against a memory record.
@@ -1015,6 +1049,7 @@ def annotate_record(
     content = content[:_ANNOTATION_CONTENT_MAX]
 
     def _mutate(records):
+        _recheck_evidence_refs(records, evidence_refs, evidence_ref_exists)
         # Read + mutate the target under the commit lock so a concurrent supersede
         # (or another annotate) is never clobbered by a stale whole-record write —
         # the same hazard the supersede/revert atomic commit closes.

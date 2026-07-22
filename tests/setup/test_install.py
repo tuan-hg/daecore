@@ -380,7 +380,10 @@ class OrchestratorTests:
         ).exists()
         user_claude_md = fake_home / '.claude' / 'CLAUDE.md'
         assert user_claude_md.exists()
-        assert 'Daecore First' in user_claude_md.read_text(encoding='utf-8')
+        assert (
+            'Daecore agent-use policy (agent-use.v3)'
+            in user_claude_md.read_text(encoding='utf-8')
+        )
 
     def test_run_install_returns_1_when_step_fails(self, tmp_path, monkeypatch):
         from daecore.setup import install

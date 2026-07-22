@@ -184,7 +184,7 @@ class PlanClaudeMdTests:
 
         target = project_with_claude_md / 'api' / 'CLAUDE.md'
         edited = target.read_text(encoding='utf-8').replace(
-            'Daecore First', 'USER EDIT IN PLACE',
+            'Daecore agent-use policy (agent-use.v3)', 'USER EDIT IN PLACE',
         )
         target.write_text(edited, encoding='utf-8')
 
