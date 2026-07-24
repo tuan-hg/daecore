@@ -47,22 +47,24 @@ def is_activatable(record: MemoryRecord) -> bool:
     }
 
 
-def memory_context_filter_reason(record: MemoryRecord, *, include_candidates: bool = False) -> str | None:
-    """Return why a memory should be hidden from agent context, if any."""
+def memory_context_filter_reason(
+    record: MemoryRecord,
+    *,
+    include_candidates: bool = True,
+    include_dormant: bool = False,
+) -> str | None:
+    """Return why a memory should be hidden from reactive agent context.
+
+    Candidate attention is visible by default.  Callers that explicitly request
+    ``include_candidates=False`` get an established-only view; overload remains
+    a durability signal and never acts as a second, implicit candidate gate.
+    """
     if not record.is_current:
-        return 'not_current'
-    if record.attention is Attention.DORMANT:
+        return 'retired_revision'
+    if record.attention is Attention.DORMANT and not include_dormant:
         return 'dormant'
     if is_scanner_flagged(record):
         return 'scanner_flagged'
-    if record.metadata.get('overload') and not (
-        record.validated_use_count or record.successful_use_count
-    ):
-        return 'overload'
-    if (
-        record.attention is Attention.CANDIDATE
-        and not include_candidates
-        and not (record.validated_use_count or record.successful_use_count)
-    ):
-        return 'unvalidated_candidate'
+    if record.attention is Attention.CANDIDATE and not include_candidates:
+        return 'candidate_filtered'
     return None

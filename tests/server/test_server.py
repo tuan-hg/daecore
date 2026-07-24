@@ -1,4 +1,5 @@
 """daecore.server regression tests."""
+import inspect
 import os
 import tempfile
 import types
@@ -86,6 +87,24 @@ class AutoToolRegistrationTests(unittest.TestCase):
         # No per-source tools are minted, even for explicitly declared sources.
         self.assertNotIn('recall_handoffs', tool_names)
         self.assertNotIn('recall_project_notes', tool_names)
+
+    def test_every_memory_bearing_recall_defaults_to_candidate_visibility(self):
+        from daecore.server.tools import memory as memory_tools
+        from daecore.server.tools import recall as recall_tools
+
+        functions = [
+            memory_tools.recall_memory,
+            recall_tools._make_facet_recall_tool("recall_risks", ["trap"]),
+            recall_tools._make_timeline_recall_tool(),
+            recall_tools._make_history_recall_tool(),
+        ]
+        for function in functions:
+            parameter = inspect.signature(function).parameters["include_candidates"]
+            self.assertIs(
+                parameter.default,
+                True,
+                getattr(function, "__name__", repr(function)),
+            )
 
     def test_agentic_workflow_prompts_registered(self):
         server, _ = _load_server_with_config(_BASIC_TOML)

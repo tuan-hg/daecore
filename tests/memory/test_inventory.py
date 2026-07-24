@@ -28,6 +28,7 @@ def _record(
     content: str = "content",
     tier: MemoryTier = MemoryTier.LONG,
     content_type: str | None = "trap",
+    content_types: list[str] | None = None,
     origin: Origin = Origin.AUTHORED,
     origin_subtype: str | None = "pytest",
     workspace_id: str | None = "ws-daecore",
@@ -40,7 +41,7 @@ def _record(
         id=record_id,
         content=content,
         tier=tier,
-        types=[content_type or "observation"],
+        content_types=content_types or [content_type or "observation"],
         origin=origin,
         origin_subtype=origin_subtype,
         workspace_id=workspace_id,
@@ -51,8 +52,6 @@ def _record(
         superseded_by=None if current else "replacement",
         superseded_at=None if current else created_at + timedelta(hours=1),
     )
-    if content_type is None:
-        record.content_type = None
     return record
 
 
@@ -115,19 +114,34 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
     assert report["storage"]["bytes"] > 0
 
 
-def test_inventory_residual_buckets_degrade_cleanly() -> None:
+def test_inventory_workspace_residual_bucket_degrades_cleanly() -> None:
     report = memory_inventory_report(
         _FakeStore(
             [
-                _record("m1", content_type=None, workspace_id=None),
+                _record("m1", content_type="observation", workspace_id=None),
                 _record("m2", content_type="trap"),
             ]
         ),
         now=NOW,
     )
-    assert report["by_type"] == {"other": 1, "trap": 1}
+    assert report["by_type"] == {"observation": 1, "trap": 1}
     assert report["by_workspace"] == {"(unattributed)": 1, "ws-daecore": 1}
     assert report["storage"] == {"name": None, "bytes": None}
+
+
+def test_inventory_counts_and_filters_every_multilabel_facet() -> None:
+    records = [
+        _record("multi", content_types=["procedure", "trap"]),
+        _record("single", content_type="trap"),
+    ]
+
+    report = memory_inventory_report(_FakeStore(records), now=NOW)
+    procedure_rows = filter_memory_records(records, content_type="procedure")
+
+    assert report["by_type"] == {"procedure": 1, "trap": 2}
+    assert [row["id"] for row in procedure_rows] == ["multi"]
+    assert procedure_rows[0]["content_types"] == ["procedure", "trap"]
+    assert procedure_rows[0]["content_type"] == "trap"
 
 
 def test_workspace_buckets_use_registry_display_names(tmp_path: Path) -> None:

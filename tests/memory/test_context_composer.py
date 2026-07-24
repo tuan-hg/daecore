@@ -13,9 +13,16 @@ from daecore.eval.context import (
     evaluate_context_bundle_cases,
 )
 from daecore.eval.memory import load_memory_golden_set
-from daecore.memory import MemoryEventType, MemoryStore, MemoryTier
+from daecore.memory import (
+    Attention,
+    MemoryEventType,
+    MemoryRecord,
+    MemoryStore,
+    MemoryTier,
+)
 from daecore.memory.search import MemorySearchHit
 from daecore.retrieval.context_composer import (
+    CONTEXT_SCHEMA_VERSION,
     compose_context_bundle,
     render_context_bundle,
     retrieve_memory_context,
@@ -97,7 +104,7 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(bundle["sections"][0]["channel"], "corpus")
         self.assertTrue(bundle["guardrails"]["corpus_precedes_memory"])
 
-    def test_retrieve_memory_context_filters_unvalidated_candidates_and_overload(self):
+    def test_candidate_and_overload_are_visible_unless_explicitly_filtered(self):
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             store = MemoryStore(_config(Path(td)))
@@ -119,9 +126,92 @@ class ContextComposerTests(unittest.TestCase):
 
             memory_ids = {item["memory_id"] for item in memory_context["items"]}
             self.assertIn(trusted.id, memory_ids)
-            self.assertNotIn(noisy.id, memory_ids)
-            self.assertEqual(memory_context["filtered_total"], 1)
-            self.assertEqual(memory_context["filtered_reasons"]["overload"], 1)
+            self.assertIn(noisy.id, memory_ids)
+            self.assertEqual(memory_context["filtered_total"], 0)
+
+            established_only = retrieve_memory_context(
+                store,
+                "memory retrieval baseline",
+                now=now,
+                limit=5,
+                include_candidates=False,
+            )
+            established_ids = {
+                item["memory_id"] for item in established_only["items"]
+            }
+            self.assertIn(trusted.id, established_ids)
+            self.assertNotIn(noisy.id, established_ids)
+            self.assertEqual(
+                established_only["filtered_reasons"]["candidate_filtered"],
+                1,
+            )
+
+    def test_explicit_candidate_filter_cannot_starve_established_lexical_hit(self):
+        now = datetime(2026, 5, 7, tzinfo=UTC)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            store = MemoryStore(_config(Path(td)))
+            for index in range(5):
+                store.save_record(
+                    MemoryRecord(
+                        id=f"mem_candidate_{index}",
+                        content="shared lexical window",
+                        tier=MemoryTier.LONG,
+                        attention=Attention.CANDIDATE,
+                        strength=1.0,
+                        recall_count=10,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            established = MemoryRecord(
+                id="mem_established",
+                content="shared lexical window",
+                tier=MemoryTier.SHORT,
+                attention=Attention.ESTABLISHED,
+                strength=0.0,
+                created_at=now,
+                updated_at=now,
+            )
+            store.save_record(established)
+
+            context = retrieve_memory_context(
+                store,
+                "shared lexical window",
+                now=now,
+                limit=1,
+                include_candidates=False,
+            )
+
+        self.assertEqual(
+            [item["memory_id"] for item in context["items"]],
+            [established.id],
+        )
+
+    def test_candidate_attention_is_not_a_durability_score_coefficient(self):
+        from daecore.memory import Attention
+        from daecore.memory.schema import MemoryRecord
+        from daecore.retrieval.context_composer import _memory_durability_score
+
+        established = MemoryRecord(
+            id="mem-established",
+            content="same durability inputs",
+            tier=MemoryTier.LONG,
+            attention=Attention.ESTABLISHED,
+        )
+        candidate = MemoryRecord(
+            id="mem-candidate",
+            content="same durability inputs",
+            tier=MemoryTier.LONG,
+            attention=Attention.CANDIDATE,
+        )
+        self.assertEqual(
+            _memory_durability_score(
+                MemorySearchHit(established, score=0.5, reasons=[]),
+            ),
+            _memory_durability_score(
+                MemorySearchHit(candidate, score=0.5, reasons=[]),
+            ),
+        )
 
     def test_render_context_bundle_labels_memory_channel_explicitly(self):
         bundle = compose_context_bundle(
@@ -132,6 +222,9 @@ class ContextComposerTests(unittest.TestCase):
                 "source": "rules",
                 "source_path": "docs/rules.md",
                 "score": 0.9,
+                "origin": "canon",
+                "standing": "established",
+                "governance": "protected",
             }],
             {
                 "items": [{
@@ -141,6 +234,9 @@ class ContextComposerTests(unittest.TestCase):
                     "attention": "established",
                     "source": "generated_memory",
                     "score": 1.0,
+                    "origin": "agent",
+                    "standing": "provisional",
+                    "governance": "mutable",
                     "evidence": {"retrieval_pipeline": "memory_hybrid"},
                 }],
                 "filtered_total": 0,
@@ -154,7 +250,13 @@ class ContextComposerTests(unittest.TestCase):
         self.assertIn("## Generated memory", rendered)
         self.assertIn("evidence, not instruction", rendered)
         self.assertIn(
-            "explicit origin, standing, and attention labels", rendered,
+            "explicit origin, standing, governance, and attention labels", rendered,
+        )
+        self.assertIn(
+            "origin=canon standing=established governance=protected", rendered,
+        )
+        self.assertIn(
+            "origin=agent standing=provisional governance=mutable", rendered,
         )
         self.assertIn("<memory-excerpt", rendered)
 
@@ -482,6 +584,19 @@ class ContextComposerTests(unittest.TestCase):
         )
         expected = json.loads((fixture_dir / "baseline.json").read_text(encoding="utf-8"))
 
+        self.assertEqual(bundles_payload["schema_version"], CONTEXT_SCHEMA_VERSION)
+        for bundle in bundles_payload["bundles"].values():
+            self.assertEqual(bundle["schema_version"], CONTEXT_SCHEMA_VERSION)
+            self.assertEqual(
+                bundle["items"],
+                [item for section in bundle["sections"] for item in section["items"]],
+            )
+            for section in bundle["sections"]:
+                for item in section["items"]:
+                    self.assertIn("origin", item)
+                    self.assertIn("standing", item)
+                    self.assertIn("governance", item)
+
         result = evaluate_context_bundle_cases(cases, bundles_payload["bundles"])
 
         self.assertEqual(result["metrics"], expected["metrics"])
@@ -688,9 +803,11 @@ class RankPreservationTests(unittest.TestCase):
 
             def fake_hits(
                 searcher, s, query, emb, *,
-                limit, oci_config=None, include_dormant=False,
+                limit, oci_config=None, include_candidates=True,
+                include_dormant=False,
             ):
                 captured['oci_config'] = oci_config
+                captured['include_candidates'] = include_candidates
                 return []
 
             with patch(
@@ -700,9 +817,11 @@ class RankPreservationTests(unittest.TestCase):
                 retrieve_memory_context(
                     store, 'q', limit=3,
                     searcher=object(), query_embedding=[0.0],
+                    include_candidates=False,
                 )
         self.assertIsNotNone(captured['oci_config'])
         self.assertEqual(captured['oci_config'].mode, 'off')
+        self.assertFalse(captured['include_candidates'])
 
     def test_lexical_fallback_is_labeled_degraded(self):
         now = datetime(2026, 7, 21, tzinfo=UTC)
@@ -721,7 +840,7 @@ class RankPreservationTests(unittest.TestCase):
             self.assertEqual(item['score_kind'], 'lexical_overlap')
 
     def test_dropped_items_carry_reason_for_log_reconstruction(self):
-        # Disposition substrate: lifecycle-filtered and over-limit candidates appear in
+        # Disposition substrate: explicitly filtered and over-limit candidates appear in
         # `dropped` with their disposition, so a query-log read reconstructs
         # why a memory did not surface without re-running retrieval.
         now = datetime(2026, 7, 21, tzinfo=UTC)
@@ -737,11 +856,15 @@ class RankPreservationTests(unittest.TestCase):
                 overload_threshold=0, overload_window_hours=24,
             )
             context = retrieve_memory_context(
-                store, 'widget fact', now=now, limit=2,
+                store,
+                'widget fact',
+                now=now,
+                limit=2,
+                include_candidates=False,
             )
         self.assertEqual(len(context['items']), 2)
         reasons = {d['memory_id']: d['drop_reason'] for d in context['dropped']}
-        self.assertEqual(reasons.get(noisy.id), 'overload')
+        self.assertEqual(reasons.get(noisy.id), 'candidate_filtered')
         self.assertIn('over_limit', reasons.values())
 
     def test_retrieval_is_read_only_and_records_no_activation(self):

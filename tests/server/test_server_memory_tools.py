@@ -226,9 +226,12 @@ class RecallMemoryTests(unittest.TestCase):
             'score_kind': 'hybrid_fused',
             'degraded': False,
             'degradation_reason': None,
-            'dropped': [{'memory_id': 'm-gone', 'drop_reason': 'overload'}],
+            'dropped': [{
+                'memory_id': 'm-gone',
+                'drop_reason': 'candidate_filtered',
+            }],
             'filtered_total': 1,
-            'filtered_reasons': {'overload': 1},
+            'filtered_reasons': {'candidate_filtered': 1},
         }
         with tempfile.TemporaryDirectory() as td:
             log_path = Path(td) / 'queries.jsonl'
@@ -255,7 +258,7 @@ class RecallMemoryTests(unittest.TestCase):
         # The lifecycle-dropped candidate appears as a computed-only row with
         # its disposition — reconstructable without re-running retrieval.
         gone = rows['m-gone']
-        self.assertEqual(gone['drop_reason'], 'overload')
+        self.assertEqual(gone['drop_reason'], 'candidate_filtered')
         self.assertEqual(gone['shown'], 'computed_only')
 
     def test_recall_memory_as_of_skips_pending_outbox_overlay(self):
@@ -530,7 +533,7 @@ class BriefBudgetTests(unittest.TestCase):
                 'score_kind': 'hybrid_fused',
             }],
             'filtered_total': 1,
-            'filtered_reasons': {'unvalidated_candidate': 1},
+            'filtered_reasons': {'candidate_filtered': 1},
         }
         with patch.object(server, '_search_corpus', return_value=corpus), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
@@ -627,11 +630,9 @@ class BriefBudgetTests(unittest.TestCase):
             '[[sources]]\n'
             'name = "handoffs"\n'
             'path = ".claude/handoffs"\n'
-            'parser = "markdown"\n'
             '[[sources]]\n'
             'name = "decisions"\n'
             'path = "docs/decisions"\n'
-            'parser = "markdown"\n'
         )
         server._cache_clear()
         empty_memory = {'items': [], 'filtered_total': 0,

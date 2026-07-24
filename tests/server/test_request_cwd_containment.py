@@ -59,9 +59,17 @@ def test_search_timeline_threads_cwd_to_corpus_and_not_as_memory_filter(monkeypa
         return []
 
     def probe_memory(
-        query, *, since, until, max_results, include_dormant=False, request_cwd=None,
+        query,
+        *,
+        since,
+        until,
+        max_results,
+        include_candidates=True,
+        include_dormant=False,
+        request_cwd=None,
     ):
         seen['memory_cwd'] = request_cwd
+        seen['include_candidates'] = include_candidates
         return []
 
     monkeypatch.setattr(search_mod, '_search_corpus', probe_corpus)
@@ -73,6 +81,7 @@ def test_search_timeline_threads_cwd_to_corpus_and_not_as_memory_filter(monkeypa
     assert seen == {
         'corpus_cwd': 'C:/repo/alpha',
         'memory_cwd': 'C:/repo/alpha',
+        'include_candidates': True,
     }
 
 
@@ -85,8 +94,15 @@ def test_search_history_threads_cwd_to_both_channel_builders(monkeypatch):
         seen['corpus_cwd'] = request_cwd
         return []
 
-    def probe_memory(max_results, *, include_dormant=False, request_cwd=None):
+    def probe_memory(
+        max_results,
+        *,
+        include_candidates=True,
+        include_dormant=False,
+        request_cwd=None,
+    ):
         seen['memory_cwd'] = request_cwd
+        seen['include_candidates'] = include_candidates
         return []
 
     monkeypatch.setattr(search_mod, '_recent_corpus_items', probe_corpus)
@@ -95,4 +111,5 @@ def test_search_history_threads_cwd_to_both_channel_builders(monkeypatch):
     assert seen == {
         'corpus_cwd': 'C:/repo/alpha',
         'memory_cwd': 'C:/repo/alpha',
+        'include_candidates': True,
     }

@@ -164,8 +164,9 @@ def test_daemon_backend_never_passes_a_workspace_filter(monkeypatch):
 
 def test_daemon_backend_inference_never_activates(monkeypatch):
     # Salience inference is retrieval, not delivery — the backend passes ONLY
-    # the retrieval inputs (searcher + query embedding), so a candidate that
-    # never clears the gate leaves attention and the evidence ledger untouched.
+    # the retrieval inputs and explicitly excludes candidate-attention records,
+    # so an unproven record never reaches the proactive ranking surface and
+    # attention / evidence-ledger state remains untouched.
     # The retrieval composer carries no activation channel at all; the
     # real-store test below verifies the neutrality end-to-end.
     from types import SimpleNamespace
@@ -182,7 +183,10 @@ def test_daemon_backend_inference_never_activates(monkeypatch):
     monkeypatch.setattr(composer, 'retrieve_memory_context', fake_retrieve)
     backend = DaemonRetrievalBackend(SimpleNamespace(), store=object())
     backend.memory_items('q', limit=5)
-    assert set(captured['kwargs']) == {'searcher', 'query_embedding'}
+    assert set(captured['kwargs']) == {
+        'searcher', 'query_embedding', 'include_candidates',
+    }
+    assert captured['kwargs']['include_candidates'] is False
 
 
 def test_daemon_backend_activation_free_on_a_real_store(tmp_path, canonical_store_authority):

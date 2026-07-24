@@ -283,7 +283,7 @@ def _search_corpus_by_facets(
     from daecore.retrieval.oci_ranker import OPERATION_COEFFICIENTS, QueryContext
 
     # The operation's facet is a soft coordinate (the OCI re-rank weight), not a
-    # membership gate; a single explicit content_type is the legacy fallback.
+    # membership gate; a single explicit content_type is the diagnostic fallback.
     facet = profile_facet or (
         content_types[0]
         if content_types and len(content_types) == 1
@@ -405,6 +405,7 @@ def _memory_timeline_items(
     since: str | None,
     until: str | None,
     max_results: int,
+    include_candidates: bool = True,
     include_dormant: bool = False,
     request_cwd: str | None = None,
 ) -> list[dict]:
@@ -433,6 +434,8 @@ def _memory_timeline_items(
     q_terms = _tokens(query_text)
     items: list[dict] = []
     for record in store.list_records(include_inactive=True):
+        if record.attention is Attention.CANDIDATE and not include_candidates:
+            continue
         if record.attention is Attention.DORMANT and not include_dormant:
             continue
         if (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True:
@@ -493,6 +496,7 @@ def _search_timeline_merged(
     order: str = 'desc',
     max_results: int,
     dense_threshold: float,
+    include_candidates: bool = True,
     include_dormant: bool = False,
     request_cwd: str | None = None,
 ) -> list[dict]:
@@ -521,6 +525,7 @@ def _search_timeline_merged(
     try:
         memory_items = _memory_timeline_items(
             query_text, since=since, until=until, max_results=max_results,
+            include_candidates=include_candidates,
             include_dormant=include_dormant,
             request_cwd=request_cwd,
         )
@@ -535,7 +540,7 @@ def _search_timeline_merged(
     )
 
 
-_HISTORY_MAX_RESULTS = 25  # fixed: recall_history is parameter-less
+_HISTORY_MAX_RESULTS = 25  # fixed result cap for recall_history
 
 
 def _to_utc_iso(dt) -> str:
@@ -543,8 +548,8 @@ def _to_utc_iso(dt) -> str:
 
     `_search_history_merged` orders the merged stream by a plain string compare,
     so both surfaces must emit the SAME timestamp shape. Corpus carries an
-    explicit `+00:00`; a memory `updated_at` may be tz-naive (legacy records) or
-    tz-aware. A naive string lacks the offset and lexically sorts BEFORE a
+    explicit `+00:00`; direct callers may supply a tz-naive memory `updated_at`.
+    A naive string lacks the offset and lexically sorts BEFORE a
     same-instant offset string, mis-ranking same-date memory-vs-corpus items.
     Normalizing every memory timestamp to a UTC offset keeps the compare monotone.
     """
@@ -585,6 +590,7 @@ def _memory_history_item(rec) -> dict | None:
 def _recent_memory_items(
     max_results: int,
     *,
+    include_candidates: bool = True,
     include_dormant: bool = False,
     request_cwd: str | None = None,
     strict: bool = False,
@@ -609,6 +615,8 @@ def _recent_memory_items(
     rows = []
     for rec in records:
         if not rec.is_current:
+            continue
+        if rec.attention is Attention.CANDIDATE and not include_candidates:
             continue
         if rec.attention is Attention.DORMANT and not include_dormant:
             continue
@@ -785,6 +793,7 @@ def _orientation_items_for_refs(
 def _search_history_merged(
     max_results: int,
     *,
+    include_candidates: bool = True,
     include_dormant: bool = False,
     request_cwd: str | None = None,
 ) -> list[dict]:
@@ -801,6 +810,7 @@ def _search_history_merged(
         it for it in (
             _recent_memory_items(
                 max_results,
+                include_candidates=include_candidates,
                 include_dormant=include_dormant,
                 request_cwd=request_cwd,
             )

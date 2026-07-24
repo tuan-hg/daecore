@@ -23,12 +23,12 @@ NOW = datetime(2026, 9, 1, tzinfo=UTC)
 
 def _rec(rid, content, *, created_at, superseded_by=None, superseded_at=None,
          invalid_at=None, attention=Attention.ESTABLISHED,
-         types=None):
+         content_types=None):
     return MemoryRecord(
         id=rid, content=content, tier=MemoryTier.LONG, attention=attention,
         created_at=created_at, superseded_by=superseded_by,
         superseded_at=superseded_at, invalid_at=invalid_at,
-        types=types or [],
+        content_types=content_types or ['observation'],
     )
 
 
@@ -86,15 +86,56 @@ def test_apply_as_of_keeps_head_at_now(thread):
     assert out[0]['memory_id'] == 'v3' and out[0]['text'] == 'stable release'
 
 
+def test_apply_as_of_preserves_explicit_candidate_filter():
+    candidate = _rec(
+        'candidate',
+        'candidate belief',
+        created_at=T0,
+        attention=Attention.CANDIDATE,
+    )
+    store = _FakeStore([candidate])
+    items = [{
+        'memory_id': candidate.id,
+        'text': candidate.content,
+        'attention': 'candidate',
+        'score': 0.9,
+    }]
+
+    included, _sub, included_drop, _exp = apply_as_of(items, NOW, store)
+    filtered, _sub, filtered_drop, _exp = apply_as_of(
+        items,
+        NOW,
+        store,
+        include_candidates=False,
+    )
+
+    assert [item['memory_id'] for item in included] == [candidate.id]
+    assert included_drop == 0
+    assert filtered == []
+    assert filtered_drop == 1
+
+
 def test_apply_as_of_substitutes_predecessor(thread):
-    items = [{'memory_id': 'v3', 'text': 'stable release', 'content': 'stable release',
-              'attention': 'established', 'score': 0.9}]
+    items = [{
+        'memory_id': 'v3',
+        'text': 'stable release',
+        'content': 'stable release',
+        'attention': 'established',
+        'origin': 'imported',
+        'standing': 'unknown',
+        'governance': 'mirrored',
+        'score': 0.9,
+    }]
     out, sub, drop, _ = apply_as_of(items, datetime(2026, 4, 1, tzinfo=UTC), thread)
     assert (sub, drop) == (1, 0)
     assert out[0]['memory_id'] == 'v2'
     assert out[0]['text'] == 'beta release' and out[0]['content'] == 'beta release'
     assert out[0]['score'] == 0.9                 # inherits the head's slot/score
     assert out[0]['attention'] == 'established'
+    assert out[0]['origin'] == 'authored'
+    assert out[0]['standing'] == 'provisional'
+    assert out[0]['governance'] == 'owned'
+    assert 'authority' not in out[0]
     assert out[0]['current'] is False
 
 
@@ -225,13 +266,13 @@ def test_resolve_history_recovers_superseded_predecessor_behind_active_noise():
     from daecore.memory.as_of import resolve_history
 
     q = 'widget alpha beta gamma delta'
-    pdec = _rec('pdec', 'widget note', created_at=T0, types=['decision'],
+    pdec = _rec('pdec', 'widget note', created_at=T0, content_types=['decision'],
                 superseded_by='head_dec', superseded_at=T2)            # weak overlap, SUPERSEDED
     head_dec = _rec('head_dec', 'unrelated current text', created_at=T2,
-                    types=['decision'])
+                    content_types=['decision'])
     noise = [
         _rec(f'n{i}', 'widget alpha beta gamma delta extra', created_at=T0,
-             types=['observation'])  # strong, current
+             content_types=['observation'])  # strong, current
         for i in range(60)
     ]
     store = _FakeStore([pdec, head_dec, *noise])
@@ -240,4 +281,43 @@ def test_resolve_history_recovers_superseded_predecessor_behind_active_noise():
     out, _sub, _drop, _exp = resolve_history(
         [], q, datetime(2026, 4, 1, tzinfo=UTC), store, limit=10,
     )
-    assert 'pdec' in {r.get('memory_id') for r in out}
+    recovered = next(r for r in out if r.get('memory_id') == 'pdec')
+    assert recovered['origin'] == 'authored'
+    assert recovered['standing'] == 'provisional'
+    assert recovered['governance'] == 'owned'
+    assert recovered['content_types'] == ['decision']
+    assert 'authority' not in recovered
+
+
+def test_resolve_history_does_not_reintroduce_an_explicitly_filtered_candidate():
+    from daecore.memory.as_of import resolve_history
+
+    predecessor = _rec(
+        'candidate-predecessor',
+        'candidate-only historical phrase',
+        created_at=T0,
+        attention=Attention.CANDIDATE,
+        superseded_by='head',
+        superseded_at=T2,
+    )
+    head = _rec('head', 'current unrelated phrase', created_at=T2)
+    store = _FakeStore([predecessor, head])
+    at = datetime(2026, 4, 1, tzinfo=UTC)
+
+    included, *_ = resolve_history(
+        [],
+        'candidate-only historical phrase',
+        at,
+        store,
+        include_candidates=True,
+    )
+    filtered, *_ = resolve_history(
+        [],
+        'candidate-only historical phrase',
+        at,
+        store,
+        include_candidates=False,
+    )
+
+    assert [item['memory_id'] for item in included] == [predecessor.id]
+    assert filtered == []

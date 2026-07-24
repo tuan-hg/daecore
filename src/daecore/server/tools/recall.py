@@ -134,6 +134,7 @@ def _make_facet_recall_tool(
         threshold: float = 0.20,
         max_results: int = 20,
         include_memory: bool = True,
+        include_candidates: bool = True,
         include_dormant: bool = False,
         include_superseded: bool = False,
         as_of: str | None = None,
@@ -175,10 +176,11 @@ def _make_facet_recall_tool(
         )
         # Query-time memory federation reads the mutable store, so it bypasses
         # the corpus result cache even though retrieval itself is non-mutating.
-        cached = (
-            _s._cache_get(cache_key)
-            if not federate_memory and as_of_dt is None
-            else None
+        cacheable = not federate_memory and as_of_dt is None
+        cached, cache_identity = (
+            _s._cache_lookup(cache_key)
+            if cacheable
+            else (None, None)
         )
         if cached is not None:
             body, hits, results = cached
@@ -215,6 +217,7 @@ def _make_facet_recall_tool(
                         limit=max_results,
                         searcher=_s._get_searcher(),
                         query_embedding=q,
+                        include_candidates=include_candidates,
                         include_dormant=include_dormant,
                         include_superseded=include_superseded,
                     )
@@ -245,6 +248,7 @@ def _make_facet_recall_tool(
                     memory_items, _sub_m, _drop_m, _exp_m = resolve_history(
                         memory_items, query, as_of_dt, _as_of_store,
                         limit=max_results,
+                        include_candidates=include_candidates,
                     )
                 as_of_note = (
                     f"\n\n_as_of {as_of}: substituted {_sub_c + _sub_m}, "
@@ -289,8 +293,14 @@ def _make_facet_recall_tool(
                 body = body + as_of_note
             _s._profile_recall('format', (time.perf_counter() - t) * 1000)
             hits = len(results) + len(memory_items)
-            if not federate_memory and as_of_dt is None:
-                _s._cache_put(cache_key, body, hits, results)
+            if cacheable:
+                _s._cache_put(
+                    cache_key,
+                    body,
+                    hits,
+                    results,
+                    expected_identity=cache_identity,
+                )
             cache_hit = False
 
         elapsed_ms = (time.perf_counter() - t0) * 1000
@@ -367,6 +377,9 @@ def _make_facet_recall_tool(
         f"    include_memory: also surface global generated/imported memory "
         f"from store.enc at query time (default True). False returns only "
         f"the workspace-selected corpus channel.\n"
+        f"    include_candidates: include candidate memories (default True). "
+        f"False hard-filters candidates from the final result, including "
+        f"historical substitutions.\n"
         f"    include_dormant: opt in to dormant current memories "
         f"(default False).\n"
         f"    include_superseded: attach a corrected memory winner's retired "
@@ -404,6 +417,7 @@ def _make_timeline_recall_tool():
         until: str | None = None,
         max_results: int = 20,
         order: str = 'desc',
+        include_candidates: bool = True,
         include_dormant: bool = False,
         as_of: str | None = None,
         ctx: Context | None = None,
@@ -453,6 +467,7 @@ def _make_timeline_recall_tool():
             # Timeline orders by date, not dense affinity; a permissive
             # floor keeps older-but-relevant dated hits in the window.
             dense_threshold=_s._MCP_DEFAULT_THRESHOLD,
+            include_candidates=include_candidates,
             include_dormant=include_dormant,
             # Containment resolves from THIS request's cwd, never the shared
             # active pointer another concurrent session may have set.
@@ -466,6 +481,7 @@ def _make_timeline_recall_tool():
                 results,
                 as_of_dt,
                 _s._get_memory_store(),
+                include_candidates=include_candidates,
             )
             as_of_note = (
                 f"\n\n_as_of {as_of}: substituted {_sub}, dropped {_drop}, "
@@ -571,6 +587,8 @@ def _make_timeline_recall_tool():
         "    until: optional inclusive upper bound, ISO date (YYYY-MM-DD).\n"
         "    max_results: cap on returned items (default 20).\n"
         "    order: 'desc' (newest first, default) or 'asc' (oldest first).\n"
+        "    include_candidates: include candidate memories (default True). "
+        "False hard-filters candidates from the final stream.\n"
         "    include_dormant: opt in to dormant memory revisions "
         "(default False).\n"
         "    as_of: ISO-8601 timestamp — reconstruct the stream as believed at "
@@ -582,10 +600,11 @@ def _make_timeline_recall_tool():
 
 
 def _make_history_recall_tool():
-    """Build the `recall_history` tool: a parameter-less recency browse.
+    """Build the `recall_history` tool: a fixed recency browse.
 
     Returns the most-recently-modified items across corpus + written + imported
-    memory, newest first. No query, no knobs, no embedding. Derived (shelf-class)
+    memory, newest first. No query or embedding; only candidate/dormant
+    visibility switches. Derived (shelf-class)
     memory is excluded. Non-mutating: does not bump recall_count on any record.
 
     Complements recall_timeline (topic bi-temporal evolution, ordered by
@@ -597,6 +616,7 @@ def _make_history_recall_tool():
 
     @mcp_tool_guard(tool_name, breach_check=True)
     def _tool(
+        include_candidates: bool = True,
         include_dormant: bool = False,
         ctx: Context | None = None,
     ) -> str:
@@ -618,6 +638,7 @@ def _make_history_recall_tool():
         # active pointer another concurrent session may have set.
         results = _s._search_history_merged(
             _s._HISTORY_MAX_RESULTS,
+            include_candidates=include_candidates,
             include_dormant=include_dormant,
             request_cwd=request_cwd,
         )
@@ -695,9 +716,10 @@ def _make_history_recall_tool():
 
     _tool.__name__ = tool_name
     _tool.__doc__ = (
-        "Parameter-less recency browse: 'what was just worked on?'\n\n"
+        "Fixed recency browse: 'what was just worked on?'\n\n"
         "Returns the most-recently-MODIFIED items across corpus + written + "
         "imported memory, newest first (up to 25 items). No query or embedding.\n"
+        "Pass `include_candidates=False` to hard-filter candidate memories.\n"
         "Pass `include_dormant=True` to include dormant current memories.\n\n"
         "Ordering signal:\n"
         "  - Memory records: ordered by updated_at (true wall-clock write time).\n"

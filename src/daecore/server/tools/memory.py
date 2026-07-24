@@ -56,7 +56,7 @@ def _format_remember_success_body(
     lines = [
         f"Stored `{record_id}`",
         f"attention: {stored_record.attention.value} | facets: "
-        f"{', '.join(stored_record.types) or 'observation'}",
+        f"{', '.join(stored_record.content_types) or 'observation'}",
         f'durability: {durability}',
         f"workspace: {workspace_label}",
         f"source: {agent_runtime or 'unknown'}",
@@ -113,13 +113,10 @@ def recall_memory(
     so freshly-written memories (which land in `attention='candidate'` under the
     attention policy) can surface. Retrieval itself never establishes them;
     delivery credit remains disabled until its separate receipt policy ships.
-    The durability scorer penalises candidates by -0.14, and each result carries
-    its attention label.
-    Pass `include_candidates=False` to match the stricter
-    `brief` gating (e.g., when feeding canonical-
-    augmented context to a downstream consumer that should see only
-    established memories). Dormant memories remain excluded unless
-    `include_dormant=True`. Overload-flagged memories are always suppressed.
+    Candidate attention is a visible label, not a ranking coefficient.
+    Pass `include_candidates=False` for an established-only result. Dormant
+    memories remain excluded unless `include_dormant=True`; overload remains a
+    durability signal and does not independently hide a candidate.
 
     **Workspace posture:** store-owned memory is installation-global. There is
     no per-call or configuration-level workspace membership selector, and
@@ -141,6 +138,9 @@ def recall_memory(
             Default False; the cheap winner-side provenance (`correction`:
             corrected id + reason) is always present.
         include_dormant: opt in to dormant current records (default False).
+        include_candidates: include candidate memories (default True). False
+            hard-filters candidates from the final result, including historical
+            substitutions.
         as_of: ISO-8601 timestamp for bi-temporal recall — return each memory
             at the version current at that time (supersession-aware). Omit for
             current state.
@@ -199,6 +199,7 @@ def recall_memory(
             as_of_dt,
             store,
             limit=max_results,
+            include_candidates=include_candidates,
         )
         as_of_note = (
             f"\n\n_as_of {as_of}: substituted {_sub}, dropped {_drop}, "

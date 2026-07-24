@@ -6,39 +6,26 @@ from datetime import datetime
 from html import escape
 from typing import Any
 
-from daecore.memory import Attention, MemoryStore
+from daecore.memory import MemoryStore
 from daecore.memory.coordinates import governance, standing
 from daecore.memory.correction import annotation_summary, correction_summary
-from daecore.memory.policy import is_scanner_flagged
+from daecore.memory.policy import is_scanner_flagged, memory_context_filter_reason
 from daecore.memory.search import MemorySearchHit, score_memory, search_memory
 
 CONTEXT_SCHEMA_VERSION = 2
+
+
 def _memory_filter_reason(
     hit: MemorySearchHit,
     *,
     include_candidates: bool,
     include_dormant: bool,
 ) -> str | None:
-    record = hit.record
-    if not record.is_current:
-        return 'retired_revision'
-    if record.attention is Attention.DORMANT and not include_dormant:
-        return 'dormant'
-    if record.metadata.get('scanner_flagged') is True:
-        # Content-safety: a scanner-flagged body is withheld from agent context at
-        # every recall surface (canonical predicate: memory.policy.is_scanner_flagged).
-        # It surfaces only through the operator review path; clearing the flag and
-        # reprojecting restores it.
-        return 'scanner_flagged'
-    if record.metadata.get('overload') and not (record.validated_use_count or record.successful_use_count):
-        return 'overload'
-    if (
-        record.attention is Attention.CANDIDATE
-        and not include_candidates
-        and not (record.validated_use_count or record.successful_use_count)
-    ):
-        return 'unvalidated_candidate'
-    return None
+    return memory_context_filter_reason(
+        hit.record,
+        include_candidates=include_candidates,
+        include_dormant=include_dormant,
+    )
 
 
 def _memory_durability_score(hit: MemorySearchHit) -> float:
@@ -47,14 +34,12 @@ def _memory_durability_score(hit: MemorySearchHit) -> float:
         'short': 0.16,
         'long': 0.28,
     }.get(record.tier.value, 0.0)
-    attention_penalty = -0.14 if record.attention is Attention.CANDIDATE else 0.0
     score = (
         tier_boost
         + (0.08 * min(record.recall_count, 5))
         + (0.14 * min(record.successful_use_count, 5))
         + (0.20 * min(record.validated_use_count, 5))
         - (0.18 * min(record.conflict_count, 5))
-        + attention_penalty
     )
     return round(max(0.0, min(1.0, score)), 6)
 
@@ -90,7 +75,7 @@ def _memory_item(hit: MemorySearchHit, *, pipeline: str) -> dict[str, Any]:
         'durability_score': durability_score,
         'tags': list(record.tags),
         'linked_memory_ids': list(record.linked_memory_ids),
-        'content_types': list(record.types or []),
+        'content_types': list(record.content_types or []),
         'annotations_summary': annotation_summary(record),
         # Winner-side correction provenance ("corrected mem_X: <reason>"), O(1)
         # from denormalized metadata; None unless this record superseded another.
@@ -115,7 +100,7 @@ def retrieve_memory_context(
     *,
     now: datetime | None = None,
     limit: int = 5,
-    include_candidates: bool = False,
+    include_candidates: bool = True,
     include_dormant: bool = False,
     searcher=None,
     query_embedding=None,
@@ -133,6 +118,12 @@ def retrieve_memory_context(
     Generated memory is installation-global. Workspace attribution is
     provenance only and cannot change candidates, scores, order, predecessor
     hydration, or graph expansion.
+
+    Candidate memories are included by default, relevance-ranked with the rest
+    of the memory channel, and retain their attention label. Passing
+    ``include_candidates=False`` is the only candidate-state hard filter.
+    Overload remains a durability signal rather than an implicit visibility
+    gate. Scanner, dormant, and retired-state gates remain independent.
 
     When `searcher` + `query_embedding` are supplied, retrieval runs through
     the hybrid index over the written/imported memory rows — a semantic
@@ -169,6 +160,7 @@ def retrieve_memory_context(
                 searcher, store, query, query_embedding,
                 limit=limit,
                 oci_config=OciRankConfig(mode='off'),
+                include_candidates=include_candidates,
                 include_dormant=include_dormant,
             )
             degradation_reason = 'no_memory_index_rows' if raw_hits is None else None
@@ -178,7 +170,14 @@ def retrieve_memory_context(
     pending_ids: set[str] = set()
     if raw_hits is None:
         raw_hits = search_memory(
-            store, query, now=now, limit=max(limit * 4, limit),
+            store,
+            query,
+            now=now,
+            limit=(
+                None
+                if not include_candidates
+                else max(limit * 4, limit)
+            ),
             include_dormant=include_dormant,
         )
     else:
@@ -330,7 +329,10 @@ def compose_context_bundle(
         },
         {
             'channel': 'generated_memory',
-            'description': 'Store-owned memories with explicit origin and attention labels.',
+            'description': (
+                'Store-owned memories with explicit origin, standing, governance, '
+                'and attention labels.'
+            ),
             'items': memory_items,
         },
     ]
@@ -383,14 +385,20 @@ def render_context_bundle(bundle: dict[str, Any]) -> str:
         source_path = escape(str(item.get('source_path') or ''), quote=True)
         chunk_id = escape(str(item.get('chunk_id') or ''), quote=True)
         parts.append(
-            f"{index}. score={item.get('score')} source={item.get('source')} path={item.get('source_path')}"
+            f"{index}. score={item.get('score')} source={item.get('source')} "
+            f"origin={item.get('origin') or 'unknown'} "
+            f"standing={item.get('standing') or 'unknown'} "
+            f"governance={item.get('governance') or 'unknown'} "
+            f"path={item.get('source_path')}"
         )
         parts.append(f'<corpus-excerpt source_path="{source_path}" chunk_id="{chunk_id}">')
         parts.append(escape(_truncate(item.get('text') or ''), quote=False))
         parts.append('</corpus-excerpt>')
     parts.append('')
     parts.append(f"## Generated memory ({len(memory_items)})")
-    parts.append('Generated memory carries explicit origin, standing, and attention labels.')
+    parts.append(
+        'Generated memory carries explicit origin, standing, governance, and attention labels.'
+    )
     if not memory_items:
         parts.append('No generated memory admitted after working-set gates.')
     for index, item in enumerate(memory_items, start=1):
@@ -400,7 +408,9 @@ def render_context_bundle(bundle: dict[str, Any]) -> str:
         parts.append(
             f"{index}. score={item.get('score')} durability={item.get('durability_score')} "
             f"tier={item.get('tier')} attention={item.get('attention')} "
-            f"standing={item.get('standing')} id={item.get('memory_id')}"
+            f"origin={item.get('origin') or 'unknown'} "
+            f"standing={item.get('standing') or 'unknown'} "
+            f"governance={item.get('governance') or 'unknown'} id={item.get('memory_id')}"
         )
         parts.append(
             f'<memory-excerpt memory_id="{memory_id}" tier="{tier}" '

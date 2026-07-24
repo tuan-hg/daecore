@@ -3,15 +3,14 @@ Daecore searcher — hybrid retrieval over SQLite (sqlite-vec + FTS5).
 
 Two search modes:
   * `search(query_embedding, ...)`  — dense cosine via sqlite-vec, threshold filter,
-    legacy compatibility for `recall_risks` / `recall_decisions`.
+    for callers that explicitly request the dense-only lane.
   * `hybrid_search(query_text, query_embedding, ...)` — FTS5 BM25 + sqlite-vec
     dense + RRF fusion + optional cross-encoder rerank.
 
-Result shape (preserved across the JSON→SQLite migration):
+Result shape:
     {text, source, date, type, title, source_path, section_path, score}
 
-`text` aliases `chunks.content` so existing eval/server callers don't have
-to change.
+`text` is the public result-field name for `chunks.content`.
 """
 import json
 import sqlite3
@@ -239,21 +238,13 @@ def _degrade_note(searcher, detail: str) -> None:
 
 
 def _fetchall_or_degrade(searcher, sql: str, params=()):
-    """Execute a chunks-table read, containing a schema-shape fault — a column
-    the reader SELECTs that a partial or older index lacks — as an EMPTY result
-    plus a loud notice, rather than letting the `OperationalError` take recall
-    down (canon C4: reconcilable drift never raises-and-stays-down). Only 'no
-    such column' faults are contained; those are always a schema-shape
-    mismatch, never a logic bug — a real query typo on a HEALTHY index surfaces
-    as an empty result the healthy-path tests catch. Any other OperationalError
-    propagates.
+    """Contain a post-open missing-column fault as an empty, loud result.
 
-    Gated on the error SIGNATURE, never on the drift verdict: a current-version
-    index missing a column reads healthy to the classifier (see the
-    partial-schema branch) yet still faults here, so a drift-gated catch would
-    miss exactly that case. Module-level so duck-typed scoping callers
-    (`_rowids_for_workspace` et al., whose only `self` surface is `conn` + the
-    caches) are covered by construction."""
+    The open-time classifier refuses non-current layouts. This remains a
+    defensive boundary for external corruption after that check. Any other
+    OperationalError propagates. Module-level placement covers duck-typed
+    scoping callers as well as the primary search path.
+    """
     try:
         return searcher.conn.execute(sql, params).fetchall()
     except DB_OPERATIONAL_ERRORS as e:
@@ -673,7 +664,7 @@ class SemanticSearcher:
         #   skip  — return fused order unchanged on keyword shape
         #   cap   — apply DAECORE_RERANK_KEYWORD_CAP (default 10) instead
         #           of the question-shape cap (default 20)
-        #   off   — disable the gate entirely (legacy behavior)
+        #   off   — disable the gate entirely (ungated baseline)
         # Default is `cap` because skip throws away the rerank lane's
         # +0.24pp keyword MRR@10 lift; tightening the cap preserves the
         # rerank ordering on the highest-confidence candidates while
@@ -713,7 +704,7 @@ class SemanticSearcher:
         rows = self._fetch_rows(head)
         passages = [r['content'] for r in rows]
         # An empty `passages` means `_fetch_rows` filtered everything
-        # out (legacy rowids that no longer exist). Skip rerank entirely
+        # out (stale candidate rowids that no longer exist). Skip rerank entirely
         # rather than letting `zip(rowids, [])` truncate to `[]` and
         # silently drop the input.
         if not passages:
@@ -907,7 +898,7 @@ class SemanticSearcher:
           * 'global_memory' — store-owned memory; workspace provenance is
                               ignored for both membership and ranking.
           * 'local'   — workspace_id is in the active set; floor-exempt + boosted.
-          * 'null'    — corpus workspace_id is NULL (legacy / single-repo):
+          * 'null'    — corpus workspace_id is NULL (installation-global / single-repo):
                         admitted, floor-exempt, but not boosted.
           * 'foreign' — any other workspace_id; must clear the foreign floor.
 
@@ -1666,25 +1657,36 @@ class SemanticSearcher:
         self._facet_rowids_cache[cache_key] = result
         return result
 
-    def _rowids_for_memory(self, *, include_dormant: bool = False) -> set[int]:
+    def _rowids_for_memory(
+        self,
+        *,
+        include_candidates: bool = True,
+        include_dormant: bool = False,
+    ) -> set[int]:
         """Return current memory projection rowids for one attention posture."""
 
-        cache_key = ('memory', bool(include_dormant))
+        cache_key = (
+            'memory',
+            bool(include_candidates),
+            bool(include_dormant),
+        )
         cached = self._facet_rowids_cache.get(cache_key)
         if cached is not None:
             return cached
         if self.conn is None:
             return set()
-        attention_predicate = (
-            "attention IN ('candidate', 'established', 'dormant')"
-            if include_dormant
-            else "attention IN ('candidate', 'established')"
-        )
+        attentions = ['established']
+        if include_candidates:
+            attentions.append('candidate')
+        if include_dormant:
+            attentions.append('dormant')
+        placeholders = ','.join('?' for _ in attentions)
         rows = _fetchall_or_degrade(
             self,
             "SELECT rowid FROM chunks WHERE memory_id IS NOT NULL "
             "AND invalid_at IS NULL AND served_to IS NULL AND "
-            + attention_predicate,
+            f"attention IN ({placeholders})",
+            attentions,
         )
         result = {int(row['rowid']) for row in rows}
         self._facet_rowids_cache[cache_key] = result
@@ -1801,10 +1803,9 @@ class SemanticSearcher:
             )
         else:
             kwargs = dict(hybrid_kwargs or {})
-            # The facet restriction (content_type/lifecycle/authority) must
-            # survive the expansion exactly like the source filter does, or
-            # the wider re-run returns unfiltered and leaks non-facet chunks
-            # (e.g. NULL content_type) into a facet tool's results.
+            # An explicit candidate-row restriction must survive expansion
+            # exactly like the source filter does, or the wider re-run can
+            # return rows outside the facet router's admitted set.
             expanded = self.hybrid_search(
                 query_text,
                 query_embedding,

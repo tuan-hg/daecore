@@ -53,8 +53,8 @@ def recall_boundary(monkeypatch):
     monkeypatch.setattr(server, "_get_config", lambda: SimpleNamespace())
     monkeypatch.setattr(server, "_get_memory_store", lambda: object())
     monkeypatch.setattr(server, "_get_searcher", lambda: object())
-    monkeypatch.setattr(server, "_cache_get", lambda _key: None)
-    monkeypatch.setattr(server, "_cache_put", lambda *_args: None)
+    monkeypatch.setattr(server, "_cache_lookup", lambda _key: (None, None))
+    monkeypatch.setattr(server, "_cache_put", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(server, "_profile_recall", lambda *_args: None)
     monkeypatch.setattr(server, "_embed", lambda _query: [0.1])
     monkeypatch.setattr(
@@ -178,6 +178,33 @@ def test_include_superseded_reaches_memory_retrieval_without_workspace_filters(
     assert "foreign_floor" not in calls[0]
 
 
+def test_candidate_visibility_defaults_on_and_explicit_filter_is_forwarded(
+    recall_boundary,
+    monkeypatch,
+) -> None:
+    calls = []
+
+    def _retrieve(*_args, **kwargs):
+        calls.append(kwargs)
+        return {"items": []}
+
+    monkeypatch.setattr(
+        "daecore.retrieval.context_composer.retrieve_memory_context",
+        _retrieve,
+    )
+
+    recall_boundary("deployment failure", threshold=0.0, ctx=None)
+    recall_boundary(
+        "deployment failure",
+        threshold=0.0,
+        include_candidates=False,
+        ctx=None,
+    )
+
+    assert calls[0]["include_candidates"] is True
+    assert calls[1]["include_candidates"] is False
+
+
 @pytest.mark.usefixtures("canonical_store_authority")
 def test_memory_items_keep_current_content_types_as_labels(tmp_path) -> None:
     from daecore.retrieval.context_composer import retrieve_memory_context
@@ -190,7 +217,7 @@ def test_memory_items_keep_current_content_types_as_labels(tmp_path) -> None:
             tier=MemoryTier.LONG,
             attention=Attention.ESTABLISHED,
             now=now,
-            types=["trap"],
+            content_types=["trap"],
             facet_posteriors={
                 "trap": 0.95,
                 "decision": 0.02,

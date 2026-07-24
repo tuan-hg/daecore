@@ -247,3 +247,45 @@ def test_memory_timeline_is_read_only_and_uses_current_coordinate_labels(monkeyp
     assert items[0]["origin"] == "authored"
     assert items[0]["standing"] == "provisional"
     assert items[0]["attention"] == "established"
+
+
+def test_memory_timeline_defaults_to_candidates_and_supports_explicit_filter(
+    monkeypatch,
+) -> None:
+    candidate = SimpleNamespace(
+        id="mem_candidate",
+        content="Deployment candidate timeline fact.",
+        tags=["deployment"],
+        metadata={},
+        valid_at=datetime(2026, 2, 1, tzinfo=UTC),
+        observed_at=datetime(2026, 2, 2, tzinfo=UTC),
+        created_at=datetime(2026, 2, 3, tzinfo=UTC),
+        origin=Origin.AUTHORED,
+        origin_subtype="codex",
+        attention=Attention.CANDIDATE,
+        tier=MemoryTier.LONG,
+    )
+    monkeypatch.setattr(
+        server,
+        "_get_memory_store",
+        lambda: SimpleNamespace(
+            list_records=lambda *, include_inactive: [candidate],
+        ),
+    )
+
+    default_items = server_search._memory_timeline_items(
+        "deployment candidate",
+        since=None,
+        until=None,
+        max_results=5,
+    )
+    filtered_items = server_search._memory_timeline_items(
+        "deployment candidate",
+        since=None,
+        until=None,
+        max_results=5,
+        include_candidates=False,
+    )
+
+    assert [item["memory_id"] for item in default_items] == ["mem_candidate"]
+    assert filtered_items == []

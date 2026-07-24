@@ -814,15 +814,16 @@ def _cmd_reclassify_locked(
         return exit_codes.OK
 
     if getattr(args, 'dry_run', False):
-        # Compact preview: a single per-type breakdown line, not a
+        # Compact preview: a single per-facet breakdown line, not a
         # record-by-record dump -- the same step/summary primitives the other
         # verbs use.
-        from collections import Counter
-        by_type = Counter(r.content_type or '(unstamped)' for r in memory_records)
-        if by_type:
+        from daecore.memory.inventory import count_content_type_memberships
+
+        by_facet = count_content_type_memberships(memory_records)
+        if by_facet:
             term.step(
-                'info', 'by type',
-                detail=', '.join(f'{k}={v}' for k, v in by_type.most_common()),
+                'info', 'by facet',
+                detail=', '.join(f'{k}={v}' for k, v in by_facet.most_common()),
                 stream=sys.stdout,
             )
         term.summary(
@@ -1409,7 +1410,7 @@ def _render_memory_inventory(report, *, stream) -> None:
 
     # High-cardinality dimensions render as small horizontal bar charts.
     for label, counts, residual in (
-        ('By type', report['by_type'], 'other'),
+        ('By facet', report['by_type'], 'observation'),
         ('By attention', report['by_attention'], None),
     ):
         out.append('  ' + term.style(f'{diamond} {label}', 'dim', stream=stream))
@@ -1473,7 +1474,8 @@ def _render_memory_listing(listing, *, stream) -> None:
     for row in records:
         flag_note = '  [flagged]' if row['flagged'] else ''
         detail = (
-            f"{row['content_type']} · {row['tier']} · {row['attention']} · "
+            f"{', '.join(row['content_types'])} · "
+            f"{row['tier']} · {row['attention']} · "
             f"{'current' if row['current'] else 'historical'} · "
             f"{row['workspace']} · {row['created_at']}{flag_note} "
             f"{term.arrow(stream)} {row['summary']}"
@@ -1787,7 +1789,6 @@ def cmd_memory_capture_context(args):
     from daecore import storage
     from daecore.eval.context import capture_context_bundles_for_cases
     from daecore.eval.memory import load_memory_golden_set
-    from daecore.memory import MemoryStore
     from daecore.retrieval import capture_context_source_results
     from daecore.retrieval.indexer import (
         _index_is_stale,
@@ -1867,7 +1868,7 @@ def cmd_memory_capture_context(args):
         payload = capture_context_bundles_for_cases(
             cases,
             corpus_retriever=corpus_retriever,
-            memory_store=MemoryStore(config),
+            memory_store=_memory_store(args, config),
             max_corpus=args.max_per_source * max(1, len(config.sources)),
             max_memory=args.max_memory,
             include_candidates=args.include_candidates,

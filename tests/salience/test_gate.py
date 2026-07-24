@@ -91,6 +91,19 @@ def test_generated_memory_is_monitor_only_even_when_established() -> None:
     ]
 
 
+def test_candidate_memory_never_reaches_salience_output() -> None:
+    result = apply_gate(
+        [_memory(attention="candidate")],
+        _anchored(),
+        SessionState(),
+        _cfg(),
+    )
+    assert not result.survivors
+    assert [(drop.candidate_id, drop.reason) for drop in result.drops] == [
+        ("m1", "monitor_only_uncalibrated")
+    ]
+
+
 def test_relevance_fails_closed_on_nan() -> None:
     result = apply_gate(
         [_corpus(score=math.nan)],

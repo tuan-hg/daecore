@@ -19,13 +19,8 @@ from collections.abc import Callable
 from typing import Any
 
 from daecore import storage
-from daecore.memory.coordinates import (
-    ROUTING_FACETS,
-    ROUTING_FOLD_ALIASES,
-    Attention,
-    primary_content_type,
-)
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.coordinates import primary_content_type
+from daecore.memory.schema import MemoryRecord, validate_content_types
 from daecore.storage.schema import (
     PROJECTION_VERSION,
     memory_projection_identity,
@@ -36,26 +31,10 @@ from daecore.time_utils import format_time, utc_now
 # retrieval rows under otherwise identical record and model artifacts.
 PROJECTION_CONTRACT_VERSION = 1
 
-# Legacy declared labels (`rule`, `design`) fold to their successor facets
-# (`constraint`, `mechanism`) at projection so legacy-typed records stay
-# reachable through the current facet tools. Shared with the validator
-# (single source) so both agree on the acceptable inputs.
-_TYPE_FOLD = ROUTING_FOLD_ALIASES
-
 def index_content_types(record: MemoryRecord) -> list[str]:
-    """The record's types normalized for the index routing column: folded,
-    deduped, order-preserving, and CLOSED to ROUTING_FACETS.
+    """Return the record's already-validated current routing facets."""
 
-    A non-routing declared label (legacy `pattern`/`state`, an agent-coined
-    value) is diverted here — it stays on the store record (and its
-    `declared_types` provenance) but never enters the index routing column.
-    Never empty: a record that routes to nothing collapses to observation."""
-    out: list[str] = []
-    for t in record.types or []:
-        t = _TYPE_FOLD.get(t, t)
-        if t in ROUTING_FACETS and t not in out:
-            out.append(t)
-    return out or ['observation']
+    return validate_content_types(record.content_types)
 
 
 def record_to_chunk(
@@ -220,6 +199,7 @@ def hybrid_memory_hits(
     *,
     limit: int,
     oci_config=None,
+    include_candidates: bool = True,
     include_dormant: bool = False,
 ):
     """Retrieve memory records through the hybrid index.
@@ -236,6 +216,10 @@ def hybrid_memory_hits(
     or foreign floor is threaded, so the returned order is workspace-
     invariant by construction.
 
+    Candidate and dormant posture is applied to the index rowid set before
+    hybrid top-k selection. An explicit filter therefore cannot let excluded
+    rows occupy the retrieval window and starve eligible records below it.
+
     ``oci_config`` is the caller-supplied path-local ranking config (this
     module cannot import the retrieval layer). The composed memory path
     passes mode='off' so the searcher's default authority/recency policy
@@ -244,7 +228,10 @@ def hybrid_memory_hits(
     """
     from daecore.memory.search import MemorySearchHit
 
-    rowids = searcher._rowids_for_memory(include_dormant=include_dormant)
+    rowids = searcher._rowids_for_memory(
+        include_candidates=include_candidates,
+        include_dormant=include_dormant,
+    )
     if not rowids:
         return None
     raw = searcher.hybrid_search(
@@ -293,7 +280,12 @@ def hybrid_memory_hits(
         # net-new. Fires only during index lag — transient and operator-visible via
         # `daecore doctor` / the next refresh — never on a genuinely empty match.
         from daecore.memory.search import search_memory
-        for h in search_memory(store, query, limit=max(limit * 4, limit)):
+        for h in search_memory(
+            store,
+            query,
+            limit=None if not include_candidates else max(limit * 4, limit),
+            include_dormant=include_dormant,
+        ):
             if h.record.id not in seen:
                 hits.append(h)
                 seen.add(h.record.id)

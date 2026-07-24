@@ -1,4 +1,4 @@
-"""Generated-memory inventory: type/tier/attention/origin/workspace breakdown
+"""Generated-memory inventory: facet/tier/attention/origin/workspace breakdown
 and a filtered record listing.
 
 Mirrors the read/aggregation shape of :mod:`daecore.memory.budget` — one
@@ -10,14 +10,17 @@ duplicate, its neighbors:
   * ``report stats``                     — corpus/index health, not
                                             memory-record content.
 This module answers a different question: what is actually IN the store,
-broken down by type/tier/attention/origin/workspace, plus enough temporal and
-safety signal to spot a stale or under-scanned store at a glance. Workspace
-buckets render registry display names; records written outside every
-registered workspace bucket as ``(unattributed)``.
+broken down by facet/tier/attention/origin/workspace, plus enough temporal and
+safety signal to spot a stale or under-scanned store at a glance. The facet
+breakdown counts every member of each record's multi-label ``content_types``
+set, so its total can exceed the record count. Workspace buckets render
+registry display names; records written outside every registered workspace
+bucket as ``(unattributed)``.
 """
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -49,19 +52,32 @@ def _workspace_bucket(workspace_id: str | None, display: dict[str, str]) -> str:
     return display.get(workspace_id, workspace_id)
 
 
+def count_content_type_memberships(
+    records: Iterable[MemoryRecord],
+) -> Counter[str]:
+    """Count every routing-facet membership across multi-label records."""
+
+    return Counter(
+        content_type
+        for record in records
+        for content_type in record.content_types
+    )
+
+
 def memory_inventory_report(store, *, now=None) -> dict[str, Any]:
-    """Aggregate the live memory store into a type/tier/lifecycle/workspace/class inventory.
+    """Aggregate the live store into a facet/tier/lifecycle/workspace inventory.
 
     One ``store.list_records(include_inactive=True)`` read (same shape as
     :func:`daecore.memory.budget.memory_budget_report`), then a single
-    counting pass. Returns a plain, JSON-serializable dict — enums and
+    counting pass. ``by_type`` counts multi-label memberships, not only the
+    derived primary type. Returns a plain, JSON-serializable dict — enums and
     datetimes are stringified so the CLI's ``--json`` path needs no further
     conversion.
     """
     now = now or utc_now()
     records = store.list_records(include_inactive=True)
 
-    by_type: Counter[str] = Counter()
+    by_type = count_content_type_memberships(records)
     by_tier: Counter[str] = Counter()
     by_attention: Counter[str] = Counter()
     by_origin: Counter[str] = Counter()
@@ -75,7 +91,6 @@ def memory_inventory_report(store, *, now=None) -> dict[str, Any]:
     recent_7d = 0
 
     for record in records:
-        by_type[record.content_type or 'other'] += 1
         by_tier[record.tier.value] += 1
         by_attention[record.attention.value] += 1
         by_origin[record.origin.value] += 1
@@ -144,19 +159,18 @@ def filter_memory_records(
 ) -> list[dict[str, Any]]:
     """Filter ``records`` and shape matches into ``memory map`` listing rows.
 
-    Filters AND-combine. ``content_type``/``workspace`` match the same
-    residual bucketing the dashboard uses (``--type other`` matches a
-    record with ``content_type=None``; ``--workspace '(unattributed)'``
-    matches a record with no origin workspace; a workspace id or display
-    name matches its bucket). Matches sort newest-first before
-    ``limit`` applies (``limit=None`` returns every match — the CLI's
-    ``--all``), so a capped listing always shows the most recent records
-    rather than an arbitrary store-order prefix.
+    Filters AND-combine. ``content_type`` matches membership in the record's
+    multi-label ``content_types`` set. ``--workspace '(unattributed)'`` matches
+    a record with no origin workspace; a workspace id or display name matches
+    its bucket. Matches sort newest-first before ``limit`` applies
+    (``limit=None`` returns every match — the CLI's ``--all``), so a capped
+    listing always shows the most recent records rather than an arbitrary
+    store-order prefix.
     """
     display = _workspace_display_map()
     matched = [
         record for record in records
-        if (content_type is None or (record.content_type or 'other') == content_type)
+        if (content_type is None or content_type in record.content_types)
         and (tier is None or record.tier.value == tier)
         and (attention is None or record.attention.value == attention)
         and (current is None or record.is_current is current)
@@ -176,7 +190,8 @@ def filter_memory_records(
 def _row(record: MemoryRecord, display: dict[str, str]) -> dict[str, Any]:
     return {
         'id': record.id,
-        'content_type': record.content_type or 'other',
+        'content_type': record.content_type,
+        'content_types': list(record.content_types),
         'tier': record.tier.value,
         'attention': record.attention.value,
         'current': record.is_current,
@@ -207,4 +222,8 @@ def _resolve_store_size(store) -> tuple[int | None, str | None]:
     return None, None
 
 
-__all__ = ['filter_memory_records', 'memory_inventory_report']
+__all__ = [
+    'count_content_type_memberships',
+    'filter_memory_records',
+    'memory_inventory_report',
+]

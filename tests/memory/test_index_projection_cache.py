@@ -5,6 +5,8 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 
@@ -23,7 +25,7 @@ def _rec(content: str) -> MemoryRecord:
         content=content,
         tier=MemoryTier.SHORT,
         attention=Attention.ESTABLISHED,
-        types=["observation"],
+        content_types=["observation"],
     )
 
 
@@ -115,6 +117,92 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
             (storage.memory_chunk_id(record.id),),
         ).fetchone()
         self.assertEqual(bytes(row["embedding"]), storage.pack_float32(vector))
+
+    def test_stranded_recovery_preserves_include_dormant(self) -> None:
+        """The live-store recovery scan must keep the caller's attention scope."""
+
+        class _LaggingSearcher:
+            def _rowids_for_memory(
+                self,
+                *,
+                include_candidates=True,
+                include_dormant=False,
+            ):
+                self.include_candidates = include_candidates
+                self.include_dormant = include_dormant
+                return {1}
+
+            def hybrid_search(self, *_args, **_kwargs):
+                return [{"memory_id": "mem_missing", "score": 0.9}]
+
+        searcher = _LaggingSearcher()
+        store = SimpleNamespace(get=lambda _record_id: None)
+        with patch(
+            "daecore.memory.search.search_memory",
+            return_value=[],
+        ) as fallback:
+            hits = index_projection.hybrid_memory_hits(
+                searcher,
+                store,
+                "dormant recovery",
+                None,
+                limit=2,
+                include_candidates=False,
+                include_dormant=True,
+            )
+
+        self.assertEqual(hits, [])
+        self.assertFalse(searcher.include_candidates)
+        self.assertTrue(searcher.include_dormant)
+        fallback.assert_called_once_with(
+            store,
+            "dormant recovery",
+            limit=None,
+            include_dormant=True,
+        )
+
+    def test_memory_rowids_apply_candidate_and_dormant_posture_before_search(self) -> None:
+        from daecore.retrieval.searcher import SemanticSearcher
+
+        records = []
+        for attention in (
+            Attention.CANDIDATE,
+            Attention.ESTABLISHED,
+            Attention.DORMANT,
+        ):
+            records.append(
+                MemoryRecord(
+                    id=memory_id(f"{attention.value} projected memory"),
+                    content=f"{attention.value} projected memory",
+                    tier=MemoryTier.SHORT,
+                    attention=attention,
+                    content_types=["observation"],
+                )
+            )
+        index_projection.project_all_records(
+            self.conn,
+            records,
+            lambda texts: [_vec(0.5) for _ in texts],
+        )
+        self.conn.commit()
+        searcher = SemanticSearcher.__new__(SemanticSearcher)
+        searcher.conn = self.conn
+        searcher._facet_rowids_cache = {}
+
+        self.assertEqual(len(searcher._rowids_for_memory()), 2)
+        self.assertEqual(
+            len(searcher._rowids_for_memory(include_candidates=False)),
+            1,
+        )
+        self.assertEqual(
+            len(
+                searcher._rowids_for_memory(
+                    include_candidates=False,
+                    include_dormant=True,
+                )
+            ),
+            2,
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover

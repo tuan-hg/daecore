@@ -22,6 +22,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from daecore.memory.coordinates import Attention, governance, standing
 from daecore.memory.schema import MemoryRecord
 
 log = logging.getLogger(__name__)
@@ -101,6 +102,24 @@ def _end_of(v: MemoryRecord) -> datetime | None:
 _MIN_AWARE = datetime.min.replace(tzinfo=UTC)
 
 
+def _record_labels(record: MemoryRecord) -> dict[str, object]:
+    """Project one record through the current coordinate vocabulary."""
+
+    from daecore.memory.index_projection import index_content_types
+
+    return {
+        "tier": record.tier.value,
+        "attention": record.attention.value,
+        "origin": record.origin.value,
+        "origin_subtype": record.origin_subtype,
+        "standing": standing(record.origin, record.origin_subtype).value,
+        "governance": governance(record.origin).value,
+        "zone": record.zone,
+        "content_types": index_content_types(record),
+        "current": record.is_current,
+    }
+
+
 def versions_at(chain: list[MemoryRecord], at: datetime) -> list[MemoryRecord]:
     """Every version current at ``at`` — the co-valid set, newest-authored first.
 
@@ -146,11 +165,7 @@ def _substitute(item: dict, record: MemoryRecord) -> dict:
     out['text'] = record.content
     out['content'] = record.content
     out['chunk_id'] = None  # the predecessor is reaped — no live index chunk
-    if 'tier' in out:
-        out['tier'] = record.tier.value
-    if 'attention' in out:
-        out['attention'] = record.attention.value
-    out['current'] = record.is_current
+    out.update(_record_labels(record))
     return out
 
 
@@ -181,6 +196,8 @@ def apply_as_of(
     items: list[dict],
     at: datetime,
     store: Any,
+    *,
+    include_candidates: bool = True,
 ) -> tuple[list[dict], int, int, int]:
     """Rewrite a recall result list to the versions current at ``at``.
 
@@ -225,13 +242,20 @@ def apply_as_of(
         # flagged predecessor (or head) is dropped rather than resurrected into the
         # slot (see memory.policy.is_scanner_flagged).
         #
-        # Attention deliberately does NOT filter here: it is a present-time
+        # Dormancy deliberately does NOT filter here: it is a present-time
         # working-set posture, while as_of reconstructs validity at ``at``. A
         # revision that was current at ``at`` but has since decayed to dormant
-        # is still the honest answer to "what was believed then".
+        # is still the honest answer to "what was believed then". Candidate
+        # filtering is different: an explicit include_candidates=False is a
+        # caller-selected output contract and must still hold after historical
+        # substitution.
         versions = [
             v for v in versions
             if (getattr(v, 'metadata', None) or {}).get('scanner_flagged') is not True
+            and (
+                include_candidates
+                or v.attention is not Attention.CANDIDATE
+            )
         ]
         if not versions:
             dropped += 1
@@ -252,6 +276,7 @@ def apply_as_of(
 def resolve_history(
     items: list[dict], query: str, at: datetime, store: Any, *,
     limit: int = 20,
+    include_candidates: bool = True,
 ) -> tuple[list[dict], int, int, int]:
     """``apply_as_of`` with the candidate set a time-travel read actually needs.
 
@@ -278,7 +303,6 @@ def resolve_history(
 
     Historical store memory is installation-global, like the live channel.
     """
-    from daecore.memory.index_projection import index_content_types
     from daecore.memory.search import search_memory
 
     merged = list(items)
@@ -304,23 +328,25 @@ def resolve_history(
             # Content-safety: a scanner-flagged predecessor stays withheld even in
             # a historical (as_of) read (see memory.policy.is_scanner_flagged).
             continue
-        kinds = index_content_types(rec)
         seen.add(rec.id)
         admitted += 1
         merged.append({
-            'authority': 'generated_memory',
+            'channel': 'generated_memory',
             'memory_id': rec.id,
             'text': rec.content,
             'content': rec.content,
-            'tier': rec.tier.value if rec.tier else None,
-            'attention': rec.attention.value,
-            'current': rec.is_current,
+            'source': 'generated_memory',
             'linked_memory_ids': list(rec.linked_memory_ids),
-            'content_types': kinds,
             'score': h.score,
             'score_kind': 'lexical_overlap',
+            **_record_labels(rec),
         })
         if admitted >= limit:
             break
-    resolved, sub, drop, exp = apply_as_of(merged, at, store)
+    resolved, sub, drop, exp = apply_as_of(
+        merged,
+        at,
+        store,
+        include_candidates=include_candidates,
+    )
     return resolved[:limit], sub, drop, exp

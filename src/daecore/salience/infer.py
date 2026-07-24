@@ -183,10 +183,13 @@ class DaemonRetrievalBackend:
             except Exception:  # noqa: BLE001 — degrade explicitly, never break firing
                 searcher, embedding = None, None
         # Salience inference is consideration, not acknowledged delivery, so
-        # retrieval cannot mutate attention or the evidence ledger.
+        # retrieval cannot mutate attention or the evidence ledger. Candidate-
+        # attention records are a reactive-recall surface only: opt out
+        # explicitly here so they never enter proactive ranking or monitoring.
         result = retrieve_memory_context(
             self._get_store(), query, limit=limit,
             searcher=searcher, query_embedding=embedding,
+            include_candidates=False,
         )
         self._memory_degraded = bool(result.get('degraded', True))
         self._memory_degradation_reason = result.get('degradation_reason')
