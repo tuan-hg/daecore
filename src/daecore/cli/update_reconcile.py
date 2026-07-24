@@ -20,10 +20,8 @@ class ReconcileRule:
 
     `meta_key` is the anchor name read from stored fingerprints and compared
     against `package_fp()`. `command` is the CLI invocation this rule maps to
-    (argv tail, e.g. ``['refresh', '--all']``) -- informational/display for
-    most rules; the schema rule's executor additionally tries a cheaper
-    in-place migration first (see `cli.reconcile_commands`), but the
-    fingerprint comparison itself never knows that.
+    (argv tail, e.g. ``['refresh', '--all']``). The fingerprint comparison
+    itself never performs the action.
 
     `subject` names the on-disk artifact this rule converges ('index' or
     'store'). A rule is only ELIGIBLE for planning when its subject exists:

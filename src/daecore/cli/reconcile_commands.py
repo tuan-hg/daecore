@@ -8,9 +8,9 @@ into `update`'s control flow.
 
 Anchor ownership: this module does NOT write any meta anchor itself. Each
 underlying command owns its own anchor-on-success write, atomically with the
-work it did (`migrate_corpus_schema` / `build_global_index` write
-`schema_version` + `embedder_model` inside their own commit; `cmd_reclassify`
-writes `classifier_version` on an `--all` run -- see
+work it did (`build_global_index` writes `schema_version` +
+`embedder_model` inside its publication; `cmd_reclassify` writes
+`classifier_version` on an `--all` run -- see
 `daecore.cli.memory_commands._anchor_classifier_version`). That anchor-on-
 success-only discipline (so a FAILED reconcile leaves the OLD anchor and
 the next run re-attempts) falls out of each command's existing transactional
@@ -84,7 +84,7 @@ def _store_classifier_version(config) -> str | None:
     unprovisioned, or unsafe store reads as no anchor.
     """
     from daecore.memory import MemoryStore
-    from daecore.memory.migrations.content_migration import read_store_meta
+    from daecore.memory.facet_restamp import read_store_meta
     from daecore.memory.store import StoreNotProvisionedError
     from daecore.paths import store_on_disk
     from daecore.storage.fs_safety import StoreFsUnsafeError
@@ -197,12 +197,7 @@ def _eligible_rules(
 
 
 def _args_for(args, **overrides) -> argparse.Namespace:
-    """A minimal argparse.Namespace to drive `cmd_refresh` / `cmd_reclassify`
-    / `cmd_migrate_schema` in-process: the operator's ``--config`` (if any),
-    plus whatever each reconcile action needs set. All three read every
-    attribute via ``getattr(args, name, default)``, so a namespace carrying
-    only what is set here is safe -- it mirrors exactly how those verbs are
-    invoked from argparse (a bare namespace with just the parsed flags)."""
+    """Build the minimal namespace needed by an in-process reconcile action."""
     ns = argparse.Namespace(config=getattr(args, 'config', None))
     for key, value in overrides.items():
         setattr(ns, key, value)
@@ -211,9 +206,9 @@ def _args_for(args, **overrides) -> argparse.Namespace:
 
 def _run_rule(rule: ReconcileRule, args, config=None, *, flow=None) -> int:
     """Run one planned rule's reconcile action in-process. Each of
-    `cmd_refresh` / `cmd_reclassify` / `cmd_migrate_schema` renders subordinate
-    detail through ``flow``. The owning reconcile lifecycle retains the only
-    command header, dependency-order phase kinds, and terminal verdict.
+    `cmd_refresh` / `cmd_reclassify` renders subordinate detail through
+    ``flow``. The owning reconcile lifecycle retains the only command header,
+    dependency-order phase kinds, and terminal verdict.
 
     `config`, when given (the daemon convergence pass), is the already-resolved
     config each underlying command reconciles against -- so a workspace-launch
@@ -222,32 +217,8 @@ def _run_rule(rule: ReconcileRule, args, config=None, *, flow=None) -> int:
     its own config from `args` as before.
     """
     from daecore.cli.retrieval_commands import cmd_refresh
-    from daecore.cli.schema_commands import NEEDS_REBUILD, cmd_migrate_schema
 
-    if rule.name == 'schema':
-        # The schema rule's first action is always the cheap in-place
-        # migrate; `refresh --all` only runs when migrate reports
-        # NEEDS_REBUILD (no in-place path exists). This generalizes the
-        # pre-existing `_reconcile_schema` / detached-updater
-        # `reconcile_schema` behavior: those used to just HINT `daecore
-        # refresh`; the reconcile registry now RUNS it.
-        rc = cmd_migrate_schema(
-            _args_for(args), config_override=config, flow=flow,
-        )
-        if rc == NEEDS_REBUILD:
-            term.step(
-                'info', 'schema',
-                detail='no in-place path -- rebuilding via `refresh --all`',
-                stream=sys.stdout,
-            )
-            return cmd_refresh(
-                _args_for(args, rebuild_global=True, reembed_only=False),
-                config_override=config,
-                connected=True,
-                flow=flow,
-            )
-        return rc
-    if rule.name == 'embedder':
+    if rule.name in {'schema', 'embedder'}:
         return cmd_refresh(
             _args_for(args, rebuild_global=True, reembed_only=False),
             config_override=config,

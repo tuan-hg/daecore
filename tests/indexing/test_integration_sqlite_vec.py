@@ -124,16 +124,20 @@ class SqliteVecIntegrationTests(unittest.TestCase):
             storage.set_meta(conn, "indexed_at", str(int(time.time())))
 
             now = int(time.time())
+            from tests._helpers.chunks import make_chunk, project_chunks
+
             for seed in range(1, 6):
-                chunk = {
-                    "source": "test_source",
-                    "source_path": f"docs/chunk_{seed}.md",
-                    "section_path": f"## Chunk {seed}",
-                    "content": f"This is chunk number {seed} content for testing.",
-                    "date": None,
-                    "type": None,
-                    "title": f"Chunk {seed}",
-                }
+                # Projection stamps one source path at a time.
+                chunk = project_chunks([
+                    make_chunk(
+                        f"This is chunk number {seed} content for testing.",
+                        source="test_source",
+                        source_path=f"docs/chunk_{seed}.md",
+                        section_path=f"## Chunk {seed}",
+                        type=None,
+                        title=f"Chunk {seed}",
+                    )
+                ], source_name="test_source")[0]
                 rowid = storage.insert_chunk(
                     conn,
                     chunk=chunk,

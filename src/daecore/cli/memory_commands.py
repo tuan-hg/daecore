@@ -228,7 +228,8 @@ def cmd_remember(args):
         record = store.remember(
             args.content,
             tier=MemoryTier(args.tier),
-            source=args.source,
+            producer_kind='agent_write',
+            producer_id=args.source,
         )
     except KeyboardInterrupt:
         term.aborted(
@@ -276,18 +277,18 @@ def _corpus_reclassify_scope(
             if all_ws:
                 rows = conn.execute(
                     "SELECT id, source, source_path, section_path, content, "
-                    "metadata, workspace_id FROM chunks WHERE memory_class = 'corpus'"
+                    "metadata, workspace_id FROM chunks WHERE memory_id IS NULL"
                 ).fetchall()
                 out_of_scope = 0
             else:
                 rows = conn.execute(
                     "SELECT id, source, source_path, section_path, content, "
                     "metadata, workspace_id FROM chunks "
-                    "WHERE memory_class = 'corpus' AND workspace_id = ?",
+                    "WHERE memory_id IS NULL AND workspace_id = ?",
                     (workspace_id,),
                 ).fetchall()
                 total = conn.execute(
-                    "SELECT COUNT(*) AS n FROM chunks WHERE memory_class = 'corpus'"
+                    "SELECT COUNT(*) AS n FROM chunks WHERE memory_id IS NULL"
                 ).fetchone()
                 out_of_scope = (total['n'] if total else 0) - len(rows)
         except Exception:
@@ -370,7 +371,8 @@ def _restamp_corpus_chunks(
     workspace_configs: dict[str, object] | None = None,
 ) -> int:
     """Re-run the classifier over `corpus_rows` (see `_corpus_reclassify_scope`)
-    and write the resolved facets back via `storage.update_chunk_facets` --
+    and write the resolved facets back via
+    `storage.update_chunk_classifier_stamp` --
     NO re-embed (`vec_chunks`/`chunks_fts` are untouched). Reuses the SAME
     ingest-time planner (`_classify_and_stamp_facets`) so a deterministically
     stamped row (frontmatter/override/source-name) is left alone exactly as
@@ -418,14 +420,11 @@ def _restamp_corpus_chunks(
                 facet_cache=facet_cache, workspace_id=ws_id,
             )
             for row in group:
-                storage.update_chunk_facets(
+                storage.update_chunk_classifier_stamp(
                     conn, row['id'],
                     content_type=row.get('content_type'),
                     content_types=row.get('content_types'),
-                    lifecycle_state=row.get('lifecycle_state'),
-                    authority=row.get('authority'),
                     facet_confidence=row.get('facet_confidence'),
-                    action_vector=row.get('action_vector'),
                     corpus_date=row.get('corpus_date'),
                     facet_posteriors=row.get('facet_posteriors'),
                     classifier_version=row.get('classifier_version'),
@@ -460,7 +459,7 @@ def _anchor_classifier_version(config, store) -> None:
     """
     from daecore import storage
     from daecore.inference import comprehension_classifier as cc
-    from daecore.memory.migrations.content_migration import write_store_meta
+    from daecore.memory.facet_restamp import write_store_meta
     from daecore.storage.index_generations import index_exists
 
     version = cc.CLASSIFIER_BUNDLE.classifier_version
@@ -690,9 +689,9 @@ def _cmd_reclassify_locked(
 
     from daecore import term
     from daecore.inference import comprehension_classifier as cc
-    from daecore.memory.migrations.content_migration import (
+    from daecore.memory.facet_restamp import (
         backup_store,
-        needs_migration,
+        needs_facet_restamp,
         restamp_records,
     )
     from daecore.paths import home
@@ -753,7 +752,7 @@ def _cmd_reclassify_locked(
     else:
         term.header('daecore memory reclassify', scope_label, stream=sys.stdout)
     term.step('info', 'store', detail=str(store.memory_dir), stream=sys.stdout)
-    stale = sum(1 for r in memory_records if needs_migration(r))
+    stale = sum(1 for r in memory_records if needs_facet_restamp(r))
     term.step(
         'info', 'memory',
         detail=(
@@ -1034,7 +1033,13 @@ def cmd_memory_search(args):
 
     store = _memory_store(args)
     tier = MemoryTier(args.tier) if args.tier else None
-    hits = search_memory(store, args.query, tier=tier, limit=args.limit)
+    hits = search_memory(
+        store,
+        args.query,
+        tier=tier,
+        limit=args.limit,
+        include_dormant=bool(getattr(args, 'include_dormant', False)),
+    )
     if args.format == 'json':
         data.emit_json([
             {
@@ -1053,7 +1058,7 @@ def cmd_memory_search(args):
         for hit in hits:
             lines.extend([
                 f"[{hit.score:.3f}] {hit.record.id} "
-                f"({hit.record.tier.value}, {hit.record.state.value})",
+                f"({hit.record.tier.value}, {hit.record.attention.value})",
                 f"  {hit.record.content}",
                 f"  reasons: {', '.join(hit.reasons)}",
             ])
@@ -1062,32 +1067,34 @@ def cmd_memory_search(args):
 
 
 def cmd_brief(args):
-    """Build an agent-facing memory brief and reinforce included memories."""
-    from daecore.memory import MemoryEventType, MemoryStoreLockTimeout, search_memory
+    """Build a read-only agent-facing memory brief."""
+    from daecore.memory import MemoryStoreLockTimeout, search_memory
 
     try:
         store = _memory_store(args)
-        hits = search_memory(store, args.query, limit=args.limit)
-        ids = [hit.record.id for hit in hits]
-        for hit in hits:
-            store.activate(
-                hit.record.id,
-                MemoryEventType.BRIEF,
-                reason='included in daecore brief',
-                coactivated_ids=[i for i in ids if i != hit.record.id],
-            )
+        hits = search_memory(
+            store,
+            args.query,
+            limit=args.limit,
+            include_dormant=bool(getattr(args, 'include_dormant', False)),
+        )
     except MemoryStoreLockTimeout as exc:
         term.step('fail', 'memory store busy', detail=str(exc), stream=sys.stderr)
         term.fix_hint(f'daecore brief {args.query}', stream=sys.stderr)
         return exit_codes.FAILED
     except KeyboardInterrupt:
-        term.aborted(
-            'completed activations may remain; inspect brief history before retry',
-            stream=sys.stderr,
-        )
+        term.aborted('brief interrupted before rendering', stream=sys.stderr)
         return exit_codes.INTERRUPTED
     except OSError as exc:
-        return _render_store_io_failure(exc, f'daecore brief {args.query}')
+        # brief is read-only: an I/O failure here never leaves partial writes.
+        term.step(
+            'fail',
+            'memory store I/O failed',
+            detail=f'{exc}; brief is read-only — no state changed',
+            stream=sys.stderr,
+        )
+        term.fix_hint(f'daecore brief {args.query}', stream=sys.stderr)
+        return exit_codes.FAILED
     if args.format == 'json':
         data.emit_json([
             {
@@ -1127,6 +1134,7 @@ def cmd_memory_activate(args):
             MemoryEventType(args.event),
             reason=args.reason,
             coactivated_ids=args.coactivate or [],
+            operator_attributed=True,
         )
     except KeyError:
         term.step(
@@ -1162,7 +1170,7 @@ def cmd_memory_decay(args):
         report = apply_decay(_memory_store(args), apply=args.apply)
     except KeyboardInterrupt:
         term.aborted(
-            'completed lifecycle changes may remain; preview decay before retry',
+            'completed attention changes may remain; preview decay before retry',
             stream=sys.stderr,
         )
         return exit_codes.INTERRUPTED
@@ -1173,108 +1181,6 @@ def cmd_memory_decay(args):
             return _render_store_io_failure(exc, 'daecore memory decay --apply')
         return _render_store_preview_io_failure(exc, 'daecore memory decay')
     data.emit_json(report)
-    return exit_codes.OK
-
-
-def cmd_memory_resolve(args):
-    """Resolve generated-memory conflicts automatically."""
-    from daecore.memory import MemoryStoreLockTimeout, resolve_conflicts
-
-    try:
-        decisions = resolve_conflicts(_memory_store(args), apply=args.apply)
-    except KeyboardInterrupt:
-        term.aborted(
-            'completed audited supersessions may remain; inspect conflicts before retry',
-            stream=sys.stderr,
-        )
-        return exit_codes.INTERRUPTED
-    except MemoryStoreLockTimeout as exc:
-        return _render_store_busy(exc, 'daecore memory resolve-conflicts --apply')
-    except OSError as exc:
-        if args.apply:
-            return _render_store_io_failure(
-                exc, 'daecore memory resolve-conflicts --apply',
-            )
-        return _render_store_preview_io_failure(
-            exc, 'daecore memory resolve-conflicts',
-        )
-    data.emit_json([d.to_dict() for d in decisions])
-    return exit_codes.OK
-
-
-def cmd_memory_conflicts(args):
-    """Emit generated-memory conflict packets for agent reasoning."""
-    from daecore.memory import build_conflict_packets
-
-    packets = build_conflict_packets(_memory_store(args))
-    if args.format == 'json':
-        data.emit_json(packets)
-        return exit_codes.OK
-    if not packets:
-        term.step('info', 'no generated-memory conflicts found', stream=sys.stdout)
-        term.summary('no memory conflicts found', stream=sys.stdout)
-        return exit_codes.OK
-    lines: list[str] = []
-    for packet in packets:
-        lines.extend([
-            f"## {packet['conflict_id']}",
-            f"- suggested_action: {packet['suggested_action']}",
-            f"- suggested_winner_id: {packet['suggested_winner_id']}",
-            f"- suggested_loser_id: {packet['suggested_loser_id']}",
-            f"- confidence: {packet['suggested_confidence']:.3f}",
-            '- records:',
-        ])
-        for record in packet['records']:
-            lines.append(
-                f"  - {record['id']} [{record['tier']}/{record['state']}]: "
-                f"{record['content']}"
-            )
-        lines.append('')
-    data.emit('\n'.join(lines))
-    return exit_codes.OK
-
-
-def cmd_memory_apply_resolution(args):
-    """Apply a primary-agent conflict-resolution decision JSON file."""
-    from daecore.memory import MemoryStoreLockTimeout, apply_agent_resolution
-
-    try:
-        decision = json.loads(Path(args.decision).read_text(encoding='utf-8'))
-    except (OSError, ValueError) as exc:
-        term.step(
-            'fail', 'resolution decision missing or invalid', detail=str(exc),
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore memory conflicts --format json', stream=sys.stderr)
-        return exit_codes.FAILED
-    try:
-        result = apply_agent_resolution(
-            _memory_store(args),
-            decision,
-            min_confidence=args.min_confidence,
-        )
-    except KeyboardInterrupt:
-        term.aborted(
-            'completed audited correction may remain; inspect conflicts before retry',
-            stream=sys.stderr,
-        )
-        return exit_codes.INTERRUPTED
-    except MemoryStoreLockTimeout as exc:
-        return _render_store_busy(
-            exc, f'daecore memory apply-resolution --decision {args.decision}',
-        )
-    except ValueError as exc:
-        term.step(
-            'fail', 'resolution decision could not be applied', detail=str(exc),
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore memory conflicts --format json', stream=sys.stderr)
-        return exit_codes.FAILED
-    except OSError as exc:
-        return _render_store_io_failure(
-            exc, f'daecore memory apply-resolution --decision {args.decision}',
-        )
-    data.emit_json(result)
     return exit_codes.OK
 
 
@@ -1313,7 +1219,7 @@ def cmd_memory_synthesize(args):
 
 
 def cmd_memory_budget(args):
-    """Report generated-memory active caps, bytes, and archive candidates."""
+    """Report generated-memory working caps, bytes, and dormancy candidates."""
     from daecore.memory import memory_budget_report
 
     report = memory_budget_report(_memory_store(args))
@@ -1323,14 +1229,14 @@ def cmd_memory_budget(args):
     lines = [
         '# Memory budget',
         f"- total_records: {report['total_records']}",
-        f"- active_records: {report['active_records']}",
+        f"- working_records: {report['working_records']}",
         f"- total_edges: {report['total_edges']}",
         f"- total_bytes: {report['total_bytes']}",
     ]
     for tier, detail in report['tiers'].items():
         lines.append(
-            f"- {tier}: active={detail['active_count']}/{detail['active_cap']} "
-            f"over={detail['over_active_cap']} bytes={detail['bytes']}"
+            f"- {tier}: working={detail['working_count']}/{detail['working_cap']} "
+            f"over={detail['over_working_cap']} bytes={detail['bytes']}"
         )
     data.emit('\n'.join(lines))
     return exit_codes.OK
@@ -1358,8 +1264,8 @@ def cmd_memory_graph(args):
 def cmd_memory_map(args):
     """Report a generated-memory inventory, or list records matching filters.
 
-    No filters/flags renders the type/tier/lifecycle/workspace/class dashboard;
-    any of --type/--tier/--lifecycle/--workspace/--flagged/--all switches to a
+    No filters/flags renders the current coordinate dashboard; any of
+    --type/--tier/--attention/--workspace/--flagged/--all switches to a
     filtered record listing. Does not duplicate `memory budget` (size/cap),
     `memory graph` (coactivation), or `report stats` (index health) — see
     daecore.memory.inventory's module docstring.
@@ -1368,7 +1274,7 @@ def cmd_memory_map(args):
 
     store = _memory_store(args)
     filters_requested = bool(
-        args.type or args.tier or args.lifecycle or args.workspace
+        args.type or args.tier or args.attention or args.workspace
         or args.flagged or args.all
     )
 
@@ -1393,7 +1299,7 @@ def cmd_memory_map(args):
             records,
             content_type=args.type,
             tier=args.tier,
-            lifecycle=args.lifecycle,
+            attention=args.attention,
             workspace=args.workspace,
             flagged=args.flagged,
             limit=limit,
@@ -1402,7 +1308,7 @@ def cmd_memory_map(args):
             'filters': {
                 'type': args.type,
                 'tier': args.tier,
-                'lifecycle': args.lifecycle,
+                'attention': args.attention,
                 'workspace': args.workspace,
                 'flagged': args.flagged,
                 'limit': limit,
@@ -1488,7 +1394,8 @@ def _render_memory_inventory(report, *, stream) -> None:
     barw = 14
 
     title = (
-        f"Memory inventory   {totals['active_records']:,} active · "
+        f"Memory inventory   {totals['current_records']:,} current · "
+        f"{totals['working_records']:,} working · "
         f"{totals['total_records']:,} total"
     )
     out = ['', term.style(title, 'bold', stream=stream), '']
@@ -1503,7 +1410,7 @@ def _render_memory_inventory(report, *, stream) -> None:
     # High-cardinality dimensions render as small horizontal bar charts.
     for label, counts, residual in (
         ('By type', report['by_type'], 'other'),
-        ('Lifecycle', report['by_lifecycle'], None),
+        ('By attention', report['by_attention'], None),
     ):
         out.append('  ' + term.style(f'{diamond} {label}', 'dim', stream=stream))
         items = _ranked(counts, residual)
@@ -1529,7 +1436,8 @@ def _render_memory_inventory(report, *, stream) -> None:
     store_name = storage.get('name') or 'store'
     compact = [
         (diamond, 'By tier', _join_counts(report['by_tier'])),
-        (diamond, 'Class', _join_counts(report['by_class'])),
+        (diamond, 'By origin', _join_counts(report['by_origin'])),
+        (diamond, 'Governance', _join_counts(report['by_governance'])),
         (diamond, 'Workspace',
          _join_counts(report['by_workspace'], residual='(unattributed)')),
         (' ', 'Flagged',
@@ -1565,7 +1473,8 @@ def _render_memory_listing(listing, *, stream) -> None:
     for row in records:
         flag_note = '  [flagged]' if row['flagged'] else ''
         detail = (
-            f"{row['content_type']} · {row['tier']} · {row['lifecycle']} · "
+            f"{row['content_type']} · {row['tier']} · {row['attention']} · "
+            f"{'current' if row['current'] else 'historical'} · "
             f"{row['workspace']} · {row['created_at']}{flag_note} "
             f"{term.arrow(stream)} {row['summary']}"
         )
@@ -1653,7 +1562,7 @@ def cmd_memory_compact(args):
         plan = memory_compaction_plan(_memory_store(args), apply=args.apply)
     except KeyboardInterrupt:
         term.aborted(
-            'completed archive changes may remain; preview compaction before retry',
+            'completed dormancy changes may remain; preview compaction before retry',
             stream=sys.stderr,
         )
         return exit_codes.INTERRUPTED
@@ -1672,14 +1581,15 @@ def cmd_memory_compact(args):
         '# Memory compaction',
         f"- applied: {plan['applied']}",
         f"- synthesis_candidates: {len(plan['synthesis_candidates'])}",
-        f"- archive_candidates: {len(plan['archive_candidates'])}",
-        f"- archived_ids: {len(plan['archived_ids'])}",
+        f"- dormancy_candidates: {len(plan['dormancy_candidates'])}",
+        f"- dormant_ids: {len(plan['dormant_ids'])}",
     ]))
     return exit_codes.OK
 
 
 def cmd_memory_sync_native(args):
     """Synchronize consented Claude/Codex native-memory files."""
+    from daecore.memory import MemoryStoreLockTimeout
     from daecore.memory.native_import import sync_native_memory_sources
 
     config = _load_config(args)
@@ -1691,9 +1601,23 @@ def cmd_memory_sync_native(args):
             confirm_detected=args.confirm_detected,
         )
 
+    def _render_lock_busy(exc: MemoryStoreLockTimeout) -> int:
+        # Designed failure: another holder owns the store lock. Completed
+        # imports remain valid; re-running converges.
+        term.step(
+            'fail',
+            'memory store busy',
+            detail=f'MemoryStoreLockTimeout: {exc}',
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore memory sync-native', stream=sys.stderr)
+        return exit_codes.FAILED
+
     if args.format == 'json':
         try:
             report = _sync()
+        except MemoryStoreLockTimeout as exc:
+            return _render_lock_busy(exc)
         except KeyboardInterrupt:
             term.aborted(
                 'completed imports remain valid; synchronization is safe to re-run',
@@ -1706,8 +1630,9 @@ def cmd_memory_sync_native(args):
             'files_seen': report.files_seen,
             'records_imported': report.records_imported,
             'records_updated': report.records_updated,
-            'records_archived': report.records_archived,
-            'records_pruned': report.records_pruned,
+            'records_withdrawn': report.records_withdrawn,
+            'records_pending_removal': report.records_pending_removal,
+            'transient_unavailable_sources': report.transient_unavailable_sources,
             'skipped_unchanged': report.skipped_unchanged,
             'skipped_tombstoned': report.skipped_tombstoned,
             'scanner_flagged': report.scanner_flagged,
@@ -1726,10 +1651,13 @@ def cmd_memory_sync_native(args):
         flow.stage(
             'apply',
             'Synchronize native memory',
-            detail='scan + import + archive + prune',
+            detail='scan + import + fail-open reconciliation',
         )
         try:
             report = _sync()
+        except MemoryStoreLockTimeout as exc:
+            flow.finish('failed', detail='memory store lock is held')
+            return _render_lock_busy(exc)
         except KeyboardInterrupt:
             term.aborted(
                 'completed imports remain valid; synchronization is safe to re-run',
@@ -1751,11 +1679,21 @@ def cmd_memory_sync_native(args):
         records_detail = (
             f"{report.records_imported} imported, "
             f"{report.records_updated} updated, "
-            f"{report.records_archived} archived, "
-            f"{report.records_pruned} pruned, "
+            f"{report.records_withdrawn} withdrawn, "
+            f"{report.records_pending_removal} awaiting confirmation, "
             f"{report.skipped_unchanged} unchanged"
         )
         term.step('info', 'records', detail=records_detail, stream=sys.stdout)
+        if report.transient_unavailable_sources:
+            term.step(
+                'warn',
+                'source availability',
+                detail=(
+                    f'{report.transient_unavailable_sources} unavailable; '
+                    'records retained for re-check'
+                ),
+                stream=sys.stdout,
+            )
         if report.skipped_tombstoned:
             term.step(
                 'info', 'tombstoned skips',

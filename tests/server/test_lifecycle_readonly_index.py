@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from daecore import storage
 from daecore.server import lifecycle
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -41,7 +41,7 @@ def _config(index_path: Path) -> MagicMock:
 
 
 def _sqlite_index(path: Path, *, rows: int) -> None:
-    conn = sqlite3.connect(path)
+    conn = storage.open_db(path)
     try:
         conn.execute("CREATE TABLE chunks (id TEXT PRIMARY KEY)")
         conn.executemany(
@@ -85,14 +85,14 @@ def test_get_searcher_does_not_restore_retired_in_place_backup(monkeypatch, tmp_
 
     assert lifecycle._get_searcher() is searcher
 
-    conn = sqlite3.connect(index_path)
+    conn = storage.open_db(index_path)
     try:
         restored_count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     finally:
         conn.close()
     # Runtime compatibility for the retired in-place rebuild is deliberately
-    # gone. The one-time encrypt-index migration inventories and removes this
-    # plaintext artifact; normal serving must not revive it.
+    # gone. The encrypted-only runtime inventories this plaintext artifact;
+    # normal serving must not revive it.
     assert restored_count == 0
 
 

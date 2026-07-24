@@ -13,7 +13,6 @@ build_graph rebuilds when those change.
 from __future__ import annotations
 
 import os
-import sqlite3
 import sys
 import tempfile
 import types
@@ -61,7 +60,9 @@ class LiveSignatureTests(unittest.TestCase):
             pass
 
     def _make_db(self, *, nonce: str, micro: str, chunk_count: int) -> None:
-        conn = sqlite3.connect(str(self.db_path))
+        from daecore import storage
+
+        conn = storage.open_db(self.db_path)
         try:
             conn.execute(
                 'CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY, source TEXT NOT NULL, '
@@ -152,7 +153,9 @@ class LiveSignatureTests(unittest.TestCase):
         cfg = load_config()
         graph_sig = _live_index_signature(cfg)
         # Pull the same fields from the DB to feed the server helper.
-        conn = sqlite3.connect(str(self.db_path))
+        from daecore import storage
+
+        conn = storage.open_db_readonly(self.db_path)
         try:
             def row(key: str):
                 return (

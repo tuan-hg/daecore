@@ -20,7 +20,6 @@ from daecore.memory.forget import (
     required_confirmation_phrase,
     schedule_forget,
 )
-from daecore.memory.schema import memory_id
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
 
@@ -34,7 +33,7 @@ def _config(root):
 def _remember(store: MemoryStore, content: str, *, now: datetime, workspace_id=None):
     return store.remember(
         content,
-        types=['observation'],
+        content_types=['observation'],
         workspace_id=workspace_id,
         now=now,
     )
@@ -300,7 +299,6 @@ def test_encrypted_store_forget_snapshot_is_ciphertext_and_recovers(
         assert snapshot is not None
     manifest = json.loads((snapshot / 'manifest.json').read_text(encoding='utf-8'))
     snapshot_store = snapshot / 'memory' / 'store.enc'
-    assert manifest['snapshot_backend'] == 'sqlcipher'
     assert manifest['files'] == {'store': 'memory/store.enc'}
     assert snapshot_store.is_file()
     assert b'encrypted recovery body' not in snapshot_store.read_bytes()
@@ -313,81 +311,6 @@ def test_encrypted_store_forget_snapshot_is_ciphertext_and_recovers(
     assert recovered.records_recovered == 1
     with _forget_authority():
         assert MemoryStore(config).get(target.id).content == 'encrypted recovery body'
-
-
-def _forget_snapshot_with_scope_value(tmp_path, scope_value):
-    """Run a real forget, then forge the retired `scope` key onto the
-    snapshot's record rows — reproducing a snapshot written before workspace
-    attribution (no supported write path can produce the key anymore).
-
-    Runs under its own forget scope: callers are ``own_operation_authority``
-    tests, so no ambient scope exists.
-    """
-    config = _config(tmp_path)
-    now = datetime(2026, 5, 22, tzinfo=UTC)
-    with _forget_authority():
-        store = MemoryStore(config)
-        target = _remember(store, 'legacy snapshot body', now=now)
-        schedule_forget(
-            config,
-            ForgetSelector(before=now + timedelta(minutes=1)),
-            confirmation=required_confirmation_phrase(1),
-            now=now,
-            delay_hours=1,
-        )
-        executed = execute_due_forgets(config, now=now + timedelta(hours=2))
-        snapshot = executed[0].snapshot_path
-    records_file = snapshot / 'memory' / 'records.jsonl'
-    rows = [
-        json.loads(line)
-        for line in records_file.read_text(encoding='utf-8').splitlines()
-        if line.strip()
-    ]
-    rows[0]['scope'] = scope_value
-    records_file.write_text(
-        '\n'.join(json.dumps(row) for row in rows) + '\n', encoding='utf-8',
-    )
-    return config, snapshot, target, now
-
-
-@pytest.mark.own_operation_authority
-def test_recover_restores_snapshot_rows_that_predate_workspace_attribution(tmp_path):
-    # The retired free-text scope NEVER contributed to a record id: `memory_id`
-    # hashed normalized content alone, in this schema and the one before it. So
-    # a row carrying a scope is already keyed exactly as the current algorithm
-    # would key it, and it restores. Refusing it would make forget — whose
-    # whole safety story is the recovery window — irreversible for every
-    # snapshot taken before the attribution migration.
-    config, snapshot, target, now = _forget_snapshot_with_scope_value(
-        tmp_path, 'agentaugment',
-    )
-    with _recover_authority():
-        recovered = recover_forget_snapshot(config, snapshot, now=now + timedelta(days=1))
-    assert recovered.records_recovered == 1
-    with _forget_authority():
-        restored = MemoryStore(config).get(target.id)
-    assert restored is not None
-    assert restored.content == target.content
-    # The id-integrity claim, asserted rather than assumed: the restored id is
-    # what the live content-only algorithm mints for that same content.
-    assert restored.id == memory_id(restored.content)
-    # The dead field is dropped, not carried: attribution degrades visibly to
-    # unattributed instead of inventing an identity for it.
-    assert restored.workspace_id is None
-
-
-@pytest.mark.own_operation_authority
-def test_recover_accepts_rows_whose_scope_key_is_null(tmp_path):
-    # A null scope key (the old serializer emitted it unset) is content-keyed
-    # and fully compatible — refusing it would be over-refusal.
-    config, snapshot, target, now = _forget_snapshot_with_scope_value(
-        tmp_path, None,
-    )
-    with _recover_authority():
-        recovered = recover_forget_snapshot(config, snapshot, now=now + timedelta(days=1))
-    assert recovered.records_recovered == 1
-    with _forget_authority():
-        assert MemoryStore(config).get(target.id) is not None
 
 
 def test_execute_due_forgets_does_not_delete_until_executing_state_is_persisted(
@@ -490,6 +413,27 @@ def test_recover_refuses_expired_snapshot(tmp_path):
         )
 
 
+def test_recover_refuses_noncurrent_snapshot_schema(tmp_path):
+    """Recovery is exact-schema after the one-user cutover, not a migration path."""
+    from daecore.memory.forget import (
+        FORGET_SCHEMA_VERSION,
+        FORGET_SNAPSHOT_KIND,
+    )
+
+    snapshot = tmp_path / 'old-forget-snapshot'
+    snapshot.mkdir()
+    (snapshot / 'manifest.json').write_text(
+        json.dumps({
+            'kind': FORGET_SNAPSHOT_KIND,
+            'schema_version': FORGET_SCHEMA_VERSION - 1,
+        }),
+        encoding='utf-8',
+    )
+
+    with pytest.raises(ForgetError, match='is not the current schema'):
+        recover_forget_snapshot(_config(tmp_path), snapshot)
+
+
 def test_recover_refuses_unreadable_expiry_with_forget_error(tmp_path):
     """A present-but-garbage expiry is as unevaluable as a missing one: the
     refusal must be the typed ForgetError, not a TypeError from comparing
@@ -533,15 +477,61 @@ def test_recover_refuses_snapshot_member_outside_snapshot_directory(tmp_path):
     snapshot = executed.snapshot_path
     assert snapshot is not None
 
-    outside = snapshot.parent / 'outside-records.jsonl'
-    outside.write_text('{}\n', encoding='utf-8')
+    outside = snapshot.parent / 'outside.enc'
+    outside.write_bytes(b'not a snapshot')
     manifest_path = snapshot / 'manifest.json'
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    manifest['files']['records'] = '../outside-records.jsonl'
+    manifest['files']['store'] = '../outside.enc'
     manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
 
     with pytest.raises(ForgetError, match='must stay within the snapshot directory'):
         recover_forget_snapshot(config, snapshot, now=now + timedelta(days=1))
+
+
+def test_operator_forget_tombstones_imported_content_against_resurrection(
+    tmp_path,
+):
+    from daecore.memory.native_import import (
+        discover_native_memory_sources,
+        import_native_memory_sources,
+        read_import_tombstones,
+        record_consent,
+    )
+
+    native_home = tmp_path / 'native-home'
+    memory_dir = native_home / '.codex' / 'memories'
+    memory_dir.mkdir(parents=True)
+    source_file = memory_dir / 'raw_memories.md'
+    source_file.write_text(
+        'Imported content the operator explicitly removes.',
+        encoding='utf-8',
+    )
+    source = discover_native_memory_sources(native_home)[0]
+    record_consent(source)
+    config = _config(tmp_path)
+    imported = import_native_memory_sources(config, [source], classifier=None)
+    assert imported.records_imported == 1
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    scheduled = schedule_forget(
+        config,
+        ForgetSelector(all_records=True),
+        confirmation=required_confirmation_phrase(1, all_records=True),
+        now=now,
+        delay_hours=1,
+    )
+
+    execute_due_forgets(config, now=now + timedelta(hours=2))
+
+    assert MemoryStore(config).list_records(include_inactive=True) == []
+    tombstones = read_import_tombstones()
+    assert len(tombstones) == 1
+    assert tombstones[0]['source_path'] == str(source_file.resolve())
+    assert tombstones[0]['reason'] == f'operator-forget:{scheduled.forget_id}'
+    assert 'deleted_at' in tombstones[0]
+
+    blocked = import_native_memory_sources(config, [source], classifier=None)
+    assert blocked.skipped_tombstoned == 1
+    assert MemoryStore(config).list_records(include_inactive=True) == []
 
 
 

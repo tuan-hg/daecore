@@ -2,48 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from daecore.doctor.checks._common import DoctorFinding, _store_presence
 
 # === Memory store helpers + checks ===
-
-
-def _jsonl_summary(path: Path, count_fields: tuple[str, ...] = ()) -> dict:
-    summary = {
-        'path': str(path),
-        'exists': path.exists(),
-        'valid_lines': 0,
-        'invalid_lines': 0,
-        'read_error': None,
-        'field_counts': {field: {} for field in count_fields},
-    }
-    if not path.exists():
-        return summary
-
-    try:
-        with path.open('r', encoding='utf-8') as handle:
-            for raw in handle:
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    summary['invalid_lines'] += 1
-                    continue
-                if not isinstance(obj, dict):
-                    summary['invalid_lines'] += 1
-                    continue
-                summary['valid_lines'] += 1
-                for field in count_fields:
-                    value = str(obj.get(field) or 'unknown')
-                    counts = summary['field_counts'][field]
-                    counts[value] = counts.get(value, 0) + 1
-    except OSError as exc:
-        summary['read_error'] = f'{type(exc).__name__}: {exc}'
-    return summary
 
 
 def _memory_stats(config) -> dict:
@@ -55,7 +18,7 @@ def _memory_stats(config) -> dict:
         'active_records': 0,
         'events': 0,
         'edges': 0,
-        'states': {},
+        'attention': {},
         'tiers': {},
         'files': {},
         'issues': [],
@@ -93,35 +56,7 @@ def _memory_stats(config) -> dict:
     stats['path'] = str(store.memory_dir)
     stats['exists'] = store.memory_dir.exists()
 
-    if getattr(store, 'backend_kind', None) == 'sqlcipher':
-        return _sqlcipher_memory_stats(store, stats)
-
-    files = {
-        'records': _jsonl_summary(store.records_path, ('state', 'tier')),
-        'events': _jsonl_summary(store.events_path),
-        'edges': _jsonl_summary(store.edges_path),
-    }
-    stats['files'] = files
-    stats['records'] = files['records']['valid_lines']
-    stats['events'] = files['events']['valid_lines']
-    stats['edges'] = files['edges']['valid_lines']
-    stats['states'] = dict(sorted(files['records']['field_counts']['state'].items()))
-    stats['tiers'] = dict(sorted(files['records']['field_counts']['tier'].items()))
-    stats['active_records'] = stats['states'].get('active', 0)
-
-    for label, file_stats in files.items():
-        read_error = file_stats.get('read_error')
-        if read_error:
-            stats['issues'].append(f'{label}.jsonl read failed: {read_error}')
-        invalid = file_stats.get('invalid_lines', 0)
-        if invalid:
-            stats['issues'].append(f'{label}.jsonl has {invalid} invalid JSONL line(s)')
-
-    if any('read failed' in issue for issue in stats['issues']):
-        stats['status'] = 'FAIL'
-    elif stats['issues']:
-        stats['status'] = 'WARN'
-    return stats
+    return _populate_memory_stats(store, stats)
 
 
 def _counter_field(values, attr: str) -> dict[str, int]:
@@ -144,8 +79,8 @@ def _virtual_table_summary(path: Path | None, rows: int) -> dict:
     }
 
 
-def _sqlcipher_memory_stats(store, stats: dict) -> dict:
-    """Populate doctor memory stats from SQLCipher rows instead of JSONL stubs."""
+def _populate_memory_stats(store, stats: dict) -> dict:
+    """Populate doctor memory stats from the canonical encrypted store."""
     try:
         records = store.list_records(include_inactive=True)
         events = store.list_events()
@@ -170,9 +105,13 @@ def _sqlcipher_memory_stats(store, stats: dict) -> dict:
     stats['records'] = len(records)
     stats['events'] = len(events)
     stats['edges'] = len(edges)
-    stats['states'] = _counter_field(records, 'state')
+    stats['attention'] = _counter_field(records, 'attention')
     stats['tiers'] = _counter_field(records, 'tier')
-    stats['active_records'] = stats['states'].get('active', 0)
+    # Recall-eligible attentions; dormant records are retained but not served.
+    stats['active_records'] = (
+        stats['attention'].get('candidate', 0)
+        + stats['attention'].get('established', 0)
+    )
     return stats
 
 
@@ -194,7 +133,7 @@ def _check_memory_store_from_stats(stats: dict) -> DoctorFinding:
     msg = (
         f"{path} ({stats['records']} records, {stats['active_records']} active; "
         f"{stats['events']} events; {stats['edges']} edges; "
-        f"states: {_format_count_map(stats['states'])}; "
+        f"attention: {_format_count_map(stats['attention'])}; "
         f"tiers: {_format_count_map(stats['tiers'])})"
     )
     issues = stats.get('issues') or []

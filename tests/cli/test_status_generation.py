@@ -27,7 +27,6 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import sqlite3
 from argparse import Namespace
 from pathlib import Path
 from unittest import mock
@@ -57,8 +56,16 @@ def home(tmp_path, monkeypatch):
 
 
 def _publish(base: Path, generation: int) -> Path:
+    from daecore import storage
+
     target = generation_path(base, generation)
-    sqlite3.connect(str(target)).close()
+    conn = storage.open_db(target)
+    try:
+        conn.execute('CREATE TABLE proof(value TEXT)')
+        conn.commit()
+        conn.execute('PRAGMA journal_mode=DELETE')
+    finally:
+        conn.close()
     commit_generation(base, target)
     return target
 

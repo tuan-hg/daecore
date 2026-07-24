@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from daecore.doctor.checks._common import DoctorFinding, _store_presence
@@ -331,8 +330,9 @@ def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
             'setup-schema-version', 'WARN',
             f'{len(drift)} encrypted store(s) report encrypted_schema_version '
             f'!= {ENCRYPTED_SCHEMA_VERSION}: {first}'
-            f'{" (+more)" if len(drift) > 3 else ""}. Newer runtime may be '
-            f'needed, or the store may pre-date the current schema stamp.',
+            f'{" (+more)" if len(drift) > 3 else ""}. Setup will not convert '
+            'a non-current store; restore a current-schema backup or run the '
+            'runtime that owns the stored schema.',
             payload=EncStoreFailure(
                 failure_mode='ecs_schema_version_drift',
                 project_id=affected_ids[0] if len(affected_ids) == 1 else None,
@@ -357,89 +357,22 @@ def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
 
 
 def _check_setup_schema_version(config) -> DoctorFinding:
-    """FAIL if the memory store is from a newer Daecore than this runtime supports.
+    """Report encrypted-store schema drift from the current runtime.
 
-    Read-only counterpart to the install-time schema-version auto-detect.
-    The actual refusal-to-install happens in ``daecore install``; this
-    check surfaces the same drift in ``daecore doctor`` output so a user
-    who notices the install error can confirm it via ``doctor``.
+    This is the read-only counterpart to install's encrypted-store probe.
+    Ordinary runtime and install paths never convert a non-current store.
 
-    Encrypted-store awareness: when ``<home>/.daecore_ecs_enabled`` is
-    present the canonical store is ``<home>/projects/*/store.enc``
-    rather than ``records.jsonl``. Enumerate each encrypted store and
+    The canonical store is ``<home>/projects/default/store.enc``. Enumerate it and
     compare its ``daecore_meta.encrypted_schema_version`` row against the
     runtime's ``ENCRYPTED_SCHEMA_VERSION`` constant. Drift is surfaced as
     WARN (either direction — newer-than-runtime or stale-on-disk) with
-    the affected project ids in the payload so remediation can scope its
-    action. The JSONL check still runs after the encrypted-store pass so
-    mixed-state homes mid-migration do not silently degrade.
+    the affected store identity in the payload so remediation can scope its action.
     """
-    try:
-        from daecore.memory.schema import MEMORY_SCHEMA_VERSION
-    except ImportError as exc:
-        return DoctorFinding(
-            'setup-schema-version', 'FAIL',
-            f'cannot import MEMORY_SCHEMA_VERSION: {exc}',
-        )
     home_root = home()
-    # === ECS branch ===
-    # ECS-active homes route the schema-version probe through the
-    # encrypted stores. The JSONL branch below still runs afterwards in
-    # case the home is mid-migration and a stale records.jsonl is also
-    # present.
-    try:
-        from daecore.memory.store import ECS_MARKER_FILENAME
-    except ImportError:
-        ECS_MARKER_FILENAME = '.daecore_ecs_enabled'
-    ecs_marker = home_root / ECS_MARKER_FILENAME
-    if ecs_marker.exists():
-        ecs_finding = _ecs_schema_version_probe(home_root)
-        if ecs_finding is not None:
-            return ecs_finding
-        # ECS active but no encrypted stores yet; fall through to JSONL.
-    records_path = home_root / 'memory' / 'records.jsonl'
-    if not records_path.exists():
-        return DoctorFinding('setup-schema-version', 'SKIP', 'no memory store on disk')
-    try:
-        with records_path.open(encoding='utf-8') as fh:
-            first_line = fh.readline().strip()
-    except OSError as exc:
-        return DoctorFinding('setup-schema-version', 'WARN', f'could not read {records_path}: {exc}')
-    if not first_line:
-        return DoctorFinding('setup-schema-version', 'SKIP', 'memory store empty')
-    try:
-        record = json.loads(first_line)
-    except json.JSONDecodeError as exc:
-        return DoctorFinding(
-            'setup-schema-version', 'WARN',
-            f'first record at {records_path} is not valid JSON: {exc}',
-        )
-    found_version = record.get('schema_version')
-    if found_version is None:
-        return DoctorFinding(
-            'setup-schema-version', 'WARN',
-            f'no schema_version field in first record at {records_path} '
-            f'(pre-versioned store; auto-migration will fill on next write)',
-        )
-    try:
-        found_int = int(found_version)
-    except (TypeError, ValueError):
-        return DoctorFinding(
-            'setup-schema-version', 'WARN',
-            f'schema_version {found_version!r} is not an integer',
-        )
-    if found_int > MEMORY_SCHEMA_VERSION:
-        return DoctorFinding(
-            'setup-schema-version', 'FAIL',
-            f'memory store schema_version={found_int} is newer than this '
-            f'runtime supports (max={MEMORY_SCHEMA_VERSION}). Update '
-            f'`daecore` to a version that supports this store, or remove '
-            f'{records_path.parent} to reset.',
-        )
-    return DoctorFinding(
-        'setup-schema-version', 'OK',
-        f'schema_version={found_int} (max supported={MEMORY_SCHEMA_VERSION})',
-    )
+    finding = _ecs_schema_version_probe(home_root)
+    if finding is not None:
+        return finding
+    return DoctorFinding('setup-schema-version', 'SKIP', 'no memory store on disk')
 
 
 def _check_bi_temporal_skew(config) -> DoctorFinding:

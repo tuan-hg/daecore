@@ -8,7 +8,6 @@ States under test:
 """
 from __future__ import annotations
 
-import json
 import sys
 from types import SimpleNamespace
 
@@ -56,109 +55,20 @@ class DoctorScannerImportErrorTests:
 
 
 # ---------------------------------------------------------------------------
-# _count_unavailable_records — top-level marker
+# Record safety counts — read from the encrypted canonical store
 # ---------------------------------------------------------------------------
 
-class CountUnavailableTopLevelTests:
-    """_count_unavailable_records() reads the top-level _daecore_scanner_unavailable flag."""
 
-    def test_counts_unscanned_records_top_level_marker(self, tmp_path, monkeypatch):
-        """A record with top-level _daecore_scanner_unavailable=True is counted."""
-        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
-        records = tmp_path / 'records.jsonl'
-        records.write_text(
-            json.dumps({'id': 'a', 'content': 'clean'}) + '\n'
-            + json.dumps({'id': 'b', 'content': 'unscanned',
-                          '_daecore_scanner_unavailable': True}) + '\n',
-            encoding='utf-8',
-        )
-
-        from daecore.setup.install import _count_unavailable_records
-        assert _count_unavailable_records() == 1
-
-    def test_clean_records_not_counted(self, tmp_path, monkeypatch):
-        """Records without the unavailable marker are not counted."""
-        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
-        records = tmp_path / 'records.jsonl'
-        records.write_text(
-            json.dumps({'id': 'a', 'content': 'clean'}) + '\n'
-            + json.dumps({'id': 'b', 'content': 'also clean',
-                          '_daecore_scanner_flagged': True}) + '\n',
-            encoding='utf-8',
-        )
-
-        from daecore.setup.install import _count_unavailable_records
-        assert _count_unavailable_records() == 0
-
-    def test_missing_records_file_returns_zero(self, tmp_path, monkeypatch):
-        """When records.jsonl does not exist, returns 0."""
-        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
-        from daecore.setup.install import _count_unavailable_records
-        assert _count_unavailable_records() == 0
-
-
-# ---------------------------------------------------------------------------
-# _count_unavailable_records — metadata marker (durable form after drain)
-# ---------------------------------------------------------------------------
-
-class CountUnavailableMetadataTests:
-    """_count_unavailable_records() reads the metadata.scanner_unavailable durable form."""
-
-    def test_counts_unscanned_records_metadata_marker(self, tmp_path, monkeypatch):
-        """A record with metadata.scanner_unavailable=True is counted."""
-        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
-        records = tmp_path / 'records.jsonl'
-        records.write_text(
-            json.dumps({'id': 'a', 'content': 'clean'}) + '\n'
-            + json.dumps({'id': 'b', 'content': 'drained-unscanned',
-                          'metadata': {'scanner_unavailable': True}}) + '\n',
-            encoding='utf-8',
-        )
-
-        from daecore.setup.install import _count_unavailable_records
-        assert _count_unavailable_records() == 1
-
-    def test_both_markers_in_same_file_counted(self, tmp_path, monkeypatch):
-        """Top-level and metadata markers are counted separately without double-counting."""
-        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
-        records = tmp_path / 'records.jsonl'
-        records.write_text(
-            # top-level marker
-            json.dumps({'id': 'a', '_daecore_scanner_unavailable': True}) + '\n'
-            # metadata marker
-            + json.dumps({'id': 'b', 'metadata': {'scanner_unavailable': True}}) + '\n'
-            # clean
-            + json.dumps({'id': 'c', 'content': 'clean'}) + '\n',
-            encoding='utf-8',
-        )
-
-        from daecore.setup.install import _count_unavailable_records
-        assert _count_unavailable_records() == 2
-
-    def test_false_value_not_counted(self, tmp_path, monkeypatch):
-        """metadata.scanner_unavailable=False is not counted."""
-        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
-        records = tmp_path / 'records.jsonl'
-        records.write_text(
-            json.dumps({'id': 'a', 'metadata': {'scanner_unavailable': False}}) + '\n',
-            encoding='utf-8',
-        )
-
-        from daecore.setup.install import _count_unavailable_records
-        assert _count_unavailable_records() == 0
-
-
-def test_scanner_counts_read_the_encrypted_canonical_store(tmp_path, monkeypatch):
+def _seed_encrypted_scan_store(tmp_path, monkeypatch, *, flagged=0, unavailable=0):
+    """Provision an isolated encrypted store carrying scanner-marked records."""
     from daecore.memory import MemoryStore
     from daecore.security.sqlcipher_keystore import KeystoreBackend, KeystoreVerdict
 
     home = tmp_path / 'home'
-    home.mkdir()
-    (home / '.daecore_ecs_enabled').touch()
+    home.mkdir(exist_ok=True)
     config = SimpleNamespace(
         repo_root=tmp_path / 'repo',
         memory_root=home / 'memory',
-        security=SimpleNamespace(encrypt_at_rest=True),
     )
     monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
     monkeypatch.setenv('DAECORE_HOME', str(home))
@@ -171,13 +81,41 @@ def test_scanner_counts_read_the_encrypted_canonical_store(tmp_path, monkeypatch
         ),
     )
     store = MemoryStore(config)
-    store.remember('flagged encrypted memory', scanner_flagged=True)
-    store.remember('unscanned encrypted memory', scanner_unavailable=True)
+    try:
+        store.remember('one clean memory to anchor the store')
+        for n in range(flagged):
+            store.remember(f'flagged encrypted memory {n}', scanner_flagged=True)
+        for n in range(unavailable):
+            store.remember(f'unscanned encrypted memory {n}', scanner_unavailable=True)
+    finally:
+        store.backend.close()
+    return config
+
+
+def test_scanner_counts_read_the_encrypted_canonical_store(tmp_path, monkeypatch):
+    _seed_encrypted_scan_store(tmp_path, monkeypatch, flagged=1, unavailable=1)
 
     from daecore.setup.install import _count_flagged_records, _count_unavailable_records
 
     assert _count_flagged_records() == 1
     assert _count_unavailable_records() == 1
+
+
+def test_scanner_counts_ignore_unmarked_and_false_markers(tmp_path, monkeypatch):
+    _seed_encrypted_scan_store(tmp_path, monkeypatch)
+
+    from daecore.setup.install import _count_flagged_records, _count_unavailable_records
+
+    assert _count_flagged_records() == 0
+    assert _count_unavailable_records() == 0
+
+
+def test_scanner_counts_zero_when_no_store_exists(tmp_path, monkeypatch):
+    monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+
+    from daecore.setup.install import _count_unavailable_records
+    assert _count_unavailable_records() == 0
 
 
 # ---------------------------------------------------------------------------
@@ -189,15 +127,9 @@ class DoctorScannerOkTests:
 
     def test_doctor_ok_when_scanner_present_and_clean(self, tmp_path, monkeypatch):
         """OK is returned when scanner imports and no flagged/unavailable records exist."""
-        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
-        # Write a clean records.jsonl with no markers.
-        records = tmp_path / 'records.jsonl'
-        records.write_text(
-            json.dumps({'id': 'a', 'content': 'normal memory'}) + '\n',
-            encoding='utf-8',
-        )
-        # Use a fresh home with no quarantine so tombstone count is also 0.
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        # A clean encrypted store; the fresh home has no quarantine either,
+        # so the tombstone count is also 0.
+        _seed_encrypted_scan_store(tmp_path, monkeypatch)
 
         from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
         _finding_3 = _doctor_check_scanner_flagged()
@@ -216,13 +148,7 @@ class DoctorScannerWarnCombinedTests:
 
     def test_doctor_warn_with_flagged_count(self, tmp_path, monkeypatch):
         """WARN is returned with flagged count when records carry the flagged marker."""
-        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        records = tmp_path / 'records.jsonl'
-        records.write_text(
-            json.dumps({'id': 'a', '_daecore_scanner_flagged': True}) + '\n',
-            encoding='utf-8',
-        )
+        _seed_encrypted_scan_store(tmp_path, monkeypatch, flagged=1)
 
         from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
         _finding_4 = _doctor_check_scanner_flagged()
@@ -233,13 +159,7 @@ class DoctorScannerWarnCombinedTests:
 
     def test_doctor_warn_with_unavailable_count(self, tmp_path, monkeypatch):
         """WARN is returned with unavailable count when records carry the unavailable marker."""
-        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        records = tmp_path / 'records.jsonl'
-        records.write_text(
-            json.dumps({'id': 'b', '_daecore_scanner_unavailable': True}) + '\n',
-            encoding='utf-8',
-        )
+        _seed_encrypted_scan_store(tmp_path, monkeypatch, unavailable=1)
 
         from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
         _finding_5 = _doctor_check_scanner_flagged()
@@ -250,14 +170,7 @@ class DoctorScannerWarnCombinedTests:
 
     def test_doctor_warn_with_combined_counts(self, tmp_path, monkeypatch):
         """WARN message contains both flagged and unavailable counts when both > 0."""
-        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        records = tmp_path / 'records.jsonl'
-        records.write_text(
-            json.dumps({'id': 'a', '_daecore_scanner_flagged': True}) + '\n'
-            + json.dumps({'id': 'b', '_daecore_scanner_unavailable': True}) + '\n',
-            encoding='utf-8',
-        )
+        _seed_encrypted_scan_store(tmp_path, monkeypatch, flagged=1, unavailable=1)
 
         from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
         _finding_6 = _doctor_check_scanner_flagged()

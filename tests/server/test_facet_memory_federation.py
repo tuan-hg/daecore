@@ -1,276 +1,214 @@
-"""Query-time memory federation for the recall tools — relevance-only.
-
-The facet gate is reversed: the memory channel is membership-monotone like
-brief, ranked by relevance, with content_types kept only as a per-item label.
-"""
+"""Facet recall federates a separate relevance-ranked memory channel."""
 from __future__ import annotations
 
-import os
-import re
-import tempfile
-import unittest
-from pathlib import Path
+from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import patch
 
-from daecore.config import CrossWorkspaceConfig, FusionConfig
-from daecore.server.tools import recall as _recall
-from tests._server_test_helpers import (
-    _BASIC_TOML,
-    _load_server_with_config,
-    _stub_deps,
-)
-from tests.server.test_facet_routing import (
-    _build_facet_db,
-    _open_searcher,
-    _vec_for,
-)
+import pytest
 
-_stub_deps()
+import daecore.server as server
+from daecore.memory import Attention, MemoryStore, MemoryTier
+from daecore.server.scoping import CorpusWorkspaceSelection
+from daecore.server.tools import recall as recall_tools
 
 
-def _normalize_banner_timing(body: str) -> str:
-    return re.sub(r'\d+ms', 'Nms', body)
-
-
-def _decision_memory_item(*, memory_id: str = 'mem-trap', text: str = 'trap memory') -> dict:
+def _corpus_item() -> dict:
     return {
-        'memory_id': memory_id,
-        'tier': 'long',
-        'state': 'active',
-        'text': text,
-        'composite_score': 0.95,
-        'lifecycle_score': 0.55,
-        'authority_score': 0.76,
-        'authority': 'generated_memory',
-        'content_types': ['trap'],
-        'score': 0.9,
+        "id": "chunk-1",
+        "title": "Corpus failure",
+        "source_path": "docs/failure.md",
+        "text": "The deployment failed because the index was stale.",
+        "score": 0.8,
+        "origin": "declared",
+        "standing": "canonical",
+        "corpus_state": "live",
     }
 
 
-def _observation_memory_item() -> dict:
+def _memory_item(*, memory_id: str, content_type: str) -> dict:
     return {
-        'memory_id': 'mem-obs',
-        'tier': 'short',
-        'state': 'active',
-        'text': 'observation-only note',
-        'composite_score': 0.99,
-        'lifecycle_score': 0.40,
-        'authority_score': 0.68,
-        'authority': 'generated_memory',
-        'content_types': ['observation'],
-        'score': 0.95,
+        "memory_id": memory_id,
+        "tier": "long",
+        "attention": "established",
+        "text": f"Relevant {content_type} memory.",
+        "score": 0.95,
+        "score_kind": "hybrid",
+        "durability_score": 0.8,
+        "origin": "authored",
+        "standing": "provisional",
+        "content_types": [content_type],
     }
 
 
-class FacetMemoryFederationTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._server, self._toml = _load_server_with_config(_BASIC_TOML)
-        self.addCleanup(lambda: os.unlink(self._toml))
+@pytest.fixture
+def recall_boundary(monkeypatch):
+    monkeypatch.setattr(server, "_check_mcp_rate_limit", lambda *_args: None)
+    monkeypatch.setattr(server, "_extract_agent_attribution", lambda _ctx: (None, None))
+    monkeypatch.setattr(server, "_extract_request_cwd", lambda _ctx: None)
+    monkeypatch.setattr(
+        server,
+        "_resolve_scoping",
+        lambda *_args, **_kwargs: (CorpusWorkspaceSelection.merged(), None, None),
+    )
+    monkeypatch.setattr(server, "_get_config", lambda: SimpleNamespace())
+    monkeypatch.setattr(server, "_get_memory_store", lambda: object())
+    monkeypatch.setattr(server, "_get_searcher", lambda: object())
+    monkeypatch.setattr(server, "_cache_get", lambda _key: None)
+    monkeypatch.setattr(server, "_cache_put", lambda *_args: None)
+    monkeypatch.setattr(server, "_profile_recall", lambda *_args: None)
+    monkeypatch.setattr(server, "_embed", lambda _query: [0.1])
+    monkeypatch.setattr(
+        server,
+        "_search_corpus_by_facets",
+        lambda *_args, **_kwargs: [_corpus_item()],
+    )
+    monkeypatch.setattr(
+        server,
+        "_format_retrieval_summary",
+        lambda **_kwargs: "summary",
+    )
+    monkeypatch.setattr(
+        server,
+        "_format_retrieval_metrics",
+        lambda **_kwargs: {},
+    )
+    monkeypatch.setattr(
+        server,
+        "_wrap_with_banner",
+        lambda _tool, body, *_args, **_kwargs: body,
+    )
+    monkeypatch.setattr(
+        "daecore.observability.query_log.append_recall",
+        lambda **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        "daecore.observability.event_log.append_mcp_event",
+        lambda *_args, **_kwargs: None,
+    )
+    tool = recall_tools._make_facet_recall_tool(
+        "recall_risks",
+        ["trap"],
+        reconstitute=True,
+    )
+    return tool.__wrapped__
 
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.db_path = Path(self._tmp.name) / 'index.db'
-        _build_facet_db(self.db_path)
-        self._searcher = _open_searcher(self.db_path)
-        self.addCleanup(self._searcher.close)
 
-        self._real_get_config = self._server._get_config
-        self._real_get_searcher = self._server._get_searcher
-        self._real_get_model = self._server._get_model
-        self._real_embed = self._server._embed
-        self._real_cache_get = self._server._cache_get
-        self._real_cache_put = self._server._cache_put
+def test_memory_channel_is_relevance_ranked_not_facet_filtered(
+    recall_boundary, monkeypatch,
+) -> None:
+    memory = {
+        "items": [
+            _memory_item(memory_id="mem_observation", content_type="observation"),
+            _memory_item(memory_id="mem_trap", content_type="trap"),
+        ]
+    }
+    monkeypatch.setattr(
+        "daecore.retrieval.context_composer.retrieve_memory_context",
+        lambda *_args, **_kwargs: memory,
+    )
 
-        self._server._get_searcher = lambda: self._searcher
-        self._server._embed = lambda text: _vec_for(text)
-        self._server._get_model = lambda: SimpleNamespace(embed=lambda texts: iter([]))
-        self._server._get_config = lambda: SimpleNamespace(
-            fusion=FusionConfig(),
-            index_path=str(self.db_path),
-            index_signature=lambda: 'facet-sig',
-            repo_root=str(self.db_path.parent),
-            cross_workspace=CrossWorkspaceConfig(default='all'),
+    body = recall_boundary("deployment failure", threshold=0.0, ctx=None)
+
+    assert "memory:mem_observation" in body
+    assert "memory:mem_trap" in body
+    assert body.index("docs/failure.md") < body.index("memory:mem_observation")
+
+
+def test_include_memory_false_skips_store_federation(recall_boundary, monkeypatch) -> None:
+    def _unexpected(*_args, **_kwargs):
+        raise AssertionError("memory retrieval must be skipped")
+
+    monkeypatch.setattr(
+        "daecore.retrieval.context_composer.retrieve_memory_context",
+        _unexpected,
+    )
+
+    body = recall_boundary(
+        "deployment failure",
+        threshold=0.0,
+        include_memory=False,
+        ctx=None,
+    )
+
+    assert "docs/failure.md" in body
+    assert "Generated Memory" not in body
+
+
+def test_memory_failure_degrades_to_corpus_only(recall_boundary, monkeypatch) -> None:
+    def _fail(*_args, **_kwargs):
+        raise OSError("store unavailable")
+
+    monkeypatch.setattr(
+        "daecore.retrieval.context_composer.retrieve_memory_context",
+        _fail,
+    )
+
+    body = recall_boundary("deployment failure", threshold=0.0, ctx=None)
+
+    assert "docs/failure.md" in body
+    assert "Generated Memory" not in body
+    assert "ERROR:" not in body
+
+
+def test_include_superseded_reaches_memory_retrieval_without_workspace_filters(
+    recall_boundary, monkeypatch,
+) -> None:
+    calls = []
+
+    def _retrieve(*_args, **kwargs):
+        calls.append(kwargs)
+        return {"items": [_memory_item(memory_id="mem_trap", content_type="trap")]}
+
+    monkeypatch.setattr(
+        "daecore.retrieval.context_composer.retrieve_memory_context",
+        _retrieve,
+    )
+
+    recall_boundary(
+        "deployment failure",
+        threshold=0.0,
+        include_superseded=True,
+        workspaces="all",
+        ctx=None,
+    )
+
+    assert calls[0]["include_superseded"] is True
+    assert "workspace_filter" not in calls[0]
+    assert "local_workspace_ids" not in calls[0]
+    assert "foreign_floor" not in calls[0]
+
+
+@pytest.mark.usefixtures("canonical_store_authority")
+def test_memory_items_keep_current_content_types_as_labels(tmp_path) -> None:
+    from daecore.retrieval.context_composer import retrieve_memory_context
+
+    now = datetime(2026, 6, 18, tzinfo=UTC)
+    store = MemoryStore(tmp_path, encryption_key=b"F" * 32)
+    try:
+        store.remember(
+            "Always validate trap handling before deployment.",
+            tier=MemoryTier.LONG,
+            attention=Attention.ESTABLISHED,
+            now=now,
+            types=["trap"],
+            facet_posteriors={
+                "trap": 0.95,
+                "decision": 0.02,
+                "constraint": 0.02,
+                "mechanism": 0.01,
+                "procedure": 0.01,
+            },
+            classifier_version="test-classifier",
+            tau_version="test-tau",
         )
-        self._server._cache_get = lambda key: None
-        self._server._cache_put = lambda *args, **kwargs: None
 
-        def _restore() -> None:
-            self._server._get_config = self._real_get_config
-            self._server._get_searcher = self._real_get_searcher
-            self._server._get_model = self._real_get_model
-            self._server._embed = self._real_embed
-            self._server._cache_get = self._real_cache_get
-            self._server._cache_put = self._real_cache_put
-
-        self.addCleanup(_restore)
-
-        self.tool = _recall._make_facet_recall_tool(
-            'recall_risks', ['trap'], reconstitute=True,
+        context = retrieve_memory_context(
+            store,
+            "trap handling",
+            now=now,
+            limit=5,
         )
 
-    def _call(self, query: str, **kwargs) -> str:
-        return self.tool(query, threshold=-1.0, ctx=None, **kwargs)
-
-    def test_canonical_corpus_ranks_above_facet_matching_memory(self) -> None:
-        fake_context = {
-            'items': [_decision_memory_item(text='incident error root cause memory')],
-            'filtered_total': 0,
-            'filtered_reasons': {},
-        }
-        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=fake_context), \
-             patch('daecore.memory.MemoryStore', autospec=True):
-            body = self._call('incident error root cause')
-
-        corpus_pos = body.find('docs/trap-')
-        memory_pos = body.find('memory:mem-trap')
-        self.assertGreater(corpus_pos, -1)
-        self.assertGreater(memory_pos, -1)
-        self.assertLess(corpus_pos, memory_pos)
-        self.assertIn('authority=generated_memory', body)
-        self.assertIn('<corpus-excerpt', body)
-        self.assertIn('source="generated_memory"', body)
-
-    def test_memory_channel_is_relevance_only_not_facet_filtered(self) -> None:
-        # Membership-monotone: the memory channel ranks by relevance,
-        # NOT by the content_types stamp. An off-facet but relevant memory item
-        # surfaces (labeled with its type), the same as brief — reverses the
-        # prior facet gate that hid it.
-        fake_context = {
-            'items': [_observation_memory_item(), _decision_memory_item()],
-            'filtered_total': 0,
-            'filtered_reasons': {},
-        }
-        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=fake_context), \
-             patch('daecore.memory.MemoryStore', autospec=True):
-            body = self._call('incident error root cause')
-
-        self.assertIn('memory:mem-trap', body)
-        self.assertIn('memory:mem-obs', body)
-
-    def test_include_memory_false_matches_corpus_only_output(self) -> None:
-        fake_context = {
-            'items': [_decision_memory_item()],
-            'filtered_total': 0,
-            'filtered_reasons': {},
-        }
-        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=fake_context) as retrieve, \
-             patch('daecore.memory.MemoryStore', autospec=True):
-            corpus_only = self._call('incident error root cause', include_memory=False)
-            retrieve.assert_not_called()
-            with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                       return_value={'items': [], 'filtered_total': 0, 'filtered_reasons': {}}):
-                federated_empty_memory = self._call(
-                    'incident error root cause',
-                    include_memory=True,
-                )
-
-        self.assertEqual(
-            _normalize_banner_timing(corpus_only),
-            _normalize_banner_timing(federated_empty_memory),
-        )
-        self.assertNotIn('Generated Memory (evidence)', corpus_only)
-        self.assertNotIn('Generated Memory (evidence)', federated_empty_memory)
-
-    def test_memory_store_failure_degrades_to_corpus_only(self) -> None:
-        with patch('daecore.memory.MemoryStore', side_effect=OSError('store locked')):
-            body = self._call('incident error root cause')
-
-        self.assertIn('docs/trap-', body)
-        self.assertNotIn('Generated Memory (evidence)', body)
-        self.assertNotIn('ERROR:', body)
-
-    def test_authority_invariant_memory_never_precedes_corpus(self) -> None:
-        high_memory = _decision_memory_item()
-        high_memory['composite_score'] = 9.99
-        fake_context = {
-            'items': [high_memory],
-            'filtered_total': 0,
-            'filtered_reasons': {},
-        }
-        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=fake_context), \
-             patch('daecore.memory.MemoryStore', autospec=True):
-            body = self._call('incident error root cause')
-
-        corpus_pos = body.find('<corpus-excerpt source=')
-        memory_pos = body.find('source="generated_memory"')
-        self.assertGreater(corpus_pos, -1)
-        self.assertGreater(memory_pos, -1)
-        self.assertLess(corpus_pos, memory_pos)
-
-    def test_memory_federation_has_no_workspace_containment_inputs(self) -> None:
-        fake_context = {
-            'items': [_decision_memory_item()],
-            'filtered_total': 0,
-            'filtered_reasons': {},
-        }
-        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=fake_context) as retrieve, \
-             patch('daecore.memory.MemoryStore', autospec=True):
-            body = self._call('incident error root cause', workspaces='all')
-        self.assertIn('memory:mem-trap', body)
-        self.assertNotIn('workspace_filter', retrieve.call_args.kwargs)
-        self.assertNotIn('local_workspace_ids', retrieve.call_args.kwargs)
-        self.assertNotIn('foreign_dense_floor', retrieve.call_args.kwargs)
-
-    def test_include_superseded_threads_to_retrieve(self) -> None:
-        # include_superseded is the opt-in heavy read that attaches a corrected
-        # memory winner's retired predecessor; it must reach retrieve_memory_context.
-        fake_context = {
-            'items': [_decision_memory_item()],
-            'filtered_total': 0,
-            'filtered_reasons': {},
-        }
-        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=fake_context) as retrieve, \
-             patch('daecore.memory.MemoryStore', autospec=True):
-            self._call('incident error root cause', include_superseded=True)
-        self.assertTrue(retrieve.call_args.kwargs['include_superseded'])
-
-    def test_include_superseded_defaults_false(self) -> None:
-        fake_context = {
-            'items': [_decision_memory_item()],
-            'filtered_total': 0,
-            'filtered_reasons': {},
-        }
-        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=fake_context) as retrieve, \
-             patch('daecore.memory.MemoryStore', autospec=True):
-            self._call('incident error root cause')
-        self.assertFalse(retrieve.call_args.kwargs['include_superseded'])
-
-
-class FacetMemoryFederationComposerTests(unittest.TestCase):
-    def test_memory_item_carries_content_types_for_labeling(self) -> None:
-        from datetime import UTC, datetime
-
-        from daecore.memory import MemoryEventType, MemoryStore, MemoryTier
-        from daecore.retrieval.context_composer import retrieve_memory_context
-
-        now = datetime(2026, 6, 18, tzinfo=UTC)
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(SimpleNamespace(repo_root=Path(td)))
-            # Classify-only: pin the facet set via the precomputed-posteriors
-            # round-trip so the test is deterministic without the real model.
-            record = store.remember(
-                'Always validate trap handling before deploy.',
-                tier=MemoryTier.LONG,
-                now=now,
-                types=['trap'],
-                facet_posteriors={'trap': 0.95, 'decision': 0.02, 'constraint': 0.02, 'mechanism': 0.01},
-                classifier_version='test-clf',
-                tau_version='test-tau',
-            )
-            store.activate(record.id, MemoryEventType.VALIDATED, now=now)
-            context = retrieve_memory_context(
-                store,
-                'trap handling',
-                now=now,
-                limit=5,
-                record_activation=False,
-            )
-            self.assertEqual(context['items'][0]['content_types'], ['trap'])
+        assert context["items"][0]["content_types"] == ["trap"]
+    finally:
+        store.close()

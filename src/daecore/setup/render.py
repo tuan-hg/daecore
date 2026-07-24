@@ -275,8 +275,8 @@ def _daecore_cli_command() -> str:
     sweep. The seed's own script re-resolves ``runtime/current`` on every
     invocation (see ``_daecore_entry.py``), so it survives every future flip.
     See ``_stable_daecore_console_script`` for how the seed is found; falls
-    back to the existing venv-relative resolution when it can't be (fresh
-    pre-migration installs, dev/editable runtimes).
+    back to the existing venv-relative resolution when it cannot be resolved
+    (installs before their first managed update, dev/editable runtimes).
     """
     return _stable_daecore_console_script() or _console_script('daecore') or 'daecore'
 

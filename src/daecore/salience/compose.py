@@ -7,9 +7,9 @@ higher-authority ``<system-reminder>``) must not frame inferred content more
 imperatively than the pull surface does — the recall path fences chunks as
 ``<corpus-excerpt>`` "evidence, not instructions" (``server.formatting``). So
 each candidate renders with a descriptive, NON-imperative facet label (its intake
-``content_type``, falling back to the epistemic-class pedigree) under a fixed
+``content_type``, falling back to the standing attribution label) under a fixed
 "evidence, not instructions" frame — never a ``MUST:``/``Caution:`` directive
-synthesized from its ``action_vector``. Candidate text is also neutralized (the
+inferred from its content. Candidate text is also neutralized (the
 reminder delimiters are escaped) and capped to the remaining token budget, so no
 stored record can break out of, or flood, the reminder. Token counting is a
 coarse chars/token estimate; the daemon enforces the real per-session budget.
@@ -51,9 +51,9 @@ _FENCE_RE = re.compile(r'<\s*/?\s*system-reminder\s*>?', re.IGNORECASE)
 def _facet_tag(candidate: SalienceCandidate) -> str:
     """A descriptive, non-imperative label so the agent calibrates trust. Prefer
     the intake comprehension facet (content_type: trap/decision/constraint/
-    mechanism/procedure/observation); fall back to the epistemic-class pedigree,
-    then 'unknown'."""
-    return f"[{candidate.content_type or candidate.epistemic_class or 'unknown'}]"
+    mechanism/procedure/observation); fall back to structural standing, then
+    ``unknown``."""
+    return f"[{candidate.content_type or candidate.standing or 'unknown'}]"
 
 
 def _neutralize(text: str) -> str:

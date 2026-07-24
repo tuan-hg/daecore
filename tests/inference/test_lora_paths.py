@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_lora_embedder_source_tree_fallback_points_at_repo_models(monkeypatch, tmp_path):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("DAECORE_MODELS_HOME", raising=False)
     monkeypatch.delenv("DAECORE_LORA_ONNX_DIR", raising=False)
 
     from daecore.inference import lora_embedder
@@ -19,6 +20,7 @@ def test_lora_embedder_source_tree_fallback_points_at_repo_models(monkeypatch, t
 
 def test_lora_reranker_source_tree_fallback_points_at_repo_models(monkeypatch, tmp_path):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("DAECORE_MODELS_HOME", raising=False)
     monkeypatch.delenv("DAECORE_LORA_RERANKER_DIR", raising=False)
 
     from daecore.inference import lora_reranker

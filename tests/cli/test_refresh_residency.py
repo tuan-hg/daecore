@@ -22,6 +22,8 @@ from daecore.inference.residency import (
     ResidencyMode,
 )
 from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
+from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+from daecore.storage.schema import SCHEMA_VERSION
 
 
 def _offline_decision() -> ResidencyDecision:
@@ -196,6 +198,37 @@ def test_offline_branch_withholds_success_when_publication_is_incomplete(
     assert "publication did not complete" in capsys.readouterr().err
 
 
+def test_offline_branch_renders_memory_projection_failure_consistently(
+    _offline_seam, tmp_path, monkeypatch, capsys,
+):
+    monkeypatch.setattr(
+        retrieval,
+        "_run_offline_rebuild",
+        lambda *a, **k: (
+            _offline_seam["fence"].mark_cutover(),
+            {
+                "chunk_count": 3,
+                "memory_projection_degraded": True,
+                "memory_projection_error_type": "MemoryStoreUnavailable",
+            },
+        )[1],
+    )
+
+    rc = retrieval._cmd_refresh_offline(
+        SimpleNamespace(),
+        _config(tmp_path),
+        _offline_decision(),
+        reembed_only=False,
+        connected=True,
+    )
+
+    assert rc == exit_codes.PARTIAL
+    err = capsys.readouterr().err
+    assert "memory projection incomplete" in err
+    assert "MemoryStoreUnavailable" in err
+    assert "fix: daecore refresh --all" in err
+
+
 def test_offline_branch_reembed_skips_cutover_but_still_reopens(
     _offline_seam, tmp_path, monkeypatch
 ):
@@ -340,14 +373,14 @@ def _identity(seed: str = "a"):
     return InstallationIdentity(
         runtime_fingerprint=seed * 32,
         store_semantic_sha256=seed * 64,
-        store_schema_version="8",
+        store_schema_version=str(ENCRYPTED_SCHEMA_VERSION),
         store_record_count=12,
         projection_outbox_count=2,
         projection_outbox_max_seq=19,
         index_generation=7,
         index_pointer_sha256=seed * 64,
         index_semantic_sha256=seed * 64,
-        index_schema_version="13.1",
+        index_schema_version=str(SCHEMA_VERSION),
         index_config_hash=seed * 16,
         index_chunk_count=120,
         source_indexed_at_micro="1784300000.25",
@@ -586,7 +619,6 @@ def _live_refresh_seam(cfg, tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_ARTIFACT_PRUNE_DISABLED", "1")
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: cfg)
     monkeypatch.setattr(retrieval, "_approved_install_config_matches", lambda _c: True)
-    monkeypatch.setattr(retrieval, "_report_content_rekey_debt", lambda _c: None)
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     monkeypatch.setattr(
         "daecore.workspace.registry.load_registry",

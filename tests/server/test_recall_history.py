@@ -30,9 +30,9 @@ class FormatHistoryResultsTests(unittest.TestCase):
             'title': 'memory:abc123',
             'text': 'some content',
             'source_path': 'generated_memory',
-            'memory_class': 'written',
+            'lane': 'generated_memory',
             'memory_id': 'abc123',
-            'lifecycle_state': 'active',
+            'attention': 'established',
             'last_modified': '2026-06-20T14:32:00+00:00',
         }
         parts = self._fmt([item])
@@ -45,9 +45,9 @@ class FormatHistoryResultsTests(unittest.TestCase):
             'title': 'memory:x1',
             'text': 'content',
             'source_path': 'generated_memory',
-            'memory_class': 'written',
+            'lane': 'generated_memory',
             'memory_id': 'x1',
-            'lifecycle_state': None,
+            'attention': None,
             'last_modified': '2026-06-15T09:45:33+00:00',
         }
         parts = self._fmt([item])
@@ -55,48 +55,52 @@ class FormatHistoryResultsTests(unittest.TestCase):
         # Truncated to minute precision, T replaced with space
         self.assertIn('2026-06-15 09:45', heading)
 
-    def test_memory_class_tagged_in_heading(self):
+    def test_lane_tagged_in_heading(self):
         item = {
             'title': 'memory:wr1',
             'text': 'x',
             'source_path': 'generated_memory',
-            'memory_class': 'written',
+            'lane': 'generated_memory',
             'memory_id': 'wr1',
-            'lifecycle_state': 'active',
+            'attention': 'established',
             'last_modified': '2026-06-10T00:00:00+00:00',
         }
         parts = self._fmt([item])
         heading = parts[1]
-        self.assertIn('[written]', heading)
+        self.assertIn('[generated_memory]', heading)
 
-    def test_memory_id_in_suffix(self):
+    def test_memory_id_and_attention_in_suffix(self):
         item = {
             'title': 'memory:wr2',
             'text': 'y',
             'source_path': 'generated_memory',
-            'memory_class': 'written',
+            'lane': 'generated_memory',
             'memory_id': 'wr2',
-            'lifecycle_state': 'active',
+            'attention': 'established',
+            'standing': 'provisional',
             'last_modified': '2026-06-10T00:00:00+00:00',
         }
         parts = self._fmt([item])
         # suffix line is after the corpus-excerpt line; find it
         combined = '\n'.join(parts)
         self.assertIn('memory_id=wr2', combined)
+        self.assertIn('attention=established', combined)
+        self.assertIn('standing=provisional', combined)
 
     def test_corpus_item_no_memory_id_suffix(self):
         item = {
             'title': 'docs/design/foo.md',
             'text': 'doc content',
             'source_path': 'docs/design/foo.md',
-            'memory_class': 'corpus',
+            'lane': 'corpus',
             'memory_id': None,
-            'lifecycle_state': None,
+            'attention': None,
             'last_modified': '2026-05-01T00:00:00+00:00',
         }
         parts = self._fmt([item])
         combined = '\n'.join(parts)
         self.assertNotIn('memory_id=', combined)
+        self.assertIn('[corpus]', combined)
 
     def test_multiple_items_ordered_as_given(self):
         items = [
@@ -104,18 +108,18 @@ class FormatHistoryResultsTests(unittest.TestCase):
                 'title': 'memory:first',
                 'text': 'first',
                 'source_path': 'generated_memory',
-                'memory_class': 'written',
+                'lane': 'generated_memory',
                 'memory_id': 'first',
-                'lifecycle_state': None,
+                'attention': None,
                 'last_modified': '2026-06-22T10:00:00+00:00',
             },
             {
                 'title': 'memory:second',
                 'text': 'second',
                 'source_path': 'generated_memory',
-                'memory_class': 'imported',
+                'lane': 'generated_memory',
                 'memory_id': 'second',
-                'lifecycle_state': None,
+                'attention': None,
                 'last_modified': '2026-06-21T08:00:00+00:00',
             },
         ]
@@ -137,26 +141,26 @@ class SearchHistoryMergedTests(unittest.TestCase):
         ):
             return _search_history_merged(max_results)
 
-    def _item(self, last_modified, memory_class='written', title='t'):
+    def _item(self, last_modified, lane='generated_memory', title='t'):
         return {
             'title': title,
             'text': 'x',
             'source_path': 'generated_memory',
-            'memory_class': memory_class,
+            'lane': lane,
             'memory_id': None,
             'last_modified': last_modified,
         }
 
     def test_merged_sorted_newest_first(self):
         mem = [self._item('2026-06-22T10:00:00+00:00', title='newest')]
-        corp = [self._item('2026-06-20T00:00:00+00:00', memory_class='corpus', title='older')]
+        corp = [self._item('2026-06-20T00:00:00+00:00', lane='corpus', title='older')]
         result = self._call(mem, corp)
         self.assertEqual(result[0]['title'], 'newest')
         self.assertEqual(result[1]['title'], 'older')
 
     def test_items_without_last_modified_dropped(self):
         mem = [
-            {'title': 'no_ts', 'text': 'x', 'source_path': 'gm', 'memory_class': 'written', 'last_modified': None},
+            {'title': 'no_ts', 'text': 'x', 'source_path': 'gm', 'lane': 'generated_memory', 'last_modified': None},
             self._item('2026-06-22T00:00:00+00:00', title='has_ts'),
         ]
         result = self._call(mem, [])
@@ -166,7 +170,7 @@ class SearchHistoryMergedTests(unittest.TestCase):
 
     def test_capped_at_max_results(self):
         mem = [self._item(f'2026-06-{10 + i:02d}T00:00:00+00:00', title=f'm{i}') for i in range(20)]
-        corp = [self._item(f'2026-05-{10 + i:02d}T00:00:00+00:00', memory_class='corpus', title=f'c{i}') for i in range(20)]
+        corp = [self._item(f'2026-05-{10 + i:02d}T00:00:00+00:00', lane='corpus', title=f'c{i}') for i in range(20)]
         result = self._call(mem, corp, max_results=10)
         self.assertEqual(len(result), 10)
 
@@ -175,30 +179,37 @@ class SearchHistoryMergedTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# _recent_memory_items: derived exclusion + updated_at ordering
+# _recent_memory_items: derived/flagged exclusion + updated_at ordering
 # ---------------------------------------------------------------------------
 
 class RecentMemoryItemsTests(unittest.TestCase):
-    def _make_record(self, record_id, updated_at, epistemic_class, state_value='active'):
-        """Build a SimpleNamespace that looks like a MemoryRecord."""
-        return types.SimpleNamespace(
+    def _make_record(self, record_id, updated_at, *, origin=None,
+                     origin_subtype='agent', metadata=None):
+        """Build a real current-schema record for the history shaper."""
+        from daecore.memory.coordinates import Origin
+        from tests._helpers.records import make_record
+
+        return make_record(
+            f'content of {record_id}',
             id=record_id,
-            content=f'content of {record_id}',
             updated_at=updated_at,
-            state=types.SimpleNamespace(value=state_value),
-            epistemic_class=epistemic_class,
-            # memory_class_for_record only reads epistemic_class, so that's sufficient
+            origin=origin if origin is not None else Origin.AUTHORED,
+            origin_subtype=origin_subtype,
+            metadata=dict(metadata or {}),
         )
 
     def test_derived_record_excluded(self):
-        """Derived epistemic classes must not appear in the result."""
+        """Derived origin (shelf-class synthesis) must not appear in the result."""
+        from daecore.memory.coordinates import Origin
         from daecore.server.search import _recent_memory_items
 
         t1 = datetime(2026, 6, 22, 10, 0, 0, tzinfo=UTC)
         t2 = datetime(2026, 6, 21, 10, 0, 0, tzinfo=UTC)
 
-        written_rec = self._make_record('w1', t1, 'agent_authored')
-        derived_rec = self._make_record('d1', t2, 'derived_synthesis')
+        written_rec = self._make_record('w1', t1)
+        derived_rec = self._make_record(
+            'd1', t2, origin=Origin.DERIVED, origin_subtype='coactivation',
+        )
 
         fake_store = types.SimpleNamespace(
             list_records=lambda include_inactive=False: [written_rec, derived_rec],
@@ -214,6 +225,7 @@ class RecentMemoryItemsTests(unittest.TestCase):
 
     def test_updated_at_ordering_newest_first(self):
         """Records are sorted newest updated_at first."""
+        from daecore.memory.coordinates import Origin
         from daecore.server.search import _recent_memory_items
 
         t_old = datetime(2026, 6, 10, 0, 0, 0, tzinfo=UTC)
@@ -221,9 +233,11 @@ class RecentMemoryItemsTests(unittest.TestCase):
         t_mid = datetime(2026, 6, 15, 0, 0, 0, tzinfo=UTC)
 
         recs = [
-            self._make_record('old', t_old, 'agent_authored'),
-            self._make_record('new', t_new, 'agent_authored'),
-            self._make_record('mid', t_mid, 'imported'),
+            self._make_record('old', t_old),
+            self._make_record('new', t_new),
+            self._make_record(
+                'mid', t_mid, origin=Origin.IMPORTED, origin_subtype='claude',
+            ),
         ]
         fake_store = types.SimpleNamespace(
             list_records=lambda include_inactive=False: recs,
@@ -243,7 +257,7 @@ class RecentMemoryItemsTests(unittest.TestCase):
         from daecore.server.search import _recent_memory_items
 
         naive = datetime(2026, 6, 22, 15, 0, 0)  # no tzinfo
-        rec = self._make_record('naive', naive, 'agent_authored')
+        rec = self._make_record('naive', naive)
         fake_store = types.SimpleNamespace(
             list_records=lambda include_inactive=False: [rec],
         )
@@ -255,17 +269,14 @@ class RecentMemoryItemsTests(unittest.TestCase):
         lm = results[0]['last_modified']
         self.assertTrue(lm.endswith('+00:00'), f'expected UTC offset, got {lm!r}')
 
-    def test_all_derived_epistemic_classes_excluded(self):
-        """All three derived epistemic classes (derived_synthesis, generated_synth,
-        advisory_synth) are excluded from results."""
+    def test_scanner_flagged_record_excluded(self):
+        """A scanner-flagged body is withheld from the history browse."""
         from daecore.server.search import _recent_memory_items
 
         t = datetime(2026, 6, 22, 0, 0, 0, tzinfo=UTC)
         recs = [
-            self._make_record('ds', t, 'derived_synthesis'),
-            self._make_record('gs', t, 'generated_synth'),
-            self._make_record('as_', t, 'advisory_synth'),
-            self._make_record('w', t, 'agent_authored'),
+            self._make_record('flagged', t, metadata={'scanner_flagged': True}),
+            self._make_record('clean', t),
         ]
         fake_store = types.SimpleNamespace(
             list_records=lambda include_inactive=False: recs,
@@ -276,7 +287,28 @@ class RecentMemoryItemsTests(unittest.TestCase):
             results = _recent_memory_items(25)
 
         ids = [r['memory_id'] for r in results]
-        self.assertEqual(ids, ['w'])
+        self.assertEqual(ids, ['clean'])
+
+    def test_items_carry_origin_attention_and_standing(self):
+        """History items expose the current provenance/attention coordinates."""
+        from daecore.server.search import _recent_memory_items
+
+        t = datetime(2026, 6, 22, 0, 0, 0, tzinfo=UTC)
+        rec = self._make_record('w1', t)
+        fake_store = types.SimpleNamespace(
+            list_records=lambda include_inactive=False: [rec],
+        )
+
+        import daecore.server as _sv
+        with patch.object(_sv, '_get_memory_store', return_value=fake_store):
+            results = _recent_memory_items(25)
+
+        item = results[0]
+        self.assertEqual(item['lane'], 'generated_memory')
+        self.assertEqual(item['origin'], 'authored')
+        self.assertEqual(item['origin_subtype'], 'agent')
+        self.assertEqual(item['attention'], 'established')
+        self.assertEqual(item['standing'], 'provisional')
 
 
 # ---------------------------------------------------------------------------
@@ -288,21 +320,20 @@ class RecentMemoryItemsGlobalTests(unittest.TestCase):
     WS_B = 'ws-projectb0002'
 
     def _make_record(self, record_id, workspace_id):
-        """MemoryRecord-like namespace carrying a workspace origin.
+        """Real record carrying a workspace origin.
 
         `_recent_memory_items` is installation-global: records from
         workspace A, workspace B, and no workspace at all must surface
         identically under every corpus posture, so the origins here exist
         only to prove none of them is filtered.
         """
-        return types.SimpleNamespace(
+        from tests._helpers.records import make_record
+
+        return make_record(
+            f'content of {record_id}',
             id=record_id,
-            content=f'content of {record_id}',
             updated_at=datetime(2026, 6, 22, 10, 0, 0, tzinfo=UTC),
-            state=types.SimpleNamespace(value='active'),
-            epistemic_class='agent_authored',
             workspace_id=workspace_id,
-            metadata=None,
         )
 
     def _run(self, posture):
@@ -350,6 +381,25 @@ class RecallHistoryToolUnresolvedNoticeTests(unittest.TestCase):
         from tests._server_test_helpers import _BASIC_TOML, _load_server_with_config
         self._server, self._toml = _load_server_with_config(_BASIC_TOML)
         self.addCleanup(lambda: os.unlink(self._toml))
+        self.addCleanup(self._close_singleton)
+        # Materialize the store schema before any tool call wires the daemon
+        # singleton + projection drainer: connections are lazy, and the
+        # drainer's worker must never validate a store mid-creation.
+        from daecore.memory import MemoryStore
+        seed = MemoryStore(self._server._get_config())
+        seed.list_events()
+        seed.close()
+
+    def _close_singleton(self) -> None:
+        state = self._server._state
+        drainer = getattr(state, '_outbox_drainer', None)
+        if drainer is not None:
+            drainer.stop()
+        state._outbox_drainer = None
+        store = getattr(state, '_memory_store', None)
+        if store is not None:
+            store.close()
+        state._memory_store = None
 
     def test_no_active_workspace_surfaces_notice(self):
         from daecore.server.tools import recall as _recall

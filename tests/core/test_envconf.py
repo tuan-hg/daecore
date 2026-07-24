@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import sys
 import unittest
-import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -156,31 +155,6 @@ class RegistryReadOnlyTests(unittest.TestCase):
     def test_registry_deletion_raises(self):
         with self.assertRaises(TypeError):
             del envconf.REGISTRY['DAECORE_HOME']  # type: ignore[attr-defined]
-
-
-# === DeprecationWarning on deprecated-in-use ===
-
-
-class DeprecationWarningTests(unittest.TestCase):
-    def test_get_warns_when_deprecated_var_set_in_env(self):
-        deprecated = [n for n, s in envconf.REGISTRY.items() if s.deprecated]
-        if not deprecated:
-            self.skipTest('no deprecated entries in current registry')
-        name = deprecated[0]
-        with mock.patch.dict(os.environ, {name: 'x'}, clear=False):
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter('always')
-                envconf.get(name)
-            depr = [w for w in caught if issubclass(w.category, DeprecationWarning)]
-            self.assertTrue(depr, f'expected DeprecationWarning for {name}, got {[w.category for w in caught]}')
-
-    def test_get_does_not_warn_for_active_var(self):
-        with mock.patch.dict(os.environ, {'DAECORE_USE_GPU': '1'}, clear=False):
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter('always')
-                envconf.get('DAECORE_USE_GPU')
-            depr = [w for w in caught if issubclass(w.category, DeprecationWarning)]
-            self.assertFalse(depr, f'unexpected DeprecationWarning: {[str(w.message) for w in depr]}')
 
 
 # === List coercion (comma-split) ===

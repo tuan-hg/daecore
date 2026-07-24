@@ -33,12 +33,8 @@ can tamper", so no ``--password`` flag is exposed, no passphrase prompt
 is used, and the keystore returns bytes through a sealed handle the
 daemon discards on shutdown.
 
-Loaded configs default ``[security].encrypt_at_rest`` to ``True`` for fresh
-homes. Existing plaintext homes are fail-closed by ``MemoryStore`` until
-``daecore store encrypt --no-dry-run`` moves their JSONL files into
-SQLCipher. ``encryption_enabled()`` still returns ``False`` when called
-without a config or environment override so low-level tests and legacy
-helpers do not accidentally punch through to the operator's live home.
+Generated memory and retrieval indexes always require SQLCipher. There is no
+runtime plaintext posture or configuration switch.
 """
 from __future__ import annotations
 
@@ -96,32 +92,6 @@ class KeystoreVerdict:
     legacy_source: bool = False
 
 
-def encryption_enabled(*, config: Any | None = None) -> bool:
-    """Resolve whether encryption-at-rest is enabled for this daemon.
-
-    Precedence:
-      1. ``DAECORE_ENCRYPT_AT_REST`` env (``'1'``/``'true'``/``'yes'``/``'on'`` enables).
-      2. ``[security].encrypt_at_rest`` from the loaded config.
-      3. Default ``False`` for bare helper calls with no loaded config.
-
-    ``load_config()`` supplies ``security.encrypt_at_rest=True`` when the
-    TOML omits the field; this helper intentionally keeps the no-config
-    default false for compatibility and test isolation.
-    """
-    # Env presence wins over config so a security override is reachable
-    # without editing daecore.toml. envconf's registry default is the
-    # empty string, so guard on actual env presence.
-    if 'DAECORE_ENCRYPT_AT_REST' in os.environ:
-        return os.environ['DAECORE_ENCRYPT_AT_REST'].strip().lower() in {'1', 'true', 'yes', 'on'}
-    if config is not None:
-        section = getattr(config, 'security', None)
-        if section is not None:
-            cfg_value = getattr(section, 'encrypt_at_rest', None)
-            if cfg_value is not None:
-                return bool(cfg_value)
-    return False
-
-
 def resolve_key(
     *,
     prefer_machine_derived: bool = False,
@@ -169,7 +139,7 @@ def resolve_key(
         if verdict is not None:
             return verdict
     verdict = _machine_derived_backend()
-    required = encryption_enabled(config=config) if encryption_required is None else encryption_required
+    required = True if encryption_required is None else encryption_required
     if required and verdict.backend is KeystoreBackend.MACHINE_DERIVED:
         if os.environ.get('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', '').strip().lower() in {'1', 'true', 'yes', 'on'}:
             return KeystoreVerdict(
@@ -354,8 +324,8 @@ def _machine_host_id() -> str:
 class KeystoreUnavailableError(RuntimeError):
     """Raised when encrypted content needs a key the keystore cannot deliver.
 
-    When ``encryption_enabled()`` is true but :func:`resolve_key` surfaces an
-    unavailable verdict, callers must not fall through to plaintext. The
+    When :func:`resolve_key` surfaces an unavailable verdict, callers must not
+    continue into the content plane. The
     daemon maps this to locked diagnostic mode for an existing encrypted home.
     """
 
@@ -379,7 +349,6 @@ __all__ = [
     'KeystoreBackend',
     'KeystoreUnavailableError',
     'KeystoreVerdict',
-    'encryption_enabled',
     'require_key',
     'resolve_key',
 ]

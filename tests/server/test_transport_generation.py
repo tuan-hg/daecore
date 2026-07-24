@@ -24,7 +24,6 @@ Fault models pinned here:
 from __future__ import annotations
 
 import json
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -35,7 +34,10 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore import server  # noqa: E402 — package holds the daemon start anchors
+from daecore import (  # noqa: E402 — package holds the daemon start anchors
+    server,
+    storage,
+)
 from daecore.server import transport as server_daemon  # noqa: E402
 from daecore.storage.index_generations import (  # noqa: E402
     commit_generation,
@@ -62,7 +64,12 @@ def _reset(monkeypatch, tmp_path):
 
 def _publish(base: Path, generation: int) -> Path:
     target = generation_path(base, generation)
-    sqlite3.connect(str(target)).close()
+    conn = storage.open_db(target)
+    try:
+        conn.execute('CREATE TABLE chunks (id TEXT PRIMARY KEY)')
+        conn.commit()
+    finally:
+        conn.close()
     commit_generation(base, target)
     return target
 

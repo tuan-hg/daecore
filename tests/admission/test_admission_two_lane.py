@@ -34,7 +34,9 @@ import pytest
 
 import daecore.admission as admission
 from daecore.config.loader import ConfigError, _parse_discovery
-from daecore.config.schema import Config, DiscoveryConfig, FusionConfig, GraphConfig
+from daecore.config.schema import Config, DiscoveryConfig, FusionConfig
+
+_INDEX_KEY = b"h" * 32
 
 
 def _write(root: Path, rel: str, body: str) -> Path:
@@ -128,7 +130,6 @@ def test_config_discovery_field_has_safe_default_for_bare_construction():
         reranker_model="y",
         fusion=FusionConfig(),
         sources=(),
-        graph=GraphConfig(),
     )
     assert cfg.discovery == DiscoveryConfig()
     assert cfg.discovery.cascade is True
@@ -584,11 +585,15 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
         indexer, "make_embedder", return_value=_FakeEmbedder768()
     ):
         os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
-        indexer.build_global_index(cfg, load_registry())
+        indexer.build_global_index(
+            cfg,
+            load_registry(),
+            target_encryption_key=_INDEX_KEY,
+        )
 
     # The build installs an encrypted generation; use the posture-aware reader.
     from daecore import storage
-    conn = storage.open_db_readonly(cfg.index_path)
+    conn = storage.open_db_readonly(cfg.index_path, encryption_key=_INDEX_KEY)
     try:
         paths = {
             r[0] for r in conn.execute(
@@ -603,70 +608,6 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
         "the discovery-lane remainder must ALSO become real chunk rows, not "
         "just resolve at the Config level"
     )
-
-
-# ---------------------------------------------------------------------------
-# Admission-time authority stamping (indexer follow-up):
-# `_merge_discovery_lane` / `_discovery_lane_report` now thread this
-# workspace's own `cfg.roots` / `cfg.overrides` (+ embedder fingerprint) into
-# `classify_workspace`, which previously always received the defaults.
-# ---------------------------------------------------------------------------
-
-def test_discovery_lane_authority_populated_from_declared_roots(tmp_path):
-    """Before this wire-in, `_discovery_lane_report` called `classify_workspace`
-    with no `roots`/`overrides` at all, so EVERY admitted file -- including
-    ones squarely under a declared `[[roots]]` path -- stamped
-    authority='unknown' (`admission.classify_workspace`'s own docstring called
-    this out: "Threading config.roots / config.overrides from the indexer is
-    a follow-up"). `_merge_discovery_lane` now passes `cfg.roots` /
-    `cfg.overrides` through, so a remainder file under a declared root gets
-    its real authority.
-
-    Captures the actual `AdmissionReport` `classify_workspace` returns (via a
-    spy) rather than asserting on a later chunk facet: the chunk-level facet
-    pass (`resolve_deterministic_facets` at parse time) already threads the
-    final merged `Config.roots`/`overrides` independently of this fix, so it
-    would not distinguish before/after. The admission report's own authority
-    field is the one surface this fix actually changes.
-    """
-    from daecore.retrieval import indexer
-
-    repo = tmp_path / "repo"
-    _write(repo, "docs/a.md", _PROSE_A)  # declared source; "docs" is not a [[roots]] path
-    _write(repo, "canon/STRAY.md", _STRAY_PROSE)  # undeclared remainder, under [[roots]]
-    _write(
-        repo, "daecore.toml",
-        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'glob = "*.md"\n\n[[roots]]\npath = "canon"\nauthority = "canonical"\n',
-    )
-
-    captured: dict = {}
-    real = admission.classify_workspace
-
-    def _spy(*args, **kwargs):
-        report = real(*args, **kwargs)
-        captured["report"] = report
-        return report
-
-    with mock.patch.object(admission, "classify_workspace", side_effect=_spy):
-        cfg = indexer._resolve_workspace_config(_entry("ws", repo, "repo"), embedder_model="x")
-
-    assert cfg is not None
-    report = captured.get("report")
-    assert report is not None, "the discovery lane must invoke classify_workspace"
-
-    stray = next(v for v in report.admitted if v.rel_path == "canon/STRAY.md")
-    assert stray.authority == "canonical", (
-        f"a discovery-admitted file under a declared [[roots]] path must be "
-        f"authority-stamped from that root, got {stray.authority!r} -- "
-        f"classify_workspace must be receiving this workspace's roots/overrides"
-    )
-
-    # Control: a file with NO matching [[roots]] entry legitimately stays
-    # 'unknown' -- proves the assertion above is roots-derived, not a blanket
-    # default flip that would mask roots/overrides never actually arriving.
-    declared_doc = next(v for v in report.admitted if v.rel_path == "docs/a.md")
-    assert declared_doc.authority == "unknown"
 
 
 # ---------------------------------------------------------------------------
@@ -711,11 +652,15 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
         indexer, "make_embedder", return_value=_FakeEmbedder768()
     ):
         os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
-        indexer.build_global_index(cfg, load_registry())
+        indexer.build_global_index(
+            cfg,
+            load_registry(),
+            target_encryption_key=_INDEX_KEY,
+        )
 
     # Sanity: the build actually wrote a manifest for this cascade workspace.
     from daecore import storage
-    conn = storage.open_db(str(cfg.index_path))
+    conn = storage.open_db(str(cfg.index_path), encryption_key=_INDEX_KEY)
     try:
         manifest = storage.get_meta(conn, "workspace_source_manifest:ws-m2")
     finally:
@@ -730,7 +675,12 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
         return real(*args, **kwargs)
 
     # Watcher-style resolve: manifest_index_path set, embed_for_admission False.
-    with mock.patch.object(admission, "classify_workspace", side_effect=_spy):
+    with mock.patch.object(
+        admission, "classify_workspace", side_effect=_spy
+    ), mock.patch(
+        "daecore.storage.index_key.resolve_index_key",
+        return_value=_INDEX_KEY,
+    ):
         pinned = indexer._resolve_workspace_config(
             _entry("ws-m2", repo, "repo"), embedder_model=cfg.embedder_model,
             manifest_index_path=cfg.index_path,

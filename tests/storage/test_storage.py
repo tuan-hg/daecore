@@ -19,6 +19,21 @@ _stub_sqlite_vec()
 from daecore import storage  # noqa: E402
 
 
+def _current_chunks_ddl() -> str:
+    column_types = {
+        'id': 'TEXT PRIMARY KEY',
+        'facet_confidence': 'REAL',
+        'provisional': 'INTEGER',
+        'created_at': 'INTEGER',
+        'updated_at': 'INTEGER',
+    }
+    columns = ', '.join(
+        f'{name} {column_types.get(name, "TEXT")}'
+        for name in storage.CHUNK_COLUMNS
+    )
+    return f'CREATE TABLE chunks ({columns})'
+
+
 class ChunkIdTests(unittest.TestCase):
     def test_stable_and_path_sensitive(self):
         base = storage.chunk_id('same text', 'docs/file.md', '## Heading')
@@ -43,13 +58,12 @@ class CountAndMetaTests(unittest.TestCase):
         self.conn.close()
 
     def test_count_helpers(self):
+        # chunk_references (and get_reference_count) dissolved with the graph
+        # lane; the chunk counter is the surviving count helper.
         self.conn.execute('CREATE TABLE chunks (id TEXT)')
-        self.conn.execute('CREATE TABLE chunk_references (id TEXT)')
         self.conn.executemany('INSERT INTO chunks(id) VALUES (?)', [('a',), ('b',)])
-        self.conn.executemany('INSERT INTO chunk_references(id) VALUES (?)', [('a',)])
 
         self.assertEqual(storage.get_chunk_count(self.conn), 2)
-        self.assertEqual(storage.get_reference_count(self.conn), 1)
 
     def test_meta_create_and_update(self):
         self.assertIsNone(storage.get_meta(self.conn, 'indexed_at'))
@@ -59,12 +73,9 @@ class CountAndMetaTests(unittest.TestCase):
 
 
 class SchemaVersionTests(unittest.TestCase):
-    def test_constant_is_number(self):
-        # Versioning convention: a major/structural change bumps the integer
-        # (e.g. 12 -> 13); a minor rename/relabel bumps the decimal (13 -> 13.1).
-        # So SCHEMA_VERSION may be an int or a float.
-        self.assertIsInstance(storage.SCHEMA_VERSION, (int, float))
-        self.assertGreaterEqual(storage.SCHEMA_VERSION, 4)
+    def test_constant_is_one_integer_schema_truth(self):
+        self.assertIsInstance(storage.SCHEMA_VERSION, int)
+        self.assertGreaterEqual(storage.SCHEMA_VERSION, 1)
 
     def test_dim_inference_for_known_models(self):
         self.assertEqual(storage.infer_embed_dim('BAAI/bge-base-en-v1.5'), 768)
@@ -79,11 +90,8 @@ class SchemaVersionTests(unittest.TestCase):
 class VerifySchemaTests(unittest.TestCase):
     """Reader paths call `verify_schema` (read-only), NOT `init_schema`.
 
-    `init_schema` is destructive on schema drift — re-running a reader
-    against an older index file with the wrong version would silently
-    DROP the user's chunks before surfacing the version mismatch as an
-    error. Splitting the schema entry point into a write-path
-    (destructive) and a read-path (non-mutating) is the fix.
+    Both paths refuse schema drift, but readers must remain strictly
+    non-mutating while reporting the recovery action.
 
     These tests build a minimal schema by hand so they don't require
     the real `sqlite_vec` C extension to be installed (the stub above
@@ -100,14 +108,8 @@ class VerifySchemaTests(unittest.TestCase):
         """
         if version is None:
             version = str(storage.SCHEMA_VERSION)
-        self.conn.executescript('''
-            CREATE TABLE chunks (
-                id TEXT PRIMARY KEY,
-                source TEXT NOT NULL,
-                content TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
+        self.conn.executescript(f'''
+            {_current_chunks_ddl()};
             CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
@@ -136,6 +138,15 @@ class VerifySchemaTests(unittest.TestCase):
         self._build_minimal_schema()
         # No raise = pass.
         storage.verify_schema(self.conn)
+
+    def test_unexpected_chunk_column_refuses(self):
+        self._build_minimal_schema()
+        self.conn.execute('ALTER TABLE chunks ADD COLUMN obsolete_field TEXT')
+
+        with self.assertRaises(storage.SchemaMismatchError) as ctx:
+            storage.verify_schema(self.conn)
+
+        self.assertIn('obsolete_field', str(ctx.exception))
 
     def test_version_mismatch_surfaces_error(self):
         self._build_minimal_schema(version='999')
@@ -206,14 +217,8 @@ class EmbedderMismatchTests(unittest.TestCase):
     def setUp(self):
         self.conn = sqlite3.connect(':memory:')
         self.conn.row_factory = sqlite3.Row
-        self.conn.executescript('''
-            CREATE TABLE chunks (
-                id TEXT PRIMARY KEY,
-                source TEXT NOT NULL,
-                content TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
+        self.conn.executescript(f'''
+            {_current_chunks_ddl()};
             CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE VIRTUAL TABLE chunks_fts USING fts5(content, section_path);
@@ -255,9 +260,8 @@ class EmbedderMismatchTests(unittest.TestCase):
         # disagree.
         c2 = sqlite3.connect(':memory:')
         c2.row_factory = sqlite3.Row
-        c2.executescript('''
-            CREATE TABLE chunks (id TEXT PRIMARY KEY, source TEXT, content TEXT,
-                created_at INTEGER, updated_at INTEGER);
+        c2.executescript(f'''
+            {_current_chunks_ddl()};
             CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE VIRTUAL TABLE chunks_fts USING fts5(content, section_path);
@@ -361,83 +365,36 @@ class ModelAllowListTests(unittest.TestCase):
 class InsertChunkFullRebuildFlagTests(unittest.TestCase):
     """PST-009: insert_chunk full_rebuild guard.
 
-    The sqlite_vec C extension is stubbed by _stub_sqlite_vec() at module
-    load so serialize_float32 is a no-op and the vec_chunks INSERT stores
-    the raw list.  The schema is built by hand (same pattern as
-    VerifySchemaTests) so FTS5 and the fake vec_chunks table are available
-    without the real sqlite-vec extension.
+    Runs against the real current schema (`init_schema` over an encrypted
+    in-memory db with the real sqlite-vec extension) because the current writer
+    accepts only fully projected rows — a hand-built non-current layout can no
+    longer host `insert_chunk`. Fixtures go through the shared projected-chunk
+    helper, the same `CorpusProjector` stamping the indexer uses.
     """
 
+    _DIM = 4
+
     def setUp(self):
-        self.conn = sqlite3.connect(':memory:')
-        self.conn.row_factory = sqlite3.Row
-        # Minimal full schema that insert_chunk writes into.
-        self.conn.executescript('''
-            CREATE TABLE chunks (
-                id TEXT PRIMARY KEY,
-                source TEXT NOT NULL,
-                source_path TEXT,
-                section_path TEXT,
-                content TEXT NOT NULL,
-                date TEXT,
-                type TEXT,
-                title TEXT,
-                metadata TEXT,
-                content_type TEXT,
-                content_types TEXT,
-                lifecycle_state TEXT,
-                authority TEXT,
-                facet_confidence REAL,
-                action_vector TEXT,
-                facet_posteriors TEXT,
-                classifier_version TEXT,
-                tau_version TEXT,
-                memory_class TEXT NOT NULL DEFAULT 'corpus',
-                memory_id TEXT,
-                workspace_id TEXT,
-                zone TEXT,
-                valid_at TEXT,
-                invalid_at TEXT,
-                corpus_date TEXT,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
-            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
-            CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE VIRTUAL TABLE chunks_fts USING fts5(content, section_path);
-        ''')
+        from tests._helpers.crypto import TEST_KEY
+        self.conn = storage.open_db(':memory:', encryption_key=TEST_KEY)
+        storage.init_schema(self.conn, embed_dim=self._DIM)
 
     def tearDown(self):
         self.conn.close()
 
-    @staticmethod
-    def _fake_embedding(dim: int = 3) -> bytes:
-        """Return a BLOB-compatible embedding.
+    def _embedding(self) -> list[float]:
+        return [0.1] * self._DIM
 
-        The stub's serialize_float32 returns its input unchanged, so sqlite3
-        binding fails if a list is passed (type 'list' is not supported as BLOB).
-        Passing bytes directly works: it binds as BLOB and bypasses the stub.
-        """
-        import struct
-        return struct.pack(f'{dim}f', *([0.1] * dim))
-
-    def _minimal_chunk(self, content: str = 'test content') -> dict:
-        return {
-            'source': 'test_source',
-            'source_path': 'docs/test.md',
-            'section_path': '## Section',
-            'content': content,
-            'date': None,
-            'type': None,
-            'title': 'Test',
-        }
+    def _projected_chunk(self, content: str = 'test content') -> dict:
+        from tests._helpers.chunks import projected_chunk
+        return projected_chunk(content)
 
     def test_full_rebuild_true_default_works(self):
         """Existing call shape (no full_rebuild kwarg) still works — default True."""
         rowid = storage.insert_chunk(
             self.conn,
-            chunk=self._minimal_chunk(),
-            embedding=self._fake_embedding(),
+            chunk=self._projected_chunk(),
+            embedding=self._embedding(),
             now_epoch=1000,
         )
         self.assertGreater(rowid, 0)
@@ -447,8 +404,8 @@ class InsertChunkFullRebuildFlagTests(unittest.TestCase):
         with self.assertRaises(NotImplementedError) as cm:
             storage.insert_chunk(
                 self.conn,
-                chunk=self._minimal_chunk('incremental content'),
-                embedding=self._fake_embedding(),
+                chunk=self._projected_chunk('incremental content'),
+                embedding=self._embedding(),
                 now_epoch=1000,
                 full_rebuild=False,
             )
@@ -458,12 +415,28 @@ class InsertChunkFullRebuildFlagTests(unittest.TestCase):
         """Explicit full_rebuild=True is equivalent to the default."""
         rowid = storage.insert_chunk(
             self.conn,
-            chunk=self._minimal_chunk('explicit true content'),
-            embedding=self._fake_embedding(),
+            chunk=self._projected_chunk('explicit true content'),
+            embedding=self._embedding(),
             now_epoch=2000,
             full_rebuild=True,
         )
         self.assertGreater(rowid, 0)
+
+    def test_unprojected_chunk_is_refused(self):
+        """The current writer refuses a chunk missing its projection identity."""
+        with self.assertRaises(ValueError) as cm:
+            storage.insert_chunk(
+                self.conn,
+                chunk={
+                    'source': 'test_source',
+                    'source_path': 'docs/test.md',
+                    'section_path': '## Section',
+                    'content': 'bare pre-projection payload',
+                },
+                embedding=self._embedding(),
+                now_epoch=1000,
+            )
+        self.assertIn('not fully projected', str(cm.exception))
 
 
 if __name__ == '__main__':

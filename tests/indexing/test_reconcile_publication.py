@@ -111,7 +111,7 @@ def _published_sources(index_path: Path) -> set[str]:
             str(row[0])
             for row in conn.execute(
                 "SELECT DISTINCT source_path FROM chunks "
-                "WHERE memory_class = 'corpus'"
+                "WHERE memory_id IS NULL"
             )
         }
     finally:
@@ -124,7 +124,7 @@ def _published_content(index_path: Path) -> str:
         return "\n".join(
             str(row[0])
             for row in conn.execute(
-                "SELECT content FROM chunks WHERE memory_class = 'corpus' "
+                "SELECT content FROM chunks WHERE memory_id IS NULL "
                 "ORDER BY source_path"
             )
         )

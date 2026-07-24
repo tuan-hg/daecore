@@ -137,19 +137,8 @@ def test_a_nonzero_exit_from_a_live_rule_marks_overall_failure():
 
 # --- `_run_rule` dispatch: maps each planned rule to the actual in-process verb ---
 
-def test_run_rule_schema_stops_at_migrate_when_current():
-    with mock.patch('daecore.cli.schema_commands.cmd_migrate_schema', return_value=0) as migrate, \
-         mock.patch('daecore.cli.retrieval_commands.cmd_refresh') as refresh:
-        result = rc._run_rule(_rule('schema', ['refresh', '--all']), _args())
-    assert result == 0
-    migrate.assert_called_once()
-    refresh.assert_not_called()
-
-
-def test_run_rule_schema_escalates_to_refresh_all_on_needs_rebuild():
-    from daecore.cli.schema_commands import NEEDS_REBUILD
-    with mock.patch('daecore.cli.schema_commands.cmd_migrate_schema', return_value=NEEDS_REBUILD), \
-         mock.patch('daecore.cli.retrieval_commands.cmd_refresh', return_value=0) as refresh:
+def test_run_rule_schema_runs_refresh_all_directly():
+    with mock.patch('daecore.cli.retrieval_commands.cmd_refresh', return_value=0) as refresh:
         result = rc._run_rule(_rule('schema', ['refresh', '--all']), _args())
     assert result == 0
     refresh.assert_called_once()
@@ -240,13 +229,44 @@ def test_args_for_threads_through_operator_config_and_overrides():
 def _fp_args(tmp_path, monkeypatch):
     cfg = tmp_path / 'daecore.toml'
     cfg.write_text(
-        '[daecore]\nrepo_root = "."\n[security]\nencrypt_at_rest = false\n'
+        '[daecore]\nrepo_root = "."\n'
         '[[sources]]\nname = "docs"\npath_glob = "docs/**/*.md"\n',
         encoding='utf-8',
     )
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'mem'))
     monkeypatch.setenv('DAECORE_INDEX', str(tmp_path / 'index.db'))
+    # These probes exercise real store/index I/O; resolve keys from a fixed
+    # test verdict so no real TPM/OS keychain is ever consulted.
+    from daecore.security import sqlcipher_keystore as keystore
+    from daecore.storage import index_key
+    monkeypatch.setattr(
+        keystore, 'resolve_key',
+        lambda **_kwargs: keystore.KeystoreVerdict(
+            backend=keystore.KeystoreBackend.TPM, key=b'k' * 32,
+        ),
+    )
+    index_key.clear_index_key_cache()
     return Namespace(config=str(cfg))
+
+
+def _seed_store_meta(config, key, value):
+    """Seed one store-meta anchor under the registered internal writer."""
+    from daecore.memory import MemoryStore
+    from daecore.memory.facet_restamp import write_store_meta
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
+        initiator=Initiator.INTERNAL,
+    ):
+        store = MemoryStore(config)
+        try:
+            write_store_meta(store, key, value)
+        finally:
+            store.close()
 
 
 def test_stored_fingerprints_no_index_yields_none_fingerprints(tmp_path, monkeypatch):
@@ -286,21 +306,19 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
 def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeypatch):
     from daecore import storage
     from daecore.cli.common import _load_config
-    from daecore.memory import MemoryStore
-    from daecore.memory.migrations.content_migration import write_store_meta
 
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)
     conn = storage.open_db(config.index_path)
     try:
         storage.init_schema(conn)
-        storage.set_meta(conn, 'schema_version', '13.1')
+        storage.set_meta(conn, 'schema_version', str(storage.SCHEMA_VERSION))
         storage.set_meta(conn, 'embedder_model', 'gte')
         storage.set_meta(conn, 'classifier_version', 'clf-v1')
         conn.commit()
     finally:
         conn.close()
-    write_store_meta(MemoryStore(config), 'classifier_version', 'clf-v1')
+    _seed_store_meta(config, 'classifier_version', 'clf-v1')
 
     # The embedder anchor is a composite `<model>|maxseq=<clamp>` (mirrors
     # `_embedder_package_fp`): the stored bare model id plus its resolved dense
@@ -311,7 +329,7 @@ def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeyp
     expected_embedder = f'gte|maxseq={_effective_embedder_max_seq("gte")}'
     fp = rc._stored_fingerprints(args)
     assert fp == {
-        'schema_version': '13.1',
+        'schema_version': str(storage.SCHEMA_VERSION),
         'embedder_model': expected_embedder,
         'classifier_version': 'clf-v1',
     }
@@ -323,8 +341,6 @@ def test_stored_fingerprints_split_brain_forces_mismatch(tmp_path, monkeypatch):
     "current", so the classifier rule re-fires and both sides converge."""
     from daecore import storage
     from daecore.cli.common import _load_config
-    from daecore.memory import MemoryStore
-    from daecore.memory.migrations.content_migration import write_store_meta
 
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)
@@ -335,7 +351,7 @@ def test_stored_fingerprints_split_brain_forces_mismatch(tmp_path, monkeypatch):
         conn.commit()
     finally:
         conn.close()
-    write_store_meta(MemoryStore(config), 'classifier_version', 'clf-v0')
+    _seed_store_meta(config, 'classifier_version', 'clf-v0')
 
     fp = rc._stored_fingerprints(args)
     assert fp['classifier_version'] is None
@@ -351,13 +367,11 @@ def test_stored_fingerprints_no_index_trusts_store_classifier_anchor(tmp_path, m
     THAT value (not None), so a no-change update plans zero classifier
     reconciles."""
     from daecore.cli.common import _load_config
-    from daecore.memory import MemoryStore
-    from daecore.memory.migrations.content_migration import write_store_meta
 
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)
     assert not config.index_path.exists()  # memory-only: no corpus index
-    write_store_meta(MemoryStore(config), 'classifier_version', 'clf-v1')
+    _seed_store_meta(config, 'classifier_version', 'clf-v1')
 
     fp = rc._stored_fingerprints(args)
     # Trusts the store anchor rather than collapsing to None (the pre-fix bug).
@@ -400,12 +414,10 @@ def test_eligible_rules_index_only_excludes_classifier(tmp_path, monkeypatch):
 
 def test_eligible_rules_store_only_excludes_index_rules(tmp_path, monkeypatch):
     from daecore.cli.common import _load_config
-    from daecore.memory import MemoryStore
-    from daecore.memory.migrations.content_migration import write_store_meta
 
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)
-    write_store_meta(MemoryStore(config), 'classifier_version', 'clf-v1')
+    _seed_store_meta(config, 'classifier_version', 'clf-v1')
     names = [r.name for r in rc._eligible_rules(config)]
     assert names == ['classifier']
 
@@ -536,7 +548,7 @@ def test_store_classifier_probe_opens_read_only(monkeypatch):
     --check`) must open the store in the STRONGER read-only mode so it never
     mutates security or storage state (create=False alone still opens writable)."""
     from daecore import memory
-    from daecore.memory.migrations import content_migration
+    from daecore.memory import facet_restamp
 
     captured = {}
 
@@ -547,7 +559,7 @@ def test_store_classifier_probe_opens_read_only(monkeypatch):
     monkeypatch.setattr('daecore.paths.store_on_disk', lambda _c: True)
     monkeypatch.setattr(memory, 'MemoryStore', _FakeStore)
     monkeypatch.setattr(
-        content_migration, 'read_store_meta', lambda _s: {'classifier_version': 'v1'},
+        facet_restamp, 'read_store_meta', lambda _s: {'classifier_version': 'v1'},
     )
     result = rc._store_classifier_version(object())
     assert result == 'v1'

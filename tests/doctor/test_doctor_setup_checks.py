@@ -26,7 +26,6 @@ from daecore.doctor.checks import (  # noqa: E402,I001
     _check_setup_split_scope as _doctor_check_setup_split_scope,
     _check_setup_template_drift as _doctor_check_setup_template_drift,
 )
-from daecore.memory.schema import MEMORY_SCHEMA_VERSION  # noqa: E402
 from daecore.setup.merge import WholeFileSentinelEngine  # noqa: E402
 from daecore.agent_use.binding import (  # noqa: E402
     FINGERPRINT_VERSION,
@@ -345,48 +344,15 @@ class ContextBindingTests:
 
 
 class SchemaVersionTests:
+    """Encrypted-store schema drift (WARN/OK/get-only) is pinned in
+    tests/doctor/test_encstore_signals.py::SetupSchemaVersionECSTests; the
+    retired plaintext-JSONL read path has no coverage because it no longer
+    exists."""
+
     def test_skip_when_store_absent(self, fake_home):
         _finding_y1 = _doctor_check_setup_schema_version(_Cfg())
         _name, status, _msg = _finding_y1.name, _finding_y1.status, _finding_y1.message
         assert status == 'SKIP'
-
-    def test_ok_on_current_schema(self, fake_home):
-        records = fake_home / '.daecore' / 'memory' / 'records.jsonl'
-        records.parent.mkdir(parents=True)
-        records.write_text(
-            json.dumps({'id': 'x', 'content': 'y', 'schema_version': MEMORY_SCHEMA_VERSION}) + '\n',
-            encoding='utf-8',
-        )
-        _finding_y2 = _doctor_check_setup_schema_version(_Cfg())
-        _name, status, msg = _finding_y2.name, _finding_y2.status, _finding_y2.message
-        assert status == 'OK'
-        assert f'schema_version={MEMORY_SCHEMA_VERSION}' in msg
-
-    def test_fail_on_newer_schema(self, fake_home):
-        """Refuse — runtime cannot read a store from a newer Daecore version."""
-        records = fake_home / '.daecore' / 'memory' / 'records.jsonl'
-        records.parent.mkdir(parents=True)
-        future_version = MEMORY_SCHEMA_VERSION + 1
-        records.write_text(
-            json.dumps({'id': 'x', 'content': 'y', 'schema_version': future_version}) + '\n',
-            encoding='utf-8',
-        )
-        _finding_y3 = _doctor_check_setup_schema_version(_Cfg())
-        _name, status, msg = _finding_y3.name, _finding_y3.status, _finding_y3.message
-        assert status == 'FAIL'
-        assert 'newer than this runtime supports' in msg
-
-    def test_warn_on_missing_schema_field(self, fake_home):
-        records = fake_home / '.daecore' / 'memory' / 'records.jsonl'
-        records.parent.mkdir(parents=True)
-        records.write_text(
-            json.dumps({'id': 'x', 'content': 'y'}) + '\n',
-            encoding='utf-8',
-        )
-        _finding_y4 = _doctor_check_setup_schema_version(_Cfg())
-        _name, status, msg = _finding_y4.name, _finding_y4.status, _finding_y4.message
-        assert status == 'WARN'
-        assert 'no schema_version field' in msg
 
 
 class SetupTemplateDriftExemptionTests:

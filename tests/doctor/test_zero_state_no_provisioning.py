@@ -87,20 +87,6 @@ class TestProbeErrorIsNotAbsence:
         assert stats['status'] == 'FAIL'
         assert any('could not be determined' in issue for issue in stats['issues'])
 
-    def test_rekey_checks_skip_naming_the_probe_error(self, monkeypatch):
-        import daecore.doctor.checks.encryption as enc
-        monkeypatch.setattr(
-            enc, '_store_presence',
-            lambda c: ('error', 'PermissionError: denied'),
-        )
-        pending = enc._check_content_rekey_pending(_config())
-        integrity = enc._check_content_rekey_integrity(_config())
-        assert pending.status == 'SKIP'
-        assert integrity.status == 'SKIP'
-        assert 'could not be determined' in pending.message
-        assert 'could not be determined' in integrity.message
-
-
 class TestDriftDetectionProvisionsNothing:
     """Boot-time drift detection diagnoses, never provisions. On a fresh /
     uninstalled home there is nothing installed to have drifted, so a

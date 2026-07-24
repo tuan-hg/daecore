@@ -10,9 +10,6 @@ Tables (production):
   chunks             — full text + metadata, primary table
   chunks_fts         — FTS5 (BM25) external-content view of `chunks.content`
   vec_chunks         — sqlite-vec dense embeddings (rowid joins back to chunks)
-  chunk_references   — 1-hop reference graph for cross-doc expansion
-                       (ADR↔ADR, ADR↔ticket-ID, ...). Disabled by default;
-                       see `SemanticSearcher.hybrid_search`.
   daecore_meta          — k/v config (embedder model id, dim, indexed_at, chunking,
                         schema_version)
 
@@ -25,11 +22,9 @@ Stable chunk id:
 Stability matters: cache reuse keys on this id across re-index runs.
 Same text + same provenance == same id.
 
-Schema version is bumped whenever the table layout changes. `init_schema()`
-writes the current SCHEMA_VERSION on every call; callers can inspect via
-`get_meta(conn, 'schema_version')`. Mismatches are diagnostic — the system
-rebuilds from source on every `daecore refresh`, so there is no in-place
-migration; drift is cosmetic until the next refresh closes it.
+Schema version is bumped whenever the table layout changes. ``init_schema``
+creates only the current shape and refuses any populated non-current layout.
+Milestone-specific conversion code is not part of the steady-state runtime.
 """
 import hashlib
 import json
@@ -47,13 +42,20 @@ import json
 # `daecore/` routes through `lora_embedder.LoraOnnxEmbedder`; everything
 # else through fastembed.
 import sqlite3
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import sqlite_vec
 
 from daecore import envconf
+from daecore.storage.schema import (
+    CHUNK_COLUMNS,
+    PROJECTION_IDENTITY_SCHEMA,
+    SCHEMA_VERSION,
+    chunks_ddl,
+)
+
+CURRENT_CHUNK_COLUMNS = frozenset(CHUNK_COLUMNS)
 
 DEFAULT_EMBED_MODEL = 'Alibaba-NLP/gte-modernbert-base'
 # Env override > package default. envconf returns None for unset env so the
@@ -155,19 +157,6 @@ def _check_model_allowed(model_id: str, allowed: frozenset, kind: str) -> None:
         f"— this disables the typo-squat / supply-chain guard."
     )
 
-# Schema version. Recorded under `daecore_meta.schema_version` on every
-# `init_schema()` call so an old index file can be detected and rebuilt
-# rather than read at the wrong shape. See docs/schema-versioning.md for how
-# this coordinates with MEMORY_SCHEMA_VERSION and the migrations runner.
-#
-# Versioning convention: a MAJOR/structural change (new table, new column,
-# dropped column) bumps the INTEGER (e.g. 12 -> 13). A MINOR change that only
-# renames or re-labels within the same shape bumps the DECIMAL — use a SINGLE
-# decimal place (13.1, 13.2, …; the tenth step rolls to the next integer, so
-# 13.x values never collapse under str()). Any change in the recorded string
-# forces init_schema's cold rebuild.
-SCHEMA_VERSION = 13.1  # v13.1: project_id -> workspace_id column rename (multi-workspace corpus — one global ~/.daecore index tags every row with the absorbed workspace it came from; NULL on single-repo/legacy rows). v13: added the multi-workspace scope column. v12: content_type goes multi-label (content_types JSON set + facet_posteriors + classifier/tau versions); record_kind dropped (content_type is the single routing axis); + memory_class/memory_id (written/imported memory records share this index) + zone + valid_at/invalid_at coordinates. Bump forces init_schema's cold rebuild
-
 def _count_rows(conn: sqlite3.Connection, table: str) -> int:
     row = conn.execute(f'SELECT COUNT(*) AS n FROM {table}').fetchone()
     return int(row['n']) if row else 0
@@ -208,17 +197,17 @@ def memory_chunk_id(memory_id: str) -> str:
     return f'mem:{memory_id}'
 
 
-def encode_content_types(types: object) -> str | None:
+def encode_content_types(content_types: object) -> str | None:
     """Canonical JSON serialization for the content_types set column.
 
     Sorted, deduplicated array — byte-stable for identical sets so the column
     is comparable across rebuilds. None/empty stays NULL (unstamped).
     """
-    if not types:
+    if not content_types:
         return None
-    if isinstance(types, str):
-        types = [types]
-    cleaned = sorted({str(t) for t in types if t})
+    if isinstance(content_types, str):
+        content_types = [content_types]
+    cleaned = sorted({str(value) for value in content_types if value})
     if not cleaned:
         return None
     return json.dumps(cleaned, separators=(',', ':'))
@@ -278,23 +267,18 @@ def open_db(
     under the GIL. Default `True` raises ProgrammingError on cross-thread
     access — surfaced to clients as "thread-isolation error".
 
-    ``encryption_key`` is an explicit 32-byte override. When omitted, the
-    logical index path resolves its own posture: an activated encrypted index
-    derives the installation-global index key, while a pre-cutover plaintext
-    index remains readable only until the one-time migration publishes the
-    irreversible encryption marker.
+    ``encryption_key`` is an explicit 32-byte test/recovery override. When
+    omitted, the installation-global index key is resolved. Plaintext index
+    artifacts are refused.
 
-    Note: sqlite-vec loads the same way against both sqlite3 and
-    sqlcipher3 connections (the latter is a CPython-level fork of the
-    former that supports the same extension surface).
+    sqlite-vec loads against the SQLCipher driver's SQLite-compatible surface.
 
     Generational resolution: when a ``<db_path>.pointer.json`` sibling exists
     (see :mod:`daecore.storage.index_generations`), the connection opens the
     generation file the pointer names instead of ``db_path`` itself. This is
     what lets every consumer keep passing the logical ``config.index_path``
-    while builds install side-by-side generations; paths without a pointer
-    (legacy layout, temp/generation files, the memory store) pass through
-    untouched.
+    while builds install side-by-side generations; explicit temp/generation
+    paths and direct isolated databases pass through untouched.
     """
     from daecore.storage.index_generations import logical_index_base, resolve_index_path
     from daecore.storage.index_key import key_for_open
@@ -311,15 +295,9 @@ def open_db(
             logical_base=logical_base,
             resolved_path=db_path,
         )
-    if encryption_key is not None:
-        # Lazy import keeps plaintext pre-cutover and isolated-test opens from
-        # importing sqlcipher3 when no index key is required.
-        from daecore.storage.encrypted import open_encrypted_db
-        conn = open_encrypted_db(db_path, encryption_key)
-    else:
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(db_path), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
+    from daecore.storage.encrypted import open_encrypted_db
+
+    conn = open_encrypted_db(db_path, encryption_key)
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
@@ -339,7 +317,11 @@ def open_db(
     return conn
 
 
-def open_db_readonly(db_path: str | Path) -> sqlite3.Connection:
+def open_db_readonly(
+    db_path: str | Path,
+    *,
+    encryption_key: bytes | None = None,
+) -> sqlite3.Connection:
     """Open an existing index for evidence-only reads without disk mutation.
 
     Unlike :func:`open_db`, this boundary never creates a parent/database,
@@ -362,42 +344,18 @@ def open_db_readonly(db_path: str | Path) -> sqlite3.Connection:
         raise sqlite3.OperationalError(
             'read-only evidence probe refused an index with uncheckpointed WAL data'
         )
-    encryption_key = key_for_open(
-        logical_base=logical_base,
-        resolved_path=resolved,
-    )
-    if encryption_key is not None:
-        from daecore.storage.encrypted import open_encrypted_db
-        conn = open_encrypted_db(
-            resolved, encryption_key, mode='recovery-ro',
+    if encryption_key is None:
+        encryption_key = key_for_open(
+            logical_base=logical_base,
+            resolved_path=resolved,
         )
-        try:
-            conn.enable_load_extension(True)
-            sqlite_vec.load(conn)
-            conn.enable_load_extension(False)
-            conn.execute('PRAGMA busy_timeout=5000')
-        except Exception:
-            conn.close()
-            raise
-        return conn
+    from daecore.storage.encrypted import open_encrypted_db
 
-    # Serving generations are immutable after atomic publication. SQLite's
-    # immutable URI bit is required even with mode=ro: on a WAL-mode database,
-    # plain read-only open may create -wal/-shm sidecars. Refusing non-empty
-    # WAL above keeps legacy/live files conservative rather than ignoring
-    # uncheckpointed evidence.
-    uri = f'{resolved.as_uri()}?mode=ro&immutable=1'
-    conn = sqlite3.connect(
-        uri,
-        uri=True,
-        check_same_thread=False,
-    )
-    conn.row_factory = sqlite3.Row
+    conn = open_encrypted_db(resolved, encryption_key, mode='recovery-ro')
     try:
         conn.enable_load_extension(True)
         sqlite_vec.load(conn)
         conn.enable_load_extension(False)
-        conn.execute('PRAGMA query_only=ON')
         conn.execute('PRAGMA busy_timeout=5000')
     except Exception:
         conn.close()
@@ -429,20 +387,8 @@ def is_database_error(exc: BaseException) -> bool:
 def snapshot_index_copy(
     source_path: str | Path,
     target_path: str | Path,
-    *,
-    encrypt_target: bool | None = None,
 ) -> Path:
-    """Create a self-contained index snapshot with an explicit target posture.
-
-    The default preserves the source layout. ``encrypt_target=True`` upgrades a
-    plaintext source into a database keyed with the domain-separated index key;
-    this is the shared primitive for migration and restore into an encrypted
-    installation. Downgrading an encrypted source is intentionally unsupported.
-
-    Plain-to-plain uses ``VACUUM INTO``. Every encrypted target uses
-    ``sqlcipher_export`` and is rejected unless its header is ciphertext and
-    both page-HMAC and SQLite integrity checks pass.
-    """
+    """Create and verify a self-contained encrypted index snapshot."""
     from daecore.storage.index_key import (
         is_plaintext_sqlite,
         key_for_open,
@@ -461,110 +407,54 @@ def snapshot_index_copy(
         residue.unlink(missing_ok=True)
 
     key = key_for_open(logical_base=source, resolved_path=source)
-    source_encrypted = key is not None
-    target_encrypted = source_encrypted if encrypt_target is None else bool(encrypt_target)
-    if source_encrypted and not target_encrypted:
-        raise ValueError('encrypted index snapshots cannot be downgraded to plaintext')
-    if not target_encrypted:
-        source_uri = f'{source.as_uri()}?mode=ro'
-        conn = sqlite3.connect(source_uri, uri=True)
-        try:
-            escaped = str(target).replace("'", "''")
-            conn.execute(f"VACUUM INTO '{escaped}'")
-        finally:
-            conn.close()
-    else:
-        from daecore.storage.encrypted import (
-            _ensure_driver_loaded,
-            _sqlcipher,
-            open_encrypted_db,
-            verify_page_integrity,
+    from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
+
+    conn = open_encrypted_db(source, key)
+    conn.enable_load_extension(True)
+    sqlite_vec.load(conn)
+    conn.enable_load_extension(False)
+    attached = False
+    try:
+        escaped = str(target).replace("'", "''")
+        conn.execute(
+            f"ATTACH DATABASE '{escaped}' AS snapshot "
+            f"KEY \"x'{key.hex()}'\""
         )
-
-        if key is None:
-            from daecore.storage.index_key import resolve_index_key
-
-            key = resolve_index_key()
-
-        if source_encrypted:
-            conn = open_encrypted_db(source, key)
-        else:
-            _ensure_driver_loaded()
-            assert _sqlcipher is not None
-            conn = _sqlcipher.connect(str(source), check_same_thread=False)
-            conn.row_factory = _sqlcipher.Row
-        conn.enable_load_extension(True)
-        sqlite_vec.load(conn)
-        conn.enable_load_extension(False)
+        attached = True
+        conn.execute("SELECT sqlcipher_export('snapshot')").fetchone()
+        conn.execute('DETACH DATABASE snapshot')
         attached = False
-        try:
-            escaped = str(target).replace("'", "''")
-            conn.execute(
-                f"ATTACH DATABASE '{escaped}' AS snapshot "
-                f"KEY \"x'{key.hex()}'\""
+    finally:
+        if attached:
+            try:
+                conn.execute('DETACH DATABASE snapshot')
+            except Exception:
+                pass
+        conn.close()
+    if is_plaintext_sqlite(target):
+        target.unlink(missing_ok=True)
+        raise RuntimeError('encrypted index snapshot unexpectedly has a plaintext header')
+    verify = open_encrypted_db(target, key, mode='recovery-ro')
+    try:
+        if not verify_page_integrity(verify):
+            raise RuntimeError('encrypted index snapshot failed cipher integrity')
+        row = verify.execute('PRAGMA quick_check').fetchone()
+        if not row or str(row[0]) != 'ok':
+            raise RuntimeError(
+                'encrypted index snapshot failed quick_check: '
+                f'{row[0] if row else "no result"}'
             )
-            attached = True
-            conn.execute("SELECT sqlcipher_export('snapshot')").fetchone()
-            conn.execute('DETACH DATABASE snapshot')
-            attached = False
-        finally:
-            if attached:
-                try:
-                    conn.execute('DETACH DATABASE snapshot')
-                except Exception:
-                    pass
-            conn.close()
-        if is_plaintext_sqlite(target):
-            target.unlink(missing_ok=True)
-            raise RuntimeError('encrypted index snapshot unexpectedly has a plaintext header')
-        verify = open_encrypted_db(target, key, mode='recovery-ro')
-        try:
-            if not verify_page_integrity(verify):
-                raise RuntimeError('encrypted index snapshot failed cipher integrity')
-            row = verify.execute('PRAGMA quick_check').fetchone()
-            if not row or str(row[0]) != 'ok':
-                raise RuntimeError(
-                    'encrypted index snapshot failed quick_check: '
-                    f'{row[0] if row else "no result"}'
-                )
-        finally:
-            verify.close()
+    finally:
+        verify.close()
     return target
-
-
-_ORPHAN_TABLES = (
-    # Multi-vector / HQE retrieval lane: tables remained from a prior
-    # schema after the lane was removed (it regressed MRR@10 in eval).
-    # 2026-05-08 sandbox re-attempt also rejected on the augmented
-    # paraphrase-stratum eval (paired CI confirms regression on overall
-    # hit@5 / hit@20); the multi-vector retry sequence is retired.
-    'chunk_variants_fts',
-    'vec_variants',
-    'chunk_variants',
-    # Autonomous indexing scaffolding: tables were created but never
-    # populated; the feature was deferred and the surface is dead.
-    'pending_queue',
-    'few_shot_anchors',
-)
-
-
-def _drop_orphan_tables(cur: sqlite3.Cursor) -> None:
-    """Best-effort cleanup of tables removed in schema v3+.
-
-    Idempotent — DROP TABLE IF EXISTS swallows missing tables. Runs once
-    per init_schema() and reset_corpus(). New databases never see these tables.
-    """
-    for name in _ORPHAN_TABLES:
-        cur.execute(f'DROP TABLE IF EXISTS {name}')
 
 
 class SchemaMismatchError(RuntimeError):
     """Raised on a read path when on-disk schema doesn't match running code.
 
-    Tells the caller to run `daecore refresh`. The indexer (write path) never
-    raises this — it updates in place via `init_schema`. Readers must
-    NOT call `init_schema` because it is destructive (drops chunks/FTS/vec
-    on drift); readers call `verify_schema` instead.
+    Tells the caller to run `daecore refresh`. Readers call
+    :func:`verify_schema`; ordinary initialization also refuses a populated
+    non-current layout instead of rewriting it in place.
     """
 
 
@@ -584,6 +474,14 @@ class EmbedderMismatchError(RuntimeError):
     """
 
 
+def _chunk_column_diff(cur: sqlite3.Cursor) -> tuple[list[str], list[str]]:
+    actual = {row[1] for row in cur.execute('PRAGMA table_info(chunks)')}
+    return (
+        sorted(CURRENT_CHUNK_COLUMNS - actual),
+        sorted(actual - CURRENT_CHUNK_COLUMNS),
+    )
+
+
 def verify_schema(
     conn: sqlite3.Connection,
     embed_dim: int = EMBED_DIM,
@@ -591,8 +489,8 @@ def verify_schema(
 ) -> None:
     """Read-only schema check for `searcher` / `server` paths.
 
-    Raises `SchemaMismatchError` on missing tables, version drift, legacy
-    columns, or embedder-dim drift. Never mutates the database. The error
+    Raises `SchemaMismatchError` on missing tables, version drift, column
+    drift, or embedder-dim drift. Never mutates the database. The error
     message names the user-visible recovery action (`daecore refresh`).
 
     `embed_dim` is the dimension the *current* configured embedder
@@ -618,12 +516,12 @@ def verify_schema(
             f'this daecore expects v{SCHEMA_VERSION}. Run `daecore refresh` to rebuild.'
         )
 
-    column_names = {row[1] for row in cur.execute('PRAGMA table_info(chunks)')}
-    legacy_cols = sorted(column_names & {'content_hash', 'context', 'context_status'})
-    if legacy_cols:
+    missing_columns, unexpected_columns = _chunk_column_diff(cur)
+    if missing_columns or unexpected_columns:
         raise SchemaMismatchError(
-            f'Index has legacy columns {legacy_cols} from an older schema. '
-            f'Run `daecore refresh` to rebuild.'
+            'Index chunks columns do not match the current schema '
+            f'(missing={missing_columns}, unexpected={unexpected_columns}). '
+            'Run `daecore refresh` to rebuild.'
         )
 
     vec_exists = bool(cur.execute(
@@ -731,62 +629,17 @@ class IndexProfile:
     last_index_duration_ms: str | None
     source_counts: dict[str, int]
     # When the pointer that published this generation was installed — i.e. the
-    # last atomic flip, not when the generation FILE was written. ``None`` for a
-    # pre-generational layout that has never been flipped.
+    # last atomic flip, not when the generation FILE was written. ``None`` for
+    # an unactivated base database that has never been published as a generation.
     pointer_created_at: float | None = None
 
 
 _OK_REPORT = DriftReport('ok', 'ok', True, True, False, 'schema current')
 
-# The chunks columns a current-schema index carries (mirrors the `init_schema`
-# DDL; pinned by `test_current_chunk_columns_matches_init_schema`). The read
-# path SELECTs / scopes on these, so an index missing any is a partial or older
-# layout that `check_version_drift` reports as degraded (not healthy) and the
-# searcher serves best-effort — a `no such column` fault is contained into an
-# empty degraded result rather than crashing recall (canon C4).
-CURRENT_CHUNK_COLUMNS = frozenset({
-    'id', 'source', 'source_path', 'section_path', 'content', 'date', 'type',
-    'title', 'metadata', 'content_type', 'content_types', 'lifecycle_state',
-    'authority', 'facet_confidence', 'action_vector', 'facet_posteriors',
-    'classifier_version', 'tau_version', 'memory_class', 'memory_id',
-    'workspace_id', 'zone', 'valid_at', 'invalid_at', 'corpus_date',
-    'created_at', 'updated_at',
-})
-# The minimum a retrievable row needs; absence is a hard refusal, not a degrade.
-_CORE_CHUNK_COLUMNS = frozenset({'id', 'content'})
-
-
 def _table_present(cur: sqlite3.Cursor, name: str) -> bool:
     return bool(cur.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,),
     ).fetchone())
-
-
-def _schema_is_future(existing_version: str | None) -> bool:
-    """True when a dotted numeric schema version is newer than this build.
-
-    Component-wise comparison keeps multi-digit components ordered correctly
-    (``13.10`` is newer than ``13.9``). ``None``, ``'pre-versioned'``, and
-    other non-numeric values are old-or-unknown, never future, and fall through
-    to the ordinary degrade path.
-    """
-    if existing_version is None:
-        return False
-
-    def _parts(value: object) -> tuple[int, ...]:
-        text = str(value)
-        raw_parts = text.split('.')
-        if not raw_parts or any(not part.isdigit() for part in raw_parts):
-            raise ValueError(text)
-        parts = [int(part) for part in raw_parts]
-        while len(parts) > 1 and parts[-1] == 0:
-            parts.pop()
-        return tuple(parts)
-
-    try:
-        return _parts(existing_version) > _parts(SCHEMA_VERSION)
-    except (ValueError, TypeError):
-        return False
 
 
 def check_version_drift(
@@ -800,21 +653,15 @@ def check_version_drift(
     :class:`DriftReport` naming which lanes still serve rather than raising an
     all-or-nothing error.
 
-    ``refuse`` and ``severity`` are independent axes. REFUSE (both lanes off,
-    ``severity='fail'``) is reserved for the genuinely unreadable: a missing
-    ``chunks`` table, a schema NEWER than this daecore understands, a chunks
-    table missing a CORE column (``id`` / ``content``), and a compound drift
-    that leaves neither lane serviceable.
+    Persistent schema identity is opaque and exact: any token mismatch, missing
+    current column, or retired column refuses both lanes. Reconciliation builds
+    a fresh immutable generation; the steady-state reader never guesses that an
+    older or newer layout is compatible.
 
-    Everything else DEGRADES rather than refusing — canon C4: reconcilable
-    drift never takes recall down. A stale ``schema_version`` and a partial or
-    older column layout both serve best-effort at ``severity='warn'`` (the
-    doctor's "needs reconcile"). A column the reader needs but the layout lacks
-    raises ``OperationalError`` at query time, which the SEARCHER contains into
-    an empty degraded result — it does not crash and it does not refuse. The
-    structural lane predicates (vec/FTS presence, dim, model) are computed once
-    and the two lane flags derive from the COMPLETE set, so a compound drift
-    can never advertise a lane it cannot serve.
+    Current-layout lane faults (missing vec/FTS, embedder dimension, or model)
+    may still degrade to the lane that remains serviceable. The structural lane
+    predicates are computed once so compound drift never advertises a lane it
+    cannot serve.
     """
     cur = conn.cursor()
     if not _table_present(cur, 'chunks'):
@@ -824,23 +671,28 @@ def check_version_drift(
         )
 
     existing_version = get_meta(conn, 'schema_version')
-    if _schema_is_future(existing_version):
+    if existing_version != str(SCHEMA_VERSION):
         return DriftReport(
-            'schema-future', 'fail', False, False, True,
-            f'Index schema_version {existing_version} is newer than this daecore '
-            f'understands (v{SCHEMA_VERSION}); refusing to read it. Run `daecore update`, '
-            f'or rebuild with `daecore refresh`.',
+            'schema-version', 'fail', False, False, True,
+            f'Index schema_version is {existing_version or "missing"} but this '
+            f'daecore requires {SCHEMA_VERSION}; refusing the non-current layout. '
+            'Run `daecore refresh` to build a current generation.',
         )
 
     # Every structural predicate is computed once, up front, with no early
     # returns between them — the two lane flags below are derived from the
     # COMPLETE set, never from just whichever condition happens to be
     # checked first.
-    column_names = {row[1] for row in cur.execute('PRAGMA table_info(chunks)')}
-    legacy_cols = sorted(column_names & {'content_hash', 'context', 'context_status'})
+    missing_columns, unexpected_columns = _chunk_column_diff(cur)
+    if missing_columns or unexpected_columns:
+        return DriftReport(
+            'schema-columns', 'fail', False, False, True,
+            'Index chunks columns do not match the current schema '
+            f'(missing={missing_columns}, unexpected={unexpected_columns}); '
+            'refusing the non-current layout. Run `daecore refresh` to rebuild.',
+        )
     has_vec = _table_present(cur, 'vec_chunks')
     has_fts = _table_present(cur, 'chunks_fts')
-    schema_stale = existing_version != str(SCHEMA_VERSION)
 
     dim_ok = True
     dim_message = None
@@ -882,28 +734,11 @@ def check_version_drift(
                 f'active model, or set `DAECORE_ALLOW_EMBEDDER_MISMATCH=1` to bypass.'
             )
 
-    dense_usable = has_vec and not legacy_cols and dim_ok and model_ok
+    dense_usable = has_vec and dim_ok and model_ok
     bm25_usable = has_fts
-
-    # Reader column contract. The searcher SELECTs and scopes on a fixed set of
-    # `chunks` columns; a partial, interrupted, or older-layout index missing
-    # one would raise `OperationalError: no such column` at query time. The
-    # searcher CONTAINS that into an empty degraded result (canon C4 — drift
-    # never takes recall down), but the classifier still reports the shortfall
-    # so the doctor names the fix rather than reading healthy.
-    missing_columns = sorted(CURRENT_CHUNK_COLUMNS - column_names)
-    core_missing = sorted(_CORE_CHUNK_COLUMNS - column_names)
-    if core_missing:
-        return DriftReport(
-            'unusable', 'fail', False, False, True,
-            f'Index chunks table is missing core column(s) {core_missing}; '
-            f'nothing is retrievable. Run `daecore refresh` to rebuild.',
-        )
 
     if not dense_usable and not bm25_usable:
         reasons = []
-        if legacy_cols:
-            reasons.append(f'legacy columns {legacy_cols}')
         if not has_vec:
             reasons.append('no vec_chunks table')
         if not has_fts:
@@ -918,39 +753,11 @@ def check_version_drift(
             f'({"; ".join(reasons)}). Run `daecore refresh` to rebuild.',
         )
 
-    if (not schema_stale and not missing_columns and not legacy_cols
-            and has_vec and has_fts and dim_ok and model_ok):
+    if has_vec and has_fts and dim_ok and model_ok:
         return _OK_REPORT
 
-    # Degraded: at least one lane still serves. Canon C4 — reconcilable drift
-    # DEGRADES (both lanes best-effort, tagged), it does NOT refuse: a
-    # missing-column fault the reader hits at query time is contained into an
-    # empty degraded result there, not a hard failure here. This priority order
-    # picks the reported `kind` / message; the lane flags are ALWAYS the derived
-    # `dense_usable` / `bm25_usable` from above.
-    if schema_stale:
-        detail = ('both lanes degraded' if dense_usable and bm25_usable
-                  else 'dense-only' if dense_usable else 'lexical-only')
-        return DriftReport(
-            'schema-version', 'warn', dense_usable, bm25_usable, False,
-            f'Index schema_version is {existing_version or "pre-versioned"} but this '
-            f'daecore expects v{SCHEMA_VERSION}; serving {detail} (a column the reader '
-            f'needs but the old layout lacks degrades to empty). Run `daecore refresh` '
-            f'to rebuild.',
-        )
-    if missing_columns:
-        return DriftReport(
-            'partial-schema', 'warn', dense_usable, bm25_usable, False,
-            f'Index chunks table is missing column(s) {missing_columns} the reader '
-            f'needs (a partial or interrupted migration); affected queries degrade to '
-            f'empty results. Run `daecore refresh` to rebuild.',
-        )
-    if legacy_cols:
-        return DriftReport(
-            'legacy-columns', 'warn', dense_usable, bm25_usable, False,
-            f'Index has legacy columns {legacy_cols} from an older schema; serving '
-            f'lexical-only. Run `daecore refresh` to rebuild.',
-        )
+    # Current-schema lane degradation: the payload layout is known and exact,
+    # but one retrieval implementation is unavailable or incompatible.
     if not has_vec:
         return DriftReport(
             'missing-vec', 'warn', dense_usable, bm25_usable, False,
@@ -980,135 +787,48 @@ def _vec_chunks_ddl(embed_dim: int) -> str:
 
 
 def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
-    """Create all tables idempotently. **Destructive** on schema drift —
-    indexer / write paths only. Readers call `verify_schema`.
-
-    Cleans up tables retired in v3 (HQE multi-vector) and v4 (autonomous-
-    indexing scaffolding) on existing databases. New databases never see them.
-
-    On schema-version mismatch (existing DB built under an older daecore),
-    drops the structurally-changed tables so the CREATE-IF-NOT-EXISTS pass
-    below recreates them with the current shape. Drift cost: one cold rebuild.
-    """
+    """Create the current schema idempotently without migrating old layouts."""
     cur = conn.cursor()
-    _drop_orphan_tables(cur)
-
-    existing_version = get_meta(conn, 'schema_version')
     chunks_exists = bool(cur.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"
     ).fetchone())
-    # Defensive shape check — schema_version meta can drift from the actual
-    # chunks-table columns if a prior migration was interrupted. If chunks
-    # has a column that the current schema removed, force a rebuild.
-    has_legacy_columns = False
+    meta_exists = bool(cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='daecore_meta'"
+    ).fetchone())
+    existing_version = None
+    if meta_exists:
+        row = cur.execute(
+            "SELECT value FROM daecore_meta WHERE key='schema_version'"
+        ).fetchone()
+        existing_version = row[0] if row is not None else None
+
+    # Inspect before any DDL so an unsupported database is refused unchanged.
+    column_names: set[str] = set()
     if chunks_exists:
         column_names = {row[1] for row in cur.execute('PRAGMA table_info(chunks)')}
-        has_legacy_columns = bool(column_names & {'content_hash', 'context', 'context_status'})
     needs_rebuild = chunks_exists and (
-        existing_version != str(SCHEMA_VERSION) or has_legacy_columns
+        existing_version != str(SCHEMA_VERSION)
+        or column_names != set(CHUNK_COLUMNS)
     )
     if needs_rebuild:
-        if has_legacy_columns:
-            legacy = sorted(column_names & {'content_hash', 'context', 'context_status'})
-            reason = f"legacy chunks columns present {legacy}"
-        else:
-            reason = f"schema_version {existing_version or 'pre-versioned'} -> {SCHEMA_VERSION}"
-        print(
-            f"daecore: schema update -- {reason}; dropping legacy tables "
-            f"(full re-embed on this refresh)",
-            file=sys.stderr,
+        raise SchemaMismatchError(
+            "the index schema does not match this runtime; ordinary "
+            "initialization cannot rewrite it. Rebuild it with a cold "
+            "`daecore refresh --all` so a fresh generation replaces it."
         )
-        cur.executescript("""
-            DROP TABLE IF EXISTS chunks_fts;
-            DROP TABLE IF EXISTS vec_chunks;
-            DROP TABLE IF EXISTS chunk_references;
-            DROP TABLE IF EXISTS chunks;
-        """)
-        conn.commit()
 
+    cur.execute(chunks_ddl())
     cur.executescript("""
-    CREATE TABLE IF NOT EXISTS chunks (
-        id              TEXT PRIMARY KEY,
-        source          TEXT NOT NULL,
-        source_path     TEXT,
-        section_path    TEXT,
-        content         TEXT NOT NULL,
-        date            TEXT,
-        type            TEXT,
-        title           TEXT,
-        metadata        TEXT,
-        -- Facet-routing columns (nullable; NULL on unclassified chunks).
-        -- content_types is the routing authority: a JSON array of the core
-        -- facet stamps (sorted; subset of trap/decision/constraint/mechanism/
-        -- procedure plus observation). content_type stays as the derived
-        -- singular primary
-        -- (fixed precedence) for the per-single-type consumers
-        -- (action_vector, salience). authority + lifecycle_state feed
-        -- composite ranking; facet_confidence records the classifier margin.
-        content_type    TEXT,
-        content_types   TEXT,
-        lifecycle_state TEXT,
-        authority       TEXT,
-        facet_confidence REAL,
-        action_vector   TEXT,
-        -- Classifier provenance. facet_posteriors stores the FULL per-facet
-        -- probability map as JSON (all facets, thresholded or not) so
-        -- re-thresholding is a metadata operation, never a re-classify.
-        -- classifier_version + tau_version pin which artifact and which
-        -- threshold table produced the stamp. All three are NULL when the
-        -- stamp came from a deterministic seed (frontmatter/override).
-        facet_posteriors TEXT,
-        classifier_version TEXT,
-        tau_version     TEXT,
-        -- Memory-class governance axis: 'corpus' rows are projections of
-        -- physical docs; 'written'/'imported'/'derived' rows are projections
-        -- of memory records (memory_id back-references the record). All
-        -- classes share this one retrieval surface.
-        memory_class    TEXT NOT NULL DEFAULT 'corpus',
-        memory_id       TEXT,
-        -- Workspace provenance: which absorbed workspace this row belongs to
-        -- (ws-<base32>, derived from the workspace's git remote / first commit
-        -- / path). NULL on single-repo indexes and legacy rows. The global
-        -- ~/.daecore index stamps every row. Corpus rows may be filtered by
-        -- workspace_id; generated/imported memory remains installation-global
-        -- and uses workspace_id only for attribution/audit.
-        workspace_id    TEXT,
-        -- Spatial + bi-temporal coordinates (nullable). zone is the derived
-        -- workspace area; valid_at/invalid_at bound when the content was
-        -- true, enabling as-of filtering.
-        zone            TEXT,
-        valid_at        TEXT,
-        invalid_at      TEXT,
-        -- Per-document temporal stamp (ISO-8601 date or NULL), resolved at
-        -- ingest from frontmatter > in-body marker > git commit date. Orders
-        -- corpus hits in recall_timeline. NOT part of index_signature: a
-        -- git-derived date can legitimately change across rebuilds.
-        corpus_date     TEXT,
-        created_at      INTEGER NOT NULL,
-        updated_at      INTEGER NOT NULL
-    );
-
     CREATE INDEX IF NOT EXISTS idx_chunks_memory_id ON chunks(memory_id)
         WHERE memory_id IS NOT NULL;
-
     CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source);
-
     CREATE INDEX IF NOT EXISTS idx_chunks_workspace_id ON chunks(workspace_id)
         WHERE workspace_id IS NOT NULL;
-
-    -- Explicit cross-reference graph for 1-hop expansion at
-    -- query time. src_chunk_id → dst_source_path (file-level granularity;
-    -- multiple chunks per ADR resolve at expand time via a JOIN on
-    -- chunks.source_path). ref_type = 'code' | 'path' | 'slug'.
-    CREATE TABLE IF NOT EXISTS chunk_references (
-        src_chunk_id    TEXT NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
-        dst_source_path TEXT NOT NULL,
-        ref_type        TEXT NOT NULL CHECK (ref_type IN ('code', 'path', 'slug')),
-        confidence      REAL NOT NULL,
-        PRIMARY KEY (src_chunk_id, dst_source_path, ref_type)
-    );
-    CREATE INDEX IF NOT EXISTS idx_refs_src ON chunk_references(src_chunk_id);
-    CREATE INDEX IF NOT EXISTS idx_refs_dst ON chunk_references(dst_source_path);
+    CREATE INDEX IF NOT EXISTS idx_chunks_source_uid ON chunks(source_uid);
+    CREATE INDEX IF NOT EXISTS idx_chunks_revision_occurrence
+        ON chunks(revision_occurrence_id, atom_identity);
+    CREATE INDEX IF NOT EXISTS idx_chunks_corpus_state ON chunks(corpus_state)
+        WHERE corpus_state IS NOT NULL;
     """)
 
     cur.execute(_vec_chunks_ddl(embed_dim))
@@ -1129,6 +849,8 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
 
     conn.commit()
     set_meta(conn, 'schema_version', str(SCHEMA_VERSION))
+    set_meta(conn, 'graph_projection', 'disabled')
+    set_meta(conn, 'projection_identity_schema', PROJECTION_IDENTITY_SCHEMA)
     # set_meta's INSERT opens an implicit tx (Python sqlite3 default mode);
     # close it so callers can open their own explicit BEGIN later.
     conn.commit()
@@ -1167,13 +889,11 @@ def insert_chunk_vector(
 def reset_corpus(conn: sqlite3.Connection) -> None:
     """Wipe all chunk-related tables. Used by full reindex."""
     cur = conn.cursor()
-    _drop_orphan_tables(cur)
     # vec0 doesn't support DELETE without rowid filter cleanly across versions;
     # drop+recreate is the portable path. Caller runs init_schema next.
     cur.executescript("""
         DROP TABLE IF EXISTS chunks_fts;
         DROP TABLE IF EXISTS vec_chunks;
-        DELETE FROM chunk_references;
         DELETE FROM chunks;
     """)
     conn.commit()
@@ -1211,6 +931,78 @@ def insert_vector_batch(
     )
 
 
+def _chunk_row_values(chunk: dict, *, chunk_id_value: str, now_epoch: int) -> tuple:
+    """Serialize one fully projected chunk in the canonical column order."""
+
+    row = dict(chunk)
+    row["id"] = chunk_id_value
+    row["metadata"] = (
+        json.dumps(row["metadata"], sort_keys=True, separators=(",", ":"))
+        if row.get("metadata")
+        else None
+    )
+    row["content_types"] = encode_content_types(row.get("content_types"))
+    row["facet_posteriors"] = encode_posteriors(row.get("facet_posteriors"))
+    row["created_at"] = int(row.get("created_at") or now_epoch)
+    row["updated_at"] = now_epoch
+    required = {
+        "qrel_target_id",
+        "source_uid",
+        "revision_occurrence_id",
+        "content_revision_id",
+        "content_blob_id",
+        "atom_identity",
+        "passage_content_hash",
+        "projection_version",
+        "source",
+        "content",
+        "content_type",
+        "origin",
+        "observed_at",
+        "served_from",
+        "provisional",
+    }
+    missing = sorted(name for name in required if row.get(name) is None)
+    if missing:
+        raise ValueError(f"chunk is not fully projected; missing {missing}")
+    return tuple(row.get(column) for column in CHUNK_COLUMNS)
+
+
+def _upsert_chunk_row(
+    conn: sqlite3.Connection,
+    *,
+    chunk: dict,
+    chunk_id_value: str,
+    now_epoch: int,
+) -> int:
+    """Upsert the primary row only; callers own FTS/vector sidecars."""
+
+    columns = ", ".join(CHUNK_COLUMNS)
+    placeholders = ", ".join("?" for _ in CHUNK_COLUMNS)
+    updated_columns = tuple(
+        column for column in CHUNK_COLUMNS if column not in {"id", "created_at"}
+    )
+    assignments = ", ".join(
+        f"{column}=excluded.{column}" for column in updated_columns
+    )
+    conn.execute(
+        f"INSERT INTO chunks ({columns}) VALUES ({placeholders}) "
+        f"ON CONFLICT(id) DO UPDATE SET {assignments}",
+        _chunk_row_values(
+            chunk,
+            chunk_id_value=chunk_id_value,
+            now_epoch=now_epoch,
+        ),
+    )
+    row = conn.execute(
+        "SELECT rowid FROM chunks WHERE id = ?",
+        (chunk_id_value,),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("chunk upsert did not produce a primary row")
+    return int(row[0])
+
+
 def stage_chunk(
     conn: sqlite3.Connection,
     *,
@@ -1244,84 +1036,17 @@ def stage_chunk(
             "indexing must explicitly DELETE from chunks_fts and vec_chunks "
             "before re-inserting at the same rowid."
         )
-    import json as _json
-
     cid = chunk_id(
         chunk['content'], chunk.get('source_path', ''), chunk.get('section_path'),
         workspace_id=chunk.get('workspace_id'),
     )
-    metadata_json = _json.dumps(chunk['metadata']) if chunk.get('metadata') else None
-
     cur = conn.cursor()
-    cur.execute(
-        """
-        INSERT INTO chunks (
-            id, source, source_path, section_path,
-            content, date, type, title, metadata,
-            content_type, content_types, lifecycle_state, authority,
-            facet_confidence, action_vector,
-            facet_posteriors, classifier_version, tau_version,
-            memory_class, memory_id, workspace_id, zone, valid_at, invalid_at,
-            corpus_date, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-            source=excluded.source,
-            source_path=excluded.source_path,
-            section_path=excluded.section_path,
-            content=excluded.content,
-            date=excluded.date,
-            type=excluded.type,
-            title=excluded.title,
-            metadata=excluded.metadata,
-            content_type=excluded.content_type,
-            content_types=excluded.content_types,
-            lifecycle_state=excluded.lifecycle_state,
-            authority=excluded.authority,
-            facet_confidence=excluded.facet_confidence,
-            action_vector=excluded.action_vector,
-            facet_posteriors=excluded.facet_posteriors,
-            classifier_version=excluded.classifier_version,
-            tau_version=excluded.tau_version,
-            memory_class=excluded.memory_class,
-            memory_id=excluded.memory_id,
-            workspace_id=excluded.workspace_id,
-            zone=excluded.zone,
-            valid_at=excluded.valid_at,
-            invalid_at=excluded.invalid_at,
-            corpus_date=excluded.corpus_date,
-            updated_at=excluded.updated_at
-        """,
-        (
-            cid,
-            chunk['source'],
-            chunk.get('source_path'),
-            chunk.get('section_path'),
-            chunk['content'],
-            chunk.get('date'),
-            chunk.get('type'),
-            chunk.get('title'),
-            metadata_json,
-            chunk.get('content_type'),
-            encode_content_types(chunk.get('content_types')),
-            chunk.get('lifecycle_state'),
-            chunk.get('authority'),
-            chunk.get('facet_confidence'),
-            chunk.get('action_vector'),
-            encode_posteriors(chunk.get('facet_posteriors')),
-            chunk.get('classifier_version'),
-            chunk.get('tau_version'),
-            chunk.get('memory_class') or 'corpus',
-            chunk.get('memory_id'),
-            chunk.get('workspace_id'),
-            chunk.get('zone'),
-            chunk.get('valid_at'),
-            chunk.get('invalid_at'),
-            chunk.get('corpus_date'),
-            now_epoch,
-            now_epoch,
-        ),
+    rowid = _upsert_chunk_row(
+        conn,
+        chunk=chunk,
+        chunk_id_value=cid,
+        now_epoch=now_epoch,
     )
-    rowid = cur.execute('SELECT rowid FROM chunks WHERE id = ?', (cid,)).fetchone()[0]
 
     cur.execute(
         'INSERT INTO chunks_fts(rowid, content, section_path) VALUES (?, ?, ?)',
@@ -1350,55 +1075,71 @@ def insert_chunk(
     return rowid
 
 
-def update_chunk_facets(
+def refresh_chunk_projection(
     conn: sqlite3.Connection,
     chunk_id_val: str,
     *,
-    content_type: str | None,
-    content_types: list[str] | None,
-    lifecycle_state: str | None,
-    authority: str | None,
-    facet_confidence: float | None,
-    action_vector: str | None,
-    corpus_date: str | None,
-    facet_posteriors: dict[str, float] | None = None,
-    classifier_version: str | None = None,
-    tau_version: str | None = None,
-    zone: str | None = None,
+    chunk: dict,
     now_epoch: int,
 ) -> None:
-    """Re-stamp the facet + corpus_date columns of an already-indexed chunk.
+    """Refresh every projected field while preserving FTS/vector sidecars.
 
-    Touches neither `chunks_fts` nor `vec_chunks`: the chunk's content and
-    embedding are unchanged (a frontmatter-only edit changes no chunk id), so
-    only the derived metadata columns move. This lets the delta path propagate
-    a frontmatter transition (e.g. a new `date:` or `authority:`) onto rows
-    that were not re-inserted, without re-embedding them.
+    Chunk identity excludes derived metadata, so a source-revision or
+    frontmatter-only change can keep the same row/vector while changing stable
+    revision identities, provenance, temporal fields, or classifier stamps.
+    The ordinary row serializer remains the single writer for both rebuild and
+    delta paths.
     """
-    conn.execute(
+
+    existing = conn.execute(
+        "SELECT rowid FROM chunks WHERE id = ?", (chunk_id_val,)
+    ).fetchone()
+    if existing is None:
+        raise KeyError(f"cannot refresh missing chunk {chunk_id_val!r}")
+    rowid = _upsert_chunk_row(
+        conn,
+        chunk=chunk,
+        chunk_id_value=chunk_id_val,
+        now_epoch=now_epoch,
+    )
+    if rowid != int(existing[0]):
+        raise RuntimeError("chunk projection refresh changed the SQLite rowid")
+
+
+def update_chunk_classifier_stamp(
+    conn: sqlite3.Connection,
+    chunk_id_val: str,
+    *,
+    content_type: str,
+    content_types: list[str],
+    facet_confidence: float | None,
+    corpus_date: str | None,
+    facet_posteriors: dict[str, float] | None,
+    classifier_version: str | None,
+    tau_version: str | None,
+    zone: str | None,
+    now_epoch: int,
+) -> None:
+    """Update only classifier-owned metadata without touching identities."""
+
+    changed = conn.execute(
         """
         UPDATE chunks SET
             content_type = ?,
             content_types = ?,
-            lifecycle_state = ?,
-            authority = ?,
             facet_confidence = ?,
-            action_vector = ?,
             corpus_date = ?,
             facet_posteriors = ?,
             classifier_version = ?,
             tau_version = ?,
             zone = ?,
             updated_at = ?
-        WHERE id = ?
+        WHERE id = ? AND memory_id IS NULL
         """,
         (
             content_type,
             encode_content_types(content_types),
-            lifecycle_state,
-            authority,
             facet_confidence,
-            action_vector,
             corpus_date,
             encode_posteriors(facet_posteriors),
             classifier_version,
@@ -1408,6 +1149,8 @@ def update_chunk_facets(
             chunk_id_val,
         ),
     )
+    if changed.rowcount != 1:
+        raise KeyError(f"cannot restamp missing corpus chunk {chunk_id_val!r}")
 
 
 def upsert_memory_chunk(
@@ -1417,133 +1160,34 @@ def upsert_memory_chunk(
     embedding,
     now_epoch: int,
 ) -> int:
-    """Insert or replace ONE memory-record row in the hybrid index.
+    """Insert or replace one fully projected store-owned memory row."""
 
-    Unlike `insert_chunk` (full-rebuild only), this is the incremental path:
-    the row id is `memory_chunk_id(memory_id)` — stable across content edits —
-    and the stale FTS/vec rows are explicitly removed before re-insert, per
-    the external-content FTS5 contract (the delete command must be fed the
-    OLD row values or the FTS index silently corrupts).
-
-    `chunk` keys: memory_id (required), content (required), source,
-    source_path, content_type, content_types, lifecycle_state, authority,
-    facet_confidence, action_vector, facet_posteriors, classifier_version,
-    tau_version, memory_class, zone, valid_at, invalid_at, corpus_date,
-    metadata (dict, optional). Returns the chunks.rowid.
-    """
-    memory_id = chunk['memory_id']
+    memory_id = str(chunk["memory_id"])
     cid = memory_chunk_id(memory_id)
-    metadata_json = json.dumps(chunk['metadata']) if chunk.get('metadata') else None
-
     cur = conn.cursor()
     old = cur.execute(
-        'SELECT rowid, content, section_path FROM chunks WHERE id = ?', (cid,)
+        "SELECT rowid, content, section_path FROM chunks WHERE id = ?",
+        (cid,),
     ).fetchone()
     if old is not None:
-        old_rowid, old_content, old_section = old[0], old[1], old[2]
         cur.execute(
             "INSERT INTO chunks_fts(chunks_fts, rowid, content, section_path) "
             "VALUES('delete', ?, ?, ?)",
-            (old_rowid, old_content, old_section),
+            (int(old[0]), old[1], old[2]),
         )
-        cur.execute('DELETE FROM vec_chunks WHERE rowid = ?', (old_rowid,))
-        cur.execute(
-            """
-            UPDATE chunks SET
-                source = ?, source_path = ?, section_path = ?, content = ?,
-                date = ?, type = ?, title = ?, metadata = ?,
-                content_type = ?, content_types = ?, lifecycle_state = ?,
-                authority = ?, facet_confidence = ?, action_vector = ?,
-                facet_posteriors = ?, classifier_version = ?, tau_version = ?,
-                memory_class = ?, memory_id = ?, workspace_id = ?, zone = ?,
-                valid_at = ?, invalid_at = ?, corpus_date = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                chunk.get('source') or 'memory',
-                chunk.get('source_path') or f'memory://{memory_id}',
-                chunk.get('section_path'),
-                chunk['content'],
-                chunk.get('date'),
-                chunk.get('type'),
-                chunk.get('title'),
-                metadata_json,
-                chunk.get('content_type'),
-                encode_content_types(chunk.get('content_types')),
-                chunk.get('lifecycle_state'),
-                chunk.get('authority'),
-                chunk.get('facet_confidence'),
-                chunk.get('action_vector'),
-                encode_posteriors(chunk.get('facet_posteriors')),
-                chunk.get('classifier_version'),
-                chunk.get('tau_version'),
-                chunk.get('memory_class') or 'written',
-                memory_id,
-                chunk.get('workspace_id'),
-                chunk.get('zone'),
-                chunk.get('valid_at'),
-                chunk.get('invalid_at'),
-                chunk.get('corpus_date'),
-                now_epoch,
-                cid,
-            ),
-        )
-        rowid = old_rowid
-    else:
-        cur.execute(
-            """
-            INSERT INTO chunks (
-                id, source, source_path, section_path, content,
-                date, type, title, metadata,
-                content_type, content_types, lifecycle_state, authority,
-                facet_confidence, action_vector,
-                facet_posteriors, classifier_version, tau_version,
-                memory_class, memory_id, workspace_id, zone, valid_at, invalid_at,
-                corpus_date, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                cid,
-                chunk.get('source') or 'memory',
-                chunk.get('source_path') or f'memory://{memory_id}',
-                chunk.get('section_path'),
-                chunk['content'],
-                chunk.get('date'),
-                chunk.get('type'),
-                chunk.get('title'),
-                metadata_json,
-                chunk.get('content_type'),
-                encode_content_types(chunk.get('content_types')),
-                chunk.get('lifecycle_state'),
-                chunk.get('authority'),
-                chunk.get('facet_confidence'),
-                chunk.get('action_vector'),
-                encode_posteriors(chunk.get('facet_posteriors')),
-                chunk.get('classifier_version'),
-                chunk.get('tau_version'),
-                chunk.get('memory_class') or 'written',
-                memory_id,
-                chunk.get('workspace_id'),
-                chunk.get('zone'),
-                chunk.get('valid_at'),
-                chunk.get('invalid_at'),
-                chunk.get('corpus_date'),
-                now_epoch,
-                now_epoch,
-            ),
-        )
-        rowid = cur.execute(
-            'SELECT rowid FROM chunks WHERE id = ?', (cid,)
-        ).fetchone()[0]
+        cur.execute("DELETE FROM vec_chunks WHERE rowid = ?", (int(old[0]),))
 
-    cur.execute(
-        'INSERT INTO chunks_fts(rowid, content, section_path) VALUES (?, ?, ?)',
-        (rowid, chunk['content'], chunk.get('section_path')),
+    rowid = _upsert_chunk_row(
+        conn,
+        chunk=chunk,
+        chunk_id_value=cid,
+        now_epoch=now_epoch,
     )
     cur.execute(
-        'INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)',
-        (rowid, pack_float32(embedding)),
+        "INSERT INTO chunks_fts(rowid, content, section_path) VALUES (?, ?, ?)",
+        (rowid, chunk["content"], chunk.get("section_path")),
     )
+    insert_vector_batch(conn, [(rowid, pack_float32(embedding))])
     return rowid
 
 
@@ -1591,37 +1235,6 @@ def get_chunk_counts_by_source(conn: sqlite3.Connection) -> dict[str, int]:
         count = row[1] if not hasattr(row, 'keys') else row['n']
         out[str(name)] = int(count)
     return out
-
-
-def insert_references(
-    conn: sqlite3.Connection,
-    src_chunk_id: str,
-    refs: list[tuple[str, str, float]],
-) -> int:
-    """Bulk insert chunk_references for one source chunk.
-
-    `refs` is the list returned by `graph_extract.extract_references()`:
-    [(dst_source_path, ref_type, confidence), ...].
-
-    Returns the number of rows actually inserted (deduped against existing).
-    """
-    if not refs:
-        return 0
-    cur = conn.cursor()
-    n = 0
-    for dst, rtype, conf in refs:
-        cur.execute(
-            "INSERT OR IGNORE INTO chunk_references "
-            "(src_chunk_id, dst_source_path, ref_type, confidence) "
-            "VALUES (?, ?, ?, ?)",
-            (src_chunk_id, dst, rtype, float(conf)),
-        )
-        n += cur.rowcount or 0
-    return n
-
-
-def get_reference_count(conn: sqlite3.Connection) -> int:
-    return _count_rows(conn, 'chunk_references')
 
 
 def get_meta(conn: sqlite3.Connection, key: str) -> str | None:

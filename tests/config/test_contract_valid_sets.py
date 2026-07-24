@@ -22,10 +22,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.config import load_config  # noqa: E402
-from daecore.config.schema import (  # noqa: E402
-    VALID_FUSION_MODES,
-    VALID_GRAPH_REF_TYPES,
-)
+from daecore.config.schema import VALID_FUSION_MODES  # noqa: E402
 
 
 @pytest.mark.contract
@@ -49,16 +46,6 @@ class ValidSetParityTests(unittest.TestCase):
                     '[[sources]]\nname="a"\npath="x"\n'
                 )
                 self.assertEqual(config.fusion.mode, mode)
-
-    def test_every_graph_ref_type_parses(self) -> None:
-        for ref_type in VALID_GRAPH_REF_TYPES:
-            with self.subTest(ref_type=ref_type):
-                config = self._load(
-                    'schema_version=1\n[graph]\nenabled=true\n'
-                    f'[[graph.patterns]]\ntype="{ref_type}"\nregex="x"\n'
-                    '[[sources]]\nname="a"\npath="x"\n'
-                )
-                self.assertEqual(config.graph.patterns[0].type, ref_type)
 
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()

@@ -14,17 +14,12 @@ that want a dry run just never call ``execute_prune``.
 
 Policies (kind -> what is pruned and when):
 
-  reclassify_backup / content_rekey_backup
+  reclassify_backup
       Family retention over the backup sets ``daecore memory reclassify``
-      (memory/migrations/content_migration.py:backup_store, called from
-      cli/memory_commands.py:cmd_reclassify) and ``daecore store rekey
-      --apply`` (cli/migration_v2_commands.py) leave behind.
+      (memory/facet_restamp.py:backup_store, called from
+      cli/memory_commands.py:cmd_reclassify) leaves behind.
       A reclassify run gets its own ``reclassify-<UTC stamp>`` directory
-      under ``<home>/backups/``; a content-rekey run instead reuses one
-      persistent ``backups/content-rekey/`` directory and stamps every
-      copied file with the same ``pre-migration.<epoch>.`` prefix, so
-      sets there are distinguished by the embedded epoch rather than by
-      directory. Both families keep the newest set unconditionally, keep
+      under ``<home>/backups/``. The family keeps the newest set unconditionally, keeps
       the 2nd/3rd newest unless they are more than 30 days old, and always
       prune the 4th-newest and beyond. Age is read from the stamp/epoch
       embedded in the name, never from file mtime: ``shutil.copy2``
@@ -69,9 +64,8 @@ Policies (kind -> what is pruned and when):
       Interrupted staging artifacts left by a crash mid-operation:
       rollback/staging directories from ``backup.core._unused_sibling``
       (``.<name>.rollback.<pid>.<n>`` / ``.<name>.tmp.<pid>.<n>``),
-      atomic-write temp files from the ``_atomic_write_text`` family used
-      across ``memory/jsonl_backend.py``, ``memory/forget.py``, and
-      ``cli/migrate_commands.py`` (``.<name>.<pid>.<extra>.tmp`` or
+      atomic-write temp files used by ``memory/forget.py``
+      (``.<name>.<pid>.<extra>.tmp`` or
       ``.<name>.<pid>.tmp``), and ``.partial`` / ``.partial-wal`` /
       ``.partial-shm`` staging files from
       ``backup.core.backup_encrypted_store`` / ``restore_encrypted_store``.
@@ -80,14 +74,6 @@ Policies (kind -> what is pruned and when):
       PID can be parsed from the name (the ``.partial`` family carries
       none), a flat 7-day age threshold applies instead. A liveness
       probe never sends a real signal -- see ``_pid_alive``.
-
-  legacy_artifact
-      Artifacts with no current producer, confirmed by code search:
-      ``store.enc.pre-epistemic-backfill-*.bak`` siblings of a
-      ``store.enc`` file, and stray ``*.bak512`` files under any
-      ``models/staged/`` directory (the staged bundle payloads themselves
-      are intentionally kept -- sentinel-gated reuse -- only a `.bak512`
-      sibling is prunable). Pruned once older than 30 days.
 
 Explicitly out of scope for v1: ``<repo>/.daecore/maintenance/maintain-
 <ts>.json`` (agentic/maintenance.py:write_safe_artifacts) lives under a
@@ -101,10 +87,10 @@ funnels through before being returned from ``plan_prune``. It blocks the
 named telemetry/event logs and rotation siblings, the write-ahead-log
 family (including the dead-letter queue, which is unbounded by design),
 the encrypted store and its SQLite sidecars, the daemon/update/spawn
-locks, the operator config, the scheduler state file, and any path under
-``models/staged/`` that is not itself a prunable ``.bak512`` file. None of
-the policies above are broad enough to reach these paths on their own;
-the exclusion list is defense-in-depth, not the primary mechanism.
+locks, the operator config, the scheduler state file, and every path under
+``models/staged/``. None of the policies above are broad enough to reach
+these paths on their own; the exclusion list is defense-in-depth, not the
+primary mechanism.
 """
 from __future__ import annotations
 
@@ -126,8 +112,7 @@ from daecore.time_utils import format_time
 
 SECONDS_PER_DAY: float = 86400.0
 
-# Family retention (reclassify-* directories; content-rekey pre-migration
-# sets grouped by embedded epoch): newest set always kept; 2nd/3rd newest
+# Family retention (reclassify-* directories): newest set always kept; 2nd/3rd newest
 # kept unless older than this many days; 4th-newest and beyond always
 # pruned. See module docstring for the full policy statement.
 _FAMILY_KEEP_UNCONDITIONAL = 1
@@ -145,9 +130,6 @@ _QUARANTINED_GENERATION_MAX_RETENTION_DAYS = 30.0
 _CRASH_ORPHAN_PID_DEAD_AGE_DAYS = 1.0
 _CRASH_ORPHAN_NO_PID_AGE_DAYS = 7.0
 
-# Legacy no-producer artifact age -- see module docstring, legacy_artifact.
-_LEGACY_ARTIFACT_AGE_DAYS = 30.0
-
 # Mirrors memory/forget.py's FORGET_RECOVERY_MIN_DAYS / _DEFAULT_DAYS and the
 # DAECORE_FORGET_RECOVERY_DAYS env var it reads -- see _recovery_days below.
 _FORGET_RECOVERY_MIN_DAYS = 7
@@ -164,9 +146,9 @@ class PruneAction:
     """
 
     path: Path
-    kind: str  # 'reclassify_backup' | 'content_rekey_backup' | 'pre_forget_snapshot'
+    kind: str  # 'reclassify_backup' | 'pre_forget_snapshot'
     #           | 'quarantine_body' | 'quarantined_generation'
-    #           | 'crash_orphan' | 'legacy_artifact'
+    #           | 'crash_orphan'
     reason: str
     bytes: int
 
@@ -180,7 +162,6 @@ _NEVER_TOUCH_NAMES = frozenset({
     'queries.jsonl',
     'archon.jsonl',
     'forget_operations.jsonl',
-    'adoption-ledger.jsonl',
     # Quarantine tombstone ledger (security/scanner.py) -- never a
     # quarantine_body candidate anyway (that policy only matches *.md),
     # named here as a belt-and-suspenders safety net.
@@ -231,7 +212,7 @@ def _is_hard_excluded(path: Path) -> bool:
         return True
     if any(name.startswith(prefix) for prefix in _NEVER_TOUCH_PREFIXES):
         return True
-    if _under_models_staged(path) and not name.endswith('.bak512'):
+    if _under_models_staged(path):
         return True
     return False
 
@@ -240,7 +221,6 @@ _QUARANTINED_GENERATION_RE = re.compile(
     r'^(?P<logical>.+)\.gen-(?P<generation>\d+)'
     r'\.quarantined-(?P<stamp>\d+)(?P<sidecar>-wal|-shm)?$'
 )
-
 
 # ---------------------------------------------------------------------------
 # Cross-platform PID liveness (no signal sent) -- mirrors the convention
@@ -367,41 +347,6 @@ def _plan_reclassify_family(backups_dir: Path, now: float) -> list[PruneAction]:
             ),
             bytes=_dir_size(set_path),
         ))
-    return actions
-
-
-# ---------------------------------------------------------------------------
-# Family retention: content-rekey backups (grouped by embedded epoch)
-# ---------------------------------------------------------------------------
-
-_CONTENT_REKEY_FILE_RE = re.compile(r'^pre-migration\.(\d+)\.')
-
-
-def _plan_content_rekey_family(ck_dir: Path, now: float) -> list[PruneAction]:
-    groups: dict[int, list[Path]] = {}
-    for f in ck_dir.iterdir():
-        if not f.is_file():
-            continue
-        m = _CONTENT_REKEY_FILE_RE.match(f.name)
-        if not m:
-            continue
-        groups.setdefault(int(m.group(1)), []).append(f)
-    epochs_sorted = sorted(groups, reverse=True)  # newest first
-    ages_days = [(now - epoch) / SECONDS_PER_DAY for epoch in epochs_sorted]
-    total = len(epochs_sorted)
-    actions = []
-    for idx in _retained_indices_to_prune(ages_days):
-        epoch = epochs_sorted[idx]
-        for f in groups[epoch]:
-            actions.append(PruneAction(
-                path=f,
-                kind='content_rekey_backup',
-                reason=(
-                    f'set {idx + 1} of {total} in family, {ages_days[idx]:.0f}d old '
-                    f'(keep {_FAMILY_KEEP_CONDITIONAL} / {_FAMILY_AGE_PRUNE_DAYS:.0f}d)'
-                ),
-                bytes=_dir_size(f),
-            ))
     return actions
 
 
@@ -538,8 +483,7 @@ _ROLLBACK_DIR_RE = re.compile(r'\.rollback\.(\d+)\.\d+$')
 _TMP_DIR_RE = re.compile(r'\.tmp\.(\d+)\.\d+$')
 
 # Atomic-write staging files: `.{name}.{pid}.{thread_ident_or_hex}.tmp`
-# (memory/jsonl_backend.py, memory/forget.py) or `.{name}.{pid}.tmp`
-# (cli/migrate_commands.py, no extra segment).
+# (memory/forget.py) or `.{name}.{pid}.tmp`.
 _TMP_FILE_RE = re.compile(r'\.(\d+)(?:\.[0-9a-fA-F]+)?\.tmp$')
 
 # Encrypted-store staging sidecars from backup.core.backup_encrypted_store /
@@ -588,38 +532,6 @@ def _maybe_crash_orphan_action(path: Path, pid: int | None, now: float) -> Prune
             f'(>{_CRASH_ORPHAN_NO_PID_AGE_DAYS:.0f}d threshold)'
         )
     return PruneAction(path=path, kind='crash_orphan', reason=reason, bytes=_dir_size(path))
-
-
-# ---------------------------------------------------------------------------
-# Legacy no-producer artifacts
-# ---------------------------------------------------------------------------
-
-_LEGACY_BACKFILL_RE = re.compile(r'^store\.enc\.pre-epistemic-backfill-.*\.bak$')
-
-
-def _match_legacy_artifact(path: Path, now: float) -> PruneAction | None:
-    name = path.name
-    is_legacy = bool(_LEGACY_BACKFILL_RE.match(name)) or (
-        name.endswith('.bak512') and _under_models_staged(path)
-    )
-    if not is_legacy:
-        return None
-    try:
-        st = path.stat()
-    except OSError:
-        return None
-    age_days = (now - st.st_mtime) / SECONDS_PER_DAY
-    if age_days < _LEGACY_ARTIFACT_AGE_DAYS:
-        return None
-    return PruneAction(
-        path=path,
-        kind='legacy_artifact',
-        reason=(
-            f'legacy no-producer artifact, {age_days:.0f}d old '
-            f'(>{_LEGACY_ARTIFACT_AGE_DAYS:.0f}d threshold)'
-        ),
-        bytes=st.st_size,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -715,13 +627,9 @@ def plan_prune(home: Path, *, now: float | None = None) -> list[PruneAction]:
 
         if root_path == backups_dir:
             # reclassify-* sets are handled above by direct listing, not by
-            # walking into them -- skip descent so the crash-orphan/legacy
-            # scan below never re-examines pre-migration.* backup payloads.
+            # walking into them -- skip descent so the crash-orphan scan below
+            # never re-examines their encrypted backup payloads.
             dirnames[:] = [d for d in dirnames if not _RECLASSIFY_DIR_RE.match(d)]
-
-        if root_path.name == 'backups' and 'content-rekey' in dirnames:
-            actions.extend(_plan_content_rekey_family(root_path / 'content-rekey', now))
-            dirnames.remove('content-rekey')
 
         if root_path.name == 'quarantine':
             # Pre-forget snapshots (memory/forget.py) and scanner quarantine
@@ -760,10 +668,6 @@ def plan_prune(home: Path, *, now: float | None = None) -> list[PruneAction]:
                 if action is not None:
                     actions.append(action)
                 continue
-            legacy_action = _match_legacy_artifact(path, now)
-            if legacy_action is not None:
-                actions.append(legacy_action)
-
     actions.extend(
         _plan_quarantined_generation_families(quarantined_families, now)
     )

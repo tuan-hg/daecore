@@ -108,11 +108,10 @@ def test_index_profile_uses_the_timestamp_bound_to_its_generation_snapshot(tmp_p
 
 
 def test_index_profile_has_no_flip_timestamp_without_a_pointer(tmp_path):
-    """A pre-generational index has never been flipped; the field stays None.
+    """A direct isolated index has never been flipped; the field stays None.
 
-    Fault model: a legacy layout reports ``0.0`` (which renders as the epoch,
-    i.e. "flipped 56 years ago") or raises because the pointer read was not
-    tolerant of the pre-cutover state.
+    Fault model: a direct database reports ``0.0`` (which renders as the epoch)
+    or raises because the pointer read was not tolerant of an unactivated base.
     """
     from daecore import storage
 

@@ -120,8 +120,10 @@ def _build(cfg, *, after_flip=None, allow_empty=False, **kwargs):
     """
     real_commit = gens_mod.commit_generation
 
-    def _wrapped_commit(base, built):
-        pointer = real_commit(base, built)
+    def _wrapped_commit(base, built, **commit_kwargs):
+        # Forward the production call shape verbatim (encryption_key included)
+        # so the wrapper never masks a commit-boundary signature change.
+        pointer = real_commit(base, built, **commit_kwargs)
         if after_flip is not None:
             after_flip()
         return pointer
@@ -145,7 +147,7 @@ def _published_content(index_path: Path) -> str:
         return "\n".join(
             str(row[0])
             for row in conn.execute(
-                "SELECT content FROM chunks WHERE memory_class = 'corpus' "
+                "SELECT content FROM chunks WHERE memory_id IS NULL "
                 "ORDER BY source_path"
             )
         )
@@ -160,7 +162,7 @@ def _published_sources(index_path: Path) -> set[str]:
             str(row[0])
             for row in conn.execute(
                 "SELECT DISTINCT source_path FROM chunks "
-                "WHERE memory_class = 'corpus'"
+                "WHERE memory_id IS NULL"
             )
         }
     finally:
@@ -629,7 +631,7 @@ def test_completion_leaves_real_outbox_obligations_untouched(tmp_path):
     store.remember(
         "Durable note: the projection outbox is the worker's ledger, never the "
         "corpus reconcile's to drain.",
-        types=["observation"],
+        content_types=["observation"],
     )
     observed: dict[str, object] = {}
 

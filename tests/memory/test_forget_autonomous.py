@@ -46,7 +46,7 @@ def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""
     posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
     return store.remember(
-        content, types=list(types), facet_posteriors=posteriors,
+        content, content_types=list(types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
     )
 

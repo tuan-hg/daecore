@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import io
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +16,6 @@ from daecore.cli import (
     event_commands,
     exit_codes,
     salience_commands,
-    schema_commands,
     verify_commands,
 )
 
@@ -92,64 +90,6 @@ def test_salience_markdown_uses_plain_data_emitter(monkeypatch, capsys) -> None:
     assert code == exit_codes.OK
     assert emitted == ["# Salience decisions\n\n_no firing decisions logged yet._\n"]
     assert capsys.readouterr() == ("", "")
-
-
-def test_schema_noop_captured_is_one_timed_verdict(tmp_path, monkeypatch, capsys) -> None:
-    from daecore import storage
-
-    path = tmp_path / "index.db"
-    conn = storage.open_db(path)
-    storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
-    conn.commit()
-    conn.close()
-    monkeypatch.setattr(
-        schema_commands,
-        "_load_config",
-        lambda _args: SimpleNamespace(index_path=str(path)),
-    )
-
-    assert schema_commands.cmd_migrate_schema(argparse.Namespace(config=None)) == 0
-
-    rendered = capsys.readouterr().out
-    assert "schema already current" in rendered
-    assert "0.0s" in rendered
-    assert "lifecycle:" not in rendered
-
-
-def test_schema_noop_tty_is_one_timed_verdict(tmp_path, monkeypatch) -> None:
-    from daecore import storage
-
-    class _TtyBuffer(io.StringIO):
-        encoding = "utf-8"
-
-        def isatty(self) -> bool:
-            return True
-
-    output = _TtyBuffer()
-    path = tmp_path / "index.db"
-    conn = storage.open_db(path)
-    storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
-    conn.commit()
-    conn.close()
-    monkeypatch.setenv("NO_COLOR", "1")
-    monkeypatch.setattr(
-        schema_commands,
-        "sys",
-        SimpleNamespace(stdout=output, stderr=_TtyBuffer()),
-    )
-    monkeypatch.setattr(
-        schema_commands,
-        "_load_config",
-        lambda _args: SimpleNamespace(index_path=str(path)),
-    )
-
-    assert schema_commands.cmd_migrate_schema(argparse.Namespace(config=None)) == 0
-
-    rendered = output.getvalue()
-    assert "schema already current" in rendered
-    assert "0.0s" in rendered
-    assert "lifecycle:" not in rendered
-    assert "\x1b[" not in rendered
 
 
 def test_archon_typed_confirmation_is_stderr_chrome(
@@ -234,74 +174,12 @@ def test_missing_audit_store_names_install_prerequisite(
     assert "daecore install" in payload["error"]
 
 
-def test_schema_rebuild_diagnostic_uses_term_shape(
-    tmp_path, monkeypatch, capsys,
-) -> None:
-    from daecore import storage
-
-    path = tmp_path / "index.db"
-    conn = storage.open_db(path)
-    storage.set_meta(conn, "schema_version", "11")
-    conn.commit()
-    conn.close()
-    monkeypatch.setattr(
-        schema_commands,
-        "_load_config",
-        lambda _args: SimpleNamespace(index_path=str(path)),
-    )
-
-    code = schema_commands.cmd_migrate_schema(argparse.Namespace(config=None))
-
-    captured = capsys.readouterr()
-    assert code == schema_commands.NEEDS_REBUILD
-    assert "no in-place path" in captured.out
-    assert "fix: daecore refresh" in captured.out
-    assert "daecore migrate-schema:" not in captured.err
-    assert "ERROR:" not in captured.err
-
-
-def test_schema_migration_failure_keeps_data_and_chrome_separate(
-    tmp_path, monkeypatch, capsys,
-) -> None:
-    from daecore import storage
-    from daecore.storage import corpus_migrations
-    from daecore.storage.migrations import MigrationError
-
-    path = tmp_path / "index.db"
-    conn = storage.open_db(path)
-    storage.set_meta(conn, "schema_version", "13")
-    conn.commit()
-    conn.close()
-    monkeypatch.setattr(
-        schema_commands,
-        "_load_config",
-        lambda _args: SimpleNamespace(index_path=str(path)),
-    )
-    monkeypatch.setattr(
-        corpus_migrations,
-        "migrate_corpus_schema",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(MigrationError("disk full")),
-    )
-
-    code = schema_commands.cmd_migrate_schema(argparse.Namespace(config=None))
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert "lifecycle: daecore migrate-schema" in captured.out
-    assert "schema migration failed" in captured.out
-    assert "disk full" in captured.out
-    assert "fix: daecore refresh" in captured.out
-    assert "Failed — schema remains unchanged" in captured.out
-    assert "ERROR:" not in captured.err
-
-
 def test_owned_cli_modules_have_no_direct_output_calls() -> None:
     cli_root = Path(__file__).resolve().parents[2] / "src" / "daecore" / "cli"
     owned = (
         "absorb_commands.py",
         "archon_commands.py",
         "event_commands.py",
-        "schema_commands.py",
         "salience_commands.py",
         "verify_commands.py",
     )

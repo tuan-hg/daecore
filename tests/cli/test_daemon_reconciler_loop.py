@@ -160,7 +160,6 @@ class StartReconcilerLoopTests(unittest.TestCase):
             _check_page_checksum_mismatch=lambda: breach,
             _check_tpm_unavailable_after_opt_in=lambda: ok,
             _check_machine_derived_tier_refused=lambda config=None: ok,
-            _check_migration_verify_fail=lambda: ok,
         ):
             ev = encryption.evaluate()
         self.assertEqual(ev.state, ReconcilerState.BREACH_SIGNAL)

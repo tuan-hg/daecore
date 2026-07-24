@@ -19,7 +19,7 @@ def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""
     posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
     return store.remember(
-        content, types=list(types), facet_posteriors=posteriors,
+        content, content_types=list(types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
     )
 
@@ -52,6 +52,8 @@ def test_inspect_memory_record_returns_record_events_edges_and_links(tmp_path):
     assert payload['record']['content'] == 'inspectable memory'
     assert payload['record']['metadata'] == {'provenance': 'unit-test'}
     assert [item['id'] for item in payload['linked_records']] == [linked.id]
+    assert payload['linked_records'][0]['attention'] == 'candidate'
+    assert payload['linked_records'][0]['current'] is True
     assert {event['event_type'] for event in payload['events']} >= {'created', 'used'}
     # COACTIVATED edges are symmetric and canonicalized to source_id < target_id
     # (a content-addressed-id sort), so assert the edge CONNECTS the two records

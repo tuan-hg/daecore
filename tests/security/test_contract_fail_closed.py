@@ -2,9 +2,8 @@
 
 Defect class covered: FAIL-CLOSED CONTRACT (contract).
 
-``test_keystore_safety.py`` already pins the two directions of the env-driven
-fail-closed path (env ``DAECORE_ENCRYPT_AT_REST=1`` without / with
-``DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK``).
+``test_keystore_safety.py`` already pins the mandatory fail-closed path without
+and with ``DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK``.
 
 The gaps tested here are:
 
@@ -13,11 +12,8 @@ The gaps tested here are:
      ``KeystoreUnavailableError`` (UNAVAILABLE backend or ``key=None``).
      Zero I/O; tests call the function directly without any I/O setup.
 
-  2. ``resolve_key(encryption_required=True)`` — the *param-driven* fail-closed
-     path, distinct from the env-driven path the existing test covers.  The
-     two code-paths share the same enforcement block but reach it through
-     different condition branches; pinning both ensures neither can be removed
-     without a test failure.
+  2. ``resolve_key(encryption_required=True)`` — the explicit fail-closed
+     path used by callers that state the requirement at the call boundary.
 
 All tests use ``prefer_machine_derived=True`` (skips TPM and OS-keychain tiers,
 no I/O, no keyring calls) so they cannot accidentally write to the live
@@ -120,9 +116,7 @@ class EncryptionRequiredParamTests(unittest.TestCase):
     """``resolve_key(encryption_required=True)`` fail-closed behaviour.
 
     These tests exercise the *param-driven* code path — ``encryption_required``
-    passed directly rather than derived from the env / config.  The env-driven
-    path is covered by ``test_keystore_safety.py``; both must be pinned so
-    either branch can be removed in isolation and a test will catch it.
+    passed directly rather than relying on the mandatory default.
 
     All tests use ``prefer_machine_derived=True`` to avoid TPM/keychain I/O.
     """
@@ -140,7 +134,6 @@ class EncryptionRequiredParamTests(unittest.TestCase):
 
         env = os.environ.copy()
         env.pop('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', None)
-        env.pop('DAECORE_ENCRYPT_AT_REST', None)
 
         with patch.dict(os.environ, env, clear=True):
             with self.assertRaises(KeystoreUnavailableError) as ctx:
@@ -161,7 +154,6 @@ class EncryptionRequiredParamTests(unittest.TestCase):
             'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK': '1',
         }
         env = os.environ.copy()
-        env.pop('DAECORE_ENCRYPT_AT_REST', None)
         env.update(env_patch)
 
         with patch.dict(os.environ, env, clear=True):
@@ -205,7 +197,6 @@ class EncryptionRequiredParamTests(unittest.TestCase):
         for token in truthy_tokens:
             with self.subTest(token=token):
                 env = os.environ.copy()
-                env.pop('DAECORE_ENCRYPT_AT_REST', None)
                 env['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = token
 
                 with patch.dict(os.environ, env, clear=True):

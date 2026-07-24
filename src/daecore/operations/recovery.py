@@ -149,15 +149,15 @@ class OperationRecoveryAdapter(Protocol):
 
 # The mapping selects domain-owned adapters without importing their heavy modules
 # until an interrupted operation actually needs recovery. Snapshot-owning
-# operations bind a bespoke rollback adapter; operations whose partial state is
-# idempotent or backend-journal-healed share the journaled-continuation adapter.
+# operations bind a bespoke rollback adapter; transactional or idempotent
+# operations share the attested-continuation adapter.
 # `home-relocation-v1` freezes identity under a synthetic relocation config, so
 # `maintenance recover` reconstructs that config from the still-unmoved
 # DAECORE_HOME before adjudicating; its adapter restores the journal-bound
 # pre-move backup (`<home>.backup-<ts>` with its retired marker).
 _CONTINUATION_ADAPTER = (
     "daecore.daemon.maintenance.continuation",
-    "JOURNALED_CONTINUATION_RECOVERY_ADAPTER",
+    "ATTESTED_CONTINUATION_RECOVERY_ADAPTER",
 )
 _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
     (
@@ -169,43 +169,22 @@ _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
         "home-relocation-v1",
     ): ("daecore.cli.relocate_commands", "HOME_RELOCATION_RECOVERY_ADAPTER"),
     (
-        "daecore.cli.store.import",
+        "daecore.cli.store.import.archive",
         "portable-encrypted-import-v1",
     ): ("daecore.cli.portable_commands", "ENCRYPTED_IMPORT_RECOVERY_ADAPTER"),
-    (
-        "daecore.cli.store.encrypt.apply",
-        "encrypted-store-cutover-v1",
-    ): ("daecore.cli.migrate_commands", "ENCRYPTED_STORE_CUTOVER_RECOVERY_ADAPTER"),
-    (
-        "daecore.cli.store.import",
-        "portable-jsonl-import-v1",
-    ): _CONTINUATION_ADAPTER,
     (
         "daecore.cli.store.recover",
         "forget-snapshot-recovery-v1",
     ): _CONTINUATION_ADAPTER,
     (
-        "daecore.cli.store.rekey.apply",
-        "content-id-rekey-v1",
-    ): _CONTINUATION_ADAPTER,
-    (
         "daecore.cli.memory.reclassify.apply",
         "classifier-restamp-v1",
-    ): _CONTINUATION_ADAPTER,
-    (
-        "daecore.cli.store.encrypt_index.apply",
-        "encrypted-index-cutover-v1",
-    ): _CONTINUATION_ADAPTER,
-    (
-        "daecore.cli.store.encrypt.cleanup",
-        "plaintext-cleanup-v1",
     ): _CONTINUATION_ADAPTER,
     # An interrupted resource-escalated refresh attests the current durable
     # index as its one proven continuation (the build kernel retains a
     # resumable candidate and never tears the serving pointer). Refresh writes
-    # no store journal, so the shared continuation adapter — whose per-kind
-    # reason table is keyed to store-journal kinds — does not apply; a thin
-    # attest-current adapter owns this kind instead.
+    # no generated-memory transaction, so its own thin attest-current adapter
+    # owns this kind.
     (
         "daecore.cli.refresh.offline",
         "resource-escalated-refresh-v1",

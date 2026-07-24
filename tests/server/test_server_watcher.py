@@ -41,7 +41,6 @@ def _make_config(
         DEFAULT_RERANKER_MODEL,
         Config,
         FusionConfig,
-        GraphConfig,
         LiveReindexConfig,
         SourceConfig,
     )
@@ -65,7 +64,6 @@ def _make_config(
         reranker_model=DEFAULT_RERANKER_MODEL,
         sources=source_objs,
         fusion=FusionConfig(),
-        graph=GraphConfig(),
         live_reindex=LiveReindexConfig(enabled=live_reindex_enabled),
     )
 
@@ -416,9 +414,14 @@ class EnqueueEventDebounceTests(unittest.TestCase):
         # already behind us -> deadline clamps to now -> delay floors at 0.
         with self.server._pending_events_lock:
             self.server._pending_events[path] = time.monotonic() - (max_wait_s + 5)
-        self.server._enqueue_event(path)
-        with self.server._pending_events_lock:
-            timer = self.server._pending_timers[path]
+        # The clamped timer fires ~immediately; Timer binds its callback at
+        # construction, so patch the drain BEFORE enqueue or the real drain
+        # runs in the background and pollutes a later test's patch window.
+        with patch('daecore.server.watcher._drain_one_path'):
+            self.server._enqueue_event(path)
+            with self.server._pending_events_lock:
+                timer = self.server._pending_timers[path]
+            timer.cancel()
         # threading.Timer stores its scheduled delay on `.interval`.
         self.assertLess(timer.interval, 0.5)
 
@@ -573,7 +576,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
             DEFAULT_RERANKER_MODEL,
             Config,
             FusionConfig,
-            GraphConfig,
             LiveReindexConfig,
             SourceConfig,
         )
@@ -591,7 +593,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
             reranker_model=DEFAULT_RERANKER_MODEL,
             sources=(source,),
             fusion=FusionConfig(),
-            graph=GraphConfig(),
             live_reindex=LiveReindexConfig(enabled=False),
         )
         with self.server._singleton_lock:
@@ -736,7 +737,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
             DEFAULT_RERANKER_MODEL,
             Config,
             FusionConfig,
-            GraphConfig,
             LiveReindexConfig,
             SourceConfig,
         )
@@ -755,7 +755,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
             reranker_model=DEFAULT_RERANKER_MODEL,
             sources=(source,),
             fusion=FusionConfig(),
-            graph=GraphConfig(),
             live_reindex=LiveReindexConfig(enabled=False),
         )
         with self.server._singleton_lock:
@@ -854,7 +853,6 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
             DEFAULT_RERANKER_MODEL,
             Config,
             FusionConfig,
-            GraphConfig,
             LiveReindexConfig,
         )
         return Config(
@@ -865,7 +863,6 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
             reranker_model=DEFAULT_RERANKER_MODEL,
             sources=(),
             fusion=FusionConfig(),
-            graph=GraphConfig(),
             live_reindex=LiveReindexConfig(enabled=True),
             is_global=True,
         )
@@ -971,7 +968,10 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
                 self.server._state._watcher_workspace_configs = None
 
             # Seed the shared index: one chunk per workspace at docs/notes.md,
-            # each workspace-namespaced + workspace_id-tagged.
+            # each workspace-namespaced + workspace_id-tagged. The current writer
+            # accepts only fully projected rows.
+            from tests._helpers.chunks import make_chunk, project_chunks
+
             conn = storage.open_db(str(shared_index))
             try:
                 storage.init_schema(conn, embed_dim=768)
@@ -984,15 +984,17 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
                         f"chunking threshold for {head}."
                     )
                     (repo / 'docs' / 'notes.md').write_text(content)
+                    chunk = make_chunk(
+                        content,
+                        source='docs',
+                        source_path='docs/notes.md',
+                        section_path=head,
+                        workspace_id=wsid,
+                    )
+                    project_chunks([chunk], source_name='docs', source_path='docs')
                     storage.insert_chunk(
                         conn,
-                        chunk={
-                            'content': content,
-                            'source_path': 'docs/notes.md',
-                            'section_path': head,
-                            'source': 'docs',
-                            'workspace_id': wsid,
-                        },
+                        chunk=chunk,
                         embedding=[0.0] * 768,
                         now_epoch=1_700_000_000,
                     )
@@ -1001,7 +1003,7 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
                 conn.close()
 
             def _b_row():
-                c = __import__('sqlite3').connect(str(shared_index))
+                c = storage.open_db(str(shared_index))
                 try:
                     return c.execute(
                         "SELECT id, content FROM chunks "
@@ -1033,7 +1035,7 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
                 self.server._apply_delta_event(file_a)
 
             # A's chunk was replaced (new content present); B is byte-identical.
-            c = __import__('sqlite3').connect(str(shared_index))
+            c = storage.open_db(str(shared_index))
             try:
                 a_rows = c.execute(
                     "SELECT content FROM chunks "

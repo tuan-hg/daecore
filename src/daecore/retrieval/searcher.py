@@ -13,6 +13,7 @@ Result shape (preserved across the JSON→SQLite migration):
 `text` aliases `chunks.content` so existing eval/server callers don't have
 to change.
 """
+import json
 import sqlite3
 import sys
 import time
@@ -22,9 +23,11 @@ from typing import Any
 import sqlite_vec
 
 from daecore import envconf, storage
+from daecore.memory.coordinates import governance, standing
 from daecore.observability import profile_io as _profile_io
 from daecore.retrieval import oci_ranker
 from daecore.retrieval.adaptive_topk import AdaptiveTopKPolicy
+from daecore.storage import decode_content_types, decode_posteriors
 from daecore.storage.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
 
 
@@ -92,9 +95,6 @@ def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
 
 RRF_K_DEFAULT = 60  # Cormack 2009 — do not tune down without evidence.
 
-# Corpus lifecycle states excluded by default on facet recall (recall-leaning:
-# NULL/unstamped chunks stay in). Explicit lifecycle= filters override.
-_TERMINAL_LIFECYCLE_STATES = ('superseded', 'refuted', 'deprecated', 'archived')
 # Reranker model id sourced from storage.RERANKER_MODEL (env-overridable).
 # Imported lazily inside the searcher to keep module imports cheap.
 
@@ -474,10 +474,9 @@ class SemanticSearcher:
         """List of chunk dicts (eval harness consumer). Lazy: read once."""
         if self.conn is None:
             return []
-        rows = _fetchall_or_degrade(self,
-            'SELECT rowid, id, source, source_path, section_path, content, '
-            'date, type, title, content_type, lifecycle_state, authority, '
-            'facet_confidence, action_vector, corpus_date FROM chunks ORDER BY rowid'
+        rows = _fetchall_or_degrade(
+            self,
+            'SELECT rowid, * FROM chunks ORDER BY rowid',
         )
         return [
             {
@@ -493,10 +492,11 @@ class SemanticSearcher:
                 'title': r['title'],
                 # Facet columns (NULL until the classifier populates them).
                 'content_type': r['content_type'],
-                'lifecycle_state': r['lifecycle_state'],
-                'authority': r['authority'],
                 'facet_confidence': r['facet_confidence'],
-                'action_vector': r['action_vector'],
+                'origin': r['origin'],
+                'origin_subtype': r['origin_subtype'],
+                'corpus_state': r['corpus_state'],
+                'attention': r['attention'],
                 # Per-document temporal stamp (NULL until ingest resolves one).
                 'corpus_date': r['corpus_date'],
             }
@@ -753,142 +753,13 @@ class SemanticSearcher:
         ranked.extend(tail)
         return ranked
 
-    # ------------------------------------------------------------------
-    # Graph 1-hop expansion (experimental, off by default)
-    # ------------------------------------------------------------------
-
-    GRAPH_DST_MAX_CHUNKS = 20      # skip destinations with >N chunks (too coarse)
-    GRAPH_PER_DST_LIMIT = 2        # cap per-destination chunks (avoid one ADR
-                                   # consuming the whole budget)
-
-    def _graph_expand(self, candidate_rowids, max_new=8):
-        """Expand candidate pool by 1-hop neighbors via chunk_references.
-
-        Strategy:
-          1. From the input rowids, look up their chunk ids.
-          2. Find all (dst_source_path, confidence) edges they emit.
-          3. For each destination path:
-               - Skip if the path has > GRAPH_DST_MAX_CHUNKS chunks
-                 (e.g., `lessons.md` is too bullet-level; "see lessons.md"
-                 doesn't identify a single lesson).
-               - Pull at most GRAPH_PER_DST_LIMIT new chunks (cap so one
-                 ADR's many sections don't consume the full budget).
-          4. Order destinations by descending edge confidence.
-          5. Cap total additions to `max_new`.
-
-        Returns the original list with up to `max_new` new rowids appended.
-        Original rowids preserved in order — the reranker re-sorts the
-        full union later.
-        """
-        if self.conn is None or not candidate_rowids or max_new <= 0:
-            return candidate_rowids
-
-        existing = set(int(r) for r in candidate_rowids)
-        placeholders = ','.join('?' * len(existing))
-        rows = self.conn.execute(
-            f"SELECT rowid, id FROM chunks WHERE rowid IN ({placeholders})",
-            tuple(existing),
-        ).fetchall()
-        chunk_ids = [r['id'] for r in rows]
-        if not chunk_ids:
-            return candidate_rowids
-
-        cid_placeholders = ','.join('?' * len(chunk_ids))
-        edge_rows = self.conn.execute(
-            f"SELECT dst_source_path, MAX(confidence) AS conf "
-            f"FROM chunk_references "
-            f"WHERE src_chunk_id IN ({cid_placeholders}) "
-            f"GROUP BY dst_source_path",
-            tuple(chunk_ids),
-        ).fetchall()
-        if not edge_rows:
-            return candidate_rowids
-
-        edges = sorted(edge_rows, key=lambda r: -r['conf'])
-        dst_paths = [er['dst_source_path'] for er in edges]
-
-        # Batch the per-destination count + rowid lookups into two
-        # bounded queries to remove the N+1 pattern. SQLite caps `IN`
-        # parameters at SQLITE_MAX_VARIABLE_NUMBER; the edge fan-out is
-        # already capped by chunk_references row count + the configured
-        # per-query candidate ceiling, so a single IN-clause is safe.
-        dst_placeholders = ','.join('?' * len(dst_paths))
-        count_rows = _fetchall_or_degrade(self,
-            f"SELECT source_path, COUNT(*) AS n FROM chunks "
-            f"WHERE source_path IN ({dst_placeholders}) GROUP BY source_path",
-            tuple(dst_paths),
-        )
-        n_by_path = {row['source_path']: int(row['n']) for row in count_rows}
-
-        eligible_paths = [
-            p for p in dst_paths
-            if 0 < n_by_path.get(p, 0) <= self.GRAPH_DST_MAX_CHUNKS
-        ]
-        rowids_by_path: dict[str, list[int]] = {p: [] for p in eligible_paths}
-        if eligible_paths:
-            elig_placeholders = ','.join('?' * len(eligible_paths))
-            row_rows = _fetchall_or_degrade(self,
-                f"SELECT rowid, source_path FROM chunks "
-                f"WHERE source_path IN ({elig_placeholders}) ORDER BY rowid",
-                tuple(eligible_paths),
-            )
-            for r in row_rows:
-                rowids_by_path[r['source_path']].append(int(r['rowid']))
-
-        new_rowids: list[int] = []
-        for dst_path in dst_paths:  # preserve edge-confidence order
-            if len(new_rowids) >= max_new:
-                break
-            if dst_path not in rowids_by_path:
-                continue
-            per_dst_added = 0
-            for rid in rowids_by_path[dst_path]:
-                if per_dst_added >= self.GRAPH_PER_DST_LIMIT:
-                    break
-                if rid in existing or rid in new_rowids:
-                    continue
-                new_rowids.append(rid)
-                per_dst_added += 1
-                if len(new_rowids) >= max_new:
-                    break
-
-        return list(candidate_rowids) + new_rowids
-
-    # ------------------------------------------------------------------
-    # Result formatting
-    # ------------------------------------------------------------------
-
-    def _chunks_has_workspace_id(self) -> bool:
-        """Whether the `chunks` table carries the `workspace_id` column.
-
-        Added in the 13.1 ALTER. A pre-13.1 in-place index lacks it; SELECTing
-        the absent column raises (the `_row_get` try/except only saves an
-        already-fetched row, not the SELECT itself), so the column is included
-        in `_fetch_rows` only when present. Cached like `_chunks_has_mc`.
-        """
-        has_ws = getattr(self, '_chunks_has_ws', None)
-        if has_ws is None:
-            try:
-                cols = {r[1] for r in self.conn.execute('PRAGMA table_info(chunks)')}
-                has_ws = 'workspace_id' in cols
-            except Exception:
-                has_ws = False
-            self._chunks_has_ws = has_ws
-        return has_ws
-
     def _fetch_rows(self, rowids):
         """Fetch chunk rows in the requested order. Preserves rowid order."""
         if not rowids or self.conn is None:
             return []
         placeholders = ','.join('?' * len(rowids))
-        ws_col = ', workspace_id' if self._chunks_has_workspace_id() else ''
         rows = _fetchall_or_degrade(self,
-            f'SELECT rowid, id, source, source_path, section_path, content, '
-            f'date, type, title, metadata, content_type, content_types, lifecycle_state, '
-            f'authority, facet_confidence, action_vector, facet_posteriors, '
-            f'memory_class, memory_id, zone, valid_at, invalid_at, corpus_date'
-            f'{ws_col} '
-            f'FROM chunks WHERE rowid IN ({placeholders})',
+            f'SELECT rowid, * FROM chunks WHERE rowid IN ({placeholders})',
             tuple(int(r) for r in rowids),
         )
         by_rowid = {int(r['rowid']): r for r in rows}
@@ -906,60 +777,71 @@ class SemanticSearcher:
             return None
 
     def _to_result(self, row, score=None):
-        from daecore.storage import decode_content_types, decode_posteriors
+        origin = self._row_get(row, 'origin')
+        origin_subtype = self._row_get(row, 'origin_subtype')
+        raw_metadata = self._row_get(row, 'metadata')
+        try:
+            metadata = json.loads(raw_metadata) if isinstance(raw_metadata, str) else raw_metadata
+        except (TypeError, json.JSONDecodeError):
+            metadata = None
+        if not isinstance(metadata, dict):
+            metadata = {}
+        # Minimal synthetic rows (and pre-facet callers) omit the origin
+        # column entirely — degrade standing/governance to None like any
+        # other nullable facet instead of raising out of the whole search.
+        # Chunk rows are never revalidated on read, so a non-normalizable
+        # (origin, origin_subtype) pair degrades the same way: one malformed
+        # row must not take down every recall.
+        try:
+            row_standing = (
+                standing(origin, origin_subtype).value if origin is not None else None
+            )
+            row_governance = governance(origin).value if origin is not None else None
+        except ValueError:
+            row_standing = None
+            row_governance = None
         return {
             'chunk_id': row['id'],         # exposes chunk id for UI graph join
             'text': row['content'],
             'content': row['content'],
-            'source': row['source'],
-            'source_path': row['source_path'],
-            'section_path': row['section_path'],
-            'date': row['date'],
-            'type': row['type'],
-            'title': row['title'],
+            # Descriptive columns degrade to None under a partial schema
+            # (an interrupted migration): one missing column must not crash
+            # result formatting after the query itself already degraded.
+            'source': self._row_get(row, 'source'),
+            'source_path': self._row_get(row, 'source_path'),
+            'section_path': self._row_get(row, 'section_path'),
+            'date': self._row_get(row, 'date'),
+            'type': self._row_get(row, 'type'),
+            'title': self._row_get(row, 'title'),
             'content_type': self._row_get(row, 'content_type'),
             'content_types': decode_content_types(self._row_get(row, 'content_types')),
-            'lifecycle_state': self._row_get(row, 'lifecycle_state'),
-            'authority': self._row_get(row, 'authority'),
-            'epistemic_class': self._resolve_epistemic_class(row),
             'facet_confidence': self._row_get(row, 'facet_confidence'),
-            'action_vector': self._row_get(row, 'action_vector'),
             'facet_posteriors': decode_posteriors(self._row_get(row, 'facet_posteriors')),
-            'memory_class': self._row_get(row, 'memory_class') or 'corpus',
             'memory_id': self._row_get(row, 'memory_id'),
+            'qrel_target_id': self._row_get(row, 'qrel_target_id'),
+            'source_uid': self._row_get(row, 'source_uid'),
+            'revision_occurrence_id': self._row_get(row, 'revision_occurrence_id'),
+            'content_revision_id': self._row_get(row, 'content_revision_id'),
+            'content_blob_id': self._row_get(row, 'content_blob_id'),
+            'atom_identity': self._row_get(row, 'atom_identity'),
+            'passage_content_hash': self._row_get(row, 'passage_content_hash'),
+            'correction_revision_identity': self._row_get(
+                row, 'correction_revision_identity'
+            ),
             'workspace_id': self._row_get(row, 'workspace_id'),
+            'origin': origin,
+            'origin_subtype': origin_subtype,
+            'standing': row_standing,
+            'governance': row_governance,
+            'corpus_state': self._row_get(row, 'corpus_state'),
+            'attention': self._row_get(row, 'attention'),
+            'overload': metadata.get('overload') is True,
             'zone': self._row_get(row, 'zone'),
             'valid_at': self._row_get(row, 'valid_at'),
             'invalid_at': self._row_get(row, 'invalid_at'),
             'corpus_date': self._row_get(row, 'corpus_date'),
             'score': round(float(score), 4) if score is not None else None,
         }
-
-    def _resolve_epistemic_class(self, row):
-        """The provenance epistemic tier for one row. Memory-class rows persist
-        the fine-grained class inside the `metadata` JSON at projection; corpus
-        rows carry none and derive it from `authority` via the single bridge
-        (None/canonical -> canonical, else -> imported). Unstamped memory (no
-        stored class, no authority) stays null."""
-        import json
-
-        from daecore.memory.coordinates import epistemic_class_for_authority
-        meta = self._row_get(row, 'metadata')
-        if meta:
-            if isinstance(meta, str):
-                try:
-                    meta = json.loads(meta)
-                except (ValueError, TypeError):
-                    meta = None
-            if isinstance(meta, dict):
-                stored = meta.get('epistemic_class')
-                if stored:
-                    return stored
-        authority = self._row_get(row, 'authority')
-        if authority:
-            return epistemic_class_for_authority(authority)
-        memory_class = self._row_get(row, 'memory_class') or 'corpus'
-        return epistemic_class_for_authority(None) if memory_class == 'corpus' else None
 
     @staticmethod
     def _filter_pairs_by_allowed(pairs, allowed_rowids):
@@ -1029,12 +911,9 @@ class SemanticSearcher:
                         admitted, floor-exempt, but not boosted.
           * 'foreign' — any other workspace_id; must clear the foreign floor.
 
-        Old indexes without ``memory_class`` contain corpus only, so a missing
-        value safely follows the corpus path. Current written/imported/derived
-        rows return ``global_memory`` before workspace_id is inspected.
+        Memory rows return ``global_memory`` before workspace provenance is inspected.
         """
-        memory_class = self._row_get(row, 'memory_class')
-        if memory_class is not None and memory_class != 'corpus':
+        if self._row_get(row, 'memory_id') is not None:
             return 'global_memory'
         wsid = self._row_get(row, 'workspace_id')
         if wsid is None:
@@ -1291,7 +1170,6 @@ class SemanticSearcher:
                       source_filter=None, top_k=5, top_n=20,
                       rrf_k=RRF_K_DEFAULT, dense_threshold=None,
                       fusion='rrf', alpha=0.6,
-                      graph_expand_max=0,
                       query_variants=None,
                       expand_if_weak: bool = False,
                       _already_expanded: bool = False,
@@ -1309,15 +1187,6 @@ class SemanticSearcher:
         ``query_variants`` lets callers pass ``[(query_text, embedding), ...]``
         for conservative multi-hop decomposition. The original query should be
         first; this method reranks the deduped union against ``query_text``.
-
-        ``graph_expand_max`` (experimental — off by default)
-
-        1-hop expansion via `chunk_references`. Internal eval has shown
-        small *negative* deltas on both clean and adversarial golden
-        sets, so the path is plumbed but not enabled by default. Tables
-        and code are retained for future graph-aware features (e.g.,
-        diversity reranking); should not be re-enabled without a fresh
-        eval that beats the configured baseline on your corpus.
 
         Returns a `SearchResults` (a `list[dict]` subclass) so adaptive
         top-k can attach `expansion_metadata` when the
@@ -1445,7 +1314,6 @@ class SemanticSearcher:
                     'dense_threshold': dense_threshold,
                     'fusion': fusion,
                     'alpha': alpha,
-                    'graph_expand_max': graph_expand_max,
                     'query_variants': query_variants,
                     'oci_context': oci_context,
                     'oci_config': oci_config,
@@ -1477,16 +1345,11 @@ class SemanticSearcher:
                     'dense_threshold': dense_threshold,
                     'fusion': fusion,
                     'alpha': alpha,
-                    'graph_expand_max': graph_expand_max,
                     'query_variants': query_variants,
                     'oci_context': oci_context,
                     'oci_config': oci_config,
                 },
             )
-
-        if graph_expand_max > 0:
-            fused = self._graph_expand(fused, max_new=graph_expand_max)
-            fused = self._filter_rowids(fused, allowed_rowids)
 
         routed = self._apply_paraphrase_router(
             primary_bm25_pairs=primary_bm25_pairs,
@@ -1520,7 +1383,6 @@ class SemanticSearcher:
                     'dense_threshold': dense_threshold,
                     'fusion': fusion,
                     'alpha': alpha,
-                    'graph_expand_max': graph_expand_max,
                     'query_variants': query_variants,
                     'oci_context': oci_context,
                     'oci_config': oci_config,
@@ -1558,7 +1420,6 @@ class SemanticSearcher:
                     'dense_threshold': dense_threshold,
                     'fusion': fusion,
                     'alpha': alpha,
-                    'graph_expand_max': graph_expand_max,
                     'query_variants': query_variants,
                     'oci_context': oci_context,
                     'oci_config': oci_config,
@@ -1597,7 +1458,6 @@ class SemanticSearcher:
                 'dense_threshold': dense_threshold,
                 'fusion': fusion,
                 'alpha': alpha,
-                'graph_expand_max': graph_expand_max,
                 'query_variants': query_variants,
                 'oci_context': oci_context,
                 'oci_config': oci_config,
@@ -1739,11 +1599,8 @@ class SemanticSearcher:
     def _rowids_for_workspace(self, workspace_ids) -> set[int]:
         """Rowids for chunks scoped to the given workspaces.
 
-        Non-corpus rows are exempt because workspace selection is a corpus axis:
-
-          * `memory_class != 'corpus'` — memory rows (written/imported/derived).
-            Memory stays installation-global even when stamped with an origin
-            workspace_id, so it is exempted by class. In contrast, a corpus row
+        Memory rows are exempt because workspace selection is a corpus axis.
+        In contrast, a corpus row
             with ``workspace_id IS NULL`` cannot prove membership in a strict
             pin and is excluded.
 
@@ -1757,32 +1614,15 @@ class SemanticSearcher:
         if self.conn is None:
             self._workspace_rowids_cache[key] = set()
             return set()
-        # The `memory_class != 'corpus'` exemption only applies when the column
-        # exists. An index in-place-migrated to 13.1 (the workspace_id ALTER, no
-        # re-embed) predates `memory_class`; such an index also predates memory
-        # projection, so it carries no memory rows to exempt — dropping the
-        # disjunct is correct, and scoped recall must not crash referencing an
-        # absent column (the live rebuild path brings the schema current).
-        # Inlined (not a helper method) so the predicate's only `self` surface is
-        # `conn` + the two caches — the contract the migration test duck-types.
-        has_mc = getattr(self, '_chunks_has_mc', None)
-        if has_mc is None:
-            try:
-                cols = {r[1] for r in self.conn.execute('PRAGMA table_info(chunks)')}
-                has_mc = 'memory_class' in cols
-            except Exception:
-                has_mc = False
-            self._chunks_has_mc = has_mc
-        mc = " OR memory_class != 'corpus'" if has_mc else ""
         if key:
             placeholders = ','.join('?' for _ in key)
             sql = (
                 f'SELECT rowid FROM chunks WHERE workspace_id IN ({placeholders})'
-                f"{mc}"
+                ' OR memory_id IS NOT NULL'
             )
             params = list(key)
         else:
-            sql = f"SELECT rowid FROM chunks WHERE 0{mc}"
+            sql = "SELECT rowid FROM chunks WHERE memory_id IS NOT NULL"
             params = []
         rows = _fetchall_or_degrade(self, sql, params)
         result = {int(r['rowid']) for r in rows}
@@ -1792,52 +1632,23 @@ class SemanticSearcher:
     def _rowids_for_facets(
         self,
         content_types,
-        lifecycle=None,
-        authority=None,
-        memory_classes=None,
-        include_derived=False,
+        *,
+        corpus_state=None,
     ) -> set[int]:
-        """Return rowids for chunks matching the given facet filters.
+        """Return current corpus rowids, optionally narrowed by facet/state."""
 
-        Filters are combined with AND, each applied only when present:
-        content_types set-membership, lifecycle_state=?, authority=?,
-        memory_class IN (?,..). At least one filter must be given — with none,
-        the result is the empty set (a facet tool with no filter is a
-        misconfiguration, never "the whole corpus").
-
-        content_types matches by SET-MEMBERSHIP over the stored multi-label
-        column: a chunk stamped {rule, design} matches both a rule filter and
-        a design filter. The legacy single-label `content_type` column is the
-        derived primary and is NOT consulted here.
-
-        When `lifecycle` is not given, a recall-leaning default applies:
-        terminal-state chunks (superseded/refuted/deprecated/archived) are
-        excluded and unstamped (NULL) chunks are kept — stale guidance must
-        not compete with live guidance at rank parity. An explicit
-        `lifecycle=` value overrides the default entirely (including asking
-        for a terminal state on purpose).
-
-        Results are cached per (content_types_tuple, lifecycle, authority,
-        memory_classes_tuple) key. Cache is invalidated alongside
-        _rowids_cache in invalidate_caches() and close().
-        """
-        cache_key = (
-            tuple(content_types or ()), lifecycle, authority,
-            tuple(memory_classes or ()), include_derived,
-        )
+        cache_key = ('corpus', tuple(content_types or ()), corpus_state)
         cached = self._facet_rowids_cache.get(cache_key)
         if cached is not None:
             return cached
-        no_filter = (
-            not content_types
-            and lifecycle is None
-            and authority is None
-            and not memory_classes
-        )
-        if no_filter or self.conn is None:
+        if self.conn is None:
             self._facet_rowids_cache[cache_key] = set()
             return set()
-        conditions: list[str] = []
+        conditions: list[str] = [
+            'memory_id IS NULL',
+            'served_to IS NULL',
+            'invalid_at IS NULL',
+        ]
         params: list = []
         if content_types:
             placeholders = ','.join('?' for _ in content_types)
@@ -1846,38 +1657,36 @@ class SemanticSearcher:
                 f'WHERE ct.value IN ({placeholders}))'
             )
             params.extend(content_types)
-        if memory_classes:
-            placeholders = ','.join('?' for _ in memory_classes)
-            conditions.append(f'memory_class IN ({placeholders})')
-            params.extend(memory_classes)
-        elif not include_derived:
-            # Derived memories are shelf-class: out of the main pool by
-            # default (echo-loop defense), admitted only by an explicit class
-            # filter or include_derived=True.
-            conditions.append("memory_class <> 'derived'")
-        if lifecycle is not None:
-            conditions.append('lifecycle_state = ?')
-            params.append(lifecycle)
-        else:
-            placeholders = ','.join('?' for _ in _TERMINAL_LIFECYCLE_STATES)
-            conditions.append(
-                f'(lifecycle_state IS NULL OR lifecycle_state NOT IN ({placeholders}))'
-            )
-            params.extend(_TERMINAL_LIFECYCLE_STATES)
-        if authority is not None:
-            if authority == 'canonical':
-                # An unstamped (NULL) chunk is treated as canonical by the
-                # epistemic bridge (memory.coordinates.epistemic_class_for_authority:
-                # None -> canonical), so the default no-roots corpus — where every
-                # authority is NULL — must still match a canonical filter.
-                conditions.append('(authority = ? OR authority IS NULL)')
-                params.append(authority)
-            else:
-                conditions.append('authority = ?')
-                params.append(authority)
+        if corpus_state is not None:
+            conditions.append('corpus_state = ?')
+            params.append(corpus_state)
         sql = 'SELECT rowid FROM chunks WHERE ' + ' AND '.join(conditions)
         rows = _fetchall_or_degrade(self, sql, params)
         result = {int(r['rowid']) for r in rows}
+        self._facet_rowids_cache[cache_key] = result
+        return result
+
+    def _rowids_for_memory(self, *, include_dormant: bool = False) -> set[int]:
+        """Return current memory projection rowids for one attention posture."""
+
+        cache_key = ('memory', bool(include_dormant))
+        cached = self._facet_rowids_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        if self.conn is None:
+            return set()
+        attention_predicate = (
+            "attention IN ('candidate', 'established', 'dormant')"
+            if include_dormant
+            else "attention IN ('candidate', 'established')"
+        )
+        rows = _fetchall_or_degrade(
+            self,
+            "SELECT rowid FROM chunks WHERE memory_id IS NOT NULL "
+            "AND invalid_at IS NULL AND served_to IS NULL AND "
+            + attention_predicate,
+        )
+        result = {int(row['rowid']) for row in rows}
         self._facet_rowids_cache[cache_key] = result
         return result
 

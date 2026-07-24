@@ -25,7 +25,7 @@ from daecore.retrieval.build.vectors import (
 def _contract() -> BuildSemanticContract:
     return BuildSemanticContract(
         build_state_version=2,
-        index_schema_version="13.1",
+        index_schema_version=str(storage.SCHEMA_VERSION),
         resolved_config_sha256="0" * 64,
         parser_contract_version=1,
         facet_contract_version=1,
@@ -59,13 +59,18 @@ def _open_candidate(path: Path):
 
 
 def _chunk(content: str) -> dict:
-    return {
-        "source": "docs",
-        "source_path": f"{content}.md",
-        "section_path": None,
-        "content": content,
-        "workspace_id": "ws",
-    }
+    # The writer accepts only fully projected rows; stamp through the shared
+    # projection helper (the same CorpusProjector the indexer uses).
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    chunk = make_chunk(
+        content,
+        source="docs",
+        source_path=f"{content}.md",
+        section_path=None,
+        workspace_id="ws",
+    )
+    return project_chunks([chunk], source_name="docs")[0]
 
 
 class _Embedder:

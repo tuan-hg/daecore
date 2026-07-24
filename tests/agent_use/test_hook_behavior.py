@@ -71,11 +71,12 @@ def _run_node(hook: Path, stdin: str, env: dict) -> subprocess.CompletedProcess:
     )
 
 
-def test_write_outbox_drops_retired_confidence_field() -> None:
+def test_write_outbox_keeps_only_current_remember_input() -> None:
     script = (
         f"const outbox = require({json.dumps(str(WRITE_OUTBOX))});"
         "process.stdout.write(JSON.stringify(outbox.stableInput({"
-        "content: 'kept', types: ['constraint'], confidence: 0.99"
+        "content: 'kept', types: ['constraint'], tier: 'long', "
+        "scope: 'workspace', tags: ['retired'], confidence: 0.99"
         "})));"
     )
 
@@ -87,10 +88,7 @@ def test_write_outbox_drops_retired_confidence_field() -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {
-        'content': 'kept',
-        'types': ['constraint'],
-    }
+    assert json.loads(result.stdout) == {'content': 'kept'}
 
 
 def test_write_outbox_sanitizes_historical_rows_when_flushing(tmp_path) -> None:
@@ -102,6 +100,9 @@ def test_write_outbox_sanitizes_historical_rows_when_flushing(tmp_path) -> None:
             'input': {
                 'content': 'kept',
                 'types': ['constraint'],
+                'tier': 'long',
+                'scope': 'workspace',
+                'tags': ['retired'],
                 'confidence': 0.99,
             },
         }) + '\n',
@@ -128,7 +129,7 @@ def test_write_outbox_sanitizes_historical_rows_when_flushing(tmp_path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
-        'sent': {'content': 'kept', 'types': ['constraint']},
+        'sent': {'content': 'kept'},
         'result': {'flushed': 1, 'remaining': 0},
     }
 

@@ -349,8 +349,6 @@ def _cancel_debounce(server_mod) -> None:
 
 _BASIC_TOML = (
     'schema_version = 1\n'
-    '[security]\n'
-    'encrypt_at_rest = false\n'
     '[[sources]]\n'
     'name = "lessons"\n'
     'path = "docs/lessons.md"\n'

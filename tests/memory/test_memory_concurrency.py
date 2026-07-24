@@ -60,9 +60,8 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                         # inference has dedicated coverage elsewhere.
                         record = store.remember(
                             content,
-                            types=["observation"],
+                            content_types=["observation"],
                             tier=MemoryTier.SHORT,
-                            source="agent",
                         )
                         with id_lock:
                             written_ids.append(record.id)
@@ -121,7 +120,6 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                 rec = store.remember(
                     f"re-entrancy-probe-{i}",
                     tier=MemoryTier.SHORT,
-                    source="agent",
                 )
                 record_ids.append(rec.id)
 
@@ -147,9 +145,11 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             import types as _types
             store._locked = _types.MethodType(patched_locked, store)
 
+            # RECALLED: an ordinary activation type — USED/VALIDATED require
+            # explicit operator attribution, which activate_many does not carry.
             store.activate_many(
                 record_ids,
-                MemoryEventType.USED,
+                MemoryEventType.RECALLED,
                 coactivate_all=False,
             )
 
@@ -180,7 +180,6 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                 rec = store.remember(
                     f"deadlock-probe-{i}",
                     tier=MemoryTier.SHORT,
-                    source="agent",
                 )
                 record_ids.append(rec.id)
 
@@ -191,7 +190,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                 try:
                     activated = store.activate_many(
                         record_ids,
-                        MemoryEventType.USED,
+                        MemoryEventType.RECALLED,
                         coactivate_all=True,
                     )
                     result.extend(activated)

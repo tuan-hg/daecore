@@ -116,9 +116,6 @@ def finalize_row_staging(
         raise ValueError("row deletion batch size must be positive")
     conn.execute("BEGIN")
     try:
-        # References are repopulated from the complete staged corpus. Clearing
-        # the table also removes destinations made stale by a moved/deleted file.
-        conn.execute("DELETE FROM chunk_references")
         removed = 0
         while True:
             stale = conn.execute(

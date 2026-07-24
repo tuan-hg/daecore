@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
@@ -96,8 +95,20 @@ def test_served_generation_state_is_one_tolerant_pointer_observation(tmp_path):
 
 
 def _valid_db(path):
-    """Create a minimal valid SQLite database (passes PRAGMA quick_check)."""
-    sqlite3.connect(str(path)).close()
+    """Create a minimal valid encrypted database (passes PRAGMA quick_check).
+
+    Encrypted generations are mandatory, so any artifact that reaches
+    ``commit_generation`` must decrypt under the ambient home key. Journal
+    mode is flipped off WAL before close so no -wal/-shm sidecars linger —
+    several prune tests count sidecar files as their oracle.
+    """
+    conn = storage.open_db(path)
+    try:
+        conn.execute('CREATE TABLE proof(value TEXT)')
+        conn.commit()
+        conn.execute('PRAGMA journal_mode=DELETE')
+    finally:
+        conn.close()
     return path
 
 
@@ -121,7 +132,7 @@ def _surviving_generations(base):
 
 def test_prune_keeps_pointer_generation_even_when_numerically_old(tmp_path):
     base = tmp_path / 'index.db'
-    _touch_generations(base, [1, 2, 3, 4, 5])
+    _touch_generations(base, [1, 3, 4, 5])
     # Point at gen 2 — numerically old (a rollback / crashed-later-build state).
     _valid_db(generation_path(base, 2))
     commit_generation(base, generation_path(base, 2))
@@ -155,7 +166,7 @@ def test_prune_is_a_noop_before_a_pointer_is_born(tmp_path):
 
     removed = prune_generations(base, keep=1)
 
-    assert removed == 0, 'no pointer → legacy layout is untouched'
+    assert removed == 0, 'no pointer → direct base file is untouched'
     assert base.exists()
     assert _surviving_generations(base) == {1, 2}
 
@@ -355,7 +366,7 @@ def test_post_replacement_readback_failure_is_committed_and_the_new_pointer_serv
     assert second.exists()
     assert read_pointer(base).generation == 2
     assert resolve_index_path(base) == second
-    sqlite3.connect(str(second)).close()
+    storage.open_db_readonly(second).close()
 
 
 def test_generation_may_be_referenced_classifies_foreign_exceptions_as_safe():
@@ -740,7 +751,7 @@ def _pin_roomy_residency_probe(monkeypatch):
 
 
 def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch):
-    from daecore.config import SecurityConfig, load_config
+    from daecore.config import load_config
     from daecore.retrieval import indexer
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
@@ -749,9 +760,6 @@ def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch
     config = replace(
         config,
         index_path=tmp_path / 'index.db',
-        # This test isolates publication ordering.  Keep it out of the host
-        # keychain; encrypted first-build behavior has dedicated coverage.
-        security=SecurityConfig(encrypt_at_rest=False),
     )
     registry = type('Registry', (), {'workspaces': []})()
 
@@ -778,7 +786,7 @@ def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch
 
 def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatch):
     """An environmental publication failure preserves resumable work."""
-    from daecore.config import SecurityConfig, load_config
+    from daecore.config import load_config
     from daecore.retrieval import indexer
     from daecore.storage.index_key import IndexKeyUnavailable
 
@@ -788,11 +796,10 @@ def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatc
     config = replace(
         config,
         index_path=tmp_path / 'index.db',
-        security=SecurityConfig(encrypt_at_rest=False),
     )
     registry = type('Registry', (), {'workspaces': []})()
 
-    def fake_commit(_base, _target):
+    def fake_commit(_base, _target, **_kwargs):
         raise IndexKeyUnavailable('keychain locked')
 
     monkeypatch.setattr(ig, 'commit_generation', fake_commit)

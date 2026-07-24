@@ -57,8 +57,7 @@ class IndexerInductionHookTests(unittest.TestCase):
             'reinduce_on_index = true\n'
             '[[sources]]\n'
             'name = "adr"\n'
-            'path = "adr"\n'
-            'parser = "auto"\n',
+            'path = "adr"\n',
             encoding='utf-8',
         )
         return toml
@@ -77,7 +76,7 @@ class IndexerInductionHookTests(unittest.TestCase):
             (tdp / 'daecore.toml').write_text(
                 'schema_version = 1\n'
                 '[induce]\nenabled = true\nreinduce_on_index = false\n'
-                '[[sources]]\nname = "adr"\npath = "adr"\nparser = "auto"\n',
+                '[[sources]]\nname = "adr"\npath = "adr"\n',
                 encoding='utf-8',
             )
             cfg = daecore_config.load_config(tdp / 'daecore.toml')
@@ -93,7 +92,7 @@ class IndexerInductionHookTests(unittest.TestCase):
             (tdp / 'daecore.toml').write_text(
                 'schema_version = 1\n'
                 '[induce]\nenabled = false\n'
-                '[[sources]]\nname = "adr"\npath = "adr"\nparser = "auto"\n',
+                '[[sources]]\nname = "adr"\npath = "adr"\n',
                 encoding='utf-8',
             )
             cfg = daecore_config.load_config(tdp / 'daecore.toml')
@@ -174,11 +173,6 @@ class IndexerInductionHookTests(unittest.TestCase):
                     f'to clear floors easily.\n',
                     encoding='utf-8',
                 )
-            # FLAGGED (Rule C): parser="sections" is now ignored (forced to "auto");
-            # auto always adds parser_trace. The old assertion that parser_trace is
-            # absent is invalid post-cutover. The real contract being pinned is that
-            # induction produces no sidecar when the corpus has no labeled spans to
-            # induce from — that assertion is preserved unchanged below.
             (tdp / 'daecore.toml').write_text(
                 'schema_version = 1\n'
                 '[induce]\nenabled = true\n'
@@ -222,7 +216,6 @@ class IndexerClassifierHookTests(unittest.TestCase):
             '[[sources]]',
             'name = "adr"',
             'path = "adr"',
-            'parser = "auto"',
         ]
         toml = td / 'daecore.toml'
         toml.write_text('\n'.join(toml_lines) + '\n', encoding='utf-8')

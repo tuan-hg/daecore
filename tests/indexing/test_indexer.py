@@ -6,7 +6,6 @@ runs without the sqlite-vec C extension or any embedder model.
 """
 import json
 import os
-import sqlite3
 import sys
 import tempfile
 import types
@@ -33,8 +32,15 @@ from daecore.storage import index_generations as gens  # noqa: E402
 
 
 def _build_index_with_chunks(db_path: Path, n: int) -> None:
-    """Hand-build a minimal chunks table + N rows."""
-    conn = sqlite3.connect(str(db_path))
+    """Hand-build a minimal encrypted chunks table + N rows.
+
+    Written through the storage boundary because the runtime accepts
+    encrypted generations only — a plaintext header fails the commit-time
+    verification gate. The table stays minimal: these tests exercise the
+    generation install mechanics, not the chunks schema.
+    """
+    from daecore import storage as _storage
+    conn = _storage.open_db(str(db_path))
     try:
         conn.execute('''
             CREATE TABLE chunks (
@@ -51,6 +57,16 @@ def _build_index_with_chunks(db_path: Path, n: int) -> None:
                 (f'c{i}', f'body {i}'),
             )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def _count_chunks(db_path: Path) -> int:
+    """Read a hand-built generation back through the encrypted boundary."""
+    from daecore import storage as _storage
+    conn = _storage.open_db(str(db_path))
+    try:
+        return conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
     finally:
         conn.close()
 
@@ -91,12 +107,7 @@ class GenerationalBuildSafetyTests(unittest.TestCase):
             self.assertFalse(base.exists(), 'the bare base filename is never written')
             resolved = gens.resolve_index_path(base)
             self.assertEqual(resolved, target)
-            conn = sqlite3.connect(str(resolved))
-            try:
-                count = conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
-            finally:
-                conn.close()
-            self.assertEqual(count, 3)
+            self.assertEqual(_count_chunks(resolved), 3)
 
     def test_failed_build_discards_target_leaves_serving_generation_untouched(self):
         # Analog of test_restore_replaces_corrupt_with_backup, reframed: the
@@ -120,13 +131,9 @@ class GenerationalBuildSafetyTests(unittest.TestCase):
                 resolved, gen1,
                 'the pointer must still name the prior good generation',
             )
-            conn = sqlite3.connect(str(resolved))
-            try:
-                count = conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
-            finally:
-                conn.close()
             self.assertEqual(
-                count, 5, 'the serving generation must be untouched by the failed build',
+                _count_chunks(resolved), 5,
+                'the serving generation must be untouched by the failed build',
             )
 
     def test_discard_generation_clears_stale_wal_and_shm_sidecars(self):
@@ -176,13 +183,14 @@ class ReembedOnlyTests(unittest.TestCase):
     """`reembed_index` — re-vector existing chunks without re-parse/classify.
 
     Pins the embedder-swap fast path: chunks + facets + FTS are preserved,
-    only `vec_chunks` + embedder meta change, and the swap is atomic
-    (restored from `.bak` on failure).
+    only `vec_chunks` + embedder meta change, and the swap is atomic — the
+    re-vector lands in a fresh generation copy installed by pointer flip, so
+    a failure discards the copy and never touches the serving index.
     """
 
     def _build_minimal_config(self, repo_root: Path, db_path: Path,
                               model: str = 'BAAI/bge-base-en-v1.5'):
-        from daecore.config import Config, FusionConfig, GraphConfig
+        from daecore.config import Config, FusionConfig
         return Config(
             repo_root=repo_root,
             config_path=None,
@@ -191,52 +199,53 @@ class ReembedOnlyTests(unittest.TestCase):
             reranker_model='jinaai/jina-reranker-v1-turbo-en',
             fusion=FusionConfig(),
             sources=(),
-            graph=GraphConfig(),
         )
 
     def _seed_real_index(self, db: Path, *, dim: int, n: int,
                          embedder_model: str) -> list[str]:
         """Build a real index (init_schema + insert_chunk) with N chunks at
         `dim`, stamp a facet on the first, and set embedder meta. Returns the
-        chunk contents in rowid order."""
+        chunk contents in rowid order. Fixtures go through the shared
+        projected-chunk helper because the writer accepts only fully
+        projected rows."""
         from daecore import storage
+        from tests._helpers.chunks import make_chunk, project_chunks
         contents = [f'chunk body number {i}' for i in range(n)]
         conn = storage.open_db(str(db))
         try:
             storage.init_schema(conn, embed_dim=dim)
             for i, body in enumerate(contents):
+                chunk = make_chunk(
+                    body,
+                    source='lessons',
+                    source_path=f'lessons/{i}.md',
+                    section_path=f'S{i}',
+                )
+                project_chunks([chunk], source_name='lessons')
                 storage.insert_chunk(
                     conn,
-                    chunk={
-                        'id': f'id-{i}', 'source': 'lessons',
-                        'source_path': f'lessons/{i}.md', 'section_path': f'S{i}',
-                        'content': body,
-                    },
+                    chunk=chunk,
                     embedding=[float(i)] * dim,
                     now_epoch=0,
                 )
-            # Stamp a facet on the first chunk to prove preservation.
+            # Stamp classifier facets on the first chunk to prove preservation.
             # (insert_chunk derives its own id from content+path+section, so
             # key off the stored source_path, not a synthetic id.)
             conn.execute(
-                "UPDATE chunks SET content_type='trap', authority='canonical' "
+                "UPDATE chunks SET content_type='trap', facet_confidence=0.9 "
                 "WHERE source_path='lessons/0.md'"
             )
-            # Mark one chunk as a memory row (memory_class != 'corpus') and add
-            # a graph reference, so the preservation test proves reembed leaves
-            # ALL non-vector state intact, not just the chunks table's facets.
+            # Re-coordinate one chunk as a store-owned memory row (memory_id
+            # set, corpus-only coordinates nulled per the schema CHECK) so the
+            # preservation test proves reembed leaves ALL non-vector state
+            # intact, not just the corpus facets.
             conn.execute(
-                "UPDATE chunks SET memory_class='written', memory_id='mem-1' "
+                "UPDATE chunks SET memory_id='mem-1', "
+                "correction_revision_identity='rev-1', "
+                "attention='established', corpus_state=NULL, "
+                "corpus_state_reason=NULL, coverage_state=NULL, "
+                "coverage_gap_evidence=NULL, clock_confidence=NULL "
                 "WHERE source_path='lessons/1.md'"
-            )
-            first_id = conn.execute(
-                "SELECT id FROM chunks WHERE source_path='lessons/0.md'"
-            ).fetchone()[0]
-            conn.execute(
-                "INSERT INTO chunk_references "
-                "(src_chunk_id, dst_source_path, ref_type, confidence) "
-                "VALUES (?, 'lessons/2.md', 'path', 1.0)",
-                (first_id,),
             )
             storage.set_meta(conn, 'embedder_model', embedder_model)
             storage.set_meta(conn, 'embedder_dim', str(dim))
@@ -286,20 +295,19 @@ class ReembedOnlyTests(unittest.TestCase):
                 self.assertEqual(storage.get_chunk_count(conn), 5)
                 # Facet stamp survives (no re-classify).
                 row = conn.execute(
-                    "SELECT content_type, authority FROM chunks "
+                    "SELECT content_type, facet_confidence FROM chunks "
                     "WHERE source_path='lessons/0.md'"
                 ).fetchone()
-                self.assertEqual((row['content_type'], row['authority']),
-                                 ('trap', 'canonical'))
-                # Memory row + graph reference + FTS rows all survive — reembed
-                # touches ONLY vec_chunks, never the content-derived state.
+                self.assertEqual(row['content_type'], 'trap')
+                self.assertAlmostEqual(row['facet_confidence'], 0.9)
+                # Memory row + FTS rows all survive — reembed touches ONLY
+                # vec_chunks, never the content-derived state.
                 mem = conn.execute(
-                    "SELECT memory_class, memory_id FROM chunks "
+                    "SELECT memory_id, attention FROM chunks "
                     "WHERE source_path='lessons/1.md'"
                 ).fetchone()
-                self.assertEqual((mem['memory_class'], mem['memory_id']),
-                                 ('written', 'mem-1'))
-                self.assertEqual(storage.get_reference_count(conn), 1)
+                self.assertEqual((mem['memory_id'], mem['attention']),
+                                 ('mem-1', 'established'))
                 fts_n = conn.execute('SELECT COUNT(*) FROM chunks_fts').fetchone()[0]
                 self.assertEqual(fts_n, 5)
                 # vec_chunks recreated at the new dim, re-keyed to every chunk.
@@ -329,8 +337,10 @@ class ReembedOnlyTests(unittest.TestCase):
                 self.assertEqual(len(fingerprint), 64)
             finally:
                 conn.close()
-            # Snapshot consumed on success.
-            self.assertFalse((db.parent / (db.name + '.bak')).exists())
+            # Generational install: the re-vector landed in a generation file
+            # named by the pointer, and prune retired the legacy bare path.
+            self.assertIsNotNone(gens.read_pointer(db))
+            self.assertFalse(db.exists())
 
     def test_scoped_refresh_requires_exact_embedding_fingerprint(self):
         from types import SimpleNamespace
@@ -383,7 +393,7 @@ class ReembedOnlyTests(unittest.TestCase):
                     )
                 )
 
-    def test_reembed_restores_on_failure(self):
+    def test_reembed_failure_leaves_serving_index_untouched(self):
         from unittest.mock import patch
 
         from daecore import storage
@@ -405,15 +415,20 @@ class ReembedOnlyTests(unittest.TestCase):
             conn = storage.open_db(str(db))
             try:
                 # Original index fully intact: count, embedder meta, and dim
-                # are the pre-reembed values (restored from .bak).
+                # are the pre-reembed values — the failed re-vector ran on a
+                # generation copy that was never installed.
                 self.assertEqual(storage.get_chunk_count(conn), 6)
                 self.assertEqual(storage.get_meta(conn, 'embedder_model'),
                                  'old/model-sentinel')
                 self.assertEqual(storage.get_meta(conn, 'embedder_dim'), '4')
             finally:
                 conn.close()
-            self.assertFalse((db.parent / (db.name + '.bak')).exists(),
-                             'restore must consume the .bak')
+            self.assertIsNone(gens.read_pointer(db),
+                              'a failed reembed must not install a pointer')
+            self.assertFalse(
+                gens.generation_path(db, 1).exists(),
+                'a failed reembed must discard its generation target',
+            )
 
     def test_reembed_inner_transaction_rolls_back_vec_swap(self):
         # Isolates the vec0-transactional claim that lets reembed skip an
@@ -1111,7 +1126,8 @@ class ConcurrentWriterSafetyTests(unittest.TestCase):
 
             # Stand-in for a live daemon's searcher connection: held open for
             # the ENTIRE next build+install below.
-            reader = sqlite3.connect(str(gen1))
+            from daecore import storage as _storage
+            reader = _storage.open_db(str(gen1))
             try:
                 gen2 = gens.begin_generation(base)
                 _build_index_with_chunks(gen2, n=4)

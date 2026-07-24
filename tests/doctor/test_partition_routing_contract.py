@@ -105,7 +105,7 @@ EXPECTED_BUCKET: dict[str, str] = {
     # this contract constructs below exercises only the NAME route (this
     # check is not in any of _BREACH_SIGNALS / _OPERATOR_HARDWARE_SIGNALS /
     # _INTERNAL_HANDLING_SIGNALS), which correctly falls to the upstream
-    # catch-all — same shape as salience-relay / content-rekey-pending below.
+    # catch-all — same shape as salience-relay below.
     'discovery-cascade-notice': 'upstream_patch_required',
     # Advisory throughput watchdog (real statuses WARN/OK/SKIP, never FAIL).
     # Not in any name set — the synthetic FAIL finding exercises the NAME
@@ -139,8 +139,6 @@ EXPECTED_BUCKET: dict[str, str] = {
     'page-checksum-mismatch':          'breach_signals',
     'tpm-unavailable-after-opt-in':    'operator_hardware_action',
     'machine-derived-tier-refused':    'operator_hardware_action',
-    # --- migration ---
-    'migration-verify-fail':  'upstream_patch_required',
     # --- read-audit ---
     'read-audit-rate':        'upstream_patch_required',
     # --- salience (operator config toggle) ---
@@ -158,15 +156,6 @@ EXPECTED_BUCKET: dict[str, str] = {
     # activation band before the name sets are consulted (the synthetic FAIL
     # below exercises only the name route).
     'reconciler-readback':  'internal_handling',
-    # content-rekey-pending / content-rekey-integrity emit status='ACTIVATION'
-    # (loud, status-routed to the activation band before the name sets are
-    # consulted). Their only non-loud emissions are OK / SKIP / WARN, none of
-    # which the synthetic FAIL below exercises; the synthetic FAIL falls to the
-    # upstream catch-all, exactly like salience-relay. There is no
-    # operator-runs-a-CLI bucket, so upstream is the correct (and only
-    # consistent) declared destination for the FAIL render path.
-    'content-rekey-pending': 'upstream_patch_required',
-    'content-rekey-integrity': 'upstream_patch_required',
     # plaintext-at-rest emits ACTIVATION (loud, status-routed to the activation
     # band) when the encrypted store has plaintext index/WAL residue, else OK /
     # SKIP; the synthetic FAIL below exercises only the name route and falls to

@@ -28,7 +28,7 @@ class StableIdTests:
         from daecore.memory.schema import (
             MemoryTier,
             memory_id,
-            tier_for_types,
+            tier_for_content_types,
         )
         from daecore.memory.store import (
             TIER_CONTENT_BYTE_LIMITS,
@@ -38,7 +38,7 @@ class StableIdTests:
         content = 'A reusable observation about decay correctness.'
         types_in = ['observation']
 
-        resolved_tier = tier_for_types(types_in)
+        resolved_tier = tier_for_content_types(types_in)
         constrained, _ = _constrain_content(content, TIER_CONTENT_BYTE_LIMITS[resolved_tier])
         expected = memory_id(constrained)
 
@@ -57,7 +57,7 @@ class StableIdTests:
         """The acknowledged id resolves immediately from the canonical store."""
         from daecore.memory.schema import (
             memory_id,
-            tier_for_types,
+            tier_for_content_types,
         )
         from daecore.memory.store import (
             TIER_CONTENT_BYTE_LIMITS,
@@ -68,12 +68,12 @@ class StableIdTests:
         content = 'durable observation for round-trip test'
         types_in = ['observation']
 
-        tier = tier_for_types(types_in)
+        tier = tier_for_content_types(types_in)
         constrained, _ = _constrain_content(content, TIER_CONTENT_BYTE_LIMITS[tier])
         server_id = memory_id(constrained)
 
         store = MemoryStore(tmp_path)
-        stored = store.remember(content, types=types_in)
+        stored = store.remember(content, content_types=types_in)
 
         record = store.get(server_id)
         assert stored.id == server_id
@@ -84,14 +84,14 @@ class StableIdTests:
         assert record.content == content
 
     def test_id_compute_is_deterministic_for_same_inputs(self):
-        from daecore.memory.schema import memory_id, tier_for_types
+        from daecore.memory.schema import memory_id, tier_for_content_types
         from daecore.memory.store import (
             TIER_CONTENT_BYTE_LIMITS,
             _constrain_content,
         )
 
         content = 'idempotent observation'
-        tier = tier_for_types(['observation'])
+        tier = tier_for_content_types(['observation'])
         constrained, _ = _constrain_content(content, TIER_CONTENT_BYTE_LIMITS[tier])
 
         a = memory_id(constrained)
@@ -139,7 +139,7 @@ class ScannerFlagPersistenceTests:
         store = MemoryStore(tmp_path)
         record = store.remember(
             content='flagged content for persistence test',
-            types=['observation'],
+            content_types=['observation'],
             scanner_flagged=True,
         )
 

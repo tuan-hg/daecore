@@ -17,7 +17,7 @@ from mcp.server.fastmcp import FastMCP
 
 from daecore import storage
 from daecore.config import Config
-from daecore.memory.schema import MemoryState
+from daecore.memory.coordinates import Attention
 from daecore.memory.store import MemoryStore
 from daecore.observability import profile_io as _profile_io
 from daecore.observability import query_log
@@ -38,7 +38,6 @@ from daecore.server import cache as server_cache
 from daecore.server._utils import (
     _collect_terms,
     _count_attr,
-    _count_jsonl_lines,
     _format_counts,
     _memory_health_block,
     _resolve_context_path,
@@ -147,8 +146,9 @@ _CACHE_MAX = server_cache.CACHE_MAX
 #
 # Invalidation:
 #   * Explicit: `refresh_archive` clears.
-#   * Implicit: index DB mtime newer than last-seen → clear (defends against
-#     `daecore refresh` running on the CLI out-of-band).
+#   * Implicit: the canonical generation token or resolved database
+#     fingerprint changes → clear (defends against out-of-band pointer flips
+#     and in-generation delta updates, including file-stat collisions).
 #
 # Bound: 64 entries; oldest evicted on overflow. With ~5 KB bodies that's
 # ~320 KB worst case — negligible for an MCP server lifetime.
@@ -160,12 +160,10 @@ def _cache_enabled() -> bool:
     return server_cache.enabled()
 
 
-def _cache_get(key: tuple) -> tuple[str, int | None, list[dict] | None] | None:
-    # The watermark lives solely in server_cache (lock-guarded there). A prior
-    # module-level shadow copy was round-tripped through every get, regressing
-    # the watermark under concurrent tool calls; set it via
-    # ``server_cache.set_index_mtime`` instead.
-    return server_cache.get(key, _get_config().index_path)
+def _cache_lookup(
+    key: tuple,
+) -> tuple[server_cache.CacheValue | None, server_cache.IndexCacheIdentity | None]:
+    return server_cache.lookup(key, _get_config().index_path)
 
 
 def _cache_put(
@@ -173,11 +171,20 @@ def _cache_put(
     body: str,
     hits: int | None,
     results: list[dict] | None = None,
-) -> None:
+    *,
+    expected_identity: server_cache.IndexCacheIdentity | None,
+) -> bool:
     # Cache the raw search results too so cache hits can still emit
     # `query_recorded` SSE events with the per-chunk activation list.
     # Without this, the Console graph would not pulse on repeated recalls.
-    server_cache.put(key, body, hits, results)
+    return server_cache.put(
+        key,
+        body,
+        hits,
+        results,
+        expected_identity=expected_identity,
+        index_path=_get_config().index_path,
+    )
 
 
 def _cache_clear() -> None:
@@ -360,33 +367,30 @@ def resource_memory_stats() -> str:
         'schema_version': 1,
         'path': None,
         'records': 0,
-        'active_records': 0,
+        'current_records': 0,
+        'working_records': 0,
         'events': 0,
         'edges': 0,
-        'states': {},
+        'attention': {},
         'tiers': {},
         'error': None,
     }
     try:
         store = _get_memory_store()
         records = store.list_records(include_inactive=True)
-        states = _count_attr(records, 'state')
+        attention = _count_attr(records, 'attention')
         tiers = _count_attr(records, 'tier')
         payload.update({
             'path': str(store.memory_dir),
             'records': len(records),
-            'active_records': sum(
-                n for state, n in states.items()
-                if state not in {
-                    MemoryState.EXPIRED.value,
-                    MemoryState.ARCHIVED.value,
-                    MemoryState.SUPERSEDED.value,
-                    MemoryState.QUARANTINED.value,
-                }
+            'current_records': sum(record.is_current for record in records),
+            'working_records': sum(
+                record.is_current and record.attention is not Attention.DORMANT
+                for record in records
             ),
-            'events': _count_jsonl_lines(store.events_path),
-            'edges': _count_jsonl_lines(store.edges_path),
-            'states': states,
+            'events': len(store.list_events()),
+            'edges': len(store.list_edges()),
+            'attention': attention,
             'tiers': tiers,
         })
     except Exception as exc:  # noqa: BLE001 — resources should report failures, not fail discovery.

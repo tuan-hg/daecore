@@ -70,8 +70,9 @@ def _linked_records(store: MemoryStore, memory_id: str, record, edges: list[dict
         linked.append({
             'id': payload['id'],
             'tier': payload['tier'],
-            'state': payload['state'],
-            'types': payload['types'],
+            'attention': payload['attention'],
+            'current': other.is_current,
+            'content_types': payload['content_types'],
             'content': payload['content'],
             'missing': False,
         })

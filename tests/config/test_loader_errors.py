@@ -142,88 +142,28 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
                     self._load(toml_text)
 
 
-class OverrideConfigTests(ConfigLoaderTestBase):
-    """`[[overrides]]` parse + validation + index-signature invalidation."""
+class RetiredConfigTablesTests(ConfigLoaderTestBase):
+    """`[[overrides]]` and `[[roots]]` are retired: a config still carrying
+    them must refuse loudly, naming the table — never silently ignore it or
+    resurrect the dissolved authority/lifecycle pins."""
 
     _BASE = 'schema_version=1\n[[sources]]\nname="a"\npath="x"\n'
 
-    def test_override_fully_parsed(self) -> None:
-        config = self._load(
-            self._BASE
-            + '[[overrides]]\n'
-            'path_glob = "docs/decisions/**"\n'
-            'content_type = "decision"\n'
-            'authority = "canonical"\n'
-            'lifecycle = "active"\n'
-        )
-        self.assertEqual(len(config.overrides), 1)
-        ov = config.overrides[0]
-        self.assertEqual(ov.path_glob, 'docs/decisions/**')
-        self.assertEqual(ov.content_type, 'decision')
-        self.assertEqual(ov.authority, 'canonical')
-        self.assertEqual(ov.lifecycle, 'active')
-
-    def test_no_overrides_is_empty_tuple(self) -> None:
-        self.assertEqual(self._load(self._BASE).overrides, ())
-
-    def test_partial_pin_allowed(self) -> None:
-        # Pinning only authority is valid; other facets fall through.
-        config = self._load(self._BASE + '[[overrides]]\npath_glob="docs/**"\nauthority="local"\n')
-        self.assertEqual(config.overrides[0].authority, 'local')
-        self.assertIsNone(config.overrides[0].content_type)
-
-    def test_override_changes_index_signature(self) -> None:
-        base = self._load(self._BASE)
-        with_ov = self._load(self._BASE + '[[overrides]]\npath_glob="docs/**"\ncontent_type="rule"\n')
-        self.assertNotEqual(base.index_signature(), with_ov.index_signature())
-
-    def test_invalid_overrides_raise(self) -> None:
+    def test_retired_tables_refuse_by_name(self) -> None:
         cases = {
-            'bad_content_type': '[[overrides]]\npath_glob="d/**"\ncontent_type="bogus"\n',
-            'bad_authority': '[[overrides]]\npath_glob="d/**"\nauthority="supreme"\n',
-            'bad_lifecycle': '[[overrides]]\npath_glob="d/**"\nlifecycle="zombie"\n',
-            'no_pins': '[[overrides]]\npath_glob="d/**"\n',
-            'missing_path_glob': '[[overrides]]\ncontent_type="rule"\n',
-            'blank_path_glob': '[[overrides]]\npath_glob=""\ncontent_type="rule"\n',
+            'overrides': '[[overrides]]\npath_glob="docs/**"\nauthority="local"\n',
+            'roots': '[[roots]]\npath="docs"\nauthority="local"\n',
+            'graph': '[graph]\nenabled=true\n',
         }
         for label, frag in cases.items():
             with self.subTest(case=label):
-                with self.assertRaises(ConfigError):
+                with self.assertRaisesRegex(ConfigError, label):
                     self._load(self._BASE + frag)
 
-
-class RootConfigTests(ConfigLoaderTestBase):
-    """`[[roots]]` authority parse + validation + index-signature invalidation."""
-
-    _BASE = 'schema_version=1\n[[sources]]\nname="a"\npath="x"\n'
-
-    def test_roots_parsed_with_authority(self) -> None:
-        config = self._load(self._BASE + '[[roots]]\npath="docs"\nauthority="local"\n')
-        self.assertEqual(len(config.roots), 1)
-        self.assertEqual((config.roots[0].path, config.roots[0].authority), ("docs", "local"))
-
-    def test_root_authority_defaults_canonical(self) -> None:
-        config = self._load(self._BASE + '[[roots]]\npath="docs"\n')
-        self.assertEqual(config.roots[0].authority, "canonical")
-
-    def test_no_roots_is_empty_tuple(self) -> None:
-        self.assertEqual(self._load(self._BASE).roots, ())
-
-    def test_root_change_invalidates_index_signature(self) -> None:
-        base = self._load(self._BASE)
-        with_root = self._load(self._BASE + '[[roots]]\npath="docs"\nauthority="local"\n')
-        self.assertNotEqual(base.index_signature(), with_root.index_signature())
-
-    def test_invalid_roots_raise(self) -> None:
-        cases = {
-            'bad_authority': '[[roots]]\npath="docs"\nauthority="supreme"\n',
-            'missing_path': '[[roots]]\nauthority="local"\n',
-            'blank_path': '[[roots]]\npath=""\n',
-        }
-        for label, frag in cases.items():
-            with self.subTest(case=label):
-                with self.assertRaises(ConfigError):
-                    self._load(self._BASE + frag)
+    def test_clean_config_has_no_retired_attributes(self) -> None:
+        config = self._load(self._BASE)
+        self.assertFalse(hasattr(config, 'overrides'))
+        self.assertFalse(hasattr(config, 'roots'))
 
 
 class DanglingEnvConfigTests(ConfigLoaderTestBase):

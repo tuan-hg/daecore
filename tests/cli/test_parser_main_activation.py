@@ -1,4 +1,4 @@
-"""`parser.main()` activation + honest `update` help — regression pins.
+"""`parser.main()` activation and current `update` contract regression pins.
 
 `setup` and `install` are daecore activities, so they must fire the
 autonomous due-forget sweep like every other verb. They reach the dispatcher
@@ -6,9 +6,8 @@ through a delegated early-return (their own argparse surface lives in
 `daecore.setup.*`), which previously skipped the sweep — a forget that came due
 while the daemon was down would then wait for the next non-bootstrap command.
 
-`daecore update` help must not advertise an index rebuild it no longer
-performs (update pulls code + runs a cheap in-place schema migration; a full
-rebuild is `daecore refresh`'s job and is only HINTED).
+`daecore update` help must not promise an index rebuild. Reconciliation owns
+schema drift and dispatches the explicit refresh action when required.
 """
 from __future__ import annotations
 
@@ -42,3 +41,10 @@ def test_update_help_does_not_advertise_a_rebuild(capsys):
     # The lie removed: update never reindexes/rebuilds; it hints `refresh`.
     assert "reindex" not in out
     assert "refresh" in out
+
+
+def test_update_rejects_retired_no_refresh_flag():
+    parser = _parser.build_parser()
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["update", "--no-refresh"])
+    assert exc.value.code == 2

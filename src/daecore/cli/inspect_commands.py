@@ -31,9 +31,13 @@ def _render_record_markdown(payload: dict) -> str:
         f"# Memory record {payload['memory_id']}",
         '',
         f"- tier: `{record['tier']}`",
-        f"- state: `{record['state']}`",
-        f"- types: `{', '.join(record['types'])}`",
-        f"- source: `{record['source']}` ({record.get('source_origin', 'unknown')})",
+        f"- attention: `{record['attention']}`",
+        f"- content_types: `{', '.join(record['content_types'])}`",
+        f"- origin: `{record['origin']}`"
+        + (
+            f" (`{record['origin_subtype']}`)"
+            if record.get('origin_subtype') else ''
+        ),
         f"- workspace: `{record.get('workspace_id') or ''}`",
         '- facet_confidence: `'
         + (
@@ -84,7 +88,9 @@ def _render_record_markdown(payload: dict) -> str:
                 lines.append(f"- `{linked['id']}` missing")
             else:
                 lines.append(
-                    f"- `{linked['id']}` ({linked['tier']}, {linked['state']}): "
+                    f"- `{linked['id']}` ({linked['tier']}, "
+                    f"attention={linked['attention']}, "
+                    f"{'current' if linked['current'] else 'historical'}): "
                     f"{linked['content']}"
                 )
     return '\n'.join(lines) + '\n'

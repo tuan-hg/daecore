@@ -24,6 +24,7 @@ default (progress and prompts).
 """
 from __future__ import annotations
 
+import logging
 import math
 import os
 import re
@@ -405,6 +406,12 @@ _LIFECYCLE_VERDICTS = {
 # redraw the active row instead of writing through it.
 _LIVE_STREAMS: set[int] = set()
 _ACTIVE_LIFECYCLE_RAILS: dict[int, Any] = {}
+
+# The Rich console hosting each stream's live region. A log record that would
+# otherwise hit the raw stream must print through THIS console so it scrolls
+# cleanly above the animated row (see _LiveLogBridge); a raw write would land
+# on the row itself and leave a stale copy behind on every repaint.
+_LIVE_CONSOLES: dict[int, Any] = {}
 
 
 def _active_lifecycle_rail(stream):
@@ -930,16 +937,78 @@ _SPIN_UNICODE = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 _SPIN_ASCII = '|/-\\'
 
 
+class _LiveLogBridge(logging.Handler):
+    """Carry stray log records over the active live region, never through it.
+
+    The CLI configures no logging, so a library warning emitted mid-build
+    (e.g. the shape-detection band mirror) falls to ``logging.lastResort`` —
+    a raw write to ``sys.stderr``. While a Rich live region is animating on
+    that stream, a raw write lands on the bar row itself and every repaint
+    then leaves a stale copy of the bar behind: duplicated rows, flickering
+    spinner and ETA. While any live region is active this handler owns such
+    records instead and prints them through the console hosting the region,
+    which scrolls them cleanly above the row. Semantics mirror lastResort:
+    WARNING threshold, bare message, plain-stderr fallback when the region's
+    console is not available (e.g. a suspended rail).
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = self.format(record)
+            console = None
+            for stream in (sys.stderr, sys.stdout):
+                console = _LIVE_CONSOLES.get(id(stream))
+                if console is not None:
+                    break
+            if console is not None:
+                console.print(message)
+            else:
+                sys.stderr.write(message + '\n')
+                sys.stderr.flush()
+        except Exception:  # noqa: BLE001 — logging must never break the work
+            pass
+
+
+_LOG_BRIDGE: _LiveLogBridge | None = None
+
+
+def _attach_log_bridge() -> None:
+    """Own lastResort's records while a live region animates.
+
+    Attached only when the root logger has no handlers — exactly the case
+    where lastResort would fire. An application-configured logging stack
+    keeps full ownership of its records and is never double-printed.
+    """
+    global _LOG_BRIDGE
+    root = logging.getLogger()
+    if _LOG_BRIDGE is not None or root.handlers:
+        return
+    _LOG_BRIDGE = _LiveLogBridge(level=logging.WARNING)
+    root.addHandler(_LOG_BRIDGE)
+
+
+def _detach_log_bridge() -> None:
+    global _LOG_BRIDGE
+    if _LOG_BRIDGE is not None:
+        logging.getLogger().removeHandler(_LOG_BRIDGE)
+        _LOG_BRIDGE = None
+
+
 def _acquire_live(stream) -> bool:
     key = id(stream)
     if key in _LIVE_STREAMS:
         return False
+    if not _LIVE_STREAMS:
+        _attach_log_bridge()
     _LIVE_STREAMS.add(key)
     return True
 
 
 def _release_live(stream) -> None:
     _LIVE_STREAMS.discard(id(stream))
+    _LIVE_CONSOLES.pop(id(stream), None)
+    if not _LIVE_STREAMS:
+        _detach_log_bridge()
 
 
 def _start_rich_spinner(stream, label: str):
@@ -970,6 +1039,7 @@ def _start_rich_spinner(stream, label: str):
     )
     rp.start()
     task_id = rp.add_task(label, total=None)
+    _LIVE_CONSOLES[id(stream)] = rp.console
     return rp, task_id
 
 
@@ -1111,6 +1181,7 @@ def _start_state_line(stream, *, prefix: str = ''):
     )
     rp.start()
     task_id = rp.add_task('', total=None, t0=time.monotonic())
+    _LIVE_CONSOLES[id(stream)] = rp.console
     return rp, task_id
 
 
@@ -1425,16 +1496,6 @@ def confirm(
     return raw in ('y', 'yes')
 
 
-def render_panel(title: str, rows, *, stream=None) -> None:
-    """Legacy alias for :func:`panel` with the historical **stderr** default.
-
-    Same flat titled block (one shape for the whole CLI): dim labels, width
-    clamp, degradation. Kept as a name because the stderr default differs
-    from ``panel``'s stdout default.
-    """
-    panel(title, rows, stream=(stream if stream is not None else sys.stderr))
-
-
 # Progress-bar cells — statusline-matched: binary ▮/▯ cells, no partials,
 # no caps. Fill carries the cyan accent (green is outcomes-only); the
 # remainder is dim.
@@ -1525,6 +1586,7 @@ def _start_rich_bar(stream, label: str, total: int, width: int):
     )
     rp.start()
     task_id = rp.add_task(label, total=total, note='')
+    _LIVE_CONSOLES[id(stream)] = rp.console
     return rp, task_id
 
 

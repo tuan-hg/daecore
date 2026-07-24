@@ -10,16 +10,20 @@ from daecore import storage
 
 
 def _chunk() -> dict:
-    return {
-        "source": "docs",
-        "source_path": "docs/readme.md",
-        "section_path": "Overview",
-        "content": "bounded build storage",
-        "date": None,
-        "type": None,
-        "title": "Readme",
-        "workspace_id": "ws-a",
-    }
+    # The writer accepts only fully projected rows; stamp through the shared
+    # projection helper (the same CorpusProjector the indexer uses).
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    chunk = make_chunk(
+        "bounded build storage",
+        source="docs",
+        source_path="docs/readme.md",
+        section_path="Overview",
+        type=None,
+        title="Readme",
+        workspace_id="ws-a",
+    )
+    return project_chunks([chunk], source_name="docs")[0]
 
 
 def test_pack_float32_matches_existing_sqlite_vec_encoding() -> None:

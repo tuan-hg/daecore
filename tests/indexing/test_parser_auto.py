@@ -1,4 +1,4 @@
-"""Universal `parser = "auto"` dispatcher (parsers/auto.py).
+"""Universal automatic parser dispatcher (parsers/auto.py).
 
 Acceptance: shape detection routes each canonical input to the matching
 extractor, producing byte-identical ChunkDict output. Parity is guaranteed by

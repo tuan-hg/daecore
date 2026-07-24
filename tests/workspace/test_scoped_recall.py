@@ -3,18 +3,16 @@
 Covers the workspace-scoping surface added on top of the multi-workspace
 `absorb` foundation: the active-workspace pointer, the `[recall.cross_workspace]`
 posture gate, the `workspaces=` -> workspace_ids resolver, the corpus
-`_rowids_for_workspace` filter (including the NULL-exemption that keeps memory /
-legacy rows visible), the C7a memory-span-all coherence fix, the
+`_rowids_for_workspace` filter (including the explicit memory-row exemption),
+the memory-span-all coherence fix, the
 `set_active_workspace` MCP tool, and the `daecore use` CLI.
 """
 from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -27,7 +25,6 @@ from daecore.cli import cmd_use
 from daecore.config import (
     ConfigError,
     CrossWorkspaceConfig,
-    SecurityConfig,
     load_config,
 )
 from daecore.config.loader import _parse_cross_workspace
@@ -45,6 +42,7 @@ from daecore.workspace.registry import (
 )
 
 _DIM = 768
+_INDEX_KEY = b"W" * 32
 
 
 class _FakeEmbedder:
@@ -366,10 +364,6 @@ def _build_two_workspace_index(tmp_path):
     register_workspace(_entry("ws-a", a, "repo-a"))
     register_workspace(_entry("ws-b", b, "repo-b"))
     cfg = load_config(a / "daecore.toml", repo_root=a)
-    # These tests intentionally inspect the index with raw sqlite3; encryption
-    # behavior has its own SQLCipher suite. Keep this fixture plaintext rather
-    # than creating test-only keychain entries or conflating two contracts.
-    cfg = replace(cfg, security=SecurityConfig(encrypt_at_rest=False))
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
@@ -378,7 +372,11 @@ def _build_two_workspace_index(tmp_path):
 
         os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
         with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
-            indexer.build_global_index(cfg, load_registry())
+            indexer.build_global_index(
+                cfg,
+                load_registry(),
+                target_encryption_key=_INDEX_KEY,
+            )
     return cfg
 
 
@@ -386,7 +384,12 @@ def _rowids_for(index_path, wsid):
     # Builds go generational (index.db.gen-NNNN + pointer flip); resolve the
     # logical base path to the currently-served generation before opening a
     # raw connection, or this silently connects to a nonexistent/empty file.
-    conn = sqlite3.connect(str(resolve_index_path(index_path)))
+    from daecore import storage
+
+    conn = storage.open_db(
+        resolve_index_path(index_path),
+        encryption_key=_INDEX_KEY,
+    )
     try:
         return {
             int(r[0])
@@ -406,11 +409,15 @@ def _open_searcher(cfg) -> SemanticSearcher:
     # searcher.conn = None. Resolve first, matching the production call
     # sites that open an already-built index (e.g. server/lifecycle.py's
     # get_searcher).
-    return SemanticSearcher(
-        str(resolve_index_path(cfg.index_path)),
-        embedder_model=cfg.embedder_model,
-        reranker_model=cfg.reranker_model,
-    )
+    with mock.patch(
+        "daecore.storage.index_key.resolve_index_key",
+        return_value=_INDEX_KEY,
+    ):
+        return SemanticSearcher(
+            str(resolve_index_path(cfg.index_path)),
+            embedder_model=cfg.embedder_model,
+            reranker_model=cfg.reranker_model,
+        )
 
 
 class TestRowidsForWorkspace:
@@ -430,12 +437,17 @@ class TestRowidsForWorkspace:
 
     def test_null_workspace_corpus_rows_are_excluded(self, tmp_path):
         # Strict corpus selection is fail-closed: an unstamped corpus row cannot
-        # prove membership in the selected workspace.  Non-corpus memory rows
-        # remain global through the separate memory_class exemption below.
+        # prove membership in the selected workspace.  Store-owned memory rows
+        # remain global through the separate memory_id exemption below.
         cfg = _build_two_workspace_index(tmp_path)
         rows_b = _rowids_for(cfg.index_path, "ws-b")
 
-        conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
+        from daecore import storage
+
+        conn = storage.open_db(
+            resolve_index_path(cfg.index_path),
+            encryption_key=_INDEX_KEY,
+        )
         try:
             conn.execute("UPDATE chunks SET workspace_id = NULL WHERE workspace_id = 'ws-b'")
             conn.commit()
@@ -452,13 +464,27 @@ class TestRowidsForWorkspace:
     def test_stamped_memory_rows_stay_exempt(self, tmp_path):
         # A memory row stamped with its origin workspace_id (non-NULL) must STILL
         # survive a scoped corpus filter: memory is governed by its own scope
-        # axis, not the corpus workspace filter. Exemption is by memory_class,
-        # not by NULL workspace_id — which stamped memory rows no longer carry.
+        # axis, not the corpus workspace filter. Exemption is by a non-NULL
+        # memory_id, not by NULL workspace_id.
         cfg = _build_two_workspace_index(tmp_path)
-        conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
+        from daecore import storage
+
+        conn = storage.open_db(
+            resolve_index_path(cfg.index_path),
+            encryption_key=_INDEX_KEY,
+        )
         try:
             conn.execute(
-                "UPDATE chunks SET memory_class = 'written' WHERE workspace_id = 'ws-b'"
+                """UPDATE chunks
+                   SET memory_id = 'mem-test',
+                       correction_revision_identity = 'rev-test',
+                       corpus_state = NULL,
+                       corpus_state_reason = NULL,
+                       attention = 'established',
+                       coverage_state = NULL,
+                       coverage_gap_evidence = NULL,
+                       clock_confidence = NULL
+                   WHERE workspace_id = 'ws-b'"""
             )
             conn.commit()
             stamped = {
@@ -475,7 +501,8 @@ class TestRowidsForWorkspace:
         try:
             scoped = searcher._rowids_for_workspace(("ws-a",))
             assert stamped <= scoped, (
-                "stamped memory rows must be exempt via memory_class, not NULL"
+                "stamped memory rows must be exempt via memory_id, not NULL "
+                "workspace_id"
             )
         finally:
             searcher.close()
@@ -587,11 +614,13 @@ class _ScopeStubSearcher(SemanticSearcher):
         }
 
 
-def _row(rowid, wsid, memory_class='corpus'):
+def _row(rowid, wsid, memory_id=None):
+    # Corpus rows carry memory_id NULL; store-owned memory rows carry the
+    # record id (the corpus/memory discriminator on the current chunks schema).
     return {
         'rowid': rowid,
         'workspace_id': wsid,
-        'memory_class': memory_class,
+        'memory_id': memory_id,
     }
 
 
@@ -705,8 +734,8 @@ class TestScopeReorder:
     def test_workspace_prior_does_not_reorder_or_floor_store_memory(self, monkeypatch):
         monkeypatch.setenv("DAECORE_RECALL_LOCAL_BOOST", "0.9")
         rows = {
-            5: _row(5, "ws-a", "written"),
-            6: _row(6, "ws-b", "imported"),
+            5: _row(5, "ws-a", memory_id="mem-authored"),
+            6: _row(6, "ws-b", memory_id="mem-imported"),
         }
         s = _ScopeStubSearcher(rows)
 
@@ -942,7 +971,7 @@ class TestMemoryAxisScoping:
         seen = {}
 
         class _Spy:
-            def _rowids_for_facets(self, *a, **k):
+            def _rowids_for_memory(self, *a, **k):
                 return {1, 2}
 
             def hybrid_search(self, *a, **k):
@@ -961,7 +990,7 @@ class TestMemoryAxisScoping:
         seen = {}
 
         class _Spy:
-            def _rowids_for_facets(self, *a, **k):
+            def _rowids_for_memory(self, *a, **k):
                 return {1}
 
             def hybrid_search(self, *a, **k):
@@ -983,37 +1012,42 @@ class TestMemoryAxisScoping:
         from pathlib import Path
         from types import SimpleNamespace
 
-        from daecore.memory import MemoryState, MemoryStore, MemoryTier
+        from daecore.memory import Attention, MemoryStore, MemoryTier
         from daecore.memory.index_projection import hybrid_memory_hits
 
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(
                 SimpleNamespace(repo_root=Path(td), memory_root=Path(td) / "m")
             )
-            kw = {"tier": MemoryTier.LONG, "state": MemoryState.ACTIVE}
-            clean_a = store.remember("stale marker record alpha", **kw)
-            clean_b = store.remember("stale marker record beta", **kw)
-            stranded = store.remember("stale marker record stranded", **kw)
+            try:
+                kw = {"tier": MemoryTier.LONG, "attention": Attention.ESTABLISHED}
+                clean_a = store.remember("stale marker record alpha", **kw)
+                clean_b = store.remember("stale marker record beta", **kw)
+                stranded = store.remember("stale marker record stranded", **kw)
 
-            class _StaleSearcher:
-                def _rowids_for_facets(self, *a, **k):
-                    return {1, 2, 3}
+                class _StaleSearcher:
+                    def _rowids_for_memory(self, *a, **k):
+                        return {1, 2, 3}
 
-                def hybrid_search(self, *a, **k):
-                    # The stranded record's row carries its pre-rekey id, which
-                    # misses; the two clean rows hydrate.
-                    return [
-                        {"memory_id": clean_a.id, "score": 0.9},
-                        {"memory_id": clean_b.id, "score": 0.8},
-                        {"memory_id": "mem_pre_rekey_legacy_id", "score": 0.7},
-                    ]
+                    def hybrid_search(self, *a, **k):
+                        # The stranded record's row carries its pre-rekey id,
+                        # which misses; the two clean rows hydrate.
+                        return [
+                            {"memory_id": clean_a.id, "score": 0.9},
+                            {"memory_id": clean_b.id, "score": 0.8},
+                            {"memory_id": "mem_pre_rekey_legacy_id", "score": 0.7},
+                        ]
 
-            hits = hybrid_memory_hits(
-                _StaleSearcher(), store, "stale marker record", [0.1], limit=5,
-            )
-            ids = {h.record.id for h in hits}
-            assert stranded.id in ids  # recovered via the lexical union
-            assert clean_a.id in ids and clean_b.id in ids
+                hits = hybrid_memory_hits(
+                    _StaleSearcher(), store, "stale marker record", [0.1], limit=5,
+                )
+                ids = {h.record.id for h in hits}
+                assert stranded.id in ids  # recovered via the lexical union
+                assert clean_a.id in ids and clean_b.id in ids
+            finally:
+                # Windows: the encrypted store file must be closed before the
+                # TemporaryDirectory can unlink it.
+                store.close()
 
     def test_hybrid_memory_hits_no_union_when_all_rows_hydrate(self):
         # The lexical union is miss-gated: when every served row hydrates, a store
@@ -1023,30 +1057,35 @@ class TestMemoryAxisScoping:
         from pathlib import Path
         from types import SimpleNamespace
 
-        from daecore.memory import MemoryState, MemoryStore, MemoryTier
+        from daecore.memory import Attention, MemoryStore, MemoryTier
         from daecore.memory.index_projection import hybrid_memory_hits
 
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(
                 SimpleNamespace(repo_root=Path(td), memory_root=Path(td) / "m")
             )
-            kw = {"tier": MemoryTier.LONG, "state": MemoryState.ACTIVE}
-            indexed = store.remember("union guard record alpha", **kw)
-            not_returned = store.remember("union guard record beta", **kw)
+            try:
+                kw = {"tier": MemoryTier.LONG, "attention": Attention.ESTABLISHED}
+                indexed = store.remember("union guard record alpha", **kw)
+                not_returned = store.remember("union guard record beta", **kw)
 
-            class _CleanSearcher:
-                def _rowids_for_facets(self, *a, **k):
-                    return {1}
+                class _CleanSearcher:
+                    def _rowids_for_memory(self, *a, **k):
+                        return {1}
 
-                def hybrid_search(self, *a, **k):
-                    return [{"memory_id": indexed.id, "score": 0.9}]
+                    def hybrid_search(self, *a, **k):
+                        return [{"memory_id": indexed.id, "score": 0.9}]
 
-            hits = hybrid_memory_hits(
-                _CleanSearcher(), store, "union guard record", [0.1], limit=5,
-            )
-            ids = {h.record.id for h in hits}
-            assert indexed.id in ids
-            assert not_returned.id not in ids  # no miss -> no lexical union
+                hits = hybrid_memory_hits(
+                    _CleanSearcher(), store, "union guard record", [0.1], limit=5,
+                )
+                ids = {h.record.id for h in hits}
+                assert indexed.id in ids
+                assert not_returned.id not in ids  # no miss -> no lexical union
+            finally:
+                # Windows: the encrypted store file must be closed before the
+                # TemporaryDirectory can unlink it.
+                store.close()
 
 
 # ---------------------------------------------------------------------------

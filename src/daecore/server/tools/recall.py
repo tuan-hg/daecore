@@ -134,6 +134,7 @@ def _make_facet_recall_tool(
         threshold: float = 0.20,
         max_results: int = 20,
         include_memory: bool = True,
+        include_dormant: bool = False,
         include_superseded: bool = False,
         as_of: str | None = None,
         workspaces: str | None = None,
@@ -172,9 +173,8 @@ def _make_facet_recall_tool(
             tool_name, query, threshold, max_results, workspace_ids,
             local_workspace_ids, foreign_floor,
         )
-        # Query-time memory federation reads the mutable store and activates
-        # recalled memories — same reasons recall_memory / recall_timeline /
-        # brief bypass the result cache. Corpus-only calls keep caching.
+        # Query-time memory federation reads the mutable store, so it bypasses
+        # the corpus result cache even though retrieval itself is non-mutating.
         cached = (
             _s._cache_get(cache_key)
             if not federate_memory and as_of_dt is None
@@ -215,10 +215,8 @@ def _make_facet_recall_tool(
                         limit=max_results,
                         searcher=_s._get_searcher(),
                         query_embedding=q,
+                        include_dormant=include_dormant,
                         include_superseded=include_superseded,
-                        # as_of is a read-only historical view — do not activate /
-                        # promote the current heads on a time-travel query.
-                        record_activation=(as_of_dt is None),
                     )
                     # Relevance-only memory federation (membership-monotone):
                     # the memory channel ranks by relevance like brief, NOT by the
@@ -369,6 +367,8 @@ def _make_facet_recall_tool(
         f"    include_memory: also surface global generated/imported memory "
         f"from store.enc at query time (default True). False returns only "
         f"the workspace-selected corpus channel.\n"
+        f"    include_dormant: opt in to dormant current memories "
+        f"(default False).\n"
         f"    include_superseded: attach a corrected memory winner's retired "
         f"predecessor content (default False; heavier store read).\n"
         f"    as_of: ISO-8601 timestamp for bi-temporal recall — returns the "
@@ -404,6 +404,7 @@ def _make_timeline_recall_tool():
         until: str | None = None,
         max_results: int = 20,
         order: str = 'desc',
+        include_dormant: bool = False,
         as_of: str | None = None,
         ctx: Context | None = None,
     ) -> str:
@@ -452,6 +453,7 @@ def _make_timeline_recall_tool():
             # Timeline orders by date, not dense affinity; a permissive
             # floor keeps older-but-relevant dated hits in the window.
             dense_threshold=_s._MCP_DEFAULT_THRESHOLD,
+            include_dormant=include_dormant,
             # Containment resolves from THIS request's cwd, never the shared
             # active pointer another concurrent session may have set.
             request_cwd=request_cwd,
@@ -461,7 +463,9 @@ def _make_timeline_recall_tool():
         if as_of_dt is not None:
             from daecore.memory.as_of import apply_as_of
             results, _sub, _drop, _exp = apply_as_of(
-                results, as_of_dt, _s._get_memory_store(),
+                results,
+                as_of_dt,
+                _s._get_memory_store(),
             )
             as_of_note = (
                 f"\n\n_as_of {as_of}: substituted {_sub}, dropped {_drop}, "
@@ -567,11 +571,12 @@ def _make_timeline_recall_tool():
         "    until: optional inclusive upper bound, ISO date (YYYY-MM-DD).\n"
         "    max_results: cap on returned items (default 20).\n"
         "    order: 'desc' (newest first, default) or 'asc' (oldest first).\n"
+        "    include_dormant: opt in to dormant memory revisions "
+        "(default False).\n"
         "    as_of: ISO-8601 timestamp — reconstruct the stream as believed at "
         "that time (each thread shown at the version current then).\n\n"
-        "Honest degradation: corpus `corpus_date` is empty until the schema-v10 "
-        "refresh stamps it, so the stream is memory-only against a freshly-built "
-        "index and fills in corpus dates after refresh.\n"
+        "Honest degradation: corpus items without a stamped `corpus_date` are "
+        "absent, so the stream can be memory-only until a complete refresh.\n"
     )
     return _tool
 
@@ -591,7 +596,10 @@ def _make_history_recall_tool():
     tool_name = 'recall_history'
 
     @mcp_tool_guard(tool_name, breach_check=True)
-    def _tool(ctx: Context | None = None) -> str:
+    def _tool(
+        include_dormant: bool = False,
+        ctx: Context | None = None,
+    ) -> str:
         import daecore.server as _s
         from daecore.observability import query_log
         from daecore.server.formatting import format_history_results
@@ -609,7 +617,9 @@ def _make_history_recall_tool():
         # Containment resolves from THIS request's cwd, never the shared
         # active pointer another concurrent session may have set.
         results = _s._search_history_merged(
-            _s._HISTORY_MAX_RESULTS, request_cwd=request_cwd,
+            _s._HISTORY_MAX_RESULTS,
+            include_dormant=include_dormant,
+            request_cwd=request_cwd,
         )
         _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
         t = time.perf_counter()
@@ -687,7 +697,8 @@ def _make_history_recall_tool():
     _tool.__doc__ = (
         "Parameter-less recency browse: 'what was just worked on?'\n\n"
         "Returns the most-recently-MODIFIED items across corpus + written + "
-        "imported memory, newest first (up to 25 items). No query, no knobs.\n\n"
+        "imported memory, newest first (up to 25 items). No query or embedding.\n"
+        "Pass `include_dormant=True` to include dormant current memories.\n\n"
         "Ordering signal:\n"
         "  - Memory records: ordered by updated_at (true wall-clock write time).\n"
         "  - Corpus docs: ordered by corpus_date (frontmatter/git-commit date).\n\n"
@@ -695,9 +706,8 @@ def _make_history_recall_tool():
         "recall_count on any record.\n\n"
         "Complements recall_timeline (topic bi-temporal evolution ordered by "
         "valid_at) and recall_memory (semantic relevance) with the RECENCY axis.\n\n"
-        "Honest degradation: corpus items appear only when corpus_date is stamped "
-        "(schema-v10+ index refresh); against a freshly-built index the result is "
-        "memory-only, which is acceptable and never errors."
+        "Honest degradation: corpus items appear only when `corpus_date` is "
+        "stamped; otherwise the result can be memory-only."
     )
     return _tool
 

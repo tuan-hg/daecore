@@ -1342,7 +1342,7 @@ class WholeFileSentinelJsTests:
 
     Closes the JS-corruption path that `MarkdownSectionEngine.MERGE_SECTION`
     would otherwise hit when a sentinel-missing file occupies the install
-    target (the failure that caused the 2026-05-14 adoption-ledger drift).
+    target (the failure that exposed stale nested-key matching).
     """
 
     def test_create_when_file_absent(self):
@@ -1399,7 +1399,7 @@ class WholeFileSentinelJsTests:
     def test_orphan_file_no_marker_refuses_overwrite(self, tmp_path):
         """The load-bearing test: pre-marker installs must NOT be auto-overwritten.
 
-        This closes the 2026-05-14 adoption-ledger silent-fail class:
+        This closes the stale nested-key silent-fail class:
         sentinel-missing `.js` files at the install target path would
         otherwise be corrupted by `MarkdownSectionEngine.MERGE_SECTION`
         appending HTML markers into JS syntax.

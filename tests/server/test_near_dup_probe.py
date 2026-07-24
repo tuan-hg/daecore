@@ -32,9 +32,10 @@ class _FakeSearcher:
     """No-ONNX stand-in exposing only the surface the probe touches."""
     chunk_count = 3
 
-    def _rowids_for_facets(self, content_types, memory_classes=None):
-        # The probe must restrict to written/imported memory rows only.
-        assert memory_classes == ['written', 'imported']
+    def _rowids_for_memory(self, *, include_dormant=False):
+        # The probe must restrict to current memory-projection rows in the
+        # default attention posture (dormant rows stay out).
+        assert include_dormant is False
         return {10, 11}  # 12 is a corpus row -> excluded
 
     def _dense_retrieve(self, embedding, top_n):
@@ -105,7 +106,7 @@ def test_empty_index_returns_none(monkeypatch):
 
 def test_no_memory_rows_returns_none(monkeypatch):
     class NoMem(_FakeSearcher):
-        def _rowids_for_facets(self, content_types, memory_classes=None):
+        def _rowids_for_memory(self, *, include_dormant=False):
             return set()
     _set_searcher(monkeypatch, NoMem())
     assert L._make_near_dup_probe()('x') is None

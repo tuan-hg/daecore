@@ -369,8 +369,9 @@ _REINDEX_EVENTS = {
         'inserted': INT,
         'updated': INT,
         'deleted': INT,
-        'archived': INT,
-        'pruned': INT,
+        'withdrawn': INT,
+        'pending_removal': INT,
+        'transient_unavailable_sources': INT,
         'unchanged': INT,
         'chunk_count': INT,
         'duration_ms': INT,
@@ -435,16 +436,6 @@ _ARCHON_EVENTS = {
         'snapshot_path': STR,
         'record_count': INT,
         'operator': STR,
-    }),
-    'native_memory_pruned': _schema({
-        'level': STR,
-        'timestamp': STR,
-        'source_kind': STR,
-        'source_path': STR,
-        'source_consent_key': STR,
-        'record_count': INT,
-        'record_ids': LIST,
-        'retention_days': INT,
     }),
     # Salience efferent fire. One record per evaluation that
     # surfaced a reminder; carries what fired so the audit log shows the

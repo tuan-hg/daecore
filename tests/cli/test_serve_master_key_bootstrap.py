@@ -20,11 +20,9 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
-def _config_with(encrypt: bool):
-    """Build a minimal config namespace exposing security.encrypt_at_rest."""
-    return types.SimpleNamespace(
-        security=types.SimpleNamespace(encrypt_at_rest=encrypt),
-    )
+def _config():
+    """Build a minimal config namespace for mandatory encryption."""
+    return types.SimpleNamespace()
 
 
 class BootstrapMasterKeyTests(unittest.TestCase):
@@ -36,6 +34,17 @@ class BootstrapMasterKeyTests(unittest.TestCase):
         home_patch = mock.patch('daecore.paths.home', return_value=self._tmp)
         home_patch.start()
         self.addCleanup(home_patch.stop)
+        # This file pins the STRICT keystore posture (weak machine-derived
+        # tier refused); the suite exports the opt-out globally, so drop it.
+        import os
+
+        strict_env = {
+            k: v for k, v in os.environ.items()
+            if k != 'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'
+        }
+        env_patch = mock.patch.dict(os.environ, strict_env, clear=True)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         # Reset the module-level project key cache so a previous test
         # cannot poison this one.
         from daecore.cli.daemon_commands import _PROJECT_KEY_CACHE
@@ -68,7 +77,7 @@ class BootstrapMasterKeyTests(unittest.TestCase):
         original = sqlcipher_keystore.resolve_key
         sqlcipher_keystore.resolve_key = fake_resolve
         try:
-            key = daemon_commands.bootstrap_master_key(_config_with(True))
+            key = daemon_commands.bootstrap_master_key(_config())
             self.assertEqual(key, sentinel_key)
             self.assertIs(captured.get('create'), True)
             self.assertIs(captured.get('existing_store'), False)
@@ -97,7 +106,7 @@ class BootstrapMasterKeyTests(unittest.TestCase):
                 KeystoreUnavailableError,
                 'existing encrypted store was found',
             ):
-                daemon_commands.bootstrap_master_key(_config_with(True))
+                daemon_commands.bootstrap_master_key(_config())
 
         self.assertEqual(set_calls, [])
         self.assertFalse(home_id_path().exists())
@@ -127,7 +136,6 @@ class BootstrapMasterKeyTests(unittest.TestCase):
             store.write_bytes(b'encrypted-store-placeholder')
 
             config = types.SimpleNamespace(
-                security=types.SimpleNamespace(encrypt_at_rest=True),
                 # Mirrors the loader's own convention (memory_root =
                 # <home>/memory), so effective_home(config) resolves back
                 # to `relocated` -- the directory that actually holds
@@ -201,7 +209,7 @@ class BootstrapMasterKeyTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {'keyring': fake_keyring}), mock.patch.object(
             sqlcipher_keystore, '_try_tpm_backend', return_value=None,
         ):
-            key = daemon_commands.bootstrap_master_key(_config_with(True))
+            key = daemon_commands.bootstrap_master_key(_config())
 
         self.assertIsNotNone(key)
         self.assertEqual(len(key), 32)
@@ -223,7 +231,6 @@ class BootstrapMasterKeyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='daecore-ecs-fresh-relocated-') as relocated_dir:
             relocated = Path(relocated_dir)
             config = types.SimpleNamespace(
-                security=types.SimpleNamespace(encrypt_at_rest=True),
                 memory_root=relocated / 'memory',
             )
             values = {}
@@ -267,39 +274,13 @@ class BootstrapMasterKeyTests(unittest.TestCase):
         sqlcipher_keystore.resolve_key = fake_resolve
         try:
             with self.assertRaises(KeystoreUnavailableError):
-                daemon_commands.bootstrap_master_key(_config_with(True))
+                daemon_commands.bootstrap_master_key(_config())
         finally:
             sqlcipher_keystore.resolve_key = original
 
-    def test_bootstrap_no_op_when_encryption_disabled(self) -> None:
-        # Sanity: when [security].encrypt_at_rest is False the bootstrap
-        # returns None without invoking resolve_key. This is the path
-        # that keeps the 2226-test baseline green during the cluster α
-        # landing window.
-        from daecore.cli import daemon_commands
-        sentinel: dict[str, int] = {'calls': 0}
-
-        from daecore.security import sqlcipher_keystore
-
-        def fake_resolve(**kwargs):
-            sentinel['calls'] += 1
-            from daecore.security.sqlcipher_keystore import (
-                KeystoreBackend,
-                KeystoreVerdict,
-            )
-            return KeystoreVerdict(
-                backend=KeystoreBackend.MACHINE_DERIVED,
-                key=b'x' * 32,
-            )
-
-        original = sqlcipher_keystore.resolve_key
-        sqlcipher_keystore.resolve_key = fake_resolve
-        try:
-            key = daemon_commands.bootstrap_master_key(_config_with(False))
-        finally:
-            sqlcipher_keystore.resolve_key = original
-        self.assertIsNone(key)
-        self.assertEqual(sentinel['calls'], 0)
+    # NOTE: the former "no-op when encryption disabled" test is retired:
+    # at-rest encryption is unconditional and the config flag it keyed on
+    # was dissolved with the coordinate restructure.
 
     def test_existing_store_rejects_wrong_resolved_master_key(self) -> None:
         from daecore.security.keys import (
@@ -346,7 +327,6 @@ class BootstrapMasterKeyTests(unittest.TestCase):
         )
         from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
         from daecore.storage.encrypted import open_encrypted_db
-        from daecore.storage.index_key import mark_index_encrypted
 
         index_path = self._tmp / 'index.db'
         correct_master = bytes(reversed(range(32)))
@@ -361,7 +341,6 @@ class BootstrapMasterKeyTests(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
-        mark_index_encrypted(index_path)
 
         config = types.SimpleNamespace(
             memory_root=self._tmp / 'memory',
@@ -392,7 +371,6 @@ class BootstrapMasterKeyTests(unittest.TestCase):
         config = types.SimpleNamespace(
             index_path=self._tmp / 'index.db',
             memory_root=relocated / 'memory',
-            security=types.SimpleNamespace(encrypt_at_rest=True),
         )
         args = types.SimpleNamespace(
             host='127.0.0.1',

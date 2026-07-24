@@ -46,11 +46,6 @@ def _isolate_daemon_endpoint(monkeypatch):
     )
 
 
-# ---------------------------------------------------------------------------
-# Test fixtures
-# ---------------------------------------------------------------------------
-
-
 @contextmanager
 def _seed_authority():
     """Scope direct backend seeding under the registered internal writer.
@@ -79,7 +74,7 @@ def _replace_authority():
     from daecore.operations.lease import acquire_operation_admission_lease
 
     context = admit_operation(
-        'daecore.cli.store.import', initiator=Initiator.CLI,
+        'daecore.cli.store.import.archive', initiator=Initiator.CLI,
     )
     lease = acquire_operation_admission_lease(exclusive=True)
     assert lease is not None
@@ -99,16 +94,17 @@ def _make_record(
     content: str | None = None,
     metadata: dict | None = None,
 ):
-    from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+    from daecore.memory.coordinates import Attention, Origin
+    from daecore.memory.schema import MemoryRecord, MemoryTier
     created = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
     return MemoryRecord(
         id=f'mem_test_{idx:04d}',
         content=content if content is not None else f'portable export test content {idx}',
         tier=MemoryTier.LONG,
-        state=MemoryState.ACTIVE,
-        source='test',
-        types=['trap'],
-        facet_confidence=0.9,
+        attention=Attention.ESTABLISHED,
+        origin=Origin.AUTHORED,
+        origin_subtype='test',
+        content_types=['trap'],
         facet_posteriors={'trap': 0.9},
         classifier_version='test-classifier-v1',
         tau_version='test-tau-v1',
@@ -116,12 +112,6 @@ def _make_record(
         created_at=created,
         updated_at=created,
         observed_at=created,
-        content_type='trap',
-        epistemic_class='agent_authored',
-        lifecycle_state='active',
-        validation_status='unverified',
-        action_vector='inform',
-        memory_kind='semantic',
         zone='unanchored',
         metadata=dict(metadata) if metadata else {},
     )
@@ -229,7 +219,6 @@ def _config_for(home: Path):
         memory_root=home / 'memory',
         index_path=home / 'index.db',
         repo_root=home,
-        security=SimpleNamespace(encrypt_at_rest=True),
     )
 
 
@@ -591,15 +580,10 @@ class PortableEncryptedExportTests(unittest.TestCase):
         self.assertNotIn('read-only', out.getvalue())
         self.assertTrue(self._archive_path().exists())
 
-    def test_export_merges_encrypted_archon_history_with_plaintext_tail(self) -> None:
-        """Export preserves audit events appended after archon encryption."""
-        from daecore.cli.migrate_commands import _encrypt_archon
-
-        old_event = b'{"kind":"migrated_event","created_at":"2026-05-26T00:00:00Z"}\n'
-        new_event = b'{"kind":"post_migration_event","created_at":"2026-05-27T00:00:00Z"}\n'
-        (self._home / 'archon.jsonl').write_bytes(old_event)
-        self.assertTrue(_encrypt_archon(self._home, self.MASTER_KEY))
-        (self._home / 'archon.jsonl').write_bytes(new_event)
+    def test_export_copies_current_archon_log(self) -> None:
+        """Export preserves the current audit log byte-for-byte."""
+        event = b'{"kind":"audit_event","created_at":"2026-05-27T00:00:00Z"}\n'
+        (self._home / 'archon.jsonl').write_bytes(event)
 
         args = self._build_args()
         with _patched_resolve(self.MASTER_KEY):
@@ -608,7 +592,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
 
         with tarfile.open(self._archive_path(), 'r:gz') as tar:
             archon_data = tar.extractfile('archon.jsonl').read()
-        self.assertEqual(archon_data, old_event + new_event)
+        self.assertEqual(archon_data, event)
 
     def test_export_includes_conversations_by_default(self) -> None:
         """Conversations are included in portable exports by default."""
@@ -692,7 +676,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
 
     def test_import_refuses_retired_project_partitioned_memory_archive(self) -> None:
         from daecore.cli import portable_commands
-        from daecore.memory.portable import PortableImportError
+        from daecore.memory.import_safety import PortableImportError
 
         staging = self._tmp / 'partitioned-archive'
         (staging / 'projects' / 'legacy-project').mkdir(parents=True)
@@ -707,7 +691,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
 
     def test_import_refuses_manifest_project_missing_from_archive(self) -> None:
         from daecore.cli import portable_commands
-        from daecore.memory.portable import PortableImportError
+        from daecore.memory.import_safety import PortableImportError
 
         staging = self._tmp / 'missing-declared-project'
         staging.mkdir(parents=True)
@@ -810,7 +794,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
 
     def test_import_preserves_snapshot_when_automatic_rollback_fails(self) -> None:
         from daecore.cli import portable_commands
-        from daecore.memory.portable import PortableImportError
+        from daecore.memory.import_safety import PortableImportError
 
         dest_home = self._tmp / 'dest-failed-import-rollback'
         dest_dir = dest_home / 'projects' / 'default'
@@ -1545,7 +1529,7 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         refusal = maintenance_artifact_spawn_refusal()
         self.assertIsNotNone(refusal)
-        self.assertEqual(refusal.operation, 'daecore.cli.store.import')
+        self.assertEqual(refusal.operation, 'daecore.cli.store.import.archive')
         journals = list(dest_home.glob('import-*.rollback/manifest.json'))
         self.assertEqual(len(journals), 1)
 
@@ -1572,7 +1556,7 @@ class SafeExtractSecurityTests(unittest.TestCase):
         _safe_extract must raise PortableImportError at the lexical check.
         """
         from daecore.cli.portable_commands import _safe_extract
-        from daecore.memory.portable import PortableImportError
+        from daecore.memory.import_safety import PortableImportError
 
         tf = self._make_tar_with_member('..\\evil.txt')
         dest = Path(tempfile.mkdtemp(prefix='daecore-safe-extract-test-'))
@@ -1591,7 +1575,7 @@ class SafeExtractSecurityTests(unittest.TestCase):
         Windows.  The lexical reject must fire regardless.
         """
         from daecore.cli.portable_commands import _safe_extract
-        from daecore.memory.portable import PortableImportError
+        from daecore.memory.import_safety import PortableImportError
 
         tf = self._make_tar_with_member('subdir\\evil.txt')
         dest = Path(tempfile.mkdtemp(prefix='daecore-safe-extract-test-'))

@@ -783,9 +783,12 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         ),
     ),
     'setup-schema-version': RemediationEntry(
-        tier=SafetyTier.AUTO,
-        fn=_remediate_setup_drift,
-        description='Re-run setup to apply forward-only schema migrations.',
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description=(
+            'Setup does not convert canonical-store schemas. Restore a '
+            'current-schema backup or run the runtime that owns the stored schema.'
+        ),
     ),
     'reranker': RemediationEntry(
         tier=SafetyTier.PROMPT,
@@ -993,7 +996,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'env-vars': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Unset or rename unknown/deprecated DAECORE_* environment variables.',
+        description='Unset or rename unknown DAECORE_* environment variables.',
     ),
     'mcp-rate-limit': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -1028,10 +1031,12 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'plaintext-at-rest': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Preserve the named plaintext index/WAL files and wait for the '
-                    'generation-safe encrypted-index migration; --fix has no safe '
-                    'automated path. Review the artifacts only through an '
-                    'encrypted channel.',
+        description='A plaintext serving index is healed by a cold `daecore refresh '
+                    '--all` (generation commits refuse plaintext) plus `daecore '
+                    'restart`; retired plaintext residue files are removed manually '
+                    'once the encrypted store provably serves their content. --fix '
+                    'has no safe automated path. Review the artifacts only through '
+                    'an encrypted channel.',
     ),
     'projection-outbox-lag': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -1051,21 +1056,6 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         description='Run `daecore report inspect reconcilers` to review the reconciler drift / '
                     'breach evidence; for a BREACH, run `daecore archon acknowledge` after '
                     'investigating the integrity break.',
-    ),
-    'content-rekey-pending': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Back up the store, then run `daecore store rekey --apply` to '
-                    're-key legacy records onto their content-only id so exact-repeat writes '
-                    'reinforce instead of duplicating; --fix has no safe automated path here.',
-    ),
-    'content-rekey-integrity': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='A previous content-rekey migration was interrupted -- a crash-recovery '
-                    'journal remains; re-run `daecore store rekey --apply` to finish '
-                    'repairing record-reference integrity from the journal; --fix has no safe '
-                    'automated path here.',
     ),
     'workspace-registry': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -1091,7 +1081,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'page-checksum-mismatch': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='BREACH signal — stop writes to the affected project; restore a known-good backup with `daecore store restore <backup-dir>` or `daecore store import <archive>`; review the host for media failure before re-enabling.',
+        description='BREACH signal — stop writes to the affected project; restore a known-good backup with `daecore store restore <backup-dir>` or `daecore store import archive <archive>`; review the host for media failure before re-enabling.',
     ),
     'tpm-unavailable-after-opt-in': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -1102,11 +1092,6 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description='Install or configure a TPM or OS keychain backend so `resolve_key` returns a strong verdict, or set `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1` for local development only.',
-    ),
-    'migration-verify-fail': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Inspect the migration_to_encrypted_failed event payload; plaintext source is preserved at `<home>/projects/<id>/.migrated_plaintext/` — investigate the root cause before retrying `daecore store encrypt`.',
     ),
     # Internal smoke entry — exercises the INTERACTIVE dispatch path so
     # the tier remains covered even when no real INTERACTIVE check is
@@ -1271,10 +1256,7 @@ def resolve_remediation(
             kind='daemon-health',
             payload=daemon_health_plan,
         )
-    if check_name in {
-        'setup-split-scope',
-        'setup-schema-version',
-    }:
+    if check_name == 'setup-split-scope':
         # The setup plan (and its one-shot apply) is scoped per workspace root:
         # a multi-workspace doctor pass plans and applies once per root rather
         # than reusing the first root's plan everywhere.
@@ -1400,8 +1382,7 @@ def has_bi_temporal_skew_detected(store) -> bool:
     fresh ``MemoryStore`` instances pointing at the same memory root.
 
     The store accepts any object exposing ``list_events()`` returning event
-    records with a ``.metadata`` dict — that matches both the public
-    ``MemoryStore`` and the underlying ``JsonlBackend``.
+    records with a ``.metadata`` dict.
     """
     try:
         events = store.list_events()

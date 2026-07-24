@@ -12,7 +12,7 @@ const SESSION_TERMINATED_RE = /MCP error\s+32600:\s+Session terminated|Session t
 
 function stableInput(input) {
   const clean = {};
-  for (const key of ['content', 'types', 'tier', 'scope', 'tags']) {
+  for (const key of ['content']) {
     if (Object.prototype.hasOwnProperty.call(input || {}, key)) clean[key] = input[key];
   }
   return clean;

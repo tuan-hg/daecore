@@ -1081,17 +1081,9 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 from daecore.security.keys import (
                     encrypted_artifacts_present_for_config,
                 )
-                from daecore.storage.index_key import index_activation_marker
-
-                _index_base = getattr(_bootstrap_cfg, 'index_path', None)
                 _encrypted_existing = encrypted_artifacts_present_for_config(
                     _bootstrap_cfg
                 )
-                if _index_base is not None:
-                    _encrypted_existing = (
-                        _encrypted_existing
-                        or index_activation_marker(_index_base).exists()
-                    )
                 if not _encrypted_existing:
                     term.step(
                         'fail', 'daemon keystore is unavailable', detail=str(exc),
@@ -1110,9 +1102,8 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                     stream=sys.stderr,
                 )
             # In-process cache; per-project keys derive lazily on first
-            # access. A None master is either an explicit plaintext posture or
-            # locked diagnostic mode; content dispatch is refused in the
-            # latter before a backend can be selected.
+            # access. A None master means locked diagnostic mode; content
+            # dispatch is refused before a backend can be selected.
             _PROJECT_KEY_CACHE.set_master(_master_key)
             # NOTE: the serving config (searcher, embedder, recall tools, and the
             # intent instructions) is resolved by server.lifecycle._get_config(),
@@ -2014,14 +2005,11 @@ def _start_reconciler_loop(
     def _ecs_findings():
         # Late import: the battery pulls security/keystore modules, which
         # must not load unless the loop actually evaluates. Each check
-        # resolves the effective home itself (config=None), never mints key
-        # material, and skips cleanly on a plaintext home — so on an
-        # unencrypted install the battery returns no failures and the
-        # reconciler reads IN_SYNC.
+        # resolves the effective home itself (config=None) and never mints key
+        # material.
         from daecore.doctor.checks.encryption import (
             _check_keychain_unreachable_at_startup,
             _check_machine_derived_tier_refused,
-            _check_migration_verify_fail,
             _check_page_checksum_mismatch,
             _check_project_key_decrypt_fail,
             _check_tpm_unavailable_after_opt_in,
@@ -2032,7 +2020,6 @@ def _start_reconciler_loop(
             _check_page_checksum_mismatch,
             _check_tpm_unavailable_after_opt_in,
             lambda: _check_machine_derived_tier_refused(None),
-            _check_migration_verify_fail,
         )
         findings = []
         for probe in battery:

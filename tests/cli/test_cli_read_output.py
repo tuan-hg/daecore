@@ -12,6 +12,10 @@ from daecore.cli import align_commands, exit_codes
 from daecore.cli import retrieval_commands as retrieval
 
 
+def _enable_test_index_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK", "1")
+
+
 def _config(index_path):
     return SimpleNamespace(
         index_path=index_path,
@@ -85,6 +89,7 @@ def test_search_accepts_a_generational_index_without_a_legacy_base_file(
     from daecore.retrieval import indexer, searcher
     from daecore.storage.index_generations import begin_generation, commit_generation
 
+    _enable_test_index_key(monkeypatch)
     index_base = tmp_path / "index.db"
     generation = begin_generation(index_base)
     conn = storage.open_db(generation)
@@ -349,6 +354,7 @@ def test_report_stats_existing_empty_index_is_a_designed_state(
 ):
     from daecore import storage
 
+    _enable_test_index_key(monkeypatch)
     index_path = tmp_path / "index.db"
     conn = storage.open_db(index_path)
     try:
@@ -377,6 +383,7 @@ def test_report_stats_and_doctor_surface_unvalidated_scale(
     from daecore.doctor.checks.index import _check_index
     from daecore.retrieval import strategy
 
+    _enable_test_index_key(monkeypatch)
     index_path = tmp_path / "index.db"
     conn = storage.open_db(index_path)
     try:
@@ -410,6 +417,7 @@ def test_report_stats_reads_the_same_active_generation_as_doctor_and_storage(
     from daecore.doctor.checks.index import _check_index
     from daecore.storage.index_generations import begin_generation, commit_generation
 
+    _enable_test_index_key(monkeypatch)
     index_base = tmp_path / "index.db"
     generation = begin_generation(index_base)
     conn = storage.open_db(generation)

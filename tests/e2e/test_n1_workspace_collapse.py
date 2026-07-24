@@ -185,7 +185,7 @@ def _distinct_workspace_ids(index_path: Path) -> list:
     try:
         rows = conn.execute(
             "SELECT DISTINCT workspace_id FROM chunks "
-            "WHERE memory_class = 'corpus'"
+            "WHERE memory_id IS NULL"
         ).fetchall()
         return [r[0] for r in rows]
     finally:

@@ -26,9 +26,10 @@ from daecore.daemon.maintenance.verification import (
 )
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
+from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+from daecore.storage.schema import SCHEMA_VERSION
 
 _CLASSIFIER_OPERATION = "daecore.cli.memory.reclassify.apply"
-_INDEX_ENCRYPT_OPERATION = "daecore.cli.store.encrypt_index.apply"
 _RESTORE_OPERATION = "daecore.cli.store.restore"
 
 
@@ -50,14 +51,14 @@ def _identity(seed: str = "a") -> InstallationIdentity:
     return InstallationIdentity(
         runtime_fingerprint=seed * 32,
         store_semantic_sha256=seed * 64,
-        store_schema_version="8",
+        store_schema_version=str(ENCRYPTED_SCHEMA_VERSION),
         store_record_count=12,
         projection_outbox_count=2,
         projection_outbox_max_seq=19,
         index_generation=7,
         index_pointer_sha256=seed * 64,
         index_semantic_sha256=seed * 64,
-        index_schema_version="13.1",
+        index_schema_version=str(SCHEMA_VERSION),
         index_config_hash=seed * 16,
         index_chunk_count=120,
         source_indexed_at_micro="1784300000.25",
@@ -252,11 +253,11 @@ def test_reopen_treats_mid_window_user_disable_as_deliberate_service_posture(
         "verify_reopen_state",
         lambda *_args, **_kwargs: _verification("a"),
     )
-    with operation_scope(_INDEX_ENCRYPT_OPERATION, initiator=Initiator.CLI) as operation:
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
         handle = enter_offline_maintenance(
             _config(tmp_path),
             operation_context=operation,
-            operation_journal_kind="index-encryption",
+            operation_journal_kind="store-restore-v1",
             operation_journal_id="encrypt-user-disable",
         )
         handle.begin_verification(
@@ -348,11 +349,11 @@ def test_verified_reopen_clears_barriers_before_restarting_prior_daemon(
 
     monkeypatch.setattr(fence_module, "_restart_daemon", restart)
 
-    with operation_scope(_INDEX_ENCRYPT_OPERATION, initiator=Initiator.CLI) as operation:
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
         handle = enter_offline_maintenance(
             _config(tmp_path),
             operation_context=operation,
-            operation_journal_kind="index-encryption",
+            operation_journal_kind="store-restore-v1",
             operation_journal_id="encrypt-1",
         )
         selected = handle.begin_verification(
@@ -439,11 +440,11 @@ def test_reopen_restart_failure_is_reported_after_safe_barrier_clear(
         lambda *_args, **_kwargs: _verification("a"),
     )
     monkeypatch.setattr(fence_module, "_restart_daemon", lambda: False)
-    with operation_scope(_INDEX_ENCRYPT_OPERATION, initiator=Initiator.CLI) as operation:
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
         handle = enter_offline_maintenance(
             _config(tmp_path),
             operation_context=operation,
-            operation_journal_kind="index-encryption",
+            operation_journal_kind="store-restore-v1",
             operation_journal_id="encrypt-2",
         )
         handle.begin_verification(

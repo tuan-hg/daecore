@@ -58,7 +58,9 @@ def test_search_timeline_threads_cwd_to_corpus_and_not_as_memory_filter(monkeypa
         seen['corpus_cwd'] = kwargs.get('cwd')
         return []
 
-    def probe_memory(query, *, since, until, max_results, request_cwd=None):
+    def probe_memory(
+        query, *, since, until, max_results, include_dormant=False, request_cwd=None,
+    ):
         seen['memory_cwd'] = request_cwd
         return []
 
@@ -83,7 +85,7 @@ def test_search_history_threads_cwd_to_both_channel_builders(monkeypatch):
         seen['corpus_cwd'] = request_cwd
         return []
 
-    def probe_memory(max_results, *, request_cwd=None):
+    def probe_memory(max_results, *, include_dormant=False, request_cwd=None):
         seen['memory_cwd'] = request_cwd
         return []
 

@@ -16,6 +16,7 @@ from daecore.daemon.maintenance.identity import (
 from daecore.memory.store import MemoryStore
 from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.storage.index_generations import commit_generation
+from tests._helpers.crypto import TEST_KEY
 
 
 def test_capture_composes_path_free_stable_identity(
@@ -54,7 +55,7 @@ def test_capture_composes_path_free_stable_identity(
             generation=7,
             pointer_sha256="e" * 64,
             semantic_sha256="f" * 64,
-            schema_version="13.1",
+            schema_version=str(storage.SCHEMA_VERSION),
             config_hash="c" * 16,
             chunk_count=120,
             indexed_at_micro="1784300000.25",
@@ -93,7 +94,9 @@ def test_capture_uses_workspace_signature_when_registry_signature_is_absent(
     monkeypatch.setattr(
         identity_module,
         "_capture_index_identity",
-        lambda _path: IndexIdentitySnapshot(1, None, None, "13.1", None, 0, None),
+        lambda _path: IndexIdentitySnapshot(
+            1, None, None, str(storage.SCHEMA_VERSION), None, 0, None
+        ),
     )
 
     captured = capture_installation_identity(config)
@@ -103,11 +106,7 @@ def test_capture_uses_workspace_signature_when_registry_signature_is_absent(
 
 
 def test_encrypted_store_snapshot_is_read_only_and_complete(tmp_path: Path) -> None:
-    store = MemoryStore(
-        tmp_path,
-        backend="sqlcipher",
-        encryption_key=b"k" * 32,
-    )
+    store = MemoryStore(tmp_path)
     try:
         snapshot = store.read_identity_snapshot()
     finally:
@@ -123,24 +122,28 @@ def test_encrypted_store_snapshot_is_read_only_and_complete(tmp_path: Path) -> N
 @pytest.mark.usefixtures('generation_publication_authority')
 def test_index_snapshot_binds_pointer_generation_rows_and_watermark(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
+    from daecore.storage import index_key
+
+    monkeypatch.setattr(index_key, "resolve_index_key", lambda: TEST_KEY)
     base = tmp_path / "index.db"
     generation = tmp_path / "index.db.gen-0001"
-    conn = storage.open_db(generation)
+    conn = storage.open_db(generation, encryption_key=TEST_KEY)
     try:
         storage.init_schema(conn, embed_dim=4)
-        storage.set_meta(conn, "schema_version", "13.1")
+        storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
         storage.set_meta(conn, "config_hash", "a" * 16)
         storage.set_meta(conn, "indexed_at_micro", "1784300000.25")
         conn.commit()
     finally:
         conn.close()
-    commit_generation(base, generation)
+    commit_generation(base, generation, encryption_key=TEST_KEY)
 
     snapshot = identity_module._capture_index_identity(base)
 
     assert snapshot.generation == 1
-    assert snapshot.schema_version == "13.1"
+    assert snapshot.schema_version == str(storage.SCHEMA_VERSION)
     assert snapshot.config_hash == "a" * 16
     assert snapshot.chunk_count == 0
     assert snapshot.indexed_at_micro == "1784300000.25"

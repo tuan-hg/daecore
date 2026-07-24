@@ -5,16 +5,10 @@ import hashlib
 from collections import Counter, defaultdict
 from typing import Any
 
-from daecore.memory.schema import MemoryRecord, MemoryState
+from daecore.memory.coordinates import Attention
+from daecore.memory.schema import MemoryRecord
 
 MEMORY_TRAINING_SCHEMA_VERSION = 3
-HARD_NEGATIVE_STATES = {
-    MemoryState.EXPIRED,
-    MemoryState.QUARANTINED,
-    MemoryState.SUPERSEDED,
-}
-
-
 def _split_for(memory_id: str, *, seed: int, validation_fraction: float, holdout_fraction: float) -> str:
     digest = hashlib.sha256(f'{seed}:{memory_id}'.encode()).hexdigest()
     bucket = int(digest[:12], 16) / float(0xFFFFFFFFFFFF)
@@ -30,14 +24,15 @@ def _metadata_flags(record: MemoryRecord) -> list[str]:
 
 
 def _is_validated_positive(record: MemoryRecord) -> bool:
-    if record.state not in {MemoryState.ACTIVE, MemoryState.CANDIDATE, MemoryState.DECAYED}:
+    if not record.is_current or record.attention is Attention.DORMANT:
         return False
     return bool(record.validated_use_count or record.successful_use_count)
 
 
 def _is_unvalidated_candidate(record: MemoryRecord) -> bool:
     return (
-        record.state == MemoryState.CANDIDATE
+        record.attention is Attention.CANDIDATE
+        and record.is_current
         and not record.validated_use_count
         and not record.successful_use_count
     )
@@ -98,9 +93,10 @@ def _base_example(
         'query_origin': 'self_content',
         'memory_id': record.id,
         'tier': record.tier.value,
-        'state': record.state.value,
-        'type': record.type,
-        'types': list(record.types),
+        'attention': record.attention.value,
+        'current': record.is_current,
+        'content_type': record.content_type,
+        'content_types': list(record.content_types),
         'workspace_id': record.workspace_id,
         'facet_confidence': record.facet_confidence,
         'strength': record.strength,
@@ -128,7 +124,7 @@ def _manifest(
     label_counts = Counter(example['label'] for example in examples)
     split_counts = Counter(example['split'] for example in examples)
     tier_counts = Counter(example['tier'] for example in examples)
-    state_counts = Counter(example['state'] for example in examples)
+    attention_counts = Counter(example['attention'] for example in examples)
     return {
         'format': 'daecore-memory-training-dataset',
         'intended_use': 'retriever_or_reranker_tuning',
@@ -136,7 +132,7 @@ def _manifest(
         'label_counts': dict(sorted(label_counts.items())),
         'split_counts': dict(sorted(split_counts.items())),
         'tier_counts': dict(sorted(tier_counts.items())),
-        'state_counts': dict(sorted(state_counts.items())),
+        'attention_counts': dict(sorted(attention_counts.items())),
         'edge_count': len(store.list_edges()),
         'excluded_counts': dict(sorted(excluded_counts.items())),
         'split_seed': split_seed,
@@ -181,12 +177,12 @@ def build_training_dataset(
                 edges=edges_by_record[record.id],
             ))
             continue
-        if record.state in HARD_NEGATIVE_STATES:
+        if not record.is_current:
             query = by_id[record.superseded_by].content if record.superseded_by and record.superseded_by in by_id else record.content
             example = _base_example(
                 record,
                 label='hard_negative',
-                reason=f'lifecycle_state:{record.state.value}',
+                reason='closed_revision',
                 split_seed=split_seed,
                 validation_fraction=validation_fraction,
                 holdout_fraction=holdout_fraction,
@@ -215,5 +211,5 @@ def build_training_dataset(
 
 
 def build_training_examples(store) -> list[dict[str, Any]]:
-    """Return JSONL-compatible training examples for backward-compatible CLI use."""
+    """Return JSONL-compatible training examples for CLI serialization."""
     return build_training_dataset(store)['examples']

@@ -9,11 +9,9 @@ candidate leaves no phantom dedup mark. The hot path never invokes the
 mini-model.
 
 Inference is the sole firing model: there are no explicit operator rules.
-Generated memory is federated across workspaces, so candidates are not
-workspace-gated. A corpus candidate's pedigree is bridged from its stored
-`authority` facet: a canonical-root chunk is floor-eligible, a
-local/imported-root chunk maps to `imported` and stays outside the floor —
-recall-able but never pushed pre-attentively.
+Generated memory is installation-global, so candidates are not workspace-gated.
+Both corpus rows and store-owned records carry the current origin coordinates;
+the gate delegates working-set eligibility to the shared structural floor.
 
 When nothing FIREs, the gate may emit a NUDGE: a generic, frequency-capped
 "utilize Daecore" adoption reminder. The engine renders it and commits the
@@ -50,7 +48,7 @@ class SalienceResult:
     fired_rule_ids: tuple[str, ...] = ()      # always empty (no explicit rules)
     fired_record_ids: tuple[str, ...] = ()    # inferred-memory fires that surfaced
     fired_content_types: tuple[str | None, ...] = ()   # content_type per surfaced record
-    fired_epistemic_classes: tuple[str | None, ...] = ()  # epistemic_class per surfaced record
+    fired_standings: tuple[str, ...] = ()        # derived standing per surfaced record
     token_cost: int = 0                       # authoritative post-compose cost
     reasons: tuple[str, ...] = ()             # drop/skip reasons, for observability
     skipped: bool = False
@@ -136,7 +134,10 @@ class SalienceEngine:
                 'score': c.score,
                 'score_kind': c.score_kind,
                 'content_type': c.content_type,
-                'epistemic_class': c.epistemic_class,
+                'origin': c.origin,
+                'origin_subtype': c.origin_subtype,
+                'standing': c.standing,
+                'attention': c.attention,
             }
             for c in candidates
             if c.source == 'generated_memory'
@@ -234,12 +235,12 @@ class SalienceEngine:
     ) -> SalienceResult:
         fired_record_ids: list[str] = []
         fired_content_types: list[str | None] = []
-        fired_epistemic_classes: list[str | None] = []
+        fired_standings: list[str] = []
         for candidate in composed.rendered:
             session.mark_shown(_content_hash(candidate.content))
             fired_record_ids.append(candidate.id)
             fired_content_types.append(candidate.content_type)
-            fired_epistemic_classes.append(candidate.epistemic_class)
+            fired_standings.append(candidate.standing)
         # Authoritative cost = the rendered reminder, not the gate's pre-estimate.
         token_cost = max(1, len(composed.text) // self._cfg.chars_per_token)
         session.consume_tokens(token_cost, zone=situation.zone)
@@ -249,7 +250,7 @@ class SalienceEngine:
             system_reminder=composed.text,
             fired_record_ids=tuple(fired_record_ids),
             fired_content_types=tuple(fired_content_types),
-            fired_epistemic_classes=tuple(fired_epistemic_classes),
+            fired_standings=tuple(fired_standings),
             token_cost=token_cost,
             decision='fire',
             top_score=top_score,

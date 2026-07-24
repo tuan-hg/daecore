@@ -42,13 +42,15 @@ def _runtime_fingerprint() -> str:
 
 
 def _sha256_file(path: Path) -> str:
+    # Lazy: daemon -> storage is not a module-level layering edge.
+    from daecore.storage.schema import sha256_file
+
     try:
-        payload = path.read_bytes()
+        return sha256_file(path)
     except OSError as exc:
         raise MaintenanceIdentityError(
             f"maintenance identity could not read {path.name}"
         ) from exc
-    return hashlib.sha256(payload).hexdigest()
 
 
 def _raw_index_family_sha256(path: Path) -> str:
@@ -101,76 +103,6 @@ def _required_snapshot_field(snapshot: dict[str, object], name: str) -> object:
             f"encrypted store identity omitted {name.replace('_', ' ')}"
         )
     return snapshot[name]
-
-
-def _raw_jsonl_store_snapshot(
-    records_path: Path,
-    events_path: object,
-    edges_path: object,
-) -> StoreIdentitySnapshot:
-    """Byte-stability fallback digest over the three JSONL surfaces.
-
-    Shared by the live capture's semantic-read failure branch and the
-    journal-target computation in maintenance continuation, so both sides
-    of a reopen verification degrade with exactly the same formula.
-    """
-    digest = hashlib.sha256()
-    record_count = 0
-    for label, path in (
-        ("records", records_path),
-        ("events", events_path),
-        ("edges", edges_path),
-    ):
-        digest.update(label.encode("ascii"))
-        digest.update(b"\0")
-        if isinstance(path, Path) and path.exists():
-            payload = path.read_bytes()
-        else:
-            payload = b""
-        digest.update(len(payload).to_bytes(8, "big"))
-        digest.update(payload)
-        if label == "records":
-            record_count = sum(
-                1 for line in payload.splitlines() if line.strip()
-            )
-    return StoreIdentitySnapshot(
-        semantic_sha256=digest.hexdigest(),
-        schema_version="unreadable",
-        record_count=record_count,
-        projection_outbox_count=0,
-        projection_outbox_max_seq=0,
-    )
-
-
-def jsonl_store_identity_snapshot(memory_dir: Path) -> StoreIdentitySnapshot:
-    """Store identity for a bare JSONL directory, semantic-first.
-
-    Mirrors `_capture_store_identity`'s degradation contract exactly: a
-    parseable store yields the semantic snapshot; an unreadable one yields
-    the raw byte digest. Maintenance continuation uses this to compute the
-    identity a pending backend journal's target state will present at
-    reopen verification.
-    """
-    from types import SimpleNamespace
-
-    from daecore.memory.jsonl_backend import JsonlBackend
-
-    backend = JsonlBackend(SimpleNamespace(memory_root=memory_dir))
-    try:
-        raw = backend.read_identity_snapshot()
-        return StoreIdentitySnapshot(
-            semantic_sha256=str(raw["semantic_sha256"]),
-            schema_version=str(raw["schema_version"]),
-            record_count=int(raw["record_count"]),
-            projection_outbox_count=int(raw["projection_outbox_count"]),
-            projection_outbox_max_seq=int(raw["projection_outbox_max_seq"]),
-        )
-    except Exception:
-        return _raw_jsonl_store_snapshot(
-            backend.records_path,
-            backend.events_path,
-            backend.edges_path,
-        )
 
 
 def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
@@ -245,22 +177,9 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
         raw = store.read_identity_snapshot()
     except Exception as exc:
         backend = store.backend
-        records_path = getattr(backend, "records_path", None)
         store_path = getattr(backend, "store_path", None)
         from daecore.daemon.maintenance.events import emit_maintenance_event
 
-        if isinstance(records_path, Path):
-            # Same degradation contract as the key-plane fallback above.
-            emit_maintenance_event(
-                "maintenance.identity.unreadable",
-                level="warning",
-                reason=f"semantic store read failed ({type(exc).__name__}); identity is a raw byte hash",
-            )
-            return _raw_jsonl_store_snapshot(
-                records_path,
-                getattr(backend, "events_path", None),
-                getattr(backend, "edges_path", None),
-            )
         if isinstance(store_path, Path) and store_path.is_file():
             # A corrupt encrypted store must still admit the fence: refusing
             # here would strand `store restore` — the verb that repairs
@@ -448,5 +367,4 @@ __all__ = [
     "MaintenanceIdentityError",
     "StoreIdentitySnapshot",
     "capture_installation_identity",
-    "jsonl_store_identity_snapshot",
 ]

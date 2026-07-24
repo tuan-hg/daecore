@@ -198,8 +198,9 @@ class IndexWatcherTests(unittest.TestCase):
         asyncio.run(self._nonce_change_emits())
 
     async def _nonce_change_emits(self):
-        import sqlite3
         import time
+
+        from daecore import storage
 
         with _IsolatedLog():
             db_path = Path(tempfile.mktemp(suffix='.db'))
@@ -213,7 +214,7 @@ class IndexWatcherTests(unittest.TestCase):
                 # fast-path doesn't skip the read. Sleep covers the
                 # whole-second mtime granularity on some filesystems.
                 time.sleep(1.05)
-                conn = sqlite3.connect(str(db_path))
+                conn = storage.open_db(db_path)
                 try:
                     conn.execute(
                         "UPDATE daecore_meta SET value = 'nonce-B' WHERE key = 'rebuild_nonce'"
@@ -268,14 +269,15 @@ class IndexWatcherTests(unittest.TestCase):
 
 
 def _make_meta_db(db_path: Path, *, rebuild_nonce: str) -> None:
-    """Minimal DB with just the `daecore_meta` row the watcher reads.
+    """Minimal encrypted DB with just the `daecore_meta` row the watcher reads.
 
-    Bypasses daecore.storage.open_db() because that path runs full schema
-    init and pulls sqlite_vec. The watcher only needs `daecore_meta` to
-    answer the rebuild_nonce question.
+    The watcher opens the index with the mandatory key, so the fixture must be
+    encrypted; only `daecore_meta` is needed to answer the rebuild_nonce
+    question (no full schema init).
     """
-    import sqlite3
-    conn = sqlite3.connect(str(db_path))
+    from daecore import storage
+
+    conn = storage.open_db(db_path)
     try:
         conn.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT)')
         conn.execute(

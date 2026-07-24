@@ -33,11 +33,14 @@ from tests.indexing.build.equivalence import assert_semantic_equivalent
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
-def _remember_typed(store, content, types, **kw):
-    """Write a record with EXACTLY `types` as its facet set, deterministically."""
-    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+def _remember_typed(store, content, content_types, **kw):
+    """Write a record with exactly ``content_types`` as its facet set."""
+    posteriors = {
+        facet: (0.95 if facet in content_types else 0.02)
+        for facet in _TEST_FACETS
+    }
     return store.remember(
-        content, types=list(types), facet_posteriors=posteriors,
+        content, content_types=list(content_types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
     )
 
@@ -87,7 +90,7 @@ def _chunks_by_workspace(index_path: Path) -> dict[str, int]:
             wsid: n
             for wsid, n in conn.execute(
                 "SELECT workspace_id, COUNT(*) FROM chunks "
-                "WHERE memory_class='corpus' GROUP BY workspace_id"
+                "WHERE memory_id IS NULL GROUP BY workspace_id"
             )
         }
     finally:
@@ -374,7 +377,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
             r[0]
             for r in conn.execute(
                 "SELECT content_type FROM chunks "
-                "WHERE workspace_id='ws-a' AND memory_class='corpus'"
+                "WHERE workspace_id='ws-a' AND memory_id IS NULL"
             )
         }
     finally:
@@ -769,7 +772,7 @@ def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
     with (root / "daecore.toml").open("a", encoding="utf-8") as handle:
         handle.write(
             '\n[[sources]]\nname = "legacy"\npath = "legacy"\n'
-            'recursive = true\nglob = "*.rst"\nparser = "markdown"\n'
+            'recursive = true\nglob = "*.rst"\n'
         )
     legacy = root / "legacy"
     legacy.mkdir()

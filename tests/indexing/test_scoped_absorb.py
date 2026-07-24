@@ -501,16 +501,17 @@ class TestScopedAbsorbPreservesMemoryRows:
         assert index_exists(index_path)
 
         # 2. Seed a MEMORY row tagged with ws-a's workspace_id directly into
-        #    the live index, mimicking what index_projection.project_record does.
-        memory_id = "test-memory-row-abc123"
-        mem_chunk = {
-            'memory_id': memory_id,
-            'content': 'This is a seeded memory record for ws-a.',
-            'workspace_id': 'ws-a',          # origin workspace — the target we will absorb
-            'memory_class': 'written',
-            'source': 'memory',
-            'source_path': f'memory://{memory_id}',
-        }
+        #    the live index, through the same record_to_chunk projection the
+        #    outbox uses (the writer accepts only fully projected rows).
+        from daecore.memory.index_projection import record_to_chunk
+        from tests._helpers.records import make_record
+
+        record = make_record(
+            'This is a seeded memory record for ws-a.',
+            workspace_id='ws-a',  # origin workspace — the target we will absorb
+        )
+        memory_id = record.id
+        mem_chunk = record_to_chunk(record)
         rng = np.random.default_rng(99)
         mem_embedding = (rng.random(_DIM).astype(np.float32)).tolist()
 
@@ -736,40 +737,23 @@ class TestEmptyResultGuard:
 
 
 # ---------------------------------------------------------------------------
-# Test 6: scoped graph refresh atomic with the corpus replacement
+# Test 6: a late in-transaction failure rolls the scoped replacement back
 # ---------------------------------------------------------------------------
 
-def _make_graph_ws_root(tmp_path: Path, name: str, body: str) -> Path:
-    """Workspace with graph.enabled + one ref pattern so the scoped path runs
-    reference population."""
-    root = tmp_path / name
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "daecore.toml").write_text(
-        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\n\n'
-        '[graph]\nenabled = true\n\n'
-        '[[graph.patterns]]\ntype = "path"\nregex = "docs/[A-Za-z0-9_.-]+\\\\.md"\n',
-        encoding="utf-8",
-    )
-    docs = root / "docs"
-    docs.mkdir(exist_ok=True)
-    (docs / "main.md").write_text(body, encoding="utf-8")
-    return root
+class TestScopedAbsorbLateFailureAtomic:
+    """If a step AFTER the delete+insert but still inside the scoped
+    replacement unit raises, the corpus replacement must roll back wholesale:
+    target chunks unchanged, B untouched."""
 
-
-class TestScopedGraphRefreshAtomic:
-    """If reference population raises, the corpus replacement must roll
-    back wholesale: target chunks AND chunk_references unchanged, B untouched."""
-
-    def test_ref_population_failure_rolls_back_corpus(self, tmp_path, monkeypatch):
+    def test_late_failure_rolls_back_corpus(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
         monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
 
-        root_a = _make_graph_ws_root(
+        root_a = _make_ws_root(
             tmp_path, "ws-a",
-            "# Alpha\n\nReferences docs/other.md for the registry.\n",
+            "# Alpha\n\nOriginal alpha content backing the corpus rows.\n",
         )
-        root_b = _make_graph_ws_root(
+        root_b = _make_ws_root(
             tmp_path, "ws-b",
             "# Beta\n\nBeta content that must survive untouched.\n",
         )
@@ -777,7 +761,7 @@ class TestScopedGraphRefreshAtomic:
         index_path = tmp_path / "home" / "index.db"
         index_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Seed a real two-workspace index (build_global_index populates refs).
+        # Seed a real two-workspace index.
         entry_a = _make_entry("ws-a", root_a)
         entry_b = _make_entry("ws-b", root_b)
         registry = Registry(workspaces=(entry_a, entry_b))
@@ -798,56 +782,44 @@ class TestScopedGraphRefreshAtomic:
                         "WHERE workspace_id = 'ws-a' AND memory_id IS NULL"
                     ).fetchall()
                 }
-                a_refs = {
-                    (r["src_chunk_id"], r["dst_source_path"], r["ref_type"])
-                    for r in conn.execute(
-                        "SELECT cr.src_chunk_id, cr.dst_source_path, cr.ref_type "
-                        "FROM chunk_references cr "
-                        "JOIN chunks c ON c.id = cr.src_chunk_id "
-                        "WHERE c.workspace_id = 'ws-a'"
-                    ).fetchall()
-                }
                 b_chunks = {
                     r["id"] for r in conn.execute(
                         "SELECT id FROM chunks WHERE workspace_id = 'ws-b'"
                     ).fetchall()
                 }
-                return a_chunks, a_refs, b_chunks
+                return a_chunks, b_chunks
             finally:
                 conn.close()
 
-        a_chunks_before, a_refs_before, b_chunks_before = _snapshot()
+        a_chunks_before, b_chunks_before = _snapshot()
         assert a_chunks_before, "ws-a must have corpus rows before the absorb"
 
-        # Change ws-a so a scoped absorb would replace its corpus + refs.
+        # Change ws-a so a scoped absorb genuinely replaces its corpus.
         (root_a / "docs" / "main.md").write_text(
-            "# Alpha Updated\n\nNew alpha content referencing docs/other.md.\n",
+            "# Alpha Updated\n\nCompletely new alpha content after the update.\n",
             encoding="utf-8",
         )
 
-        # Force reference population to raise INSIDE the corpus tx. The scoped
-        # path calls `_populate_references_locked` directly (no own-tx), so this
-        # exception must roll the whole delete+insert+refs unit back.
+        # Force a failure LATE in the scoped replacement unit — after the
+        # delete+insert have run, at the ingest-perf recording step inside the
+        # same transaction. The exception must roll the whole delete+insert
+        # unit back; nothing partial may become servable.
         def _boom(*args, **kwargs):
-            raise RuntimeError("injected reference-population failure")
+            raise RuntimeError("injected late in-transaction failure")
 
         with mock.patch.object(
-            _indexer, "_populate_references_locked", side_effect=_boom,
+            _indexer, "_record_ingest_perf", side_effect=_boom,
         ):
             with _patch_embedder(seed=9), _patch_classifier():
                 with mock.patch.dict(os.environ):
                     os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
-                    with pytest.raises(RuntimeError, match="injected reference"):
+                    with pytest.raises(RuntimeError, match="injected late"):
                         build_workspace_index(cfg, registry, "ws-a")
 
-        a_chunks_after, a_refs_after, b_chunks_after = _snapshot()
+        a_chunks_after, b_chunks_after = _snapshot()
         assert a_chunks_after == a_chunks_before, (
             "ws-a chunks must be UNCHANGED after a rolled-back scoped absorb "
-            "(corpus replacement + ref population are one atomic tx)"
-        )
-        assert a_refs_after == a_refs_before, (
-            "ws-a chunk_references must be UNCHANGED — old refs must not be left "
-            "deleted with the new corpus committed"
+            "(the corpus replacement is one atomic unit)"
         )
         assert b_chunks_after == b_chunks_before, (
             "ws-b must be untouched by a failed scoped absorb of ws-a"

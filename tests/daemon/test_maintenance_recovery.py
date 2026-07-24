@@ -50,6 +50,8 @@ from daecore.operations.recovery import (
 )
 from daecore.operations.registry import policy_binding_for
 from daecore.operations.runtime import recovery_operation_scope
+from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+from daecore.storage.schema import SCHEMA_VERSION
 
 _RESTORE_OPERATION = "daecore.cli.store.restore"
 
@@ -81,14 +83,14 @@ def _identity(seed: str = "a") -> InstallationIdentity:
     return InstallationIdentity(
         runtime_fingerprint=seed * 32,
         store_semantic_sha256=seed * 64,
-        store_schema_version="8",
+        store_schema_version=str(ENCRYPTED_SCHEMA_VERSION),
         store_record_count=12,
         projection_outbox_count=2,
         projection_outbox_max_seq=19,
         index_generation=7,
         index_pointer_sha256=seed * 64,
         index_semantic_sha256=seed * 64,
-        index_schema_version="13.1",
+        index_schema_version=str(SCHEMA_VERSION),
         index_config_hash=seed * 16,
         index_chunk_count=120,
         source_indexed_at_micro="1784300000.25",
@@ -487,53 +489,13 @@ def test_recovery_delegates_indeterminate_cutover_to_the_bound_journal(
     assert inspected == [(_RESTORE_OPERATION, "restore-1")]
 
 
-def test_pending_replay_journal_outranks_an_identity_match(
-    isolated_control: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A sealed replayable journal must route to the operation adapter even
-    when the current identity equals a sealed state: the identity hashes
-    only the parsed store surfaces, so a store crashed between its journal
-    fsync and the first file replace still matches frozen — reopening on
-    that match alone would orphan the journal inside a serving store, and
-    the verb's next rerun would replay the stale target over every write
-    made since."""
-    from daecore.daemon.maintenance import continuation as continuation_module
-
-    intent, manifest = _crashed_fence(phase=MaintenancePhase.CUTOVER)
-    monkeypatch.setattr(
-        adjudication_module,
-        "capture_installation_identity",
-        lambda _config: _identity("a"),
-    )
-    monkeypatch.setattr(
-        continuation_module,
-        "pending_replay_journal_exists",
-        lambda _config, _kind: True,
-    )
-
-    def inspect(_config, request):
-        return OperationRecoveryPlan(
-            request=request,
-            disposition="roll_forward",
-            resume_phase="cutover",
-            expected_identity_sha256=installation_identity_sha256(
-                _identity("a")
-            ),
-            artifact_sha256="9" * 64,
-            reason="replay the sealed journal before reopening",
-        )
-
-    monkeypatch.setattr(
-        adjudication_module,
-        "inspect_operation_recovery",
-        inspect,
-    )
-
-    decision = adjudicate_maintenance_recovery(SimpleNamespace(), intent=intent)
-
-    assert decision.kind is RecoveryDecisionKind.APPLY_OPERATION_JOURNAL
-    assert decision.disposition is RecoveryDisposition.ROLL_FORWARD
+# NOTE: the former "pending replay journal outranks an identity match" test
+# is retired with its mechanism (`pending_replay_journal_exists`): the
+# installation identity now folds the store's journal/outbox state
+# (projection_outbox_count / projection_outbox_max_seq) into the captured
+# snapshot, so a store crashed between its journal fsync and the first file
+# replace no longer hashes equal to the frozen state — the identity match
+# itself carries the evidence the old pre-check existed to supply.
 
 
 def test_operator_recovery_applies_domain_journal_before_reopening(

@@ -150,10 +150,16 @@ def test_temporal_coerces_naive_now_to_utc():
     assert temporal_validity_decay(QueryContext(now=naive_now), rec) == 1.0
 
 
-def test_temporal_null_axis():
+def test_temporal_null_axis_and_defaulted_validity():
     now = datetime.now(UTC)
+    # Context without a clock: the temporal axis contributes nothing.
     assert temporal_validity_decay(QueryContext(now=None), _rec('a', valid_at=now)) == 0.0
-    assert temporal_validity_decay(QueryContext(now=now), _rec('a', valid_at=None)) == 0.0
+    # A record never given valid_at DEFAULTS it to created_at (the bi-temporal
+    # axes are always populated), so a freshly-created current record sits
+    # inside its validity window and takes the full decay weight.
+    assert temporal_validity_decay(
+        QueryContext(now=now), _rec('a', valid_at=None)
+    ) == pytest.approx(1.0, abs=1e-6)
 
 
 # --- causal_proximity -------------------------------------------------------
@@ -245,7 +251,9 @@ def test_apply_fuses_all_four_terms_with_normalization():
                linked_memory_ids=['m1'])
     out = apply_coordinate_bias([(_rec('lo'), 0.2), (mid, 0.4), (_rec('hi'), 0.6)], ctx)
     scores = {r.id: s for r, s in out}
-    # base_norm(mid) = (0.4-0.2)/(0.6-0.2) = 0.5 ; bias = 0.2+0.2+0.1+0.1 = 0.6
+    # base_norm(mid) = (0.4-0.2)/(0.6-0.2) = 0.5 ; bias = 0.2+0.2+0.1+0.1 = 0.6.
+    # valid_at defaults to created_at, so EVERY freshly-created current record
+    # also earns the epsilon (0.1) temporal term — including 'hi' and 'lo'.
     assert scores['mid'] == pytest.approx(1.1)
-    assert scores['hi'] == pytest.approx(1.0)   # base_norm 1.0, no coords
-    assert scores['lo'] == pytest.approx(0.0)   # base_norm 0.0, no coords
+    assert scores['hi'] == pytest.approx(1.1, abs=1e-6)   # base_norm 1.0 + epsilon
+    assert scores['lo'] == pytest.approx(0.1, abs=1e-6)   # base_norm 0.0 + epsilon

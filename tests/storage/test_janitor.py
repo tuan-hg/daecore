@@ -1,10 +1,10 @@
 """Tests for the artifact janitor (daecore.storage.janitor).
 
-Covers: family retention (keep-3/30d) for reclassify and content-rekey
-backups, pre-forget snapshot expiry (manifest-driven and mtime-fallback),
-quarantine-body orphan detection, crash-orphan pid-liveness gating, legacy
-no-producer artifacts, the hard-exclusion safety net, plan/execute purity,
-and execute_prune's partial-failure + audit-trail behavior.
+Covers: family retention (keep-3/30d) for reclassify backups,
+pre-forget snapshot expiry (manifest-driven and mtime-fallback),
+quarantine-body orphan detection, crash-orphan pid-liveness gating, the
+hard-exclusion safety net, plan/execute purity, and execute_prune's
+partial-failure + audit-trail behavior.
 """
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def test_reclassify_family_keeps_newest_and_prunes_by_age(tmp_path):
     dirs = []
     for age in ages:
         d = backups / f'reclassify-{_reclassify_stamp(now, age)}'
-        _write(d / f'pre-migration.{int(now)}.records.jsonl', 'r' * 20)
+        _write(d / f'pre-restamp.{int(now)}.store.enc', 'r' * 20)
         dirs.append(d)
 
     actions = janitor.plan_prune(tmp_path, now=now)
@@ -79,46 +79,10 @@ def test_reclassify_family_all_within_three_survives(tmp_path):
     backups = tmp_path / 'backups'
     for age in (1, 5, 10):
         d = backups / f'reclassify-{_reclassify_stamp(now, age)}'
-        _write(d / f'pre-migration.{int(now)}.records.jsonl')
+        _write(d / f'pre-restamp.{int(now)}.store.enc')
 
     actions = janitor.plan_prune(tmp_path, now=now)
     assert actions == []
-
-
-# ---------------------------------------------------------------------------
-# Family retention: content-rekey (grouped by embedded epoch)
-# ---------------------------------------------------------------------------
-
-
-def test_content_rekey_family_groups_by_epoch_and_prunes_by_age(tmp_path):
-    now = 1_800_000_000.0
-    ck_dir = tmp_path / 'projects' / 'proj1' / 'backups' / 'content-rekey'
-    ages = [1, 10, 40, 50]
-    epoch_groups = []
-    for age in ages:
-        epoch = int(now - age * janitor.SECONDS_PER_DAY)
-        files = [
-            _write(ck_dir / f'pre-migration.{epoch}.records.jsonl'),
-            _write(ck_dir / f'pre-migration.{epoch}.events.jsonl'),
-        ]
-        epoch_groups.append(files)
-    # A stray file that doesn't match the pre-migration.<epoch>. pattern must
-    # never be touched by this policy.
-    stray = _write(ck_dir / 'README.txt')
-
-    actions = janitor.plan_prune(tmp_path, now=now)
-    pruned_paths = {a.path for a in actions}
-
-    assert epoch_groups[0][0] not in pruned_paths
-    assert epoch_groups[0][1] not in pruned_paths
-    assert epoch_groups[1][0] not in pruned_paths  # 10d, 2nd newest, <=30d
-    assert epoch_groups[2][0] in pruned_paths  # 40d, 3rd newest, >30d
-    assert epoch_groups[2][1] in pruned_paths
-    assert epoch_groups[3][0] in pruned_paths  # 4th newest, always pruned
-    assert stray not in pruned_paths
-
-    for a in actions:
-        assert a.kind == 'content_rekey_backup'
 
 
 # ---------------------------------------------------------------------------
@@ -383,38 +347,6 @@ def test_orphaned_quarantine_sidecars_expire_without_complete_set(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Legacy no-producer artifacts
-# ---------------------------------------------------------------------------
-
-
-def test_legacy_backfill_bak_pruned_after_30_days(tmp_path):
-    now = 1_800_000_000.0
-    old = _write(tmp_path / 'store.enc.pre-epistemic-backfill-1700000000.bak', 'x')
-    _age_mtime(old, now, age_days=31)
-    fresh = _write(tmp_path / 'store.enc.pre-epistemic-backfill-1800000000.bak', 'x')
-    _age_mtime(fresh, now, age_days=5)
-
-    actions = janitor.plan_prune(tmp_path, now=now)
-    pruned_paths = {a.path for a in actions}
-    assert old in pruned_paths
-    assert fresh not in pruned_paths
-    assert next(a for a in actions if a.path == old).kind == 'legacy_artifact'
-
-
-def test_legacy_bak512_under_models_staged_pruned_after_30_days(tmp_path):
-    now = 1_800_000_000.0
-    stray = _write(tmp_path / 'models' / 'staged' / 'bundle-x' / 'leftover.bak512', 'x')
-    _age_mtime(stray, now, age_days=31)
-    bundle_payload = _write(tmp_path / 'models' / 'staged' / 'bundle-x' / 'model.onnx', 'binary')
-    _age_mtime(bundle_payload, now, age_days=400)  # ancient but must survive regardless
-
-    actions = janitor.plan_prune(tmp_path, now=now)
-    pruned_paths = {a.path for a in actions}
-    assert stray in pruned_paths
-    assert bundle_payload not in pruned_paths, 'staged bundle payload is never a target'
-
-
-# ---------------------------------------------------------------------------
 # Hard exclusions
 # ---------------------------------------------------------------------------
 
@@ -425,7 +357,6 @@ def test_hard_exclusions_survive_a_full_sweep_even_when_old(tmp_path):
         'queries.jsonl',
         'archon.jsonl',
         'forget_operations.jsonl',
-        'adoption-ledger.jsonl',
         'store.enc',
         'store.enc-wal',
         'store.enc-shm',
@@ -468,7 +399,7 @@ def test_is_hard_excluded_direct_assertions(tmp_path):
     assert not janitor._is_hard_excluded(tmp_path / 'write_queue.wal.deadletter')
     assert janitor._is_hard_excluded(tmp_path / 'reindex_events.jsonl.2')
     assert janitor._is_hard_excluded(tmp_path / 'models' / 'staged' / 'bundle' / 'model.onnx')
-    assert not janitor._is_hard_excluded(
+    assert janitor._is_hard_excluded(
         tmp_path / 'models' / 'staged' / 'bundle' / 'leftover.bak512'
     )
     assert not janitor._is_hard_excluded(tmp_path / 'backups' / 'reclassify-20200101T000000Z')
@@ -484,10 +415,10 @@ def test_is_hard_excluded_direct_assertions(tmp_path):
 
 def test_plan_prune_never_deletes_anything(tmp_path):
     now = 1_800_000_000.0
-    old = _write(tmp_path / 'store.enc.pre-epistemic-backfill-1700000000.bak', 'x')
-    _age_mtime(old, now, age_days=60)
-    orphan = _write(tmp_path / 'quarantine' / f'{"e" * 64}.md', 'orphan')
-    _age_mtime(orphan, now, age_days=30)
+    first = _write(tmp_path / 'quarantine' / f'{"e" * 64}.md', 'first')
+    second = _write(tmp_path / 'quarantine' / f'{"f" * 64}.md', 'second')
+    _age_mtime(first, now, age_days=30)
+    _age_mtime(second, now, age_days=30)
 
     before = sorted(str(p) for p in tmp_path.rglob('*') if p.is_file())
     actions = janitor.plan_prune(tmp_path, now=now)
@@ -504,9 +435,9 @@ def test_plan_prune_never_deletes_anything(tmp_path):
 
 def test_execute_prune_reports_counts_and_reclaims_bytes(tmp_path):
     now = 1_800_000_000.0
-    file_a = _write(tmp_path / 'store.enc.pre-epistemic-backfill-1.bak', 'x' * 10)
+    file_a = _write(tmp_path / 'quarantine' / f'{"a" * 64}.md', 'x' * 10)
     _age_mtime(file_a, now, age_days=60)
-    file_b = _write(tmp_path / 'store.enc.pre-epistemic-backfill-2.bak', 'y' * 7)
+    file_b = _write(tmp_path / 'quarantine' / f'{"b" * 64}.md', 'y' * 7)
     _age_mtime(file_b, now, age_days=60)
 
     actions = janitor.plan_prune(tmp_path, now=now)
@@ -521,9 +452,9 @@ def test_execute_prune_reports_counts_and_reclaims_bytes(tmp_path):
 
 def test_execute_prune_skips_on_permission_error_and_continues(tmp_path, monkeypatch):
     now = 1_800_000_000.0
-    locked = _write(tmp_path / 'store.enc.pre-epistemic-backfill-locked.bak', 'x' * 4)
+    locked = _write(tmp_path / 'quarantine' / f'{"c" * 64}.md', 'x' * 4)
     _age_mtime(locked, now, age_days=60)
-    normal = _write(tmp_path / 'store.enc.pre-epistemic-backfill-normal.bak', 'y' * 4)
+    normal = _write(tmp_path / 'quarantine' / f'{"d" * 64}.md', 'y' * 4)
     _age_mtime(normal, now, age_days=60)
 
     actions = janitor.plan_prune(tmp_path, now=now)
@@ -554,11 +485,11 @@ def test_execute_prune_skips_directory_on_rmtree_error(tmp_path, monkeypatch):
     now = 1_800_000_000.0
     stamp = _reclassify_stamp(now, 60)
     target = tmp_path / 'backups' / f'reclassify-{stamp}'
-    _write(target / f'pre-migration.{int(now)}.records.jsonl')
+    _write(target / f'pre-restamp.{int(now)}.store.enc')
     # Two more newer sets so `target` (oldest, 4th+) is unconditionally pruned.
     for age in (1, 5, 10):
         d = tmp_path / 'backups' / f'reclassify-{_reclassify_stamp(now, age)}'
-        _write(d / f'pre-migration.{int(now)}.records.jsonl')
+        _write(d / f'pre-restamp.{int(now)}.store.enc')
 
     actions = janitor.plan_prune(tmp_path, now=now)
     assert target in {a.path for a in actions}
@@ -579,9 +510,9 @@ def test_execute_prune_skips_directory_on_rmtree_error(tmp_path, monkeypatch):
 
 def test_execute_prune_writes_one_audit_line_per_deleted_path(tmp_path):
     now = 1_800_000_000.0
-    a = _write(tmp_path / 'store.enc.pre-epistemic-backfill-a.bak', 'x' * 3)
+    a = _write(tmp_path / 'quarantine' / f'{"1" * 64}.md', 'x' * 3)
     _age_mtime(a, now, age_days=45)
-    b = _write(tmp_path / 'models' / 'staged' / 'bundle' / 'stray.bak512', 'y' * 6)
+    b = _write(tmp_path / 'quarantine' / f'{"2" * 64}.md', 'y' * 6)
     _age_mtime(b, now, age_days=45)
 
     actions = janitor.plan_prune(tmp_path, now=now)
@@ -598,7 +529,7 @@ def test_execute_prune_writes_one_audit_line_per_deleted_path(tmp_path):
     assert paths_logged == {str(a), str(b)}
     for line in lines:
         assert set(line.keys()) == {'ts', 'path', 'kind', 'reason', 'bytes'}
-        assert line['kind'] in ('legacy_artifact',)
+        assert line['kind'] == 'quarantine_body'
         assert line['bytes'] > 0
 
 
@@ -608,7 +539,7 @@ def test_execute_prune_default_audit_path_uses_daecore_home(tmp_path, monkeypatc
     monkeypatch.setattr(janitor, 'default_home', lambda: fake_home)
 
     target_root = tmp_path / 'target'
-    old = _write(target_root / 'store.enc.pre-epistemic-backfill-x.bak', 'z' * 2)
+    old = _write(target_root / 'quarantine' / f'{"3" * 64}.md', 'z' * 2)
     now = 1_800_000_000.0
     _age_mtime(old, now, age_days=45)
 

@@ -15,12 +15,10 @@ Public surface:
   - :data:`REGISTRY` — read-only ``MappingProxyType`` over the entries.
   - :func:`get` — typed read of one var.
   - :func:`unknown_env_vars` — list ``DAECORE_*`` keys present but unregistered.
-  - :func:`deprecated_in_use` — list deprecated-and-set entries.
 """
 from __future__ import annotations
 
 import os
-import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -94,8 +92,6 @@ class EnvVar:
     default: Any
     description: str
     owner: OwnerCategory
-    deprecated: bool = False
-    deprecated_since: str | None = None
     documented: bool = True
 
     def __post_init__(self) -> None:
@@ -132,12 +128,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_MODELS_READ_ONLY', bool, False,
         'Refuse to stage or modify model bundles', OwnerCategory.PATHS,
     ),
-    'DAECORE_ROOT': EnvVar(
-        'DAECORE_ROOT', Path, None,
-        'Alias for DAECORE_HOME used by some legacy scripts',
-        OwnerCategory.PATHS, deprecated=True, deprecated_since='2026-05-09',
-    ),
-
     # === Config / index ===
     'DAECORE_CONFIG': EnvVar(
         'DAECORE_CONFIG', Path, None,
@@ -520,12 +510,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'Banner style: minimal | classic | none', OwnerCategory.UI,
     ),
 
-    # === Memory store ===
-    'DAECORE_DISABLE_MIGRATION': EnvVar(
-        'DAECORE_DISABLE_MIGRATION', bool, False,
-        'Skip auto-migration on store open (debug)', OwnerCategory.MEMORY,
-    ),
-
     # === Server / MCP ===
     'DAECORE_MCP_ALLOW_REFRESH': EnvVar(
         'DAECORE_MCP_ALLOW_REFRESH', bool, False,
@@ -602,11 +586,6 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
 
     # === Security ===
-    'DAECORE_ENCRYPT_AT_REST': EnvVar(
-        'DAECORE_ENCRYPT_AT_REST', str, '',
-        'Enable SQLCipher encryption (requires keystore). Truthy values: 1/true/yes/on.',
-        OwnerCategory.SECURITY,
-    ),
     'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK': EnvVar(
         'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', bool, False,
         'Explicitly allow machine-derived encryption key fallback for development only.',
@@ -628,19 +607,8 @@ def get(name: str, default: Any = None) -> Any:
     """Type-coerced env-var read going through the registry.
 
     Raises ``KeyError`` if ``name`` is not registered.
-
-    Emits a ``DeprecationWarning`` when a deprecated entry is
-    actually set in the environment — keeps the signal visible without
-    a separate doctor pass.
     """
     spec = REGISTRY[name]
-    if spec.deprecated and name in os.environ:
-        since = f' (deprecated since {spec.deprecated_since})' if spec.deprecated_since else ''
-        warnings.warn(
-            f'DAECORE_* env var {name!r} is deprecated{since}; remove from environment.',
-            DeprecationWarning,
-            stacklevel=2,
-        )
     raw = os.environ.get(name)
     if raw is None or raw.strip() == '':
         return spec.default if default is None else default
@@ -652,19 +620,10 @@ def unknown_env_vars() -> list[str]:
     return sorted(k for k in os.environ if k.startswith('DAECORE_') and k not in REGISTRY)
 
 
-def deprecated_in_use() -> list[str]:
-    """Return registered + deprecated vars currently set in os.environ."""
-    return sorted(
-        name for name, spec in REGISTRY.items()
-        if spec.deprecated and name in os.environ
-    )
-
-
 __all__ = [
     'EnvVar',
     'OwnerCategory',
     'REGISTRY',
     'get',
     'unknown_env_vars',
-    'deprecated_in_use',
 ]

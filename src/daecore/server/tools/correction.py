@@ -40,7 +40,8 @@ def _canonical_evidence_ref_exists(ref: str) -> bool:
         chunk_id = ref[len('corpus:'):] if ref.startswith('corpus:') else ref
         searcher = _s._get_searcher()
         row = searcher.conn.execute(
-            "SELECT 1 FROM chunks WHERE id = ? AND memory_class = 'corpus' LIMIT 1",
+            "SELECT 1 FROM chunks WHERE id = ? AND memory_id IS NULL "
+            "AND invalid_at IS NULL AND served_to IS NULL LIMIT 1",
             (chunk_id,),
         ).fetchone()
         return row is not None
@@ -77,8 +78,8 @@ def supersede_memory(
     document, so a supersede would be undone by the next reindex. Edit the
     source document instead — the tool tells you so.
 
-    **Trust model — supersede, don't delete.** The target moves to
-    `state=superseded` (hidden from default recall) but is never erased; only
+    **Trust model — supersede, don't delete.** The target's validity interval
+    closes (hiding it from default recall) but it is never erased; only
     `forget` removes content. Every correction is audited (authorship chain +
     a `superseded` event carrying the correction id) and reversible at any
     time. A wrong correction is always recoverable.
@@ -102,7 +103,6 @@ def supersede_memory(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.coordinates import EpistemicClass
     from daecore.memory.correction import (
         AUTHORS_KEY,
         SAC_PENDING_WINNER_MARKER,
@@ -112,8 +112,6 @@ def supersede_memory(
         is_source_anchored,
         supersede_record,
     )
-    from daecore.memory.policy import TERMINAL_STATES
-    from daecore.memory.schema import MemoryState
     from daecore.time_utils import utc_now
 
     _s._check_mcp_rate_limit('supersede_memory', ctx)
@@ -147,19 +145,18 @@ def supersede_memory(
         # agent gets the actionable "edit the source" guidance, not a raw error.
         return (
             f"REFUSED: `{target_memory_id}` is source-anchored "
-            f"({target.epistemic_class}). Its content re-syncs from the source "
+            f"({target.origin.value}). Its content re-syncs from the source "
             "document, so a supersede would be undone by the next reindex — edit "
             "the source document instead."
         )
-    if target.state in TERMINAL_STATES:
+    if not target.is_current:
         # Already retired — refuse BEFORE minting any replacement. Otherwise
         # `remember(new_content)` persists an active replacement that the failing
         # supersede never retires the target for, leaving both recallable. The core
         # re-checks under the commit lock; this is the cheap pre-mint guard for the
         # deterministic case.
         return (
-            f"ERROR: `{target_memory_id}` is already retired "
-            f"(state={target.state.value}); nothing to supersede."
+            f"ERROR: `{target_memory_id}` is already retired; nothing to supersede."
         )
 
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
@@ -191,7 +188,7 @@ def supersede_memory(
         existed_before = prospective_winner is not None
         if (
             prospective_winner is not None
-            and prospective_winner.state in TERMINAL_STATES
+            and not prospective_winner.is_current
             # ...unless it is THIS correction's own hidden pending winner from an
             # interrupted attempt (marker == target): that record is meant to be
             # re-found and activated by the retry, not refused.
@@ -203,8 +200,8 @@ def supersede_memory(
             # so the supersede would point the target at a hidden winner — both vanish
             # from recall. Refuse rather than silently hide the corrected content.
             return (
-                f"ERROR: new_content matches an existing retired memory `{prospective_id}` "
-                f"(state={prospective_winner.state.value}); superseding `{target_memory_id}` "
+                f"ERROR: new_content matches an existing retired memory `{prospective_id}`; "
+                f"superseding `{target_memory_id}` "
                 "onto a retired record would hide both. Revert that record's correction "
                 "first, or use different content."
             )
@@ -222,8 +219,7 @@ def supersede_memory(
             # pre-existing record new_content collapses onto is never resurrected.
             SAC_PENDING_WINNER_MARKER: target_memory_id,
         }
-        # Mint the replacement HIDDEN (state=superseded; lifecycle_state stays
-        # 'active' so the content migration's superseded sweep ignores it) so a
+        # Mint the replacement with a closed validity interval so a
         # crash between this commit and the supersession below leaves it OUT of
         # recall — the original stays the only visible record (the benign
         # pre-correction state), never both. The supersession commit
@@ -234,14 +230,12 @@ def supersede_memory(
         # orphan compensation.
         winner = store.remember(
             new_content,
-            source=agent_runtime,
-            source_origin='override',
-            epistemic_class=EpistemicClass.AGENT_AUTHORED.value,
+            producer_kind='agent_write',
+            producer_id=agent_runtime,
             linked_memory_ids=[target.id],
             metadata=replacement_meta,
             now=now,
-            state=MemoryState.SUPERSEDED,
-            lifecycle_state='active',
+            _defer_visibility=True,
             scanner_flagged=flagged,
             scanner_unavailable=unavailable,
             workspace_id=target.workspace_id,
@@ -266,7 +260,7 @@ def supersede_memory(
             now=now,
         )
     except (CorrectionError, OSError) as e:
-        # The replacement was minted HIDDEN (state=superseded), so a refused or
+        # The replacement was minted with a closed interval, so a refused or
         # failed supersession leaves it out of recall — benign, never "both
         # visible". A content-addressed retry re-finds it (exact-dup), and the
         # supersession commit activates it; nothing surfaces both records, so there
@@ -328,8 +322,8 @@ def merge_memories(
     `expertise_canonical`) is refused — its content re-syncs from a source document,
     so the merge would be undone by the next reindex. Edit the source instead.
 
-    **Trust model — supersede, don't delete.** Each target moves to
-    `state=superseded` (hidden from default recall) but is never erased; the merge
+    **Trust model — supersede, don't delete.** Each target's validity interval
+    closes but its row is never erased; the merge
     is audited (one `superseded` event per target, all sharing the correction id)
     and reversible at any time.
 
@@ -352,7 +346,6 @@ def merge_memories(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.coordinates import EpistemicClass
     from daecore.memory.correction import (
         AUTHORS_KEY,
         SAC_PENDING_WINNER_MARKER,
@@ -362,8 +355,6 @@ def merge_memories(
         is_source_anchored,
         merge_records,
     )
-    from daecore.memory.policy import TERMINAL_STATES
-    from daecore.memory.schema import MemoryState
     from daecore.time_utils import utc_now
 
     _s._check_mcp_rate_limit('merge_memories', ctx)
@@ -414,13 +405,13 @@ def merge_memories(
             return f"ERROR: memory record {tid!r} not found."
         if is_source_anchored(t):
             return (
-                f"REFUSED: `{tid}` is source-anchored ({t.epistemic_class}). Its "
+                f"REFUSED: `{tid}` is source-anchored ({t.origin.value}). Its "
                 "content re-syncs from the source document, so a merge would be undone "
                 "by the next reindex — edit the source document instead."
             )
-        if t.state in TERMINAL_STATES:
+        if not t.is_current:
             return (
-                f"ERROR: `{tid}` is already retired (state={t.state.value}); "
+                f"ERROR: `{tid}` is already retired; "
                 "cannot merge a retired memory."
             )
         targets.append(t)
@@ -460,7 +451,7 @@ def merge_memories(
     existed_before = prospective_winner is not None
     if (
         prospective_winner is not None
-        and prospective_winner.state in TERMINAL_STATES
+        and not prospective_winner.is_current
         # ...unless it is THIS merge's own hidden pending winner from an interrupted
         # attempt (its marker is one of these targets): the retry re-finds + activates it.
         and (prospective_winner.metadata or {}).get(SAC_PENDING_WINNER_MARKER) not in set(distinct)
@@ -470,8 +461,8 @@ def merge_memories(
         # consolidate into a hidden winner — the consolidated content would never
         # surface. Refuse (same hazard as the supersede replace path).
         return (
-            f"ERROR: new_content matches an existing retired memory `{prospective_id}` "
-            f"(state={prospective_winner.state.value}); merging onto a retired record "
+            f"ERROR: new_content matches an existing retired memory `{prospective_id}`; "
+            "merging onto a retired record "
             "would hide it. Revert that record's correction first, or use different content."
         )
     flagged, unavailable = _scan_new_content(new_content)
@@ -491,21 +482,18 @@ def merge_memories(
         # record new_content collapses onto is never resurrected.
         SAC_PENDING_WINNER_MARKER: distinct[0],
     }
-    # Mint the consolidated record HIDDEN (state=superseded; lifecycle_state stays
-    # 'active' so the superseded sweep ignores it) so a crash between this mint and
+    # Mint the consolidated record with a closed validity interval so a crash between this mint and
     # the merge commit leaves it OUT of recall — the targets stay the only visible
     # records (benign pre-correction state), never both. The merge commit
     # (activate_winner) flips it ACTIVE in the SAME write that hides the targets.
     winner = store.remember(
         new_content,
-        source=agent_runtime,
-        source_origin='override',
-        epistemic_class=EpistemicClass.AGENT_AUTHORED.value,
+        producer_kind='agent_write',
+        producer_id=agent_runtime,
         linked_memory_ids=list(distinct),
         metadata=replacement_meta,
         now=now,
-        state=MemoryState.SUPERSEDED,
-        lifecycle_state='active',
+        _defer_visibility=True,
         scanner_flagged=flagged,
         scanner_unavailable=unavailable,
         workspace_id=winner_workspace_id,
@@ -625,7 +613,8 @@ def revert_correction(
     else:
         body = (
             f"Reverted correction `{correction_id}`\n"
-            f"  restored: `{result['target_id']}` (state={result['restored_state']})\n"
+            f"  restored: `{result['target_id']}` "
+            f"(attention={result['restored_attention']})\n"
             f"  replacement retired: {result['replacement_retired']}"
         )
     return _s._wrap_with_banner(
@@ -727,7 +716,7 @@ def annotate_memory(
     if is_annotate_denied(target):
         return (
             f"REFUSED: `{target_memory_id}` is corpus-anchored "
-            f"({target.epistemic_class}) — its content re-syncs from a source "
+            f"({target.origin.value}) — its content re-syncs from a source "
             "document, so an annotation would be lost on reindex. Reference the "
             "source via evidence_refs instead."
         )

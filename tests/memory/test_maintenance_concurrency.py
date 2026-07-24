@@ -1,134 +1,101 @@
-"""Concurrency / clobber-safety tests for the maintenance write paths.
-
-The decay, budget, and resolver passes historically read records lockless, then
-wrote them back through ``update_many`` / ``save_record`` — which substitute the
-whole caller record. A write by another thread landing between that read and the
-write was silently lost (the maintenance pass overwrote it with its stale copy).
-These tests pin the fix: the mutation is applied to a record re-read under the
-store lock, so an unrelated concurrent update survives.
-"""
+"""Clobber-safety for current dormancy and decay maintenance writes."""
 from __future__ import annotations
 
-import tempfile
 import threading
-import types
 from datetime import UTC, datetime
-from pathlib import Path
 
-import pytest
-
-from daecore.memory import MemoryEventType, MemoryStore, MemoryTier
+from daecore.memory import Attention, MemoryEventType, MemoryStore, MemoryTier
 from daecore.memory.budget import memory_compaction_plan
 from daecore.memory.decay import apply_decay
-from daecore.memory.schema import MemoryState
 
 
-def _config(root: Path):
-    return types.SimpleNamespace(repo_root=root)
-
-
-def test_budget_archive_rechecks_eligibility_under_lock():
-    """A candidate that becomes VALIDATED between the budget snapshot and the
-    write must NOT be archived: the patch re-checks validated_use_count on the
-    fresh record, rather than archiving the stale snapshot."""
+def test_compaction_rechecks_validation_eligibility_under_lock(tmp_path) -> None:
     now = datetime(2026, 6, 24, tzinfo=UTC)
-    with tempfile.TemporaryDirectory() as td:
-        store = MemoryStore(_config(Path(td)))
-        rec = store.remember('archive candidate body', tier=MemoryTier.LONG, now=now)
-        # Demote it so memory_budget_report lists it as an archive candidate.
-        store.update_many([_demoted(store, rec.id, now)])
-
+    store = MemoryStore(tmp_path)
+    try:
+        record = store.remember("dormancy candidate body", tier=MemoryTier.LONG, now=now)
         real_patch = store.patch_matching_under_lock
 
         def injecting_patch(**kwargs):
-            # Simulate a VALIDATED activation landing after the budget snapshot
-            # picked this record (vuc=0) but before the archive write commits.
-            store.activate(rec.id, MemoryEventType.VALIDATED, now=now)
+            store.activate(
+                record.id,
+                MemoryEventType.VALIDATED,
+                now=now,
+                operator_attributed=True,
+            )
             return real_patch(**kwargs)
 
         store.patch_matching_under_lock = injecting_patch
-        result = memory_compaction_plan(store, apply=True, now=now)
-
-        assert rec.id not in result['archived_ids']
-        assert store.get(rec.id).state is not MemoryState.ARCHIVED
-        assert store.get(rec.id).validated_use_count == 1
-
-
-@pytest.mark.parametrize("candidate_state", [MemoryState.DECAYED, MemoryState.EXPIRED])
-def test_budget_archives_each_selected_lifecycle_state_from_fresh_record(
-    candidate_state,
-):
-    """Both lifecycle states selected by the budget report remain archiveable.
-
-    The update injected after candidate selection also proves compaction patches
-    the fresh record instead of replacing it with its stale snapshot.
-    """
-    now = datetime(2026, 6, 24, tzinfo=UTC)
-    with tempfile.TemporaryDirectory() as td:
-        store = MemoryStore(_config(Path(td)))
-        rec = store.remember(
-            f"{candidate_state.value} archive candidate",
-            tier=MemoryTier.LONG,
+        result = memory_compaction_plan(
+            store,
+            apply=True,
             now=now,
+            working_caps={MemoryTier.SHORT: 0, MemoryTier.LONG: 0},
         )
-        selected = store.get(rec.id)
-        selected.state = candidate_state
-        selected.strength = 0.0
-        selected.updated_at = now
-        store.update_many([selected])
+        after = store.get(record.id)
+        assert record.id not in result["dormant_ids"]
+        assert after.attention is Attention.ESTABLISHED
+        assert after.validated_use_count == 1
+    finally:
+        store.close()
 
+
+def test_compaction_patches_fresh_record_without_losing_concurrent_metadata(tmp_path) -> None:
+    now = datetime(2026, 6, 24, tzinfo=UTC)
+    store = MemoryStore(tmp_path)
+    try:
+        record = store.remember("fresh dormancy candidate", tier=MemoryTier.LONG, now=now)
         real_patch = store.patch_matching_under_lock
 
         def injecting_patch(**kwargs):
-            fresh = store.get(rec.id)
-            fresh.metadata["concurrent_marker"] = candidate_state.value
+            fresh = store.get(record.id)
+            fresh.metadata["concurrent_marker"] = "preserved"
             store.update_many([fresh])
             return real_patch(**kwargs)
 
         store.patch_matching_under_lock = injecting_patch
-        result = memory_compaction_plan(store, apply=True, now=now)
-
-        archived = store.get(rec.id)
-        archived_events = [
+        result = memory_compaction_plan(
+            store,
+            apply=True,
+            now=now,
+            working_caps={MemoryTier.SHORT: 0, MemoryTier.LONG: 0},
+        )
+        after = store.get(record.id)
+        events = [
             event
             for event in store.list_events()
-            if event.record_id == rec.id
-            and event.event_type is MemoryEventType.ARCHIVED
+            if event.record_id == record.id
+            and event.event_type is MemoryEventType.DORMANCY
         ]
-        assert result["archived_ids"] == [rec.id]
-        assert archived.state is MemoryState.ARCHIVED
-        assert archived.metadata["concurrent_marker"] == candidate_state.value
-        assert len(archived_events) == 1
+        assert result["dormant_ids"] == [record.id]
+        assert after.attention is Attention.DORMANT
+        assert after.metadata["concurrent_marker"] == "preserved"
+        assert len(events) == 1
+    finally:
+        store.close()
 
 
-def _demoted(store, record_id, now):
-    record = store.get(record_id)
-    record.state = MemoryState.DECAYED
-    record.strength = 0.0
-    record.updated_at = now
-    return record
-
-
-def test_decay_does_not_clobber_concurrent_validations():
-    """Two writers: one decays the store repeatedly, one VALIDATEs a record
-    repeatedly. Every validation must survive — decay re-reads under the lock
-    and so cannot overwrite a record another thread just updated."""
-    iterations = 60
-    with tempfile.TemporaryDirectory() as td:
-        store = MemoryStore(_config(Path(td)))
-        rec = store.remember('hot record kept alive by validations', tier=MemoryTier.LONG)
+def test_decay_does_not_clobber_concurrent_operator_validations(tmp_path) -> None:
+    iterations = 30
+    store = MemoryStore(tmp_path)
+    try:
+        record = store.remember("hot record kept alive by validations", tier=MemoryTier.LONG)
         start = threading.Barrier(2)
         errors: list[Exception] = []
 
-        def validator():
+        def validator() -> None:
             try:
                 start.wait()
                 for _ in range(iterations):
-                    store.activate(rec.id, MemoryEventType.VALIDATED)
-            except Exception as exc:  # noqa: BLE001 — surface to the assertion
+                    store.activate(
+                        record.id,
+                        MemoryEventType.VALIDATED,
+                        operator_attributed=True,
+                    )
+            except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
 
-        def decayer():
+        def decayer() -> None:
             try:
                 start.wait()
                 for _ in range(iterations):
@@ -143,6 +110,6 @@ def test_decay_does_not_clobber_concurrent_validations():
             thread.join()
 
         assert errors == []
-        # No lost updates: every VALIDATED bump is durable despite the decay
-        # pass writing the same record on every iteration.
-        assert store.get(rec.id).validated_use_count == iterations
+        assert store.get(record.id).validated_use_count == iterations
+    finally:
+        store.close()

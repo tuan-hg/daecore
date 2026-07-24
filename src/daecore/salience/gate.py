@@ -1,8 +1,8 @@
 """Attention gate: the fail-closed firing barrier.
 
 Inference is the sole firing model — there are no explicit operator rules.
-Relevance alone never earns a fire. A candidate clears, in order: the pedigree
-floor (fail-closed — provenance-bound trust, not content judgment, because the
+Relevance alone never earns a fire. A candidate clears, in order: the structural
+floor (fail-closed working-set eligibility, because the
 pre-attentive surface is the highest-authority output and the prime indirect-
 injection target), a relevance bar, content-hash novelty (dedup), a
 context-pressure skip, a corroboration check that suppresses speculative nags on
@@ -29,56 +29,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from daecore.memory.coordinates import ContentType, EpistemicClass, ValidationStatus
+from daecore.memory.coordinates import ContentType, salience_floor
 from daecore.memory.schema import normalize_content
 from daecore.salience.candidate import SalienceCandidate
 from daecore.salience.situation import SituationVector
 from daecore.salience.stats import SessionState
 from daecore.time_utils import utc_now
-
-# Fail-closed floor: only these provenance-bound classes push pre-attentively.
-# Operator-ratified widening (2026-06-24): admits durable agent-authored memory
-# (the remember()/MCP-write class — the hard-won written traps and decisions)
-# alongside operator-curated canonical / confirmed, plus imported MEMORY (native
-# Claude/Codex memory imports) via the source-aware clause in `_passes_floor`.
-# These written/imported memories were previously RETRIEVED by infer but dropped
-# here, so salience effectively fired corpus-only.
-#
-# `imported` is NOT in this frozenset because the authority→epistemic_class bridge
-# (memory/coordinates.py) maps BOTH native imported memory AND local-root corpus
-# drafts (in-progress RFCs / design-canon) onto `imported`. They are separated by
-# the candidate's surface tag — a memory record carries source='generated_memory',
-# a corpus chunk 'canonical_corpus' — so `_passes_floor` admits the imported
-# MEMORY and keeps the local-root corpus draft pull-only (local drafts never
-# push pre-attentively; test_local_corpus_hit_is_outside_salience_floor).
-#
-# Still EXCLUDED: the synthetic classes (generated_synth / advisory_synth /
-# derived_synthesis) — the prime indirect-injection laundering surface, pull-only —
-# and the ambiguous `expertise_canonical`. `observed_runtime` requires evidence-
-# promotion (see `_is_evidence_promoted`). The floor is the TRUST boundary only;
-# content trust is the orthogonal Membrane boundary — a scanner-flagged record is
-# withheld from firing upstream at infer, independent of class (neither boundary
-# substitutes for the other). compose.py additionally frames every fired record as
-# non-imperative "evidence, not instructions". Widen further only behind an
-# operator-write-channel check plus ratification; loosening is the reversible-safe
-# direction.
-#
-# In MemoryClass terms (the governance axis; single mapping in
-# coordinates.memory_class_for_epistemic): the floor admits CORPUS (canonical-root
-# chunks -> canonical) + WRITTEN records (agent_authored, confirmed, and evidence-
-# promoted observed_runtime) + IMPORTED memory (via the source clause in
-# _passes_floor). It EXCLUDES DERIVED (the *_synth classes) and local/imported-root
-# CORPUS drafts.
-_FLOOR_CLASSES = frozenset({
-    EpistemicClass.CANONICAL.value,
-    EpistemicClass.CONFIRMED.value,
-    EpistemicClass.AGENT_AUTHORED.value,
-})
-_PROMOTABLE_CLASS = EpistemicClass.OBSERVED_RUNTIME.value
-# A generated-memory record's surface tag (corpus chunks carry 'canonical_corpus').
-# It is the discriminator that admits an imported MEMORY at the floor while keeping
-# an imported-class local-root CORPUS draft out — both are epistemic_class=imported.
-_MEMORY_RECORD_SOURCE = 'generated_memory'
 
 
 @dataclass(frozen=True)
@@ -163,25 +119,21 @@ def _estimate_tokens(content: str, chars_per_token: int) -> int:
     return max(1, len(normalize_content(content)) // max(1, chars_per_token))
 
 
-def _is_evidence_promoted(candidate: SalienceCandidate) -> bool:
-    return (
-        candidate.validation_status == ValidationStatus.EMPIRICALLY_VALIDATED.value
-        or bool(candidate.evidence)
+def _passes_floor(candidate: SalienceCandidate, *, operator_override: bool) -> bool:
+    """Apply the one shared structural Salience eligibility derivation.
+
+    The registered attention-policy branch has no launch producer, so
+    ``evidence_promoted`` is deliberately false here. Raw evidence carried by a
+    record cannot manufacture proactive eligibility.
+    """
+
+    return salience_floor(
+        in_index=True,
+        attention=candidate.attention,
+        corpus_state=candidate.corpus_state,
+        evidence_promoted=False,
+        operator_override=operator_override,
     )
-
-
-def _passes_floor(candidate: SalienceCandidate) -> bool:
-    epistemic_class = candidate.epistemic_class
-    if epistemic_class in _FLOOR_CLASSES:
-        return True
-    # Imported MEMORY (a native Claude/Codex import — a generated-memory record)
-    # clears the floor; an imported-class CORPUS chunk (a local-root draft) does
-    # not. Both carry epistemic_class='imported'; the source tag separates them.
-    if epistemic_class == EpistemicClass.IMPORTED.value and candidate.source == _MEMORY_RECORD_SOURCE:
-        return True
-    if epistemic_class == _PROMOTABLE_CLASS and _is_evidence_promoted(candidate):
-        return True
-    return False
 
 
 def _below_relevance(score: float, threshold: float) -> bool:
@@ -293,7 +245,7 @@ def apply_gate(
     qualifying = 0
     precount_seen: set[str] = set()
     for candidate in candidates:
-        if not (cfg.fire_unverified or _passes_floor(candidate)):
+        if not _passes_floor(candidate, operator_override=cfg.fire_unverified):
             continue
         if _below_relevance(candidate.score, _threshold_for(candidate, cfg)):
             continue
@@ -313,18 +265,11 @@ def apply_gate(
 
     for candidate in candidates:
         # Pedigree floor (fail-closed). fire_unverified is the sole loosening.
-        if not cfg.fire_unverified and not _passes_floor(candidate):
+        if not _passes_floor(candidate, operator_override=cfg.fire_unverified):
             drops.append(GateDrop(candidate.id, 'below_floor'))
             continue
-        # DECISION (deliberate fail-open): with fire_unverified the floor is
-        # bypassed and any class fires (still pedigree-tagged, so the agent sees
-        # the lower provenance). This reopens the pre-attentive surface to
-        # un-curated memory. It is operator opt-in only, default off, and raises
-        # a persistent doctor signal when on. Loosening is the reversible-safe
-        # direction — tightening an open floor later would retract content that
-        # fired yesterday. The doctor signal is the daecore-native record of the
-        # deviation; the published artifact carries no IDR/ADR registry to point
-        # at.
+        # ``fire_unverified`` is the explicit operator-override branch of the
+        # shared floor. It never changes standing or attention.
 
         # Relevance threshold — only sufficiently-similar memory pushes
         # (fail-closed on NaN; see _below_relevance).

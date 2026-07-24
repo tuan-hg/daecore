@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from daecore.cli import info_commands as info
+from daecore.storage.schema import SCHEMA_VERSION
 
 
 class ResolveModesTests(unittest.TestCase):
@@ -75,7 +76,8 @@ class CmdInfoTests(unittest.TestCase):
         cfg = mock.Mock()
         cfg.embedder_model = 'BAAI/bge-base-en-v1.5'
         cfg.reranker_model = 'jinaai/jina-reranker-v1-turbo-en'
-        idx = {'schema': '13.1', 'chunks': 5, 'embedder_dim': '768', 'indexed_at': None}
+        schema = str(SCHEMA_VERSION)
+        idx = {'schema': schema, 'chunks': 5, 'embedder_dim': '768', 'indexed_at': None}
         with mock.patch.object(info, '_load_config', return_value=cfg), \
              mock.patch.object(info, '_index_facts', return_value=idx), \
              mock.patch('daecore.inference.comprehension_classifier.available', return_value=True):
@@ -85,7 +87,7 @@ class CmdInfoTests(unittest.TestCase):
         out = buf.getvalue()
         self.assertEqual(rc, 0)
         for token in ('daecore report info', 'models', 'retrieval', 'index',
-                      'bge-base', 'jina-reranker', '768', '13.1', 'facet'):
+                      'bge-base', 'jina-reranker', '768', schema, 'facet'):
             self.assertIn(token, out)
 
     def test_no_index_is_a_valid_state(self):

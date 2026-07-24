@@ -202,8 +202,8 @@ def _apply_delta_event(abs_path: Path) -> None:
     # Cache invalidation on any insert or delete.
     #
     # The MCP result cache entries point at chunks that may have been replaced
-    # or removed — clear it. Bump the server_cache mtime watermark so the
-    # next mtime probe doesn't immediately re-clear what was just stored.
+    # or removed — clear and rebind it to the updated generation/database
+    # identity.
     #
     # The live SemanticSearcher._vocab_cache was materialised against the old
     # chunk set. After an insert with new terms, _query_definitely_misses
@@ -218,19 +218,9 @@ def _apply_delta_event(abs_path: Path) -> None:
         # interception: callers patch _cache_clear on server.__init__, which
         # delegates here. Importing at call-time means the patch is visible.
         from daecore.server import _cache_clear  # noqa: PLC0415
-        from daecore.storage.index_generations import resolve_index_path  # noqa: PLC0415
         with _state._singleton_lock:
             _cache_clear()
-            try:
-                # Resolve the pointer: a raw getmtime on the retired bare
-                # index.db raises, and the except below then poisons the cache
-                # watermark to +inf — permanently disabling mtime-based
-                # staleness invalidation for the rest of the daemon's life.
-                server_cache.set_index_mtime(
-                    os.path.getmtime(str(resolve_index_path(config.index_path)))
-                )
-            except OSError:
-                server_cache.set_index_mtime(float('inf'))
+            server_cache.mark_index_refreshed(config.index_path)
             if _state._searcher is not None:
                 _state._searcher.invalidate_caches()
 
@@ -252,11 +242,33 @@ def _apply_native_memory_event(abs_path: Path, source) -> None:
     config = _get_config()
     t0 = time.perf_counter()
     try:
-        from daecore.memory.native_import import import_native_memory_sources
+        from datetime import UTC, datetime, timedelta
+        from uuid import uuid4
+
+        from daecore.memory.native_import import (
+            NativeReconciliation,
+            import_native_memory_sources,
+        )
         from daecore.server import _get_memory_store
+        positive_paths = (
+            (abs_path,)
+            if source.readable and not abs_path.exists()
+            else ()
+        )
+        reconciliation = NativeReconciliation(
+            epoch_id=f'native-watcher:{uuid4().hex}',
+            observed_at=datetime.now(tz=UTC),
+            minimum_epoch_separation=timedelta(
+                milliseconds=max(0, config.live_reindex.quiet_window_ms)
+            ),
+            positive_removed_paths=positive_paths,
+        )
         with _state._rebuild_lock:
             report = import_native_memory_sources(
-                config, [source], store=_get_memory_store(),
+                config,
+                [source],
+                store=_get_memory_store(),
+                reconciliation=reconciliation,
             )
     except Exception as e:  # noqa: BLE001 - watcher must never crash
         print(
@@ -285,9 +297,10 @@ def _apply_native_memory_event(abs_path: Path, source) -> None:
         'source_path': str(abs_path),
         'inserted': report.records_imported,
         'updated': report.records_updated,
-        'deleted': report.records_archived + report.records_pruned,
-        'archived': report.records_archived,
-        'pruned': report.records_pruned,
+        'deleted': report.records_withdrawn,
+        'withdrawn': report.records_withdrawn,
+        'pending_removal': report.records_pending_removal,
+        'transient_unavailable_sources': report.transient_unavailable_sources,
         'unchanged': report.skipped_unchanged,
         'chunk_count': report.records_imported + report.records_updated,
         'duration_ms': duration_ms,
@@ -376,18 +389,9 @@ def _enqueue_event(abs_path: str) -> None:
 def _consented_native_memory_sources(config: Config) -> list:
     try:
         from daecore.memory.native_import import (
-            consent_state,
-            discover_native_memory_sources,
-            has_consent,
+            consented_native_memory_sources,
         )
-        state = consent_state()
-        return [
-            source for source in discover_native_memory_sources(
-                project_root=config.repo_root,
-                include_empty=True,
-            )
-            if has_consent(source, state)
-        ]
+        return consented_native_memory_sources(project_root=config.repo_root)
     except Exception:  # noqa: BLE001 - native sync is best-effort
         return []
 
@@ -552,9 +556,10 @@ def _sync_native_memory_owned(config: Config, *, startup: bool = True) -> None:
         'source_path': 'native-memory',
         'inserted': report.records_imported,
         'updated': report.records_updated,
-        'deleted': report.records_archived + report.records_pruned,
-        'archived': report.records_archived,
-        'pruned': report.records_pruned,
+        'deleted': report.records_withdrawn,
+        'withdrawn': report.records_withdrawn,
+        'pending_removal': report.records_pending_removal,
+        'transient_unavailable_sources': report.transient_unavailable_sources,
         'unchanged': report.skipped_unchanged,
         'chunk_count': report.records_imported + report.records_updated,
         'duration_ms': duration_ms,
@@ -569,7 +574,7 @@ def _sync_native_memory_owned(config: Config, *, startup: bool = True) -> None:
         print(
             "daecore: native memory synchronized "
             f"({report.records_imported} new, {report.records_updated} updated, "
-            f"{report.records_archived} archived, {report.records_pruned} pruned)",
+            f"{report.records_withdrawn} withdrawn)",
             file=sys.stderr,
         )
 
@@ -585,7 +590,7 @@ def _sync_native_memory_on_startup(config: Config, *, startup: bool = True) -> N
 
 
 def _start_periodic_native_memory_sync(config: Config) -> None:
-    """Start a daily native-memory sync loop for retention pruning."""
+    """Start the daily native-memory reconciliation loop."""
     with _state._native_memory_sync_thread_started_lock:
         if _state._native_memory_sync_thread_started:
             return

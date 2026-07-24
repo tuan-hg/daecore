@@ -102,8 +102,15 @@ class _Cfg:
 
 
 def _valid_db(path: Path) -> Path:
-    """A minimal real SQLite database (passes PRAGMA quick_check)."""
-    sqlite3.connect(str(path)).close()
+    """A minimal real encrypted database (passes PRAGMA quick_check)."""
+    from daecore import storage
+
+    conn = storage.open_db(path)
+    try:
+        conn.execute('CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY)')
+        conn.commit()
+    finally:
+        conn.close()
     return path
 
 
@@ -254,7 +261,9 @@ def test_artifacts_warns_with_a_count_of_generations_beyond_retention(tmp_path):
 def test_artifacts_warns_on_a_lingering_legacy_index_after_activation(tmp_path):
     base = tmp_path / 'index.db'
     _publish(base, 1)
-    _valid_db(base)  # the pre-generation bare file, still on disk
+    # The pre-generation bare file, still on disk — a PLAINTEXT relic from
+    # before the encrypted cutover, which is exactly what the check reports.
+    sqlite3.connect(str(base)).close()
 
     finding = _check_generation_artifacts(_Cfg(base))
 
@@ -341,9 +350,11 @@ def _corrupt_an_interior_page(target: Path) -> None:
 
 
 def test_integrity_fails_when_the_served_generation_fails_quick_check(tmp_path):
+    from daecore import storage
+
     base = tmp_path / 'index.db'
     target = generation_path(base, 1)
-    conn = sqlite3.connect(str(target))
+    conn = storage.open_db(str(target))
     try:
         conn.execute('CREATE TABLE t (id INTEGER PRIMARY KEY, payload TEXT)')
         conn.executemany(
@@ -361,14 +372,14 @@ def test_integrity_fails_when_the_served_generation_fails_quick_check(tmp_path):
     assert 'daecore refresh' in finding.message
 
 
-def test_integrity_skips_when_the_generation_is_unreadable_as_plaintext(tmp_path):
-    """A file that will not open as plaintext is NOT proof of corruption.
+def test_integrity_fails_when_the_generation_cannot_decrypt_with_the_home_key(tmp_path):
+    """Bytes the home key cannot decrypt are a loud serving failure.
 
-    With the header destroyed the file is byte-indistinguishable from an
-    encrypted database, so the key layer tries to derive a key; where no
-    keystore is reachable that surfaces as key-unavailability. Calling this
-    corruption would tell an operator to destroy a generation that may be
-    perfectly intact and merely unreadable without its key.
+    Encryption is mandatory and the home has exactly one master key, so a
+    served generation whose pages fail decryption is unreadable in exactly
+    the way recall would experience it — the verdict must be loud (rebuild
+    guidance), never a quiet skip. Key UNAVAILABILITY is the environmental
+    case and keeps its own SKIP (see the next test).
     """
     base = tmp_path / 'index.db'
     target = _publish(base, 1)
@@ -376,8 +387,8 @@ def test_integrity_skips_when_the_generation_is_unreadable_as_plaintext(tmp_path
 
     finding = _check_generation_integrity(_Cfg(base))
 
-    assert finding.status == 'SKIP', finding
-    assert 'corrupt' not in finding.message.lower()
+    assert finding.status == 'FAIL', finding
+    assert 'daecore refresh' in finding.message
 
 
 def test_integrity_skips_when_the_index_key_is_unavailable(tmp_path, monkeypatch):
@@ -413,11 +424,12 @@ def test_integrity_skips_when_the_generation_has_uncheckpointed_wal(tmp_path):
     as corruption would tell an operator to rebuild a perfectly good index
     every time a projection write was still in the WAL.
     """
+    from daecore import storage
+
     base = tmp_path / 'index.db'
     target = _publish(base, 1)
-    conn = sqlite3.connect(str(target))
+    conn = storage.open_db(str(target))
     try:
-        conn.execute('PRAGMA journal_mode=WAL')
         conn.execute('CREATE TABLE pending (x)')
         conn.commit()
         assert Path(f'{target}-wal').stat().st_size, 'fixture must leave WAL data'
@@ -444,9 +456,10 @@ def test_integrity_skips_when_no_generation_is_served(tmp_path):
 
 def _record_phase(target: Path, phase: str, *, generation: int | None = None) -> None:
     """Write publication state with the real writer the build path uses."""
+    from daecore import storage
     from daecore.retrieval.build.state import record_publication_phase
 
-    conn = sqlite3.connect(str(target))
+    conn = storage.open_db(str(target))
     try:
         record_publication_phase(conn, phase=phase, generation=generation)
         conn.commit()

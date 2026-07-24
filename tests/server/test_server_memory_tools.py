@@ -13,12 +13,34 @@ from tests._server_test_helpers import (  # noqa: E402
 
 _stub_deps()
 
+
+class _InertProjectionWorker:
+    """No-op projection-outbox worker backend for fake stores.
+
+    `_get_memory_store` wires an OutboxDrainer against
+    `store.backend.projection_worker_backend()` as soon as the singleton is
+    built, so every fake store must expose an inert worker or the drainer
+    thread dies on the missing surface.
+    """
+
+    def pending_projection(self, *, limit=100, max_attempts=None):  # noqa: ARG002
+        return []
+
+    def close(self):
+        return None
+
+
+class _InertStoreBackend:
+    def projection_worker_backend(self):
+        return _InertProjectionWorker()
+
+
 class RecallMemoryTests(unittest.TestCase):
     """Pin the `recall_memory` MCP tool surface (ADR 2026-05-08).
 
     Memory is a peer source — same shape as `recall_<corpus>` tools but
-    routed through `retrieve_memory_context` so lifecycle gates apply
-    and recall activates the returned memories.
+    routed through `retrieve_memory_context` so attention/currency gates
+    apply. Delivery is non-mutating: recall carries no activation credit.
     """
 
     def test_recall_memory_registered_alongside_other_recalls(self):
@@ -105,12 +127,12 @@ class RecallMemoryTests(unittest.TestCase):
             {
                 'memory_id': 'm-abc',
                 'tier': 'long',
-                'state': 'validated',
+                'attention': 'established',
+                'origin': 'authored',
                 'text': 'fee chart for regional payouts is in product spec',
                 'score': 0.91,
                 'score_kind': 'hybrid_fused',
-                'lifecycle_score': 0.55,
-                'authority_score': 0.76,
+                'durability_score': 0.55,
             },
         ]
         fake_context = {'items': items, 'filtered_total': 0,
@@ -120,7 +142,9 @@ class RecallMemoryTests(unittest.TestCase):
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=fake_context), \
              patch('daecore.memory.MemoryStore', autospec=True) as fake_store:
-            fake_store.return_value = object()
+            fake_store.return_value = types.SimpleNamespace(
+                backend=_InertStoreBackend(),
+            )
             body = server.recall_memory('regional payout fees')
         # Both banner-enabled and banner-suppressed forms carry the same
         # semantic counts; pin those rather than one presentation mode.
@@ -132,7 +156,8 @@ class RecallMemoryTests(unittest.TestCase):
         self.assertIn('Generated Memory', body)
         self.assertIn('memory:m-abc', body)
         self.assertIn('long', body)
-        self.assertIn('validated', body)
+        self.assertIn('attention=established', body)
+        self.assertIn('origin=authored', body)
 
     def test_recall_memory_zero_result_routing_nudge(self):
         from unittest.mock import patch
@@ -155,22 +180,22 @@ class RecallMemoryTests(unittest.TestCase):
     def test_recall_memory_renders_pending_outbox_content(self):
         from unittest.mock import patch
 
-        from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+        from daecore.memory.coordinates import Attention
+        from daecore.memory.schema import MemoryRecord, MemoryTier
 
         server, _ = _load_server_with_config(_BASIC_TOML)
         pending = MemoryRecord(
             id='mem-pending',
             content='pending outbox content about topic10',
             tier=MemoryTier.SHORT,
-            state=MemoryState.CANDIDATE,
+            attention=Attention.CANDIDATE,
         )
 
         class FakeStore:
+            backend = _InertStoreBackend()
+
             def list_records(self, *, include_inactive=False):
                 return [pending]
-
-            def activate(self, *_args, **_kwargs):
-                return pending
 
         with patch('daecore.memory.MemoryStore', return_value=FakeStore()), \
              patch.object(server, '_get_searcher', side_effect=RuntimeError('no index')), \
@@ -190,10 +215,10 @@ class RecallMemoryTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         fake_context = {
             'items': [
-                {'memory_id': 'm-top', 'tier': 'long', 'state': 'active',
+                {'memory_id': 'm-top', 'tier': 'long', 'attention': 'established',
                  'text': 'delivered item', 'score': 0.9,
                  'score_kind': 'hybrid_fused', 'rank': 1},
-                {'memory_id': 'm-next', 'tier': 'long', 'state': 'active',
+                {'memory_id': 'm-next', 'tier': 'long', 'attention': 'established',
                  'text': 'second delivered item', 'score': 0.4,
                  'score_kind': 'hybrid_fused', 'rank': 2},
             ],
@@ -244,6 +269,8 @@ class RecallMemoryTests(unittest.TestCase):
         pending_calls = []
 
         class FakeStore:
+            backend = _InertStoreBackend()
+
             def pending_projection_records(self, *, limit=20):
                 pending_calls.append(limit)
                 return []
@@ -266,29 +293,29 @@ class RecallMemoryTests(unittest.TestCase):
         # projected records. A clean pending row still renders.
         from unittest.mock import patch
 
-        from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+        from daecore.memory.coordinates import Attention
+        from daecore.memory.schema import MemoryRecord, MemoryTier
 
         server, _ = _load_server_with_config(_BASIC_TOML)
         flagged = MemoryRecord(
             id='mem-flagged',
             content='flagged pending injection body about topic11',
             tier=MemoryTier.SHORT,
-            state=MemoryState.CANDIDATE,
+            attention=Attention.CANDIDATE,
             metadata={'scanner_flagged': True},
         )
         clean = MemoryRecord(
             id='mem-clean',
             content='clean pending content about topic11',
             tier=MemoryTier.SHORT,
-            state=MemoryState.CANDIDATE,
+            attention=Attention.CANDIDATE,
         )
 
         class FakeStore:
+            backend = _InertStoreBackend()
+
             def list_records(self, *, include_inactive=False):
                 return [flagged, clean]
-
-            def activate(self, record_id, *_args, **_kwargs):
-                return clean if record_id == clean.id else flagged
 
         with patch('daecore.memory.MemoryStore', return_value=FakeStore()), \
              patch.object(server, '_get_searcher', side_effect=RuntimeError('no index')), \
@@ -384,7 +411,9 @@ class BriefBudgetTests(unittest.TestCase):
         self.assertIn('as_of', sig.parameters)
         self.assertIsNone(sig.parameters['as_of'].default)
 
-    def test_brief_as_of_suppresses_activation_and_notes(self):
+    def test_brief_as_of_runs_temporal_resolvers_and_notes(self):
+        # Delivery is non-mutating on every recall path (no activation credit),
+        # so the bi-temporal contract is carried by the resolvers + the note.
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._cache_clear()
@@ -392,21 +421,19 @@ class BriefBudgetTests(unittest.TestCase):
         with patch.object(server, '_search_corpus', return_value=[]), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=empty_memory) as fake_retrieve, \
+                   return_value=empty_memory), \
              patch('daecore.memory.MemoryStore', autospec=True), \
              patch('daecore.memory.as_of.apply_as_of',
                    return_value=([], 0, 0, 0)) as fake_apply, \
              patch('daecore.memory.as_of.resolve_history',
                    return_value=([], 0, 0, 0)) as fake_resolve:
             body = server.brief('q', as_of='2020-01-01')
-        # A bi-temporal read must NOT promote today's heads.
-        self.assertFalse(fake_retrieve.call_args.kwargs['record_activation'])
         # Both temporal resolvers ran (corpus apply_as_of + memory resolve_history).
         fake_apply.assert_called_once()
         fake_resolve.assert_called_once()
         self.assertIn('_as_of 2020-01-01', body)
 
-    def test_brief_without_as_of_activates_and_omits_note(self):
+    def test_brief_without_as_of_skips_temporal_resolvers_and_omits_note(self):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._cache_clear()
@@ -414,10 +441,15 @@ class BriefBudgetTests(unittest.TestCase):
         with patch.object(server, '_search_corpus', return_value=[]), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=empty_memory) as fake_retrieve, \
-             patch('daecore.memory.MemoryStore', autospec=True):
+                   return_value=empty_memory), \
+             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch('daecore.memory.as_of.apply_as_of',
+                   return_value=([], 0, 0, 0)) as fake_apply, \
+             patch('daecore.memory.as_of.resolve_history',
+                   return_value=([], 0, 0, 0)) as fake_resolve:
             body = server.brief('q')
-        self.assertTrue(fake_retrieve.call_args.kwargs['record_activation'])
+        fake_apply.assert_not_called()
+        fake_resolve.assert_not_called()
         self.assertNotIn('_as_of', body)
 
     def test_brief_as_of_degrades_non_silently_on_store_error(self):
@@ -492,7 +524,7 @@ class BriefBudgetTests(unittest.TestCase):
             'items': [{
                 'memory_id': 'mem-1',
                 'tier': 'long',
-                'state': 'active',
+                'attention': 'established',
                 'text': 'memory context',
                 'score': 0.8,
                 'score_kind': 'hybrid_fused',
@@ -823,10 +855,10 @@ class AttributionExtractionTests(unittest.TestCase):
 class McpRememberTests(unittest.TestCase):
     """Memory-write policy multi-type regression coverage. The
     `remember` MCP tool is the agent-reachable write surface — it
-    forces `state='candidate'` under the tiered-trust policy, stamps
-    `source` from MCP `clientInfo.name`, and stamps `workspace_id`
-    from the resolved active workspace (request cwd against the
-    workspace registry).
+    forces `attention='candidate'` under the tiered-trust policy, stamps
+    the authored origin subtype from MCP `clientInfo.name`, and stamps
+    `workspace_id` from the resolved active workspace (request cwd
+    against the workspace registry).
     """
 
     def _temp_store_config(self, td):
@@ -845,6 +877,10 @@ class McpRememberTests(unittest.TestCase):
         if drainer is not None:
             drainer.stop()
         server._state._outbox_drainer = None
+        store = server._state._memory_store
+        if store is not None:
+            # SQLCipher holds an open handle; close before the tempdir goes.
+            store.close()
         server._state._memory_store = None
 
     def test_remember_registered_as_mcp_tool(self):
@@ -856,14 +892,17 @@ class McpRememberTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             server._state._config = self._temp_store_config(td)
             self._reset_store(server)
-            store = server._get_memory_store()
-            self.assertEqual(
-                store.backend.memory_dir,
-                Path(td) / '.daecore' / 'memory',
-            )
-            self.assertIs(store, server._get_memory_store())
+            try:
+                store = server._get_memory_store()
+                self.assertEqual(
+                    store.backend.memory_dir,
+                    Path(td) / '.daecore' / 'projects' / 'default',
+                )
+                self.assertIs(store, server._get_memory_store())
+            finally:
+                self._reset_store(server)
 
-    def test_remember_writes_record_in_candidate_state(self):
+    def test_remember_writes_record_in_candidate_attention(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = self._temp_store_config(td)
@@ -875,11 +914,11 @@ class McpRememberTests(unittest.TestCase):
                     ctx=ctx,
                 )
                 self.assertIn('Stored `mem_', body)
-                self.assertIn('status: candidate', body)
+                self.assertIn('attention: candidate', body)
                 store = server._get_memory_store()
                 records = list(store.list_records())
                 self.assertEqual(len(records), 1)
-                self.assertEqual(records[0].state.value, 'candidate')
+                self.assertEqual(records[0].attention.value, 'candidate')
             finally:
                 # Stop the live-projection drainer before the tempdir is
                 # removed — it projects into the index under td.
@@ -898,10 +937,10 @@ class McpRememberTests(unittest.TestCase):
                 )
 
                 self.assertIn('Stored `mem_', body)
-                self.assertIn('status: candidate | facets:', body)
+                self.assertIn('attention: candidate | facets:', body)
                 self.assertIn(
-                    'durability: canonical store committed '
-                    '(live projection queued in-process)',
+                    'durability: canonical store + projection outbox '
+                    'committed (FULL)',
                     body,
                 )
                 self.assertIn('source: codex-cli', body)
@@ -911,7 +950,7 @@ class McpRememberTests(unittest.TestCase):
             finally:
                 self._reset_store(server)
 
-    def test_remember_stamps_source_from_clientinfo(self):
+    def test_remember_stamps_origin_subtype_from_clientinfo(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = self._temp_store_config(td)
@@ -921,25 +960,26 @@ class McpRememberTests(unittest.TestCase):
                 server.remember(content="observation a", ctx=ctx)
                 store = server._get_memory_store()
                 r = list(store.list_records())[0]
-                # `Codex CLI` normalises to `codex-cli` per `_extract_agent_attribution`.
-                self.assertEqual(r.source, 'codex-cli')
-                self.assertEqual(r.source_origin, 'stamped')
+                # `Codex CLI` normalises to `codex-cli` per `_extract_agent_attribution`
+                # and lands as the server-stamped authored origin subtype.
+                self.assertEqual(r.origin_subtype, 'codex-cli')
             finally:
                 self._reset_store(server)
 
-    def test_remember_stamps_agent_authored_epistemic_class(self):
+    def test_remember_stamps_authored_origin(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = self._temp_store_config(td)
             self._reset_store(server)
             try:
                 ctx = self._ctx_with_client('claude-code')
-                server.remember(content="observation for epistemic stamping", ctx=ctx)
+                server.remember(content="observation for origin stamping", ctx=ctx)
                 store = server._get_memory_store()
                 r = list(store.list_records())[0]
                 # daecore_remember writes are agent-authored, not the imported
                 # catch-all default. Guards write-path -> flush -> store stamping.
-                self.assertEqual(r.epistemic_class, 'agent_authored')
+                self.assertEqual(r.origin.value, 'authored')
+                self.assertEqual(r.origin_subtype, 'claude-code')
             finally:
                 self._reset_store(server)
 
@@ -988,103 +1028,80 @@ class McpRememberTests(unittest.TestCase):
             self.assertIn('memory write was not persisted', body)
 
 
-class AutoHealRoundTripTests(unittest.TestCase):
-    """End-to-end pin for automatic candidate promotion — the gradient
-    actually fires in production, not just in unit-test isolation. The
-    flow: write CANDIDATE → recall_memory surfaces it (cold-start fix:
-    `include_candidates=True` default) → distinct queries trigger the
-    promotion gate → state→ACTIVE. Without the cold-start fix, the
-    record is filtered as `unvalidated_candidate` and never reaches
-    `activate(query=)` — auto-heal stays doc-only.
+class CandidateRecallGatingTests(unittest.TestCase):
+    """Candidate visibility plus the no-credit delivery policy, end to end.
+
+    Fresh writes land in `attention='candidate'` and surface on default
+    recall (`include_candidates=True`), but delivery itself carries no
+    credit under the current attention policy: repeated distinct-query
+    recalls neither establish the record nor mutate its counters
+    (receipt-backed establishment is a separate, not-yet-shipped policy).
     """
 
     def _temp_store_config(self, td):
         return types.SimpleNamespace(repo_root=Path(td))
 
-    def test_candidate_record_promotes_via_two_distinct_recalls(self):
-        # Naked round trip — no resolve step. CANDIDATE write + two
-        # recall_memory calls with distinct queries must promote the
-        # record to ACTIVE through the lifecycle gate.
-        from daecore.memory import MemoryState, MemoryStore, MemoryTier
+    def _close(self, server, store):
+        drainer = server._state._outbox_drainer
+        if drainer is not None:
+            drainer.stop()
+        server._state._outbox_drainer = None
+        singleton = server._state._memory_store
+        if singleton is not None:
+            singleton.close()
+        server._state._memory_store = None
+        store.close()
+
+    def test_candidate_surfaces_but_recall_does_not_establish(self):
+        # Cold-start visibility holds (the candidate is recallable at once),
+        # while two distinct-query recalls leave the record untouched —
+        # retrieval never establishes and never records delivery credit.
+        from daecore.memory import Attention, MemoryStore, MemoryTier
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
             server._state._config = cfg
             store = MemoryStore(cfg)
-            seeded = store.remember(
-                "circuit breaker timeout retry policy stripe",
-                tier=MemoryTier.SHORT,
-                state=MemoryState.CANDIDATE,
-            )
-            self.assertEqual(seeded.state, MemoryState.CANDIDATE)
+            try:
+                seeded = store.remember(
+                    "circuit breaker timeout retry policy stripe",
+                    tier=MemoryTier.SHORT,
+                    attention=Attention.CANDIDATE,
+                )
+                self.assertIs(seeded.attention, Attention.CANDIDATE)
 
-            # Two distinct queries that should match the seeded content.
-            server.recall_memory('circuit breaker timeout')
-            server.recall_memory('retry policy stripe')
+                body_one = server.recall_memory('circuit breaker timeout')
+                body_two = server.recall_memory('retry policy stripe')
+                self.assertIn(seeded.id, body_one)  # candidate surfaces by default
+                self.assertIn(seeded.id, body_two)
 
-            after = store.get(seeded.id)
-            self.assertEqual(
-                after.state, MemoryState.ACTIVE,
-                "promotion gate failed to fire; cold-start dead-end "
-                "live again — distinct_recall_queries=" + repr(after.distinct_recall_queries),
-            )
-            self.assertGreaterEqual(len(after.distinct_recall_queries), 2)
+                after = store.get(seeded.id)
+                self.assertIs(after.attention, Attention.CANDIDATE)  # not established
+                self.assertEqual(after.recall_count, seeded.recall_count)
+                self.assertEqual(after.distinct_recall_queries, [])
+            finally:
+                self._close(server, store)
 
     def test_recall_memory_excludes_candidates_when_opted_out(self):
-        # The opposite mode — caller wants the strict canonical-style
+        # The opposite mode — caller wants the strict established-only
         # gating (e.g., feeding downstream consumers). Confirms the
         # parameter still has teeth when explicitly set False.
-        from daecore.memory import MemoryState, MemoryStore, MemoryTier
+        from daecore.memory import Attention, MemoryStore, MemoryTier
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
             server._state._config = cfg
             store = MemoryStore(cfg)
-            store.remember(
-                "candidate-only content about X",
-                tier=MemoryTier.SHORT,
-                state=MemoryState.CANDIDATE,
-            )
-            body = server.recall_memory(
-                'candidate content X', include_candidates=False,
-            )
-            # CANDIDATE record is filtered out → zero-result body fires.
-            self.assertIn('No matching generated memory', body)
-
-
-class RecallActivateWiringTests(unittest.TestCase):
-    """The `candidate → active` gate is fed by `MemoryStore.activate(record_id, RECALLED,
-    query=...)` calls from the recall path. This test pins that the live
-    recall composer threads `query=` through.
-    """
-
-    def test_retrieve_memory_context_threads_query_to_activate(self):
-        # Direct test of the composer (the chokepoint for both
-        # `recall_memory` MCP tool and `brief`). Two
-        # distinct queries surfacing the same record must promote it.
-        from daecore.memory import MemoryState, MemoryStore, MemoryTier
-        from daecore.retrieval.context_composer import retrieve_memory_context
-        with tempfile.TemporaryDirectory() as td:
-            cfg = types.SimpleNamespace(repo_root=Path(td))
-            store = MemoryStore(cfg)
-            seeded = store.remember(
-                "circuit breaker timeout retry policy",
-                tier=MemoryTier.SHORT,
-                state=MemoryState.CANDIDATE,
-            )
-            # First query: gate not yet satisfied; promotion shouldn't
-            # fire on a single distinct query.
-            retrieve_memory_context(
-                store, "circuit breaker timeout", limit=5,
-                include_candidates=True,
-            )
-            r1 = store.get(seeded.id)
-            self.assertEqual(r1.state, MemoryState.CANDIDATE)
-            self.assertEqual(r1.distinct_recall_queries, ['circuit breaker timeout'])
-            # Second distinct query: gate fires.
-            retrieve_memory_context(
-                store, "retry policy stripe", limit=5,
-                include_candidates=True,
-            )
-            r2 = store.get(seeded.id)
-            self.assertEqual(r2.state, MemoryState.ACTIVE)
+            try:
+                store.remember(
+                    "candidate-only content about X",
+                    tier=MemoryTier.SHORT,
+                    attention=Attention.CANDIDATE,
+                )
+                body = server.recall_memory(
+                    'candidate content X', include_candidates=False,
+                )
+                # Candidate record is filtered out → zero-result body fires.
+                self.assertIn('No matching generated memory', body)
+            finally:
+                self._close(server, store)

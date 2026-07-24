@@ -18,7 +18,6 @@ Pinned contracts:
 """
 from __future__ import annotations
 
-import sqlite3
 import tempfile
 import time
 import unittest
@@ -30,13 +29,10 @@ from daecore import storage
 from daecore.config import (
     Config,
     FusionConfig,
-    GraphConfig,
-    GraphPattern,
     LiveReindexConfig,
     SourceConfig,
 )
 from daecore.retrieval import indexer
-from daecore.storage.index_generations import resolve_index_path
 
 # ---------------------------------------------------------------------------
 # Stub embedder — yields numeric vectors through the same iterable contract as
@@ -74,7 +70,7 @@ _WSID = "ws-a"
 # keeps production's exact call shape as the guard.
 
 
-def _make_config(repo: Path, *, graph: GraphConfig | None = None) -> Config:
+def _make_config(repo: Path) -> Config:
     # `workspace_id=_WSID`: `_seeded_index` builds through the SOLE global core,
     # which tags chunks with this id; the subsequent
     # delta_update_for_file calls scope by the same id so they match.
@@ -93,39 +89,27 @@ def _make_config(repo: Path, *, graph: GraphConfig | None = None) -> Config:
                 recursive=True,
             ),
         ),
-        graph=graph or GraphConfig(),
         live_reindex=LiveReindexConfig(),
         workspace_id=_WSID,
     )
 
 
-# Seeds go through the generational build (index.db.gen-NNNN + pointer flip),
-# so every raw read/write helper resolves the logical base path to the served
-# generation first — connecting to the bare path creates an empty sibling file.
-# resolve_index_path is a no-op pass-through for hand-seeded legacy-layout
-# fixtures (no pointer present).
+# Seeds go through the generational build (index.db.gen-NNNN + pointer flip)
+# and fresh installs encrypt, so every read/write helper opens through the
+# storage boundary — it resolves both the pointer and the installation-global
+# index key. A raw sqlite3.connect on the logical base path would create an
+# empty plaintext sibling (or fail to read the encrypted generation).
 
 def _chunk_count(db_path: Path) -> int:
-    conn = sqlite3.connect(str(resolve_index_path(db_path)))
+    conn = storage.open_db(str(db_path))
     try:
         return conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     finally:
         conn.close()
 
 
-def _ref_count_for(db_path: Path, dst_path: str) -> int:
-    conn = sqlite3.connect(str(resolve_index_path(db_path)))
-    try:
-        return conn.execute(
-            "SELECT COUNT(*) FROM chunk_references WHERE dst_source_path = ?",
-            (dst_path,),
-        ).fetchone()[0]
-    finally:
-        conn.close()
-
-
 def _source_path_count(db_path: Path, source_path: str) -> int:
-    conn = sqlite3.connect(str(resolve_index_path(db_path)))
+    conn = storage.open_db(str(db_path))
     try:
         return conn.execute(
             "SELECT COUNT(*) FROM chunks WHERE source_path = ?",
@@ -136,8 +120,7 @@ def _source_path_count(db_path: Path, source_path: str) -> int:
 
 
 def _meta(db_path: Path, key: str) -> str | None:
-    conn = sqlite3.connect(str(resolve_index_path(db_path)))
-    conn.row_factory = sqlite3.Row
+    conn = storage.open_db(str(db_path))
     try:
         return storage.get_meta(conn, key)
     finally:
@@ -153,7 +136,7 @@ def _set_watermark(db_path: Path, epoch: float) -> None:
     mtimes it also fixes — making mid-batch-failure re-discovery
     deterministic regardless of the real wall clock.
     """
-    conn = sqlite3.connect(str(resolve_index_path(db_path)))
+    conn = storage.open_db(str(db_path))
     try:
         storage.set_meta(conn, "indexed_at", str(int(epoch)))
         storage.set_meta(conn, "indexed_at_micro", repr(float(epoch)))
@@ -163,26 +146,30 @@ def _set_watermark(db_path: Path, epoch: float) -> None:
 
 
 def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
-    """{chunk_id: (content, all facet columns)} for delta-vs-full parity.
+    """{chunk_id: (content, deterministic facet/coordinate columns)} for
+    delta-vs-full parity.
 
-    Compares the full chunk identity AND every facet column the searcher
-    consults — not just chunk counts — so a delta that lands the right rows
-    with the wrong facets still fails the parity assertion.
+    Compares the full chunk identity AND every deterministic facet/coordinate
+    column the searcher consults — not just chunk counts — so a delta that
+    lands the right rows with the wrong stamps still fails the parity
+    assertion. Occurrence identities and build-clock stamps (observed_at,
+    served_from, revision_occurrence_id, ...) legitimately differ between a
+    delta-updated index and a fresh full build, so they stay out of the
+    snapshot.
     """
-    conn = sqlite3.connect(str(resolve_index_path(db_path)))
-    conn.row_factory = sqlite3.Row
+    conn = storage.open_db(str(db_path))
     try:
         rows = conn.execute(
-            "SELECT id, content, content_type, lifecycle_state, authority, "
-            "facet_confidence, action_vector, corpus_date FROM chunks"
+            "SELECT id, content, content_type, origin, origin_subtype, "
+            "corpus_state, facet_confidence, zone, corpus_date FROM chunks"
         ).fetchall()
     finally:
         conn.close()
     return {
         r["id"]: (
-            r["content"], r["content_type"], r["lifecycle_state"],
-            r["authority"], r["facet_confidence"], r["action_vector"],
-            r["corpus_date"],
+            r["content"], r["content_type"], r["origin"],
+            r["origin_subtype"], r["corpus_state"], r["facet_confidence"],
+            r["zone"], r["corpus_date"],
         )
         for r in rows
     }
@@ -282,6 +269,11 @@ class DeltaUpdateTests(unittest.TestCase):
         self.assertEqual(_chunk_count(self.cfg.index_path), 2)
 
     def tearDown(self) -> None:
+        # The build core's memory projection leaves its encrypted store
+        # connection to garbage collection; on Windows the open handle blocks
+        # TemporaryDirectory cleanup, so collect before removing the tree.
+        import gc
+        gc.collect()
         self._tmp.cleanup()
 
     # ------------------------------------------------------------------
@@ -336,20 +328,9 @@ class DeltaUpdateTests(unittest.TestCase):
     # 3. deleted
     # ------------------------------------------------------------------
 
-    def test_deleted_removes_chunks_and_dst_orphans(self) -> None:
-        """Removing a file drops its chunks and dst-side graph orphan refs."""
-        cfg = _make_config(
-            self.repo,
-            graph=GraphConfig(
-                enabled=True,
-                patterns=(
-                    GraphPattern(
-                        type="code",
-                        regex=r"\b(sec-\d{3}-[a-z]+)\b",
-                    ),
-                ),
-            ),
-        )
+    def test_deleted_removes_chunks(self) -> None:
+        """Removing a file drops every chunk owned by that source path."""
+        cfg = _make_config(self.repo)
         target = self.repo / "docs" / "target.md"
         referrer = self.repo / "docs" / "referrer.md"
         target.write_text(f"## Target\n\nsec-001-target detail. {BODY_A}\n")
@@ -360,8 +341,6 @@ class DeltaUpdateTests(unittest.TestCase):
             _seed_via_global_core(cfg)
 
         target_path = "docs/target.md"
-        initial_dst_refs = _ref_count_for(cfg.index_path, target_path)
-
         target.unlink()
         with _stub_embedder():
             r = indexer.delta_update_for_file(cfg, target)
@@ -371,7 +350,7 @@ class DeltaUpdateTests(unittest.TestCase):
         self.assertGreater(r["deleted"], 0)
 
         # No chunks remain for the deleted path.
-        conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
+        conn = storage.open_db(str(cfg.index_path))
         try:
             remaining = conn.execute(
                 "SELECT COUNT(*) FROM chunks WHERE source_path = ?",
@@ -381,18 +360,9 @@ class DeltaUpdateTests(unittest.TestCase):
             conn.close()
         self.assertEqual(remaining, 0)
 
-        # Dst-side orphan cleanup (indexer.py line 764-769): all
-        # chunk_references rows pointing at the deleted file's path are removed.
-        after_dst_refs = _ref_count_for(cfg.index_path, target_path)
-        self.assertEqual(after_dst_refs, 0)
-
         # inserted_ids empty; deleted_ids populated.
         self.assertEqual(len(r["inserted_ids"]), 0)
         self.assertIsInstance(r["deleted_ids"], list)
-
-        # If graph wired refs initially, assert they were cleaned.
-        if initial_dst_refs > 0:
-            self.assertEqual(after_dst_refs, 0)
 
     # ------------------------------------------------------------------
     # 4. no_match
@@ -508,6 +478,10 @@ class DeltaDurabilityTests(unittest.TestCase):
         self.assertEqual(_chunk_count(self.cfg.index_path), 2)
 
     def tearDown(self) -> None:
+        # See DeltaUpdateTests.tearDown: drop the build's collectable store
+        # handle before removing the tree (Windows unlink-while-open).
+        import gc
+        gc.collect()
         self._tmp.cleanup()
 
     def _full_build_snapshot(self) -> dict[str, tuple]:
@@ -664,8 +638,12 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
     def _seed_shared_index(self) -> None:
         """Build the shared index directly: insert each workspace's single chunk
         with its workspace-namespaced id + workspace_id column. Avoids depending
-        on the global build core; this is a focused delta-path unit.
+        on the global build core; this is a focused delta-path unit. Fixtures go
+        through the shared projected-chunk helper because the writer accepts
+        only fully projected rows.
         """
+        from tests._helpers.chunks import make_chunk, project_chunks
+
         conn = storage.open_db(str(self.shared_index))
         try:
             storage.init_schema(conn, embed_dim=_EMBED_DIM)
@@ -673,13 +651,14 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
                 (self.repo_a, self._WS_A, BODY_A, "Alpha A"),
                 (self.repo_b, self._WS_B, BODY_B, "Beta B"),
             ):
-                chunk = {
-                    "content": f"## {head}\n\n{body}",
-                    "source_path": "docs/notes.md",
-                    "section_path": head,
-                    "source": "docs",
-                    "workspace_id": wsid,
-                }
+                chunk = make_chunk(
+                    f"## {head}\n\n{body}",
+                    source="docs",
+                    source_path="docs/notes.md",
+                    section_path=head,
+                    workspace_id=wsid,
+                )
+                project_chunks([chunk], source_name="docs")
                 storage.insert_chunk(
                     conn, chunk=chunk, embedding=[0.0] * _EMBED_DIM,
                     now_epoch=int(time.time()),
@@ -690,13 +669,16 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
         self.assertEqual(_chunk_count(self.shared_index), 2)
 
     def _ws_rows(self, workspace_id: str) -> list[tuple[str, str]]:
-        conn = sqlite3.connect(str(self.shared_index))
+        conn = storage.open_db(str(self.shared_index))
         try:
-            return conn.execute(
-                "SELECT id, content FROM chunks "
-                "WHERE source_path = ? AND workspace_id = ?",
-                ("docs/notes.md", workspace_id),
-            ).fetchall()
+            return [
+                (r["id"], r["content"])
+                for r in conn.execute(
+                    "SELECT id, content FROM chunks "
+                    "WHERE source_path = ? AND workspace_id = ?",
+                    ("docs/notes.md", workspace_id),
+                ).fetchall()
+            ]
         finally:
             conn.close()
 

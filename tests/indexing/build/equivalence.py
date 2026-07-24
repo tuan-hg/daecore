@@ -6,33 +6,24 @@ from pathlib import Path
 import numpy as np
 
 from daecore import storage
+from daecore.storage.schema import CHUNK_COLUMNS
 
-_CHUNK_COLUMNS = (
-    "id",
-    "source",
-    "source_path",
-    "section_path",
-    "content",
-    "date",
-    "type",
-    "title",
-    "metadata",
-    "content_type",
-    "content_types",
-    "lifecycle_state",
-    "authority",
-    "facet_confidence",
-    "action_vector",
-    "facet_posteriors",
-    "classifier_version",
-    "tau_version",
-    "memory_class",
-    "memory_id",
-    "workspace_id",
-    "zone",
+# Columns that legitimately differ between two independent builds of the same
+# content: occurrence identities fold the build's own served_from boundary into
+# their hashes, the temporal stamps read the build clock, and the row epochs
+# are write times. Everything else on the current chunks schema must match.
+_VOLATILE_COLUMNS = frozenset({
+    "qrel_target_id",
+    "revision_occurrence_id",
     "valid_at",
-    "invalid_at",
-    "corpus_date",
+    "observed_at",
+    "served_from",
+    "created_at",
+    "updated_at",
+})
+
+_CHUNK_COLUMNS = tuple(
+    column for column in CHUNK_COLUMNS if column not in _VOLATILE_COLUMNS
 )
 
 
@@ -60,10 +51,10 @@ def assert_semantic_equivalent(
 ) -> None:
     """Assert that two generations expose the same retrieval semantics.
 
-    Volatile build timestamps, rowids, and checkpoint bookkeeping are excluded.
-    Reused vector ids can be pinned byte-for-byte; fresh inference vectors use a
-    narrow float tolerance so provider-level arithmetic noise is not mistaken
-    for a semantic difference.
+    Volatile build timestamps, occurrence identities, rowids, and checkpoint
+    bookkeeping are excluded. Reused vector ids can be pinned byte-for-byte;
+    fresh inference vectors use a narrow float tolerance so provider-level
+    arithmetic noise is not mistaken for a semantic difference.
     """
     actual = storage.open_db_readonly(actual_path)
     expected = storage.open_db_readonly(expected_path)
@@ -72,15 +63,6 @@ def assert_semantic_equivalent(
         assert _rows(actual, f"SELECT {columns} FROM chunks ORDER BY id") == _rows(
             expected,
             f"SELECT {columns} FROM chunks ORDER BY id",
-        )
-        assert _rows(
-            actual,
-            "SELECT src_chunk_id, dst_source_path, ref_type, confidence "
-            "FROM chunk_references ORDER BY 1, 2, 3",
-        ) == _rows(
-            expected,
-            "SELECT src_chunk_id, dst_source_path, ref_type, confidence "
-            "FROM chunk_references ORDER BY 1, 2, 3",
         )
 
         actual_vectors = _vectors(actual)

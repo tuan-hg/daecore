@@ -216,15 +216,18 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
         self.assertIs(out[1], null_sep)
 
     # ------------------------------------------------------------------
-    # Test 7: facet carry-through (pedigree-floor regression — fail-open closed)
+    # Test 7: coordinate carry-through (salience-floor regression — fail-open closed)
     # ------------------------------------------------------------------
-    def test_merged_entry_carries_facets_and_stays_out_of_floor(self):
-        """A merged entry must keep the stored authority (+ facets) from its
-        siblings (same section → same root), so from_corpus_hit bridges it to
-        `imported` instead of fail-opening to canonical and firing."""
-        facets = {
-            'authority': 'local', 'content_type': 'trap',
-            'action_vector': 'guard', 'lifecycle_state': 'active',
+    def test_merged_entry_carries_coordinates_and_stays_out_of_floor(self):
+        """A merged entry must keep the stored coordinate labels from its
+        siblings (same section → same root), so from_corpus_hit derives the
+        imported entry's provisional standing instead of fail-opening to the
+        declared/canonical default, and a sealed row stays out of the
+        structural salience floor instead of fail-opening to live and firing."""
+        coords = {
+            'origin': 'imported', 'origin_subtype': 'claude',
+            'standing': 'provisional', 'governance': 'mirrored',
+            'content_type': 'trap', 'corpus_state': 'sealed',
             'facet_confidence': None,
             # corpus_date must also survive the merge — a reconstituted incident
             # is one document, so a dropped date silently empties it from the
@@ -232,23 +235,28 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
             'corpus_date': '2026-05-31',
         }
         issue = {**_entry('issue body', section_path='ErrA :: Issue', title='ErrA',
-                          source_path='docs/daecore/rfcs/errors.md', score=0.8), **facets}
+                          source_path='docs/daecore/rfcs/errors.md', score=0.8), **coords}
         fix = {**_entry('fix body', section_path='ErrA :: Fix', title='ErrA',
-                        source_path='docs/daecore/rfcs/errors.md', score=0.7), **facets}
+                        source_path='docs/daecore/rfcs/errors.md', score=0.7), **coords}
 
         out = reconstitute_errors_entries([issue, fix])
         self.assertEqual(len(out), 1)
         merged = out[0]
-        self.assertEqual(merged['authority'], 'local')
+        self.assertEqual(merged['origin'], 'imported')
+        self.assertEqual(merged['origin_subtype'], 'claude')
+        self.assertEqual(merged['standing'], 'provisional')
+        self.assertEqual(merged['governance'], 'mirrored')
         self.assertEqual(merged['content_type'], 'trap')
-        self.assertEqual(merged['action_vector'], 'guard')
-        self.assertEqual(merged['lifecycle_state'], 'active')
+        self.assertEqual(merged['corpus_state'], 'sealed')
         self.assertEqual(merged['corpus_date'], '2026-05-31')
 
-        # End-to-end: the merged local entry must NOT be floor-eligible.
+        # End-to-end: the merged sealed/imported entry must NOT be floor-eligible.
+        from daecore.memory.coordinates import salience_floor
         from daecore.salience.candidate import SalienceCandidate
-        from daecore.salience.gate import _FLOOR_CLASSES
         cand = SalienceCandidate.from_corpus_hit(merged)
-        self.assertEqual(cand.epistemic_class, 'imported')
-        self.assertNotIn(cand.epistemic_class, _FLOOR_CLASSES)
-        self.assertEqual(cand.action_vector, 'guard')
+        self.assertEqual(cand.standing, 'provisional')
+        self.assertEqual(cand.corpus_state, 'sealed')
+        self.assertFalse(salience_floor(
+            in_index=True, attention=cand.attention,
+            corpus_state=cand.corpus_state,
+        ))

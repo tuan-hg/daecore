@@ -44,24 +44,24 @@ class SalienceAuditTests:
         row = _read(log)[0]
         assert row['session'] == 's7' and row['zone'] == 'ledger'
 
-    def test_fired_facets_and_classes_recorded(self, tmp_path, monkeypatch) -> None:
-        # Per-record facet + pedigree make the observation-vs-actionable and trust
-        # mix measurable from the log (otherwise only the count is known).
+    def test_fired_facets_and_standings_recorded(self, tmp_path, monkeypatch) -> None:
+        # Per-record facet + standing make the observation-vs-actionable and
+        # trust mix measurable from the log (otherwise only the count is known).
         log = self._log(tmp_path, monkeypatch)
         salience_audit.append_decision(
             decision='fire', fired=2,
             fired_facets=['trap', 'observation'],
-            fired_classes=['agent_authored', 'canonical'],
+            fired_standings=['provisional', 'canonical'],
         )
         row = _read(log)[0]
         assert row['fired_facets'] == ['trap', 'observation']
-        assert row['fired_classes'] == ['agent_authored', 'canonical']
+        assert row['fired_standings'] == ['provisional', 'canonical']
 
     def test_skip_omits_fired_facets(self, tmp_path, monkeypatch) -> None:
         log = self._log(tmp_path, monkeypatch)
         salience_audit.append_decision(decision='skip', reasons=('rate_limited',))
         row = _read(log)[0]
-        assert 'fired_facets' not in row and 'fired_classes' not in row
+        assert 'fired_facets' not in row and 'fired_standings' not in row
 
     def test_fired_record_ids_and_duration_recorded(self, tmp_path, monkeypatch) -> None:
         log = self._log(tmp_path, monkeypatch)

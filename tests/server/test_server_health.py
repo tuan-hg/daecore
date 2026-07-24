@@ -7,7 +7,6 @@ Starlette plumbing is a thin layer over JSONResponse.
 """
 from __future__ import annotations
 
-import sqlite3
 import sys
 import types
 from pathlib import Path
@@ -61,11 +60,12 @@ class TestHealthSnapshot:
 
     def test_last_index_duration_reader_is_read_only(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        from daecore import storage
         from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
         from daecore.server import transport as server_daemon
 
         index_path = tmp_path / 'index.db'
-        conn = sqlite3.connect(index_path)
+        conn = storage.open_db(index_path)
         try:
             conn.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT)')
             conn.execute(
@@ -73,6 +73,10 @@ class TestHealthSnapshot:
                 (LAST_INDEX_DURATION_MS_META, '1234.500'),
             )
             conn.commit()
+            # open_db leaves persistent WAL journal mode, under which even a
+            # true read-only open materializes '-wal'. Flip back to DELETE so
+            # a WAL sidecar after the read is unambiguous writer evidence.
+            conn.execute('PRAGMA journal_mode=DELETE')
         finally:
             conn.close()
 
@@ -87,11 +91,12 @@ class TestHealthSnapshot:
 
     def test_last_index_duration_reader_ignores_invalid_metadata(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        from daecore import storage
         from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
         from daecore.server import transport as server_daemon
 
         index_path = tmp_path / 'index.db'
-        conn = sqlite3.connect(index_path)
+        conn = storage.open_db(index_path)
         try:
             conn.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT)')
             conn.execute(

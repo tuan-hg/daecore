@@ -3,8 +3,8 @@ hard-correction primitive.
 
 SAC is the second (and only other) way a memory leaves recall, paired with
 ``forget``. Where ``forget`` removes content entirely, SAC is **lossless**: the
-target is retired from recall (``state=SUPERSEDED`` + ``lifecycle_state='superseded'``)
-yet preserved on disk — bi-temporally queryable, available as a training
+target's valid interval is closed and the row remains bi-temporally queryable,
+available as a training
 hard-negative, and reversible at any time. Equilibrium (a bounded
 *recallable* set) without sacrificing the "brain without the forgetting flaw"
 differentiator: only ``forget`` evicts content.
@@ -14,17 +14,12 @@ Two correction shapes share one mutation definition:
 * **retire**            — supersede with no replacement (``superseded_by`` stays None)
 * **correct-with-new**  — supersede the target in favour of a freshly authored record
 
-Source-anchored classes (``canonical`` / ``imported`` / ``expertise_canonical``)
-are refused: their content re-syncs from an external source, so a supersede would
-be silently undone by the next reindex — the correct fix is to edit the source.
-The check is a deny-set, not an allow-set, so a future epistemic class cannot
-quietly become supersedable.
+Mirrored origins are refused because their content re-syncs from an external
+source. Authored and derived records are owned here and may be corrected.
 
-The field-mutation core (:func:`apply_supersession_fields`) is shared with the
-conflict resolver so there is exactly one definition of "mark this record
-superseded"; each caller owns its own persistence and event semantics (the
-resolver keeps emitting ``RESOLVED``; SAC emits ``SUPERSEDED`` with a revert
-snapshot).
+The field-mutation core (:func:`apply_supersession_fields`) is shared by every
+correction shape so there is exactly one definition of "mark this record
+superseded". SAC emits ``SUPERSEDED`` with a revert snapshot.
 """
 from __future__ import annotations
 
@@ -37,33 +32,15 @@ from daecore.memory.action_preflight import (
     MemoryActionValidationError,
     ensure_evidence_refs_available,
 )
-from daecore.memory.policy import TERMINAL_STATES
+from daecore.memory.coordinate_runtime import correction_rights
 from daecore.memory.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
-    MemoryState,
     format_time,
     parse_time,
     utc_now,
 )
-
-# Epistemic classes whose content is owned by an external source a reindex would
-# restore. Superseding them is refused; edit the source instead. Deny-set,
-# not allow-set: an unrecognised/future class is NOT treated as source-anchored,
-# so the fail-direction is "supersedable" only for genuinely generated records —
-# the generated-only guard lives in `is_source_anchored` returning False here.
-SOURCE_ANCHORED_CLASSES = frozenset({'canonical', 'imported', 'expertise_canonical'})
-
-# Narrower deny-set for annotate: unlike supersede/merge, annotate is
-# non-mutating (a side-signal denormalised onto the record; content, state, and
-# lifecycle stay untouched), so it gets its own deny-set rather than reusing
-# SOURCE_ANCHORED_CLASSES. Correction-asymmetry ruling: imported records are
-# annotatable despite being refused for supersede/merge; only the
-# corpus-anchored classes (canonical, expertise_canonical) refuse annotate too.
-# Deny-set, not allow-set — an unrecognised/future class is never denied by
-# default.
-ANNOTATE_DENY_CLASSES = frozenset({'canonical', 'expertise_canonical'})
 
 # Authorship chain lives in metadata (no schema bump): no v1 reader filters on it
 # — revert keys off `correction_id`, authority is trivial — so a first-class
@@ -77,11 +54,11 @@ _AUTHORS_CAP = 32  # bound a long correction lineage so it can't bloat a record
 # minted — never a pre-existing record that new_content happened to collapse onto.
 SAC_REPLACEMENT_MARKER = '_sac_corrects'
 
-# Marker on a replacement minted HIDDEN (state=superseded) by a replace-correction,
-# cleared when the paired supersession activates it in the same atomic commit. Its
+# Marker on a replacement minted with a closed validity interval, cleared when
+# the paired supersession activates it in the same atomic commit. Its
 # presence on a still-hidden record marks an interrupted correction a content-
 # addressed retry (or a doctor sweep) can complete — and distinguishes the record
-# from a genuine tombstone (it also carries lifecycle_state='active').
+# from a genuinely retired revision.
 SAC_PENDING_WINNER_MARKER = '_sac_pending_winner'
 
 # Denormalized correction provenance stamped on the WINNER at supersede time:
@@ -146,17 +123,23 @@ def _recheck_evidence_refs(
 
 
 def is_source_anchored(record: MemoryRecord) -> bool:
-    """True when the record's content re-syncs from an external source, so a
-    supersede would be undone by reindex. Deny-set check: only the
-    three source-anchored classes match; every generated class is supersedable."""
-    return (record.epistemic_class or '') in SOURCE_ANCHORED_CLASSES
+    """Return whether external source authority denies supersede/merge."""
+
+    supersede, _merge, _annotate = correction_rights(
+        origin=record.origin.value,
+        is_corpus=False,
+    )
+    return not supersede
 
 
 def is_annotate_denied(record: MemoryRecord) -> bool:
-    """True when the record refuses annotate too — the corpus-anchored classes
-    only (canonical / expertise_canonical). Narrower than `is_source_anchored`:
-    imported records are source-anchored for supersede/merge but ARE annotatable."""
-    return (record.epistemic_class or '') in ANNOTATE_DENY_CLASSES
+    """Return whether origin authority denies a non-mutating annotation."""
+
+    _supersede, _merge, annotate = correction_rights(
+        origin=record.origin.value,
+        is_corpus=False,
+    )
+    return not annotate
 
 
 def new_correction_id(target_id: str, now: datetime, reason: str) -> str:
@@ -216,21 +199,15 @@ def append_author(record: MemoryRecord, entry: dict[str, Any]) -> None:
 def capture_snapshot(record: MemoryRecord) -> dict[str, Any]:
     """Snapshot the fields revert must restore, taken BEFORE any mutation.
 
-    Captured up front (never after a partial mutation) — the content_rekey
-    mixed-liveness trap is exactly the failure of snapshotting post-mutation."""
+    Captured up front, never after a partial mutation."""
     return {
-        'state': record.state.value,
-        'lifecycle_state': record.lifecycle_state,
         'superseded_by': record.superseded_by,
         'superseded_at': format_time(record.superseded_at) if record.superseded_at else None,
         'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
-        'facet_confidence': record.facet_confidence,
     }
 
 
 def _restore_snapshot(record: MemoryRecord, snapshot: dict[str, Any], *, now: datetime) -> None:
-    record.state = MemoryState(snapshot['state'])
-    record.lifecycle_state = snapshot['lifecycle_state']
     record.superseded_by = snapshot.get('superseded_by')
     record.superseded_at = (
         parse_time(snapshot['superseded_at']) if snapshot.get('superseded_at') else None
@@ -238,15 +215,25 @@ def _restore_snapshot(record: MemoryRecord, snapshot: dict[str, Any], *, now: da
     record.invalid_at = (
         parse_time(snapshot['invalid_at']) if snapshot.get('invalid_at') else None
     )
-    # The snapshot's score is audit evidence, not restore authority.  A record
-    # may have been re-stamped while the correction was active; its current
-    # classifier stamp remains the sole source of facet_confidence.  Earlier
-    # snapshots may also carry the retired overloaded ``confidence`` key.
     record.updated_at = now
 
 
+def _matches_correction_revision(
+    record: MemoryRecord,
+    event: MemoryEvent,
+    winner_id: str | None,
+) -> bool:
+    """Return whether ``record`` is still closed by exactly ``event``."""
+
+    return (
+        not record.is_current
+        and record.invalid_at == event.created_at
+        and record.superseded_by == winner_id
+    )
+
+
 # --------------------------------------------------------------------------
-# The single "mark this record superseded" definition (shared with resolver)
+# The single "mark this record superseded" definition
 # --------------------------------------------------------------------------
 
 def apply_supersession_fields(
@@ -255,27 +242,18 @@ def apply_supersession_fields(
     *,
     now: datetime,
 ) -> None:
-    """Mutate `target` into the superseded state on BOTH orthogonal axes.
-
-    Sets the runtime axis (``state`` — what recall hides on via TERMINAL_STATES)
-    AND the ontological axis (``lifecycle_state`` — what content_rekey, the index
-    projection, and the content migration consume), plus ``superseded_at`` and the
-    ``winner`` back-link. This is the one definition both the conflict resolver and
-    SAC use, eliminating the prior split-brain where each path set only one axis.
+    """Close ``target``'s validity interval and link an optional successor.
 
     Mutates in place; does NOT persist and does NOT emit events — callers own
     persistence and event semantics. ``conflict_count`` is deliberately untouched
-    (a conflict-resolution concern the resolver adds itself, not a property of
-    supersession).
+    (higher-level conflict metadata is not a property of supersession).
 
-    ``winner=None`` is a pure retire: ``superseded_by`` stays None. The
-    is-superseded discriminator is ``state``/``superseded_at``, never
-    ``superseded_by is not None``.
+    ``winner=None`` is a pure retire: the interval closes without claiming a
+    successor. A replacement sets both successor fields.
     """
-    target.state = MemoryState.SUPERSEDED
-    target.lifecycle_state = 'superseded'
-    target.superseded_at = now
+    target.invalid_at = now
     target.superseded_by = winner.id if winner is not None else None
+    target.superseded_at = now if winner is not None else None
     target.updated_at = now
     if winner is not None:
         winner.linked_memory_ids = sorted(set(winner.linked_memory_ids).union([target.id]))
@@ -288,49 +266,29 @@ def apply_supersession_fields(
 # the event that carries its revert snapshot are durable together.
 # --------------------------------------------------------------------------
 
-def _commit_correction_under_lock(store: Any, mutate, *, event_before_record: bool) -> Any:
-    """Persist a correction's record mutations AND its event in one lock hold.
+def _commit_correction_under_lock(store: Any, mutate) -> Any:
+    """Persist a correction's records, events, and projections atomically.
 
     ``mutate(records)`` receives the record map read fresh INSIDE the lock (never a
     stale pre-lock copy), enforces its preconditions — raising ``CorrectionError``
     to abort with nothing written — mutates the intended records in place, and
-    returns ``(events, result)``. Re-read + precondition + write all happen under
-    one lock, which fixes the stale-overwrite clobber that ``update_many`` leaves
-    open (it overwrites whole records from caller objects read before the lock —
-    the hazard ``patch_matching_under_lock`` documents).
-
-    Records and events live in SEPARATE files, so one lock hold cannot make the two
-    writes a single atomic commit; a crash can still land between them. ``mutate``
-    therefore orders the two writes so the surviving partial state is always the
-    benign one, and the caller declares which order via ``event_before_record``:
-
-    * ``True`` (supersede): append the SUPERSEDED event (the revert handle) BEFORE
-      hiding the record. A crash that hides the record cannot leave it hidden
-      without its handle; a crash before the hide leaves a dangling event over a
-      still-live record (revert refuses on the state check — benign).
-    * ``False`` (revert): write the RESTORED record BEFORE the CORRECTION_REVERTED
-      event. A crash leaves the target restored (or, before the restore, still
-      superseded and retryable) — never stuck-superseded-but-marked-reverted, which
-      a dangling REVERTED event would otherwise cause.
-
-    CAUTION: this writes the records map directly and does NOT run ``validate_record``
-    (which ``update_many`` / ``save_record`` apply before persisting). Today's SAC
-    mutations only touch state / lifecycle_state / superseded_at / authors /
-    metadata — all of which keep a valid record valid. A future ``mutate`` that
-    edits enum or temporal fields (``valid_at``/``invalid_at``) must validate the
-    record itself, or it can persist a record ``from_dict`` would later reject.
+    returns ``(events, result, changed)`` where ``changed`` lists exactly the
+    records it mutated. Only those rows are written — the closure is the
+    authority on what it touched, so the commit never has to diff the whole
+    store. The SQLCipher backend commits those rows, their audit events, and
+    projection obligations in one ``BEGIN IMMEDIATE`` transaction.
     """
     with store._locked():
         records = store._backend._read_records()
-        events, result = mutate(records)
-        if event_before_record:
-            for event in events:
-                store._backend._append_event_unlocked(event)
-            store._backend._write_records(records)
-        else:
-            store._backend._write_records(records)
-            for event in events:
-                store._backend._append_event_unlocked(event)
+        events, result, changed = mutate(records)
+        # Defensive dedup: a closure may report the same record twice (e.g. a
+        # target that is also the cycle-back winner in a pathological chain).
+        changed = list({id(record): record for record in changed}.values())
+        from daecore.memory.validation import validate_record
+
+        for record in changed:
+            validate_record(record)
+        store._backend.commit_correction(changed, events)
     return result
 
 
@@ -361,7 +319,7 @@ def supersede_record(
     revert retires exactly that replacement and never a bystander.
 
     ``activate_winner`` closes the replace crash-window: the caller mints the
-    replacement HIDDEN (``state=superseded`` + the pending marker) so a crash
+    replacement with a closed interval plus the pending marker so a crash
     before this commit leaves it out of recall, then sets ``activate_winner`` so
     THIS commit flips the pending winner to ACTIVE in the SAME write that hides
     the target — recall never sees both. The flip is gated on the pending marker,
@@ -393,14 +351,14 @@ def supersede_record(
         target = records.get(target_id)
         if target is None:
             raise CorrectionError(f'supersede target {target_id!r} not found')
-        if target.state in TERMINAL_STATES:
+        if not target.is_current:
             raise CorrectionError(
-                f'{target_id!r} is already retired (state={target.state.value}); '
+                f'{target_id!r} is already retired; '
                 'nothing to supersede'
             )
         if is_source_anchored(target):
             raise CorrectionError(
-                f'{target_id!r} is source-anchored ({target.epistemic_class}); edit the '
+                f'{target_id!r} is source-anchored ({target.origin.value}); edit the '
                 'source document instead — a supersede would be undone by the next reindex'
             )
         snapshot = capture_snapshot(target)  # fresh, BEFORE mutation
@@ -415,16 +373,18 @@ def supersede_record(
             wmeta = dict(fresh_winner.metadata or {})
             if (
                 activate_winner
-                and fresh_winner.state == MemoryState.SUPERSEDED
+                and not fresh_winner.is_current
                 and wmeta.get(SAC_PENDING_WINNER_MARKER) == target.id
             ):
-                # The replacement was minted hidden (state=superseded) so a crash
+                # The replacement was minted with a closed interval so a crash
                 # before this commit kept it out of recall. Activate it in the SAME
                 # write that hides the target — recall never sees both — and drop
                 # the pending marker now the correction has completed. Gated on the
                 # marker, so a pre-existing record new_content collapsed onto (no
                 # marker) is never resurrected here.
-                fresh_winner.state = MemoryState.ACTIVE
+                fresh_winner.invalid_at = None
+                fresh_winner.superseded_by = None
+                fresh_winner.superseded_at = None
                 wmeta.pop(SAC_PENDING_WINNER_MARKER, None)
                 fresh_winner.updated_at = now
                 winner_activated = True
@@ -473,11 +433,12 @@ def supersede_record(
             'winner_id': winner_id,
             'mode': 'replace' if winner_id is not None else 'retire',
         }
-        return [event], result
+        # fresh_winner (when present) took supersession back-links and possibly
+        # the activation flip; a vanished winner mutated only a stale copy.
+        changed = [target] if fresh_winner is None else [target, fresh_winner]
+        return [event], result, changed
 
-    # Event-before-record: the SUPERSEDED event carries the revert snapshot, so it
-    # must be durable before the record is hidden — never hide without the handle.
-    return _commit_correction_under_lock(store, _mutate, event_before_record=True)
+    return _commit_correction_under_lock(store, _mutate)
 
 
 # --------------------------------------------------------------------------
@@ -505,10 +466,8 @@ def merge_records(
     (lossless, preserved on disk) and back-linked to ``winner``; the winner carries
     multi-valued provenance (every merged target id) plus :data:`SAC_MERGE_MARKER`,
     so a later :func:`revert_correction` restores ALL targets and retires the winner
-    as a pure retire. All N hides + the winner activation land in ONE record-file
-    write, so atomicity is identical to a single supersede: a crash leaves nothing
-    hidden (retry-clean) or everything hidden behind durable events — never a torn
-    subset.
+    as a pure retire. All N interval closures, events, and winner activation land
+    in one SQLCipher transaction.
 
     ``winner`` is required (a merge always replaces); ``winner.id`` must not be a
     target; ≥2 distinct targets are required (one target is a plain supersede, not a
@@ -555,14 +514,14 @@ def merge_records(
             target = records.get(tid)
             if target is None:
                 raise CorrectionError(f'merge target {tid!r} not found')
-            if target.state in TERMINAL_STATES:
+            if not target.is_current:
                 raise CorrectionError(
-                    f'{tid!r} is already retired (state={target.state.value}); '
+                    f'{tid!r} is already retired; '
                     'nothing to merge'
                 )
             if is_source_anchored(target):
                 raise CorrectionError(
-                    f'{tid!r} is source-anchored ({target.epistemic_class}); edit the '
+                    f'{tid!r} is source-anchored ({target.origin.value}); edit the '
                     'source document instead — a merge would be undone by the next reindex'
                 )
             resolved.append(target)
@@ -614,10 +573,12 @@ def merge_records(
             wmeta = dict(fresh_winner.metadata or {})
             if (
                 activate_winner
-                and fresh_winner.state == MemoryState.SUPERSEDED
+                and not fresh_winner.is_current
                 and wmeta.get(SAC_PENDING_WINNER_MARKER) in targets
             ):
-                fresh_winner.state = MemoryState.ACTIVE
+                fresh_winner.invalid_at = None
+                fresh_winner.superseded_by = None
+                fresh_winner.superseded_at = None
                 wmeta.pop(SAC_PENDING_WINNER_MARKER, None)
                 fresh_winner.updated_at = now
                 winner_activated = True
@@ -641,11 +602,10 @@ def merge_records(
             'winner_id': winner_id,
             'mode': 'merge',
         }
-        return events, result
+        changed = list(resolved) if fresh_winner is None else [*resolved, fresh_winner]
+        return events, result, changed
 
-    # Event-before-record (same as supersede): the SUPERSEDED events carry the revert
-    # snapshots, so they must be durable before any target is hidden.
-    return _commit_correction_under_lock(store, _mutate, event_before_record=True)
+    return _commit_correction_under_lock(store, _mutate)
 
 
 # --------------------------------------------------------------------------
@@ -733,15 +693,10 @@ def revert_correction(
         target = records.get(target_id)
         if target is None:
             raise CorrectionError(f"correction {correction_id!r} target {target_id!r} not found")
-        if target.state != MemoryState.SUPERSEDED:
-            # Re-checked INSIDE the commit lock: the supersession is no longer the
-            # record's live state (re-superseded or otherwise mutated since).
-            # Restoring the snapshot would clobber that — refuse. This is also the
-            # idempotency guard: a second revert finds the target already restored
-            # (state != SUPERSEDED) and aborts here with nothing written.
+        if not _matches_correction_revision(target, event, winner_id):
             raise CorrectionError(
-                f"correction {correction_id!r} target {target.id!r} is not in a superseded "
-                f'state (state={target.state.value}); refusing to overwrite it'
+                f"correction {correction_id!r} no longer owns target "
+                f"{target.id!r}; refusing to overwrite its current revision"
             )
         if cycle_back_winner:
             # Fail-closed against forking the chain: if this correction's authored
@@ -754,7 +709,7 @@ def revert_correction(
             if (
                 w is not None
                 and (w.metadata or {}).get(SAC_REPLACEMENT_MARKER) == target_id
-                and w.state in TERMINAL_STATES
+                and not w.is_current
                 and w.superseded_by not in (None, target_id)
             ):
                 raise CorrectionError(
@@ -767,6 +722,7 @@ def revert_correction(
             runtime=runtime, session=session, action='reverted',
             now=now, correction_id=correction_id,
         ))
+        changed = [target]
         if cycle_back_winner:
             winner = records.get(winner_id)
             # Cycle back only a replacement THIS correction authored (marked at
@@ -774,20 +730,17 @@ def revert_correction(
             # a pre-existing record — that shared record must not be retired here.
             if (
                 winner is not None
-                and winner.state != MemoryState.SUPERSEDED
+                and winner.is_current
                 and (winner.metadata or {}).get(SAC_REPLACEMENT_MARKER) == target.id
             ):
                 # Cycle the authored replacement back out of recall, pointing at the
                 # restored original (lossless — the replacement is retired, not deleted).
-                winner.state = MemoryState.SUPERSEDED
-                winner.lifecycle_state = 'superseded'
-                winner.superseded_at = now
-                winner.superseded_by = target.id
-                winner.updated_at = now
+                apply_supersession_fields(winner, target, now=now)
                 append_author(winner, build_author_entry(
                     runtime=runtime, session=session, action='reverted',
                     now=now, correction_id=correction_id,
                 ))
+                changed.append(winner)
         event_out = MemoryEvent(
             record_id=target.id,
             event_type=MemoryEventType.CORRECTION_REVERTED,
@@ -804,16 +757,14 @@ def revert_correction(
         result = {
             'correction_id': correction_id,
             'target_id': target.id,
-            'restored_state': target.state.value,
+            'restored_attention': target.attention.value,
+            'restored_current': target.is_current,
             'replacement_retired': cycle_back_winner,
             'winner_id': winner_id,
         }
-        return [event_out], result
+        return [event_out], result, changed
 
-    # Record-before-event: restore the target before the REVERTED marker, so a
-    # crash never leaves it stuck superseded with a REVERTED event that would block
-    # a retry. A missing REVERTED event over a restored record is benign.
-    return _commit_correction_under_lock(store, _mutate, event_before_record=False)
+    return _commit_correction_under_lock(store, _mutate)
 
 
 def _revert_merge(
@@ -828,9 +779,7 @@ def _revert_merge(
 ) -> dict[str, Any]:
     """Restore EVERY target of an N→1 merge and retire the consolidated winner.
 
-    Mirrors single revert's record-before-event ordering, but over N targets in ONE
-    mutate (one record-file write) so the restore is atomic — a crash leaves all
-    targets restored (REVERTED events may be lost, retry-safe) or none. The winner
+    Restores all targets and retires the winner in one SQLCipher transaction. The winner
     is a PURE RETIRE (``superseded_by=None``): a merged winner has no single
     predecessor to point at. All-or-nothing: if any target can no longer be cleanly
     restored (forgotten, or already restored), the whole revert refuses with nothing
@@ -844,6 +793,10 @@ def _revert_merge(
         (e.metadata or {})['target_id']: (e.metadata or {})['snapshot']
         for e in events
     }
+    event_by_target = {
+        (e.metadata or {})['target_id']: e
+        for e in events
+    }
 
     def _mutate(records):
         # Fail-closed against forking the chain: if the consolidated winner was
@@ -855,7 +808,7 @@ def _revert_merge(
         if (
             _w is not None
             and (_w.metadata or {}).get(SAC_MERGE_MARKER)
-            and _w.state in TERMINAL_STATES
+            and not _w.is_current
             and _w.superseded_by is not None
         ):
             raise CorrectionError(
@@ -874,10 +827,14 @@ def _revert_merge(
                 raise CorrectionError(
                     f"merge {correction_id!r} target {tid!r} not found"
                 )
-            if target.state != MemoryState.SUPERSEDED:
+            if not _matches_correction_revision(
+                target,
+                event_by_target[tid],
+                winner_id,
+            ):
                 raise CorrectionError(
-                    f"merge {correction_id!r} target {tid!r} is not in a superseded "
-                    f'state (state={target.state.value}); refusing to overwrite it'
+                    f"merge {correction_id!r} no longer owns target {tid!r}; "
+                    'refusing to overwrite its current revision'
                 )
             resolved.append(target)
 
@@ -913,39 +870,36 @@ def _revert_merge(
             prov = (winner.metadata or {}).get(SAC_CORRECTION_PROVENANCE_KEY) if winner else None
             if (
                 winner is not None
-                and winner.state != MemoryState.SUPERSEDED
+                and winner.is_current
                 and (winner.metadata or {}).get(SAC_MERGE_MARKER)
                 and prov is not None
                 and prov.get('correction_id') == correction_id
             ):
-                winner.state = MemoryState.SUPERSEDED
-                winner.lifecycle_state = 'superseded'
-                winner.superseded_at = now
-                winner.superseded_by = None  # merged winner has no single predecessor
-                winner.updated_at = now
+                apply_supersession_fields(winner, None, now=now)
                 append_author(winner, build_author_entry(
                     runtime=runtime, session=session, action='reverted',
                     now=now, correction_id=correction_id,
                 ))
                 winner_retired = True
 
+        changed = list(resolved)
+        if winner_retired:
+            changed.append(winner)
         result = {
             'correction_id': correction_id,
             # `target_id` (scalar) kept for result-shape parity with single revert;
             # `target_ids` is the full restored set.
             'target_id': resolved[0].id,
             'target_ids': [t.id for t in resolved],
-            'restored_state': resolved[0].state.value,
+            'restored_attention': resolved[0].attention.value,
+            'restored_current': resolved[0].is_current,
             'replacement_retired': winner_retired,
             'winner_id': winner_id,
             'mode': 'merge',
         }
-        return events_out, result
+        return events_out, result, changed
 
-    # Record-before-event (same as single revert): restores are durable before the
-    # REVERTED markers, so a crash never strands a target superseded behind a
-    # REVERTED event.
-    return _commit_correction_under_lock(store, _mutate, event_before_record=False)
+    return _commit_correction_under_lock(store, _mutate)
 
 
 # --------------------------------------------------------------------------
@@ -1060,7 +1014,7 @@ def annotate_record(
             raise CorrectionError(f'annotate target {target_id!r} not found')
         if is_annotate_denied(target):
             raise CorrectionError(
-                f'{target_id!r} is corpus-anchored ({target.epistemic_class}); its '
+                f'{target_id!r} is source-anchored ({target.origin.value}); its '
                 'content re-syncs from a source document, so an annotation would be '
                 'lost on reindex — reference the source via evidence_refs instead'
             )
@@ -1100,16 +1054,12 @@ def annotate_record(
             'annotation_class': annotation_class,
             'annotation_count': len(annotations_for(target)),
         }
-        return [event], result
+        return [event], result, [target]
 
-    # Record-before-event: the annotation lives ON the record (recall surfaces it);
-    # the ANNOTATED event is the audit duplicate, so a failure that persists the
-    # annotation without its event is the benign side.
-    return _commit_correction_under_lock(store, _mutate, event_before_record=False)
+    return _commit_correction_under_lock(store, _mutate)
 
 
 __all__ = [
-    'ANNOTATE_DENY_CLASSES',
     'ANNOTATION_CLASSES',
     'ANNOTATIONS_KEY',
     'AUTHORS_KEY',
@@ -1118,7 +1068,6 @@ __all__ = [
     'SAC_MERGE_MARKER',
     'SAC_PENDING_WINNER_MARKER',
     'SAC_REPLACEMENT_MARKER',
-    'SOURCE_ANCHORED_CLASSES',
     'annotate_record',
     'annotation_summary',
     'annotations_for',

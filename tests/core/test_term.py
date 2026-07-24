@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from daecore import term
+from daecore.storage.schema import SCHEMA_VERSION
 from tests.term.shape import terminal_screen
 
 
@@ -41,23 +42,6 @@ class TestConfirm:
         monkeypatch.setattr(sys, "stdin", _NoTTY())
         with pytest.raises(RuntimeError):
             term.confirm("ok?", stream=io.StringIO())
-
-
-class TestRenderPanel:
-    """render_panel folded into panel: one flat titled block, stderr default kept."""
-
-    def test_renders_flat_titled_block_with_aligned_rows(self):
-        out = io.StringIO()
-        term.render_panel("Title", [("a", "1"), ("bb", "22")], stream=out)
-        text = out.getvalue()
-        # Borderless flat block: title line, then right-aligned dim labels.
-        assert text.splitlines() == ["", "Title", "   a  1", "  bb  22"]
-        assert "\x1b[" not in text   # no escapes on a captured stream
-
-    def test_empty_rows_still_render_title(self):
-        out = io.StringIO()
-        term.render_panel("Hello", [], stream=out)
-        assert out.getvalue().splitlines() == ["", "Hello"]
 
 
 class TestCapabilityDetection:
@@ -116,9 +100,11 @@ class TestStatusHelpers:
 
     def test_panel_is_borderless_flat_block(self):
         out = io.StringIO()
-        term.panel("ctx", [("version", "0.1.0"), ("index", "v13.1")], stream=out)
+        index_version = f"v{SCHEMA_VERSION}"
+        term.panel("ctx", [("version", "0.1.0"), ("index", index_version)], stream=out)
         text = out.getvalue()
-        assert "ctx" in text and "version  0.1.0" in text and "index  v13.1" in text
+        assert "ctx" in text and "version  0.1.0" in text
+        assert f"index  {index_version}" in text
         for ch in "╭╮╰╯│+|":  # no border chars on any tier
             assert ch not in text
 

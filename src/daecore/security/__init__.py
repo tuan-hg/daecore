@@ -1,8 +1,6 @@
 """Security primitives for at-rest encryption.
 
-Loaded configs default generated-memory storage to SQLCipher for fresh homes.
-The low-level ``encryption_enabled()`` helper remains false when called without
-a config or environment override so tests and legacy helper paths stay isolated.
+At-rest encryption is mandatory for generated memory and retrieval indexes.
 """
 
 from daecore.security import (

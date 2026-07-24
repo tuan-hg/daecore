@@ -12,20 +12,22 @@ from daecore.daemon.maintenance.verification import (
     installation_identity_sha256,
     verify_reopen_state,
 )
+from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+from daecore.storage.schema import SCHEMA_VERSION
 
 
 def _identity(seed: str = "a", *, captured_at: str = "2026-07-17T12:00:00Z"):
     return InstallationIdentity(
         runtime_fingerprint=seed * 32,
         store_semantic_sha256=seed * 64,
-        store_schema_version="8",
+        store_schema_version=str(ENCRYPTED_SCHEMA_VERSION),
         store_record_count=12,
         projection_outbox_count=2,
         projection_outbox_max_seq=19,
         index_generation=7,
         index_pointer_sha256=seed * 64,
         index_semantic_sha256=seed * 64,
-        index_schema_version="13.1",
+        index_schema_version=str(SCHEMA_VERSION),
         index_config_hash=seed * 16,
         index_chunk_count=120,
         source_indexed_at_micro="1784300000.25",

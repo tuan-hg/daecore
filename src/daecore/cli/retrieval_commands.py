@@ -51,6 +51,38 @@ def _format_duration_ms(raw: str | float | None) -> str:
     return format_duration_ms_with_seconds(raw, placeholder='?')
 
 
+def _render_refresh_partial_warnings(
+    *,
+    memory_projection_degraded: bool,
+    memory_projection_error_type: str | None,
+    publication_incomplete,
+) -> None:
+    """Render the shared partial-publication verdict for every refresh path."""
+
+    if publication_incomplete:
+        term.step(
+            'warn',
+            'publication did not complete',
+            detail=(
+                f'{publication_incomplete}; the published generation is being '
+                'served and a rerun completes it'
+            ),
+            stream=sys.stderr,
+        )
+    if memory_projection_degraded:
+        term.step(
+            'warn',
+            'memory projection incomplete',
+            detail=(
+                f'{memory_projection_error_type or "unknown error"}; '
+                'corpus index published without memory vectors'
+            ),
+            stream=sys.stderr,
+        )
+    if publication_incomplete or memory_projection_degraded:
+        term.fix_hint('daecore refresh --all', stream=sys.stderr)
+
+
 def _truncate_at_sentence_boundary(text: str, max_chars: int = _SNIPPET_WINDOW) -> str:
     text = (text or '').strip()
     if len(text) <= max_chars:
@@ -163,61 +195,6 @@ def _require_registered_workspace(args) -> bool:
     term.step('fail', 'workspace is not registered', stream=sys.stderr)
     term.fix_hint('daecore absorb <path>', stream=sys.stderr)
     return False
-
-
-def _report_content_rekey_debt(config) -> None:
-    """Report legacy content-id debt without changing the canonical store.
-
-    A live index refresh may observe the store, but content-id replacement is
-    an explicit offline operation. The global refresh therefore runs only the
-    read-only census and directs the operator to ``store rekey --apply``. It
-    never creates a backup, replays a migration journal, or rewrites records.
-    An absent or unreadable store remains a fail-soft skip so index publication
-    is not coupled to this advisory check.
-    """
-    from daecore.memory.migrations.content_rekey import content_rekey
-
-    try:
-        from daecore.memory import MemoryStore
-        # create=False mirrors the doctor content-rekey probe: a census must never
-        # provision a store the operator does not already have.
-        store = MemoryStore(config, create=False)
-        if not getattr(store, 'memory_dir', None) or not store.memory_dir.exists():
-            return
-        census = content_rekey(store, apply=False)
-    except Exception:  # noqa: BLE001 -- absent/unresolved store: refresh proceeds silently.
-        return
-    records_rekeyed = int(census.get('records_rekeyed') or 0)
-    merge_groups = int(census.get('merge_groups') or 0)
-    if not (records_rekeyed or merge_groups):
-        return
-    term.step(
-        'warn',
-        'content rekey required',
-        detail=(
-            f'{records_rekeyed} record id(s) and {merge_groups} collision '
-            'group(s) remain on the legacy representation; preview with '
-            '`daecore store rekey`, then apply under offline maintenance with '
-            '`daecore store rekey --apply`'
-        ),
-        stream=sys.stdout,
-    )
-    if merge_groups:
-        term.step(
-            'warn', f'{merge_groups} content-collision group(s) need review',
-            detail=(
-                'same-content records collided across legacy ids; review the '
-                'preview before applying the explicit migration'
-            ),
-            stream=sys.stdout,
-        )
-        for review in census.get('manual_review') or []:
-            term.step(
-                'warn', f"merge group {review['survivor_id']} mixes live and dead members",
-                detail=('a merge would resolve to the most-restrictive state; '
-                        'inspect via `daecore store rekey`'),
-                stream=sys.stdout,
-            )
 
 
 def cmd_refresh(
@@ -380,13 +357,6 @@ def _cmd_refresh(
     notice = accelerator_notice()
     if notice:
         term.step('info', 'accelerator', detail=notice, stream=sys.stdout)
-    # Report content-id migration debt before an operator-initiated global
-    # reproject. The reporter is read-only: canonical replacement belongs to
-    # the explicit offline `store rekey --apply` operation. Skip daemon
-    # convergence, scoped refresh, and re-embedding to avoid unnecessary store
-    # access on paths that do not reproject memory records.
-    if config_override is None and refresh_all:
-        _report_content_rekey_debt(config)
     t0 = time.perf_counter()
     if flow is not None:
         flow.stage(
@@ -496,31 +466,12 @@ def _cmd_refresh(
     # the fresher generation SERVED and only withholds the success claim, so it
     # reports as a partial refresh rather than a failure.
     publication_incomplete = result.get('publication_incomplete')
-    if publication_incomplete:
-        term.step(
-            'warn',
-            'publication did not complete',
-            detail=(
-                f'{publication_incomplete}; the published generation is being '
-                'served and a rerun completes it'
-            ),
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore refresh --all', stream=sys.stderr)
     memory_projection_degraded = bool(result.get('memory_projection_degraded'))
-    if memory_projection_degraded:
-        error_type = str(
-            result.get('memory_projection_error_type') or 'unknown error'
-        )
-        term.step(
-            'warn',
-            'memory projection incomplete',
-            detail=(
-                f'{error_type}; corpus index published without memory vectors'
-            ),
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore refresh --all', stream=sys.stderr)
+    _render_refresh_partial_warnings(
+        memory_projection_degraded=memory_projection_degraded,
+        memory_projection_error_type=result.get('memory_projection_error_type'),
+        publication_incomplete=publication_incomplete,
+    )
     mode = result.get('mode', 'full')
     detail = f"mode={mode}"
     term.step(
@@ -537,11 +488,16 @@ def _cmd_refresh(
     # Advisory — a failure here must never fail the refresh.
     try:
         from daecore.memory import MemoryStore
-        from daecore.memory.migrations.content_migration import needs_migration
+        from daecore.memory.facet_restamp import needs_facet_restamp
 
         stale_memory = sum(
-            1 for r in MemoryStore(config).list_records(include_inactive=True)
-            if needs_migration(r)
+            1
+            for batch in MemoryStore(config).iter_record_batches(
+                include_inactive=True,
+                batch_size=256,
+            )
+            for record in batch
+            if needs_facet_restamp(record)
         )
         if stale_memory:
             term.step(
@@ -917,24 +873,11 @@ def _cmd_refresh_offline(
         from daecore.operations.resource_posture import clear_daemon_residency_skip
         clear_daemon_residency_skip(config)
     # The fence has reopened and restarted the daemon; render the verdict.
-    if memory_projection_degraded:
-        term.step(
-            'warn',
-            'memory projection incomplete',
-            detail='corpus index rebuilt without memory vectors',
-            stream=sys.stderr,
-        )
-    if publication_incomplete:
-        term.step(
-            'warn',
-            'publication did not complete',
-            detail=(
-                f'{publication_incomplete}; the published generation is being '
-                'served and a rerun completes it'
-            ),
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore refresh --all', stream=sys.stderr)
+    _render_refresh_partial_warnings(
+        memory_projection_degraded=memory_projection_degraded,
+        memory_projection_error_type=result.get('memory_projection_error_type'),
+        publication_incomplete=publication_incomplete,
+    )
     if flow is not None:
         if finish_flow and not flow.finished:
             flow.finish(

@@ -38,7 +38,9 @@ def _yes_paths(parser: argparse.ArgumentParser) -> set[str]:
 def test_public_yes_parser_census_is_exact() -> None:
     # setup/install are delegated parsers, so census them explicitly rather
     # than treating the top-level add_help=False placeholders as their surface.
-    assert _yes_paths(build_root_parser()) == {'absorb', 'uninstall', 'doctor'}
+    assert _yes_paths(build_root_parser()) == {
+        'absorb', 'uninstall', 'doctor', 'store import detach',
+    }
     assert _yes_paths(build_setup_parser()) == {''}
     assert _yes_paths(build_install_parser()) == {''}
 

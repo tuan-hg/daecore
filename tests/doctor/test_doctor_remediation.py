@@ -93,7 +93,7 @@ class RegistryShapeTests:
     def test_known_checks_have_expected_tier_breakdown(self):
         assert classify('setup-split-scope').tier == SafetyTier.AUTO
         assert classify('setup-sentinel-orphans').tier == SafetyTier.AUTO
-        assert classify('setup-schema-version').tier == SafetyTier.AUTO
+        assert classify('setup-schema-version').tier == SafetyTier.UNFIXABLE
         assert classify('reranker').tier == SafetyTier.PROMPT
         assert classify('gpu').tier == SafetyTier.PROMPT
         assert classify('live-reindex').tier == SafetyTier.UNFIXABLE
@@ -119,7 +119,6 @@ class RegistryShapeTests:
         assert set(setup_auto) == {
             'setup-split-scope',
             'setup-sentinel-orphans',
-            'setup-schema-version',
         }
         assert {entry.fn for entry in setup_auto.values()} <= {
             _remediate_setup_drift,

@@ -1,16 +1,14 @@
 """Higher-tier contract and property tests for the memory module.
 
 Defect classes covered:
-  1. ENUM CONTRACT  — MemoryState and MemoryTier: every value survives
+  1. ENUM CONTRACT  — Attention and MemoryTier: every value survives
      to_dict/from_dict and is handled by all consumer dicts in schema.py.
   2. FORGET STATE-MACHINE  — determinism / monotonicity of pure helper
      functions (_delay_hours, _recovery_days, _selector_to_dict) and the
      cancel-after-executed guard (the state-machine "stays executed"
      invariant not covered by existing tests).
-  3. SCHEMA VERSION  — MEMORY_SCHEMA_VERSION is stamped on Record, Edge,
-     and Event; future-version rejection fires on all three. (The
-     MemoryEvent guard and the forget first-class-field resolution were
-     added after this pass surfaced them — see test_regression_memory_bugs.)
+  3. SCHEMA VERSION  — MEMORY_SCHEMA_VERSION is the sole accepted token on
+     Record, Edge, and Event readers and writers.
 """
 from __future__ import annotations
 
@@ -33,11 +31,14 @@ if str(SRC) not in sys.path:
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
-def _remember_typed(store, content, types, **kw):
-    """Write a record with EXACTLY `types` as its facet set, deterministically."""
-    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+def _remember_typed(store, content, content_types, **kw):
+    """Write a record with exactly ``content_types`` as its facet set."""
+    posteriors = {
+        facet: (0.95 if facet in content_types else 0.02)
+        for facet in _TEST_FACETS
+    }
     return store.remember(
-        content, types=list(types), facet_posteriors=posteriors,
+        content, content_types=list(content_types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
     )
 
@@ -59,23 +60,20 @@ def _config(root: Path) -> SimpleNamespace:
 def _minimal_record_dict(
     *,
     tier: str = 'short',
-    state: str = 'active',
+    attention: str = 'candidate',
     record_id: str = 'mem_aabbccddeeff00112233',
 ) -> dict:
-    """Build the minimum valid v2 record dict for round-trip tests."""
+    """Build the minimum valid current record dict for round-trip tests."""
+    from daecore.memory.schema import MEMORY_SCHEMA_VERSION
     return {
-        'schema_version': 2,
+        'schema_version': MEMORY_SCHEMA_VERSION,
         'id': record_id,
         'content': 'test content for round-trip',
         'tier': tier,
-        'state': state,
-        'source': 'agent',
-        'source_origin': 'unknown',
-        'types': ['observation'],
-        # Retired legacy key: v2 rows on disk carried a free-text 'scope';
-        # from_dict must keep tolerating (ignoring) it.
-        'scope': None,
-        'confidence': 0.70,
+        'attention': attention,
+        'origin': 'authored',
+        'origin_subtype': 'agent',
+        'content_types': ['observation'],
         'strength': 0.55,
         'base_half_life_hours': 336.0,
         'recall_count': 0,
@@ -90,11 +88,6 @@ def _minimal_record_dict(
         'superseded_by': None,
         'metadata': {},
         'content_type': 'observation',
-        'epistemic_class': 'imported',
-        'lifecycle_state': 'active',
-        'validation_status': 'unverified',
-        'action_vector': 'inform',
-        'memory_kind': 'episodic',
         'zone': 'unanchored',
         'code_anchors': [],
         'valid_at': None,
@@ -105,7 +98,7 @@ def _minimal_record_dict(
 
 
 # ---------------------------------------------------------------------------
-# Defect class 1: ENUM CONTRACT — MemoryState and MemoryTier
+# Defect class 1: ENUM CONTRACT — Attention and MemoryTier
 # ---------------------------------------------------------------------------
 
 @pytest.mark.contract
@@ -171,25 +164,32 @@ class MemoryTierContractTests(unittest.TestCase):
 
 
 @pytest.mark.contract
-class MemoryStateContractTests(unittest.TestCase):
-    """Every MemoryState value survives the to_dict/from_dict round-trip."""
+class AttentionContractTests(unittest.TestCase):
+    """Every Attention value survives the to_dict/from_dict round-trip."""
 
-    def test_every_state_round_trips(self) -> None:
-        from daecore.memory.schema import MemoryRecord, MemoryState
-        for state in MemoryState:
-            d = _minimal_record_dict(state=state.value)
+    def test_every_attention_round_trips(self) -> None:
+        from daecore.memory.coordinates import Attention
+        from daecore.memory.schema import MemoryRecord
+        for attention in Attention:
+            d = _minimal_record_dict(attention=attention.value)
             rec = MemoryRecord.from_dict(d)
-            self.assertEqual(rec.state, state, f'state {state.name!r} did not survive from_dict')
+            self.assertEqual(
+                rec.attention, attention,
+                f'attention {attention.name!r} did not survive from_dict',
+            )
             restored = MemoryRecord.from_dict(rec.to_dict())
-            self.assertEqual(restored.state, state, f'state {state.name!r} did not survive to_dict->from_dict')
+            self.assertEqual(
+                restored.attention, attention,
+                f'attention {attention.name!r} did not survive to_dict->from_dict',
+            )
 
-    def test_state_values_are_strings(self) -> None:
-        """MemoryState is a str-Enum so .value must be a plain string."""
-        from daecore.memory.schema import MemoryState
-        for state in MemoryState:
-            self.assertIsInstance(state.value, str)
-            # The enum value is used in JSONL; verify it is non-empty.
-            self.assertTrue(state.value, f'MemoryState.{state.name} has empty .value')
+    def test_attention_values_are_strings(self) -> None:
+        """Attention is a str-Enum so .value must be a plain string."""
+        from daecore.memory.coordinates import Attention
+        for attention in Attention:
+            self.assertIsInstance(attention.value, str)
+            # The enum value is serialized in the store; verify it is non-empty.
+            self.assertTrue(attention.value, f'Attention.{attention.name} has empty .value')
 
 
 # ---------------------------------------------------------------------------
@@ -438,6 +438,139 @@ class SchemaVersionStampingTests(unittest.TestCase):
         }
         with self.assertRaises(ValueError):
             MemoryEdge.from_dict(d)
+
+    def test_edge_from_dict_rejects_retired_schema_version(self) -> None:
+        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEdge
+        d = {
+            'schema_version': MEMORY_SCHEMA_VERSION - 1,
+            'id': 'edge_aabbccddeeff001122',
+            'source_id': 'mem_src0000000000000001',
+            'target_id': 'mem_tgt0000000000000002',
+            'edge_type': 'coactivated',
+        }
+        with self.assertRaises(ValueError):
+            MemoryEdge.from_dict(d)
+
+    def test_all_readers_require_exact_integer_schema_token(self) -> None:
+        from daecore.memory.schema import (
+            MEMORY_SCHEMA_VERSION,
+            MemoryEdge,
+            MemoryEvent,
+            MemoryRecord,
+        )
+
+        payloads = (
+            (MemoryRecord.from_dict, _minimal_record_dict()),
+            (
+                MemoryEdge.from_dict,
+                {
+                    'schema_version': MEMORY_SCHEMA_VERSION,
+                    'id': 'edge_aabbccddeeff001122',
+                    'source_id': 'mem_src0000000000000001',
+                    'target_id': 'mem_tgt0000000000000002',
+                    'edge_type': 'coactivated',
+                },
+            ),
+            (
+                MemoryEvent.from_dict,
+                {
+                    'schema_version': MEMORY_SCHEMA_VERSION,
+                    'record_id': 'mem_aabbccddeeff00112233',
+                    'event_type': 'created',
+                },
+            ),
+        )
+        invalid_tokens = (
+            None,
+            True,
+            str(MEMORY_SCHEMA_VERSION),
+            MEMORY_SCHEMA_VERSION - 1,
+            MEMORY_SCHEMA_VERSION + 1,
+        )
+        for reader, baseline in payloads:
+            missing = dict(baseline)
+            missing.pop('schema_version')
+            with self.subTest(reader=reader.__qualname__, token='missing'):
+                with self.assertRaises(ValueError):
+                    reader(missing)
+            for token in invalid_tokens:
+                payload = dict(baseline)
+                payload['schema_version'] = token
+                with self.subTest(reader=reader.__qualname__, token=token):
+                    with self.assertRaises(ValueError):
+                        reader(payload)
+
+    def test_all_writers_refuse_noncurrent_schema_tokens(self) -> None:
+        from daecore.memory.schema import (
+            MEMORY_SCHEMA_VERSION,
+            MemoryEdge,
+            MemoryEvent,
+            MemoryEventType,
+            MemoryRecord,
+            MemoryTier,
+        )
+
+        constructors = (
+            lambda token: MemoryRecord(
+                id='mem_aabbccddeeff00112233',
+                content='test',
+                tier=MemoryTier.SHORT,
+                schema_version=token,
+            ),
+            lambda token: MemoryEdge(
+                id='edge_aabbccddeeff001122',
+                source_id='mem_src0000000000000001',
+                target_id='mem_tgt0000000000000002',
+                schema_version=token,
+            ),
+            lambda token: MemoryEvent(
+                record_id='mem_aabbccddeeff00112233',
+                event_type=MemoryEventType.CREATED,
+                schema_version=token,
+            ),
+        )
+        for constructor in constructors:
+            for token in (True, str(MEMORY_SCHEMA_VERSION), MEMORY_SCHEMA_VERSION - 1):
+                with self.subTest(constructor=constructor, token=token):
+                    with self.assertRaises(ValueError):
+                        constructor(token)
+
+    def test_record_reader_requires_current_content_types_key(self) -> None:
+        from daecore.memory.schema import MemoryRecord
+
+        current = _minimal_record_dict()
+        current['content_types'] = ['procedure', 'trap']
+        current['content_type'] = 'observation'
+        loaded = MemoryRecord.from_dict(current)
+        self.assertEqual(loaded.content_types, ['procedure', 'trap'])
+        self.assertEqual(loaded.content_type, 'trap')
+
+        invalid_values = (None, [], 'observation', [True], ['rule'], ['trap', 'trap'])
+        for value in invalid_values:
+            payload = _minimal_record_dict()
+            payload['content_types'] = value
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    MemoryRecord.from_dict(payload)
+
+        old_key_only = _minimal_record_dict()
+        old_key_only['types'] = old_key_only.pop('content_types')
+        with self.assertRaises(ValueError):
+            MemoryRecord.from_dict(old_key_only)
+
+    def test_record_writer_requires_current_content_types_list(self) -> None:
+        from daecore.memory.schema import MemoryRecord, MemoryTier
+
+        invalid_values = (None, [], 'observation', [True], ['design'], ['trap', 'trap'])
+        for value in invalid_values:
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    MemoryRecord(
+                        id='mem_aabbccddeeff00112233',
+                        content='test',
+                        tier=MemoryTier.SHORT,
+                        content_types=value,
+                    )
 
 
 if __name__ == '__main__':  # pragma: no cover

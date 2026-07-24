@@ -5,22 +5,46 @@ import types
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from daecore.memory.schema import MemoryTier
 from daecore.memory.store import MemoryStore
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
+
+@pytest.fixture(autouse=True)
+def _pinned_store_key(tmp_path, monkeypatch):
+    """Pin the home and master key so every open decrypts deterministically."""
+    from daecore.security.sqlcipher_keystore import KeystoreBackend, KeystoreVerdict
+
+    monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    monkeypatch.setattr(
+        'daecore.security.sqlcipher_keystore.resolve_key',
+        lambda **_kwargs: KeystoreVerdict(
+            backend=KeystoreBackend.OS_KEYCHAIN,
+            key=b'm' * 32,
+        ),
+    )
+
 def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""
     posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
     return store.remember(
-        content, types=list(types), facet_posteriors=posteriors,
+        content, content_types=list(types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
     )
 
 
+def _config(tmp_path: Path) -> types.SimpleNamespace:
+    # home derives from memory_root.parent — nest one level so the store
+    # lands under THIS test's tmp dir, not the shared pytest basetemp root.
+    return types.SimpleNamespace(memory_root=tmp_path / 'home' / 'memory')
+
+
 def _store(tmp_path: Path) -> MemoryStore:
-    return MemoryStore(types.SimpleNamespace(memory_root=tmp_path))
+    return MemoryStore(_config(tmp_path))
 
 
 def test_observed_at_never_regresses(tmp_path: Path) -> None:
@@ -74,7 +98,9 @@ def test_no_skew_when_valid_at_not_set(tmp_path: Path) -> None:
     """Records without valid_at don't trigger the skew signal."""
     store = _store(tmp_path)
     rec = _remember_typed(store, 'no-valid-at', ['observation'], tier=MemoryTier.LONG)
-    assert rec.valid_at is None
+    # The schema defaults an unset valid_at to created_at (bi-temporal axes
+    # are always populated); equality with observed_at is the no-skew shape.
+    assert rec.valid_at == rec.created_at
     from daecore.doctor.remediation import has_bi_temporal_skew_detected
     assert has_bi_temporal_skew_detected(store) is False
 
@@ -106,7 +132,7 @@ def test_doctor_check_reports_skew_finding(tmp_path: Path) -> None:
         store, 'x', ['observation'],
         tier=MemoryTier.LONG, valid_at=datetime(2020, 1, 1, tzinfo=UTC),
     )
-    cfg = types.SimpleNamespace(memory_root=tmp_path)
+    cfg = _config(tmp_path)
 
     from daecore.doctor.checks import _check_bi_temporal_skew
     _finding_1 = _check_bi_temporal_skew(cfg)
@@ -120,7 +146,7 @@ def test_doctor_check_no_finding_when_no_skew(tmp_path: Path) -> None:
     """``_check_bi_temporal_skew`` returns OK when no record carries the signal."""
     store = _store(tmp_path)
     _remember_typed(store, 'ok', ['observation'], tier=MemoryTier.LONG)
-    cfg = types.SimpleNamespace(memory_root=tmp_path)
+    cfg = _config(tmp_path)
 
     from daecore.doctor.checks import _check_bi_temporal_skew
     _finding_2 = _check_bi_temporal_skew(cfg)
@@ -140,7 +166,7 @@ def test_doctor_sweep_surfaces_bi_temporal_skew(tmp_path: Path) -> None:
         store, 'restored', ['observation'],
         tier=MemoryTier.LONG, valid_at=datetime(2020, 1, 1, tzinfo=UTC),
     )
-    cfg = types.SimpleNamespace(memory_root=tmp_path)
+    cfg = _config(tmp_path)
 
     from daecore.doctor.checks import CHECK_REGISTRY, find_check
     registered = [name for name, _fn, _arg_kind in CHECK_REGISTRY]

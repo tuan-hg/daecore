@@ -21,6 +21,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -30,25 +31,25 @@ from typing import TYPE_CHECKING, Any
 
 from daecore import envconf
 from daecore.memory.coordinates import (
-    DEFAULT_ACTION_VECTOR,
-    DEFAULT_MEMORY_KIND,
+    Attention,
     ContentType,
-    EpistemicClass,
-    LifecycleState,
-    ValidationStatus,
+    Origin,
     primary_content_type,
 )
+from daecore.memory.import_safety import (
+    scan_imported_content,
+    stamp_import_scan_metadata,
+)
+from daecore.memory.mirror_reconcile import MirrorObservation, observe_mirror_presence
 from daecore.memory.schema import (
     TIER_CONTENT_BYTE_LIMITS,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
-    MemoryState,
-    tier_for_types,
+    tier_for_content_types,
 )
-from daecore.memory.store import MemoryStore, _constrain_content
+from daecore.memory.store import MemoryStore, StoreNotProvisionedError, _constrain_content
 from daecore.observability.rotate import append_with_rotation as _rotate_append
-from daecore.observability.semconv import validate_event_record
 from daecore.paths import home
 
 if TYPE_CHECKING:
@@ -57,10 +58,10 @@ if TYPE_CHECKING:
 SOURCE_CLAUDE = 'claude-code'
 SOURCE_CODEX = 'codex'
 CONSENT_FILENAME = 'external_imports.json'
+CONSENT_SCHEMA_VERSION = 1
 IMPORT_TOMBSTONES_FILENAME = 'import_tombstones.jsonl'
 MAX_NATIVE_MEMORY_BYTES = 200 * 1024
-NATIVE_ARCHIVE_RETENTION_DAYS = 3
-NATIVE_ARCHIVE_REASON = 'native source file or parser chunk no longer present'
+DEFAULT_MIRROR_EPOCH_SEPARATION = timedelta(seconds=10)
 
 _SKIP_DIR_NAMES = {'.git', 'rollout_summaries', 'skills', 'extensions', '__pycache__'}
 _TEXT_SUFFIXES = {'.md', '.txt', '.json', '.jsonl'}
@@ -70,6 +71,7 @@ _TEXT_SUFFIXES = {'.md', '.txt', '.json', '.jsonl'}
 # or `None` (force the observation-residual degraded path) is used verbatim.
 _AUTO_CLASSIFIER: Any = object()
 _CONSENT_WRITE_LOCK = threading.RLock()
+_TOMBSTONE_WRITE_LOCK = threading.RLock()
 _CONSENT_LOCK_TIMEOUT_SECONDS = 5.0
 
 
@@ -110,6 +112,7 @@ class NativeMemorySource:
     # workspace containing the source's project root, or None when the root
     # is unknown or unregistered (never an invented identity).
     workspace_id: str | None = None
+    readable: bool = True
 
     @property
     def provenance(self) -> str:
@@ -136,8 +139,9 @@ class NativeImportReport:
     skipped_tombstoned: int = 0
     scanner_flagged: int = 0
     scanner_unavailable: int = 0
-    records_archived: int = 0
-    records_pruned: int = 0
+    records_withdrawn: int = 0
+    records_pending_removal: int = 0
+    transient_unavailable_sources: int = 0
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -145,9 +149,213 @@ class NativeImportReport:
         return (
             self.records_imported
             + self.records_updated
-            + self.records_archived
-            + self.records_pruned
+            + self.records_withdrawn
         )
+
+
+@dataclass(frozen=True)
+class NativeReconciliation:
+    """Identity and timing evidence for one native-mirror observation pass."""
+
+    epoch_id: str
+    observed_at: datetime
+    minimum_epoch_separation: timedelta = DEFAULT_MIRROR_EPOCH_SEPARATION
+    positive_removed_paths: tuple[Path, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.epoch_id.strip():
+            raise ValueError('native reconciliation epoch id must not be empty')
+        if self.observed_at.tzinfo is None:
+            raise ValueError('native reconciliation observed_at must be timezone-aware')
+        if self.minimum_epoch_separation.total_seconds() < 0:
+            raise ValueError('native reconciliation separation must not be negative')
+
+
+@dataclass(frozen=True)
+class NativeImportFamily:
+    family: str
+    kind: str
+    record_count: int
+    source_paths: tuple[str, ...]
+    last_sync_at: str | None
+    consent_enabled: bool
+    transient_unavailable_records: int
+
+
+@dataclass(frozen=True)
+class NativeDetachPlan:
+    family: str
+    record_ids: tuple[str, ...]
+    source_paths: tuple[str, ...]
+    consent_enabled: bool
+
+
+def _record_import_family(record: MemoryRecord) -> str | None:
+    if record.origin is not Origin.IMPORTED:
+        return None
+    metadata = record.metadata or {}
+    family = metadata.get('_daecore_source_consent_key')
+    return str(family) if family else None
+
+
+def _native_import_inventory(
+    config_or_root: Any,
+) -> tuple[list[NativeImportFamily], dict[str, tuple[str, ...]]]:
+    """One-pass family inventory plus per-family record ids (one store open)."""
+
+    cfg = _memory_store_config(config_or_root)
+    consent = consent_state()
+    records_by_family: dict[str, list[MemoryRecord]] = {}
+    states: dict[str, Any] = {}
+    try:
+        store = MemoryStore(cfg, create=False)
+    except StoreNotProvisionedError:
+        store = None
+    if store is not None:
+        try:
+            for record in store.list_records(include_inactive=True):
+                family = _record_import_family(record)
+                if family:
+                    records_by_family.setdefault(family, []).append(record)
+            states = store.backend.read_mirror_presence_states()
+        finally:
+            store.close()
+    families = set(consent) | set(records_by_family)
+    out: list[NativeImportFamily] = []
+    for family in sorted(families):
+        entry = consent.get(family, {})
+        records = records_by_family.get(family, [])
+        source_paths = {
+            str((record.metadata or {}).get('_daecore_source_path'))
+            for record in records
+            if (record.metadata or {}).get('_daecore_source_path')
+        }
+        if entry.get('source_path'):
+            source_paths.add(str(entry['source_path']))
+        kind = str(entry.get('kind') or '')
+        if not kind and records:
+            kind = str((records[0].metadata or {}).get('_daecore_source_kind') or '')
+        out.append(NativeImportFamily(
+            family=family,
+            kind=kind,
+            record_count=len(records),
+            source_paths=tuple(sorted(source_paths)),
+            last_sync_at=(
+                str(entry['last_indexed_at'])
+                if entry.get('last_indexed_at')
+                else None
+            ),
+            consent_enabled=entry.get('enabled') is True,
+            transient_unavailable_records=sum(
+                1
+                for record in records
+                if states.get(record.id) is not None
+                and states[record.id].transient_unavailable
+            ),
+        ))
+    record_ids_by_family = {
+        family: tuple(sorted(record.id for record in records))
+        for family, records in records_by_family.items()
+    }
+    return out, record_ids_by_family
+
+
+def list_native_import_families(config_or_root: Any) -> list[NativeImportFamily]:
+    """Inventory native import families across consent and encrypted records."""
+
+    return _native_import_inventory(config_or_root)[0]
+
+
+def _resolve_import_family(
+    families: list[NativeImportFamily], token: str,
+) -> NativeImportFamily:
+    value = token.strip()
+    if not value:
+        raise ValueError('native import family must not be empty')
+    exact = [family for family in families if family.family == value]
+    if exact:
+        return exact[0]
+    matches = [
+        family
+        for family in families
+        if family.kind == value or family.family.removeprefix('imported:') == value
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise ValueError(f'unknown native import family {value!r}')
+    raise ValueError(f'native import family {value!r} is ambiguous; use its full id')
+
+
+def plan_native_import_detach(
+    config_or_root: Any,
+    family: str,
+) -> NativeDetachPlan:
+    # One inventory pass supplies both the resolved family and its record ids
+    # — the encrypted store is opened and scanned exactly once per plan.
+    families, record_ids_by_family = _native_import_inventory(config_or_root)
+    resolved = _resolve_import_family(families, family)
+    return NativeDetachPlan(
+        family=resolved.family,
+        record_ids=record_ids_by_family.get(resolved.family, ()),
+        source_paths=resolved.source_paths,
+        consent_enabled=resolved.consent_enabled,
+    )
+
+
+def _set_family_consent(family: str, *, enabled: bool) -> None:
+    with _consent_write_guard():
+        entries = consent_state()
+        entry = entries.get(family)
+        if entry is None:
+            return
+        updated = dict(entry)
+        updated['enabled'] = enabled
+        updated['updated_at'] = _utc_now()
+        if enabled:
+            updated.pop('detached_at', None)
+        else:
+            updated['detached_at'] = updated['updated_at']
+        entries[family] = updated
+        _save_consent_entries(entries)
+
+
+def detach_native_import_family(
+    config_or_root: Any,
+    plan: NativeDetachPlan,
+) -> int:
+    """Revoke consent and delete exactly the operator-reviewed family set."""
+
+    cfg = _memory_store_config(config_or_root)
+    _set_family_consent(plan.family, enabled=False)
+    try:
+        try:
+            store = MemoryStore(cfg, create=False)
+        except StoreNotProvisionedError:
+            if plan.record_ids:
+                raise ValueError(
+                    'native import store changed after detach planning; re-run the plan'
+                ) from None
+            return 0
+        try:
+            with store._locked():
+                current_ids = {
+                    record.id
+                    for record in store.backend._read_records().values()
+                    if _record_import_family(record) == plan.family
+                }
+                if current_ids != set(plan.record_ids):
+                    raise ValueError(
+                        'native import family changed after detach planning; '
+                        're-run the plan'
+                    )
+                return store.backend.commit_import_detach(current_ids)
+        finally:
+            store.close()
+    except Exception:
+        if plan.consent_enabled:
+            _set_family_consent(plan.family, enabled=True)
+        raise
 
 
 def discover_native_memory_sources(
@@ -172,6 +380,55 @@ def discover_native_memory_sources(
     return [source for source in sources if source.files]
 
 
+def consented_native_memory_sources(
+    home_dir: Path | None = None,
+    *,
+    project_root: Path | None = None,
+) -> list[NativeMemorySource]:
+    """Return enabled sources, retaining missing directories as unavailable."""
+
+    discovered = discover_native_memory_sources(
+        home_dir,
+        project_root=project_root,
+        include_empty=True,
+    )
+    by_key = {source.consent_key: source for source in discovered}
+    state = consent_state()
+    allowed_keys = {f'imported:{SOURCE_CODEX}'}
+    if project_root is None:
+        allowed_keys.update(
+            key for key in state if key.startswith(f'imported:{SOURCE_CLAUDE}:')
+        )
+    else:
+        allowed_keys.add(
+            f'imported:{SOURCE_CLAUDE}:{_encode_claude_project_dir(project_root)}'
+        )
+    out: list[NativeMemorySource] = []
+    for consent_key in sorted(allowed_keys):
+        entry = state.get(consent_key)
+        if not entry or entry.get('enabled') is not True:
+            continue
+        source = by_key.get(consent_key)
+        if source is not None:
+            out.append(source)
+            continue
+        source_path = entry.get('source_path')
+        kind = str(entry.get('kind') or '')
+        if not source_path or kind not in {SOURCE_CLAUDE, SOURCE_CODEX}:
+            continue
+        out.append(NativeMemorySource(
+            kind=kind,
+            path=Path(str(source_path)),
+            files=(),
+            consent_key=consent_key,
+            workspace_id=(
+                str(entry['workspace_id']) if entry.get('workspace_id') else None
+            ),
+            readable=False,
+        ))
+    return out
+
+
 def sync_native_memory_sources(
     config_or_root: Any,
     *,
@@ -188,28 +445,31 @@ def sync_native_memory_sources(
     """
     cfg = _memory_store_config(config_or_root)
     root = project_root or getattr(cfg, 'repo_root', None)
-    sources = discover_native_memory_sources(
+    discovered = discover_native_memory_sources(
         home_dir,
         project_root=Path(root) if root is not None else None,
         include_empty=True,
     )
-    state = consent_state()
-    selected: list[NativeMemorySource] = []
-    for source in sources:
-        if has_consent(source, state):
-            selected.append(source)
-            continue
-        if confirm_detected and source.files:
+    selected = consented_native_memory_sources(
+        home_dir,
+        project_root=Path(root) if root is not None else None,
+    )
+    selected_keys = {source.consent_key for source in selected}
+    if confirm_detected:
+        for source in discovered:
+            if source.consent_key in selected_keys or not source.files:
+                continue
             record_consent(source, enabled=True)
             selected.append(source)
+            selected_keys.add(source.consent_key)
     if not selected:
         return NativeImportReport(
-            sources_detected=len(sources),
+            sources_detected=len(discovered),
             sources_selected=0,
-            files_seen=sum(len(source.files) for source in sources),
+            files_seen=sum(len(source.files) for source in discovered),
         )
     report = import_native_memory_sources(cfg, selected)
-    report.sources_detected = len(sources)
+    report.sources_detected = len(discovered)
     return report
 
 
@@ -220,6 +480,7 @@ def import_native_memory_sources(
     classifier: Any = _AUTO_CLASSIFIER,
     touch_unchanged: bool = True,
     store: Any = None,
+    reconciliation: NativeReconciliation | None = None,
 ) -> NativeImportReport:
     """Import selected native-memory sources into the generated-memory store.
 
@@ -243,47 +504,69 @@ def import_native_memory_sources(
     Pass an explicit instance (seam tests inject a deterministic one) or ``None``
     to force the observation-residual degraded path.
     """
-    store = store or MemoryStore(_memory_store_config(config_or_root))
-    if classifier is _AUTO_CLASSIFIER:
-        # Resolve ONCE per run. None (no staged bundle / missing inference deps)
-        # degrades imports to the observation residual — the same posture as a
-        # free-form write with no model. Resolution is offline (never downloads).
-        from daecore.inference import comprehension_classifier as _cc
-        try:
-            classifier = _cc.load_default()
-        except Exception:  # noqa: BLE001 — classifier load must never block import
-            classifier = None
-    report = NativeImportReport(
-        sources_detected=len(sources),
-        sources_selected=len(sources),
-        files_seen=sum(len(source.files) for source in sources),
-    )
-    consent_before = consent_state()
-    for source in sources:
-        changed_before = report.changed_records
-        seen_record_ids: set[str] = set()
-        archive_safe = True
-        for item in source.files:
+    cfg = _memory_store_config(config_or_root)
+    owned_store = store is None
+    store = store or MemoryStore(cfg)
+    try:
+        reconciliation = reconciliation or _new_reconciliation(cfg)
+        if classifier is _AUTO_CLASSIFIER:
+            # Resolve ONCE per run. None (no staged bundle / missing inference deps)
+            # degrades imports to the observation residual — the same posture as a
+            # free-form write with no model. Resolution is offline (never downloads).
+            from daecore.inference import comprehension_classifier as _cc
             try:
-                imported = _import_file(store, source, item, report, classifier)
-                if imported is None:
-                    archive_safe = False
-                else:
-                    seen_record_ids.update(imported)
-            except Exception as exc:  # noqa: BLE001 - fail-open import surface
-                report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
-                archive_safe = False
-        if archive_safe:
-            _archive_missing_native_records(store, source, seen_record_ids, report)
-            _prune_expired_native_archives(store, source, report)
-        prior_receipt = consent_before.get(source.consent_key, {})
-        if (
-            touch_unchanged
-            or report.changed_records > changed_before
-            or not prior_receipt.get('last_indexed_at')
-        ):
-            record_import_complete(source)
-    return report
+                classifier = _cc.load_default()
+            except Exception:  # noqa: BLE001 — classifier load must never block import
+                classifier = None
+        report = NativeImportReport(
+            sources_detected=len(sources),
+            sources_selected=len(sources),
+            files_seen=sum(len(source.files) for source in sources),
+        )
+        consent_before = consent_state()
+        for source in sources:
+            changed_before = report.changed_records
+            seen_record_ids: set[str] = set()
+            reconciliation_readable = source.readable
+            for item in source.files:
+                try:
+                    imported = _import_file(store, source, item, report, classifier)
+                    if imported is None:
+                        reconciliation_readable = False
+                    else:
+                        seen_record_ids.update(imported)
+                except Exception as exc:  # noqa: BLE001 - fail-open import surface
+                    report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
+                    reconciliation_readable = False
+            _reconcile_native_records(
+                store,
+                source,
+                seen_record_ids,
+                report,
+                reconciliation=reconciliation,
+                readable=reconciliation_readable,
+            )
+            prior_receipt = consent_before.get(source.consent_key, {})
+            if (
+                touch_unchanged
+                or report.changed_records > changed_before
+                or not prior_receipt.get('last_indexed_at')
+            ):
+                record_import_complete(source)
+        return report
+    finally:
+        if owned_store:
+            store.close()
+
+
+def _new_reconciliation(config: Any) -> NativeReconciliation:
+    live_reindex = getattr(config, 'live_reindex', None)
+    quiet_ms = int(getattr(live_reindex, 'quiet_window_ms', 10_000))
+    return NativeReconciliation(
+        epoch_id=f'native-sync:{uuid.uuid4().hex}',
+        observed_at=datetime.now(tz=UTC),
+        minimum_epoch_separation=timedelta(milliseconds=max(0, quiet_ms)),
+    )
 
 
 def consent_state() -> dict[str, dict[str, Any]]:
@@ -295,6 +578,12 @@ def consent_state() -> dict[str, dict[str, Any]]:
         data = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, json.JSONDecodeError):
         return {}
+    if (
+        not isinstance(data, dict)
+        or type(data.get('schema_version')) is not int
+        or data['schema_version'] != CONSENT_SCHEMA_VERSION
+    ):
+        return {}
     entries = data.get('sources') if isinstance(data, dict) else None
     if not isinstance(entries, list):
         return {}
@@ -302,9 +591,9 @@ def consent_state() -> dict[str, dict[str, Any]]:
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        key = entry.get('consent_key') or _legacy_consent_key(entry)
-        if key:
-            out[str(key)] = entry
+        key = entry.get('consent_key')
+        if isinstance(key, str) and key:
+            out[key] = entry
     return out
 
 
@@ -373,19 +662,76 @@ def write_import_tombstone(
     content_hash: str,
     provenance: str,
     reason: str,
-) -> None:
-    """Append an import tombstone for future decay/drop-imports integration."""
-    entry = {
+) -> bool:
+    """Persist one operator-delete tombstone unless it already exists."""
+
+    return bool(_append_import_tombstones([{
         'source_path': source_path,
         'source_basename': Path(source_path).name,
         'content_hash': content_hash,
-        'decayed_at': _utc_now(),
+        'deleted_at': _utc_now(),
         'hash_algo': 'sha256',
         'provenance': provenance,
         'reason': reason,
-    }
-    _import_tombstone_path().parent.mkdir(parents=True, exist_ok=True)
-    _rotate_append(_import_tombstone_path(), json.dumps(entry, sort_keys=True) + '\n')
+    }]))
+
+
+def write_import_tombstones_for_records(
+    records: list[MemoryRecord],
+    *,
+    reason: str,
+) -> int:
+    """Tombstone imported records removed by an explicit operator forget."""
+
+    entries: list[dict[str, Any]] = []
+    identities: set[tuple[str, str]] = set()
+    for record in records:
+        if record.origin is not Origin.IMPORTED:
+            continue
+        metadata = record.metadata or {}
+        source_path = str(metadata.get('_daecore_source_path') or '')
+        content_hash = str(metadata.get('_daecore_content_hash') or '')
+        identity = (source_path, content_hash)
+        if not source_path or not content_hash or identity in identities:
+            continue
+        identities.add(identity)
+        entries.append({
+            'source_path': source_path,
+            'source_basename': Path(source_path).name,
+            'content_hash': content_hash,
+            'deleted_at': _utc_now(),
+            'hash_algo': 'sha256',
+            'provenance': str(
+                metadata.get('_daecore_provenance')
+                or f'imported:{record.origin_subtype or "unknown"}'
+            ),
+            'reason': reason,
+        })
+    return _append_import_tombstones(entries)
+
+
+def _append_import_tombstones(entries: list[dict[str, Any]]) -> int:
+    if not entries:
+        return 0
+    path = _import_tombstone_path()
+    with _state_write_guard(path, _TOMBSTONE_WRITE_LOCK):
+        existing = {
+            (str(item.get('source_path') or ''), str(item.get('content_hash') or ''))
+            for item in read_import_tombstones()
+        }
+        additions = [
+            entry
+            for entry in entries
+            if (entry['source_path'], entry['content_hash']) not in existing
+        ]
+        if not additions:
+            return 0
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _rotate_append(
+            path,
+            ''.join(json.dumps(entry, sort_keys=True) + '\n' for entry in additions),
+        )
+        return len(additions)
 
 
 def is_import_tombstoned(source_path: str, content_hash: str) -> bool:
@@ -418,15 +764,16 @@ def _discover_claude_sources(
         memory_dir = project_dir / 'memory'
         if not memory_dir.is_dir():
             continue
-        files = tuple(_iter_importable_files(memory_dir, SOURCE_CLAUDE))
+        files, readable = _scan_importable_files(memory_dir, SOURCE_CLAUDE)
         if files or include_empty:
             encoded_project = project_dir.name
             sources.append(NativeMemorySource(
                 kind=SOURCE_CLAUDE,
                 path=memory_dir,
-                files=files,
+                files=tuple(files),
                 workspace_id=_workspace_id_for_root(project_root),
                 consent_key=f'imported:{SOURCE_CLAUDE}:{encoded_project}',
+                readable=readable,
             ))
     return sources
 
@@ -437,15 +784,16 @@ def _discover_codex_source(root: Path, *, include_empty: bool) -> NativeMemorySo
     memory_dir = codex_home / 'memories'
     if not memory_dir.is_dir():
         return None
-    files = tuple(_iter_importable_files(memory_dir, SOURCE_CODEX))
+    files, readable = _scan_importable_files(memory_dir, SOURCE_CODEX)
     if not files and not include_empty:
         return None
     return NativeMemorySource(
         kind=SOURCE_CODEX,
         path=memory_dir,
-        files=files,
+        files=tuple(files),
         workspace_id=None,
         consent_key=f'imported:{SOURCE_CODEX}',
+        readable=readable,
     )
 
 
@@ -459,16 +807,32 @@ def is_importable_native_memory_file(kind: str, path: Path | str) -> bool:
     return _map_native_file(kind, candidate.name) is not None
 
 
-def _iter_importable_files(memory_dir: Path, kind: str) -> list[NativeMemoryFile]:
+def _scan_importable_files(
+    memory_dir: Path,
+    kind: str,
+) -> tuple[list[NativeMemoryFile], bool]:
     root = _safe_resolve(memory_dir)
     if root is None:
-        return []
+        return [], False
     items: list[NativeMemoryFile] = []
-    for path in sorted(memory_dir.rglob('*')):
-        if not path.is_file():
+    readable = True
+    try:
+        paths = sorted(memory_dir.rglob('*'))
+    except OSError:
+        return [], False
+    for path in paths:
+        try:
+            is_file = path.is_file()
+        except OSError:
+            readable = False
+            continue
+        if not is_file:
             continue
         resolved = _safe_resolve(path)
-        if resolved is None or not _is_within(resolved, root):
+        if resolved is None:
+            readable = False
+            continue
+        if not _is_within(resolved, root):
             continue
         rel_parts = resolved.relative_to(root).parts
         if any(part in _SKIP_DIR_NAMES for part in rel_parts[:-1]):
@@ -480,6 +844,7 @@ def _iter_importable_files(memory_dir: Path, kind: str) -> list[NativeMemoryFile
         try:
             stat = resolved.stat()
         except OSError:
+            readable = False
             continue
         if stat.st_size > MAX_NATIVE_MEMORY_BYTES:
             continue
@@ -489,7 +854,7 @@ def _iter_importable_files(memory_dir: Path, kind: str) -> list[NativeMemoryFile
             prefix=mapped[0],
             memory_type=mapped[1],
         ))
-    return items
+    return items, readable
 
 
 def _map_native_file(kind: str, filename: str) -> tuple[str, str] | None:
@@ -646,19 +1011,19 @@ def _import_chunk(
     # Classify-only: the comprehension classifier is the sole source of an
     # imported record's routing facets — and therefore of its tier and byte
     # budget, so retention and truncation track the classified facets, not the
-    # legacy declared `memory_type`. Classify the raw chunk first, derive the
+    # source-declared `memory_type`. Classify the raw chunk first, derive the
     # tier from the result, then constrain to that tier's budget. The declared
     # type survives as provenance (declared_types + metadata['type']); fail-soft
     # to the observation residual when no classifier is staged.
     routing_types, facet_posteriors, classifier_version, tau_version = _classify_import(
         chunk.content, classifier,
     )
-    memory_tier = tier_for_types(routing_types)
+    memory_tier = tier_for_content_types(routing_types)
     stored_content, content_budget = _constrain_content(
         chunk.content,
         TIER_CONTENT_BYTE_LIMITS[memory_tier],
     )
-    scan = _scan_imported_content(stored_content)
+    scan = scan_imported_content(stored_content)
     source_uid = _native_source_uid(source, item, chunk)
     metadata = {
         'type': item.memory_type,
@@ -686,31 +1051,23 @@ def _import_chunk(
         metadata['_daecore_parser_type'] = chunk.parser_type
     if content_budget:
         metadata['content_budget'] = content_budget
-    if scan['flagged']:
-        metadata['scanner_flagged'] = True
-        metadata['scanner_matched_patterns'] = scan['matched_patterns']
+    metadata, flagged, unavailable = stamp_import_scan_metadata(metadata, scan)
+    if flagged:
         report.scanner_flagged += 1
-    if scan['scanner_unavailable']:
-        metadata['scanner_unavailable'] = True
+    if unavailable:
         report.scanner_unavailable += 1
 
     record_id = _native_record_id(source, item, chunk)
     existing = store.get(record_id)
-    prior = existing or _find_native_record_by_source_path(
-        store,
-        record_id=record_id,
-        source_path=source_path,
-        provenance=source.provenance,
-        allow_legacy_prior=chunk.count == 1,
-    )
+    prior = existing
     if (
         existing
-        and existing.state == MemoryState.ACTIVE
+        and existing.is_current
         and existing.metadata.get('_daecore_content_hash') == content_hash
         and existing.metadata.get('_daecore_chunk_hash') == chunk.chunk_hash
         and existing.workspace_id == source.workspace_id
         and existing.content == stored_content
-        and bool(existing.metadata.get('scanner_flagged')) == bool(scan['flagged'])
+        and bool(existing.metadata.get('scanner_flagged')) == flagged
     ):
         report.skipped_unchanged += 1
         return
@@ -747,17 +1104,16 @@ def _import_chunk(
             metadata[ANNOTATIONS_STALE_KEY] = _stale[-_ANNOTATIONS_CAP:]
 
     primary = primary_content_type(routing_types) or ContentType.OBSERVATION.value
-    primary_enum = ContentType(primary)
     now = datetime.now(tz=UTC)
     observed_at = prior.observed_at if prior and prior.observed_at else now
     record = MemoryRecord(
         id=record_id,
         content=stored_content,
         tier=memory_tier,
-        state=MemoryState.ACTIVE,
-        source=source.provenance,
-        source_origin='imported',
-        types=routing_types,
+        attention=Attention.ESTABLISHED,
+        origin=Origin.IMPORTED,
+        origin_subtype=source.kind,
+        content_types=routing_types,
         workspace_id=source.workspace_id,
         recall_count=prior.recall_count if prior else 0,
         successful_use_count=prior.successful_use_count if prior else 0,
@@ -777,11 +1133,6 @@ def _import_chunk(
         updated_at=now,
         last_activated_at=prior.last_activated_at if prior else None,
         content_type=primary,
-        epistemic_class=EpistemicClass.IMPORTED.value,
-        lifecycle_state=LifecycleState.ACTIVE.value,
-        validation_status=ValidationStatus.UNVERIFIED.value,
-        action_vector=DEFAULT_ACTION_VECTOR[primary_enum].value,
-        memory_kind=DEFAULT_MEMORY_KIND[primary_enum].value,
         facet_posteriors=facet_posteriors,
         classifier_version=classifier_version,
         tau_version=tau_version,
@@ -791,7 +1142,6 @@ def _import_chunk(
     _save_native_record(
         store,
         record,
-        stale_record_id=prior.id if prior and prior.id != record.id else None,
         event_type=MemoryEventType.CREATED,
         reason=(
             'native external memory imported'
@@ -803,26 +1153,6 @@ def _import_chunk(
         report.records_imported += 1
     else:
         report.records_updated += 1
-
-
-def _scan_imported_content(content: str) -> dict[str, Any]:
-    try:
-        from daecore.security.scanner import scan_content
-    except ImportError:
-        return {'flagged': False, 'matched_patterns': [], 'scanner_unavailable': True}
-    try:
-        result = scan_content(content)
-    except Exception as exc:  # noqa: BLE001 - safer to flag than silently trust
-        return {
-            'flagged': True,
-            'matched_patterns': [f'scanner_exception:{type(exc).__name__}'],
-            'scanner_unavailable': False,
-        }
-    return {
-        'flagged': bool(result.flagged),
-        'matched_patterns': list(getattr(result, 'matched_patterns', []) or []),
-        'scanner_unavailable': False,
-    }
 
 
 def _native_source_uid(
@@ -844,170 +1174,98 @@ def _native_record_id(
     return 'import_' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:20]
 
 
-def _find_native_record_by_source_path(
-    store: MemoryStore,
-    *,
-    record_id: str,
-    source_path: str,
-    provenance: str,
-    allow_legacy_prior: bool,
-) -> MemoryRecord | None:
-    if not allow_legacy_prior:
-        return None
-    with store._locked():
-        records = store._backend._read_records()
-    for record in records.values():
-        if record.id == record_id:
-            continue
-        metadata = record.metadata or {}
-        if metadata.get('_daecore_source_path') != source_path:
-            continue
-        if metadata.get('_daecore_provenance') != provenance:
-            continue
-        return record
-    return None
+def _path_identity(path: str | Path) -> str:
+    return os.path.normcase(str(Path(path).resolve(strict=False)))
 
 
-def _archive_missing_native_records(
+def _reconcile_native_records(
     store: MemoryStore,
     source: NativeMemorySource,
     seen_record_ids: set[str],
     report: NativeImportReport,
+    *,
+    reconciliation: NativeReconciliation,
+    readable: bool,
 ) -> None:
-    """Archive generated records whose native source file/chunk disappeared."""
-    now = datetime.now(tz=UTC)
-    archived = 0
-    terminal_states = {
-        MemoryState.ARCHIVED,
-        MemoryState.EXPIRED,
-        MemoryState.QUARANTINED,
-        MemoryState.SUPERSEDED,
+    """Apply fail-open per-record mirror evidence in one store transaction."""
+
+    from daecore.memory.validation import validate_record
+
+    positive_paths = {
+        _path_identity(path) for path in reconciliation.positive_removed_paths
     }
-    archive_events: list[MemoryEvent] = []
+    if not readable:
+        report.transient_unavailable_sources += 1
+    changed_records: list[MemoryRecord] = []
+    withdrawal_events: list[MemoryEvent] = []
+    state_updates: dict[str, Any | None] = {}
     with store._locked():
         records = store._backend._read_records()
-        for record in list(records.values()):
-            if record.id in seen_record_ids:
-                continue
-            if record.state in terminal_states:
-                continue
-            if not _record_belongs_to_native_source(record, source):
-                continue
-            metadata = dict(record.metadata or {})
-            metadata['_daecore_archived_at'] = _utc_now()
-            metadata['_daecore_archive_reason'] = NATIVE_ARCHIVE_REASON
-            record.state = MemoryState.ARCHIVED
-            record.lifecycle_state = LifecycleState.ARCHIVED.value
-            record.updated_at = now
-            record.metadata = metadata
-            records[record.id] = record
-            archive_events.append(MemoryEvent(
-                record_id=record.id,
-                event_type=MemoryEventType.ARCHIVED,
-                created_at=now,
-                reason='native external memory source disappeared',
-                metadata={
-                    'source_path': metadata.get('_daecore_source_path'),
-                    'source_consent_key': source.consent_key,
-                    'provenance': source.provenance,
-                },
-            ))
-            archived += 1
-        if archived:
-            store._backend._write_records(records)
-            for event in archive_events:
-                store._backend._append_event_unlocked(event)
-    report.records_archived += archived
-
-
-def _prune_expired_native_archives(
-    store: MemoryStore,
-    source: NativeMemorySource,
-    report: NativeImportReport,
-) -> None:
-    """Hard-delete native-import archives after the retention window."""
-    now = datetime.now(tz=UTC)
-    cutoff = now - timedelta(days=NATIVE_ARCHIVE_RETENTION_DAYS)
-    pruned_ids: set[str] = set()
-    with store._locked():
-        records = store._backend._read_records()
-        for record_id, record in list(records.items()):
-            if record.state != MemoryState.ARCHIVED:
-                continue
+        prior_states = store._backend.read_mirror_presence_states()
+        for record in records.values():
             if not _record_belongs_to_native_source(record, source):
                 continue
             metadata = record.metadata or {}
-            if metadata.get('_daecore_archive_reason') != NATIVE_ARCHIVE_REASON:
-                continue
-            archived_at = _parse_native_archive_time(
-                metadata.get('_daecore_archived_at')
+            source_path = metadata.get('_daecore_source_path')
+            present = record.id in seen_record_ids
+            positive_removal = bool(
+                readable
+                and not present
+                and source_path
+                and _path_identity(str(source_path)) in positive_paths
             )
-            if archived_at is None or archived_at > cutoff:
+            state = observe_mirror_presence(
+                prior_states.get(record.id),
+                MirrorObservation(
+                    epoch_id=reconciliation.epoch_id,
+                    observed_at=reconciliation.observed_at,
+                    readable=readable,
+                    record_present=present if readable else None,
+                    positive_record_removal=positive_removal,
+                ),
+                minimum_epoch_separation=reconciliation.minimum_epoch_separation,
+            )
+            state_updates[record.id] = None if present else state
+            should_withdraw = state.disposition in {
+                'withdraw_positive_removal',
+                'withdraw_confirmed_missing',
+            }
+            if (
+                state.disposition == 'retain_pending_confirmation'
+                and record.is_current
+                and not present
+            ):
+                report.records_pending_removal += 1
+            if not should_withdraw or not record.is_current:
                 continue
-            records.pop(record_id, None)
-            pruned_ids.add(record_id)
-        if not pruned_ids:
-            return
-        edges = {
-            edge_id: edge
-            for edge_id, edge in store._backend._read_edges().items()
-            if edge.source_id not in pruned_ids and edge.target_id not in pruned_ids
-        }
-        store._backend._write_records(records)
-        store._backend._write_edges(edges)
-    report.records_pruned += len(pruned_ids)
-    try:
-        _append_native_prune_audit(
-            store,
-            source,
-            record_ids=sorted(pruned_ids),
-            pruned_at=now,
-        )
-    except Exception:  # noqa: BLE001 - pruning already succeeded
-        pass
-
-
-def _parse_native_archive_time(value: Any) -> datetime | None:
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
-
-
-def _append_native_prune_audit(
-    store: MemoryStore,
-    source: NativeMemorySource,
-    *,
-    record_ids: list[str],
-    pruned_at: datetime,
-) -> None:
-    log_path = Path(store.memory_dir).parent / 'archon.jsonl'
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    timestamp = pruned_at.isoformat(timespec='seconds').replace('+00:00', 'Z')
-    event = {
-        'schema_version': 1,
-        'kind': 'native_memory_pruned',
-        'level': 'info',
-        'timestamp': timestamp,
-        'created_at': timestamp,
-        'source_kind': source.kind,
-        'source_path': str(source.path),
-        'source_consent_key': source.consent_key,
-        'record_count': len(record_ids),
-        'record_ids': record_ids,
-        'retention_days': NATIVE_ARCHIVE_RETENTION_DAYS,
-    }
-    if validate_event_record('archon', event, file=log_path.name):
-        return
-    with log_path.open('a', encoding='utf-8', newline='\n') as fh:
-        fh.write(json.dumps(event, sort_keys=True) + '\n')
-        fh.flush()
-        os.fsync(fh.fileno())
+            record.invalid_at = reconciliation.observed_at
+            record.updated_at = reconciliation.observed_at
+            validate_record(record)
+            changed_records.append(record)
+            withdrawal_events.append(MemoryEvent(
+                record_id=record.id,
+                event_type=MemoryEventType.SOURCE_WITHDRAWN,
+                created_at=reconciliation.observed_at,
+                reason='native external memory source record withdrawn',
+                metadata={
+                    'source_path': source_path,
+                    'source_consent_key': source.consent_key,
+                    'provenance': source.provenance,
+                    'reconciliation_epoch_id': reconciliation.epoch_id,
+                    'evidence': (
+                        'positive_record_removal'
+                        if positive_removal
+                        else 'two_readable_epochs'
+                    ),
+                },
+            ))
+        if state_updates or changed_records:
+            store._backend.commit_mirror_reconciliation(
+                records=changed_records,
+                events=withdrawal_events,
+                states=state_updates,
+            )
+    report.records_withdrawn += len(changed_records)
 
 
 def _record_belongs_to_native_source(
@@ -1039,7 +1297,6 @@ def _save_native_record(
     store: MemoryStore,
     record: MemoryRecord,
     *,
-    stale_record_id: str | None,
     event_type: MemoryEventType,
     reason: str,
 ) -> None:
@@ -1051,17 +1308,12 @@ def _save_native_record(
     from daecore.memory.validation import validate_record
     validate_record(record)
     with store._locked():
-        records = store._backend._read_records()
-        if stale_record_id:
-            records.pop(stale_record_id, None)
-        records[record.id] = record
-        store._backend._write_records(records)
-        store._backend._append_event_unlocked(MemoryEvent(
+        store._backend.commit_correction([record], [MemoryEvent(
             record_id=record.id,
             event_type=event_type,
             created_at=record.updated_at,
             reason=reason,
-        ))
+        )])
 
 
 def _memory_store_config(config_or_root: Any) -> Any:
@@ -1101,24 +1353,13 @@ def _workspace_id_for_root(project_root: Path | None) -> str | None:
         return None
 
 
-def _legacy_consent_key(entry: dict[str, Any]) -> str | None:
-    kind = entry.get('kind')
-    source_path = entry.get('source_path')
-    if kind == SOURCE_CODEX:
-        return f'imported:{SOURCE_CODEX}'
-    if kind == SOURCE_CLAUDE and source_path:
-        project_dir = Path(str(source_path)).parent.name
-        return f'imported:{SOURCE_CLAUDE}:{project_dir}'
-    return None
-
-
 def _save_consent_entries(entries: dict[str, dict[str, Any]]) -> None:
     from daecore._atomic_file import atomic_write_bytes
 
     path = _consent_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        'schema_version': 1,
+        'schema_version': CONSENT_SCHEMA_VERSION,
         'sources': sorted(entries.values(), key=lambda item: str(item.get('consent_key', ''))),
     }
     encoded = (json.dumps(payload, indent=2, sort_keys=True) + '\n').encode('utf-8')
@@ -1129,10 +1370,19 @@ def _save_consent_entries(entries: dict[str, dict[str, Any]]) -> None:
 @contextmanager
 def _consent_write_guard():
     """Serialize consent read/modify/write across threads and processes."""
+
+    with _state_write_guard(_consent_path(), _CONSENT_WRITE_LOCK):
+        yield
+
+
+@contextmanager
+def _state_write_guard(path: Path, thread_lock: threading.RLock):
+    """Serialize one native-import sidecar across threads and processes."""
+
     from daecore.daemon.filelock import acquire_held_lock
 
-    with _CONSENT_WRITE_LOCK:
-        lock_path = _consent_path().with_suffix('.lock')
+    with thread_lock:
+        lock_path = path.with_suffix('.lock')
         deadline = time.monotonic() + _CONSENT_LOCK_TIMEOUT_SECONDS
         held = acquire_held_lock(lock_path)
         while held is None and time.monotonic() < deadline:
@@ -1188,23 +1438,32 @@ def _utc_now() -> str:
 
 __all__ = [
     'CONSENT_FILENAME',
+    'CONSENT_SCHEMA_VERSION',
     'IMPORT_TOMBSTONES_FILENAME',
     'MAX_NATIVE_MEMORY_BYTES',
+    'NativeDetachPlan',
+    'NativeImportFamily',
     'NativeImportReport',
     'NativeMemoryChunk',
     'NativeMemoryFile',
     'NativeMemorySource',
+    'NativeReconciliation',
     'SOURCE_CLAUDE',
     'SOURCE_CODEX',
     'consent_state',
+    'consented_native_memory_sources',
+    'detach_native_import_family',
     'discover_native_memory_sources',
     'has_consent',
     'import_native_memory_sources',
     'is_importable_native_memory_file',
     'is_import_tombstoned',
+    'list_native_import_families',
+    'plan_native_import_detach',
     'read_import_tombstones',
     'record_consent',
     'record_import_complete',
     'sync_native_memory_sources',
     'write_import_tombstone',
+    'write_import_tombstones_for_records',
 ]

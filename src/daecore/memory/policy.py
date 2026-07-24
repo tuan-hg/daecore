@@ -1,26 +1,8 @@
-"""Shared generated-memory lifecycle policy helpers."""
+"""Shared generated-memory visibility and durability policy helpers."""
 from __future__ import annotations
 
-from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
-
-TERMINAL_STATES = {
-    MemoryState.EXPIRED,
-    MemoryState.ARCHIVED,
-    MemoryState.SUPERSEDED,
-    MemoryState.QUARANTINED,
-}
-
-ACTIVATABLE_STATES = {
-    MemoryState.ACTIVE,
-    MemoryState.CANDIDATE,
-    MemoryState.DECAYED,
-}
-
-RETRIEVAL_STATES = {
-    MemoryState.ACTIVE,
-    MemoryState.CANDIDATE,
-    MemoryState.DECAYED,
-}
+from daecore.memory.coordinates import Attention
+from daecore.memory.schema import MemoryRecord, MemoryTier
 
 MAX_HALF_LIFE_MULTIPLIER = 4.0
 
@@ -56,10 +38,21 @@ def is_scanner_flagged(record: MemoryRecord) -> bool:
     return (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True
 
 
+def is_activatable(record: MemoryRecord) -> bool:
+    """Return whether ordinary lifecycle events may mutate ``record``."""
+
+    return record.is_current and record.attention in {
+        Attention.CANDIDATE,
+        Attention.ESTABLISHED,
+    }
+
+
 def memory_context_filter_reason(record: MemoryRecord, *, include_candidates: bool = False) -> str | None:
     """Return why a memory should be hidden from agent context, if any."""
-    if record.state not in RETRIEVAL_STATES:
-        return 'inactive_state'
+    if not record.is_current:
+        return 'not_current'
+    if record.attention is Attention.DORMANT:
+        return 'dormant'
     if is_scanner_flagged(record):
         return 'scanner_flagged'
     if record.metadata.get('overload') and not (
@@ -67,7 +60,7 @@ def memory_context_filter_reason(record: MemoryRecord, *, include_candidates: bo
     ):
         return 'overload'
     if (
-        record.state == MemoryState.CANDIDATE
+        record.attention is Attention.CANDIDATE
         and not include_candidates
         and not (record.validated_use_count or record.successful_use_count)
     ):

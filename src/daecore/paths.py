@@ -100,14 +100,24 @@ def paths_equal(a: Path, b: Path) -> bool:
         return a == b
 
 
+_RETIRED_PLAINTEXT_MEMORY_FILENAMES = (
+    "records.jsonl",
+    "events.jsonl",
+    "edges.jsonl",
+    "bindings.jsonl",
+    "conversations.jsonl",
+    "stamp_ledger.jsonl",
+    "meta.json",
+)
+
+
 def memory_store_dirs(home: Path) -> list[Path]:
-    """Conservatively enumerate encrypted stores and legacy memory directories.
+    """Conservatively enumerate encrypted store directories.
 
     Generated memory has one authority at ``projects/default/store.enc``.
     Other project directories can hold Archon audit stores; this conservative
     helper retains them because uninstall and integrity checks must not delete
-    or overlook encrypted governance artifacts. A plaintext ``records.jsonl``
-    and ``<home>/memory/*.jsonl`` remain one-time migration inputs.
+    or overlook encrypted governance artifacts.
 
     Pure path probing — no decryption, key derivation, or store
     construction — so it is safe in the ``status`` hot path and cannot
@@ -124,23 +134,41 @@ def memory_store_dirs(home: Path) -> list[Path]:
     projects_root = home / "projects"
     if projects_root.is_dir():
         for child in projects_root.iterdir():
-            if child.is_dir() and (
-                (child / "store.enc").exists() or (child / "records.jsonl").exists()
-            ):
+            if child.is_dir() and (child / "store.enc").exists():
                 dirs.append(child)
-    legacy = home / "memory"
-    if legacy.is_dir() and any(legacy.glob("*.jsonl")):
-        dirs.append(legacy)
     return dirs
 
 
 def memory_store_present(home: Path) -> bool:
-    """True when a generated-memory store exists on disk under ``home``.
+    """True when the canonical generated-memory store exists under ``home``.
 
-    Thin bool over :func:`memory_store_dirs` — see it for the recognised
-    layouts and why the set is shared.
+    Other ``projects/*/store.enc`` files may be project-scoped Archon stores,
+    so they do not prove that the installation-global generated-memory
+    authority has been provisioned.
     """
-    return bool(memory_store_dirs(home))
+    return (home / "projects" / "default" / "store.enc").exists()
+
+
+def retired_plaintext_memory_residues(home: Path) -> list[Path]:
+    """Return active-store paths left by the retired plaintext backend.
+
+    This is a negative security inventory, not a compatibility reader. The
+    current runtime never opens these files. Callers use one shared exact-name
+    set to refuse active use/install and to report residue without rendering
+    record content.
+    """
+    roots: list[Path] = [home / "memory"]
+    projects_root = home / "projects"
+    if projects_root.is_dir():
+        roots.extend(
+            child for child in projects_root.iterdir() if child.is_dir()
+        )
+    return [
+        root / filename
+        for root in roots
+        for filename in _RETIRED_PLAINTEXT_MEMORY_FILENAMES
+        if (root / filename).exists()
+    ]
 
 
 def store_presence(config=None) -> tuple[str, str | None]:
@@ -160,36 +188,24 @@ def store_presence(config=None) -> tuple[str, str | None]:
     every store-gated doctor check skip precisely when it is needed.
     ``detail`` carries the failure for that surface.
 
-    Recognition is the :func:`memory_store_dirs` truth-set PLUS the JSONL
-    backend's ``meta.json`` sidecar: on that backend the reconcile anchor
-    can exist before any record does, and an anchored-but-empty store that
-    read as absent would re-plan a reclassify on every update. The reducer
-    keeps the narrower record-bearing set — sweeping an anchor-only dir
-    costs one re-anchoring reclassify, never data. (On the encrypted
-    default the anchor lives inside ``store.enc``, so the sets coincide.)
+    Only the canonical encrypted authority counts as present. Retired
+    plaintext paths are reported separately by
+    :func:`retired_plaintext_memory_residues`; treating them as a usable store
+    would reintroduce a second storage truth.
 
     ``config`` is duck-typed (``memory_root`` attribute) so this leaf
     module never imports the config package.
     """
-    def _dir_holds_store(d: Path) -> bool:
-        return (
-            (d / "store.enc").exists()
-            or (d / "records.jsonl").exists()
-            or (d / "meta.json").exists()
-        )
-
     try:
         if isinstance(config, str | Path):
-            # MemoryStore also accepts a project-root Path: its memory dir
-            # lives at <root>/.daecore/memory (JSONL layout, lazily written).
-            found = _dir_holds_store(Path(config) / ".daecore" / "memory")
+            # MemoryStore also accepts a project-root Path.
+            found = memory_store_present(Path(config) / ".daecore")
         else:
             memory_root = getattr(config, "memory_root", None)
             if memory_root:
-                direct = Path(memory_root)
-                found = _dir_holds_store(direct) or memory_store_present(direct.parent)
+                found = memory_store_present(Path(memory_root).parent)
             else:
-                found = memory_store_present(home())
+                found = memory_store_present(effective_home())
     except OSError as exc:
         return ("error", f"{type(exc).__name__}: {exc}")
     return ("present", None) if found else ("absent", None)
@@ -212,6 +228,7 @@ __all__ = [
     "paths_equal",
     "memory_store_present",
     "memory_store_dirs",
+    "retired_plaintext_memory_residues",
     "store_on_disk",
     "store_presence",
 ]

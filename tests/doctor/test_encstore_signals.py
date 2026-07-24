@@ -13,8 +13,8 @@ Checks covered:
     ``project_key.enc`` file; WARN.
   - ``page-checksum-mismatch`` — open a real encrypted store with the
     SqlcipherBackend, then corrupt a single byte mid-file; FAIL (breach).
-  - ``machine-derived-tier-refused`` — set ``DAECORE_ENCRYPT_AT_REST=1``
-    and monkeypatch ``resolve_key`` to return MACHINE_DERIVED; FAIL.
+  - ``machine-derived-tier-refused`` — monkeypatch ``resolve_key`` to return
+    MACHINE_DERIVED without the weak-key override; FAIL.
   - ``migration-verify-fail`` — write a synthetic
     ``MIGRATION_TO_ENCRYPTED_FAILED`` event into the home events log;
     WARN.
@@ -57,39 +57,37 @@ if str(SRC) not in sys.path:
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
-def _remember_typed(store, content, types, **kw):
-    """Write a record with EXACTLY `types` as its facet set, deterministically."""
-    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+def _remember_typed(store, content, content_types, **kw):
+    """Write a record with exactly ``content_types`` as its facet set."""
+    posteriors = {
+        facet: (0.95 if facet in content_types else 0.02)
+        for facet in _TEST_FACETS
+    }
     return store.remember(
-        content, types=list(types), facet_posteriors=posteriors,
+        content, content_types=list(content_types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
     )
 
 
 def _make_record_dict(idx: int) -> dict:
     """Build a serialized MemoryRecord dict for SqlcipherBackend write_records."""
-    from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+    from daecore.memory.coordinates import Attention, Origin
+    from daecore.memory.schema import MemoryRecord, MemoryTier
     created = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
     rec = MemoryRecord(
         id=f'mem_encsig_{idx:04d}',
         content=f'encstore signal fixture record {idx}',
         tier=MemoryTier.LONG,
-        state=MemoryState.ACTIVE,
-        source='test',
-        types=['trap'],
-        facet_confidence=0.80,
+        attention=Attention.ESTABLISHED,
+        origin=Origin.AUTHORED,
+        origin_subtype='test',
+        content_types=['trap'],
         facet_posteriors={'trap': 0.80},
         classifier_version='test-classifier-v1',
         tau_version='test-tau-v1',
         created_at=created,
         updated_at=created,
         observed_at=created,
-        content_type='trap',
-        epistemic_class='agent_authored',
-        lifecycle_state='active',
-        validation_status='unverified',
-        action_vector='inform',
-        memory_kind='semantic',
         zone='unanchored',
     )
     return rec.to_dict()
@@ -117,22 +115,20 @@ def _make_mint_tracking_resolver(home: Path, calls: list, verdict):
 class _EncstoreSignalsBase(unittest.TestCase):
     """Shared fixture: tempfile.mkdtemp DAECORE_HOME + keystore monkeypatch.
 
-    Cleanup restores prior DAECORE_HOME / DAECORE_ENCRYPT_AT_REST env so
-    a failing test cannot leak state into the next one.
+    Cleanup restores prior DAECORE_HOME / weak-key-override state so a failing
+    test cannot leak state into the next one.
     """
 
     def setUp(self) -> None:
         self._home = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
         self._prev_env: dict[str, str | None] = {
             'DAECORE_HOME': os.environ.get('DAECORE_HOME'),
-            'DAECORE_ENCRYPT_AT_REST': os.environ.get('DAECORE_ENCRYPT_AT_REST'),
             'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK': os.environ.get(
                 'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK',
             ),
         }
         os.environ['DAECORE_HOME'] = str(self._home)
         # Clean out env that would skew the machine-derived check.
-        os.environ.pop('DAECORE_ENCRYPT_AT_REST', None)
         os.environ.pop('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', None)
 
         from daecore.security import sqlcipher_keystore as _keystore
@@ -542,9 +538,6 @@ class SetupSchemaVersionECSTests(_EncstoreSignalsBase):
                 })
         finally:
             backend.close()
-        # Drop the ECS marker so the check routes through the ECS branch.
-        from daecore.memory.store import ECS_MARKER_FILENAME
-        (self._home / ECS_MARKER_FILENAME).touch()
         return project_dir / 'store.enc'
 
     def test_setup_schema_version_detects_ecs_drift(self) -> None:
@@ -709,12 +702,11 @@ class ProjectKeyDecryptFailConfigTests(_EncstoreSignalsBase):
 
 class MachineDerivedTierRefusedTests(_EncstoreSignalsBase):
     def test_machine_derived_tier_refused_check_fires(self) -> None:
-        """ENCRYPT_AT_REST=1 + MACHINE_DERIVED verdict + no override → FAIL.
+        """MACHINE_DERIVED verdict without the weak-key override → FAIL.
 
         Gated on an encrypted store being present: the check reads the EXISTING
         store's key tier (which was sealed at creation, so resolving is a get,
         not a mint), so seed a store.enc first."""
-        os.environ['DAECORE_ENCRYPT_AT_REST'] = '1'
         proj = self._home / 'projects' / 'default'
         proj.mkdir(parents=True, exist_ok=True)
         (proj / 'store.enc').touch()
@@ -732,15 +724,18 @@ class MachineDerivedTierRefusedTests(_EncstoreSignalsBase):
         self.assertIsInstance(finding.payload, EncStoreFailure)
         self.assertEqual(finding.payload.failure_mode, 'machine_derived_tier_refused')
 
-    def test_check_skips_on_store_less_home_never_minting(self) -> None:
-        """On a store-less home the check must SKIP — there is no store to
-        protect yet, so it must not seal/mint key material just to answer a
-        diagnostic (the sibling keystore checks gate on the same probe)."""
-        os.environ['DAECORE_ENCRYPT_AT_REST'] = '1'
-        # No store.enc seeded.
+    def test_check_answers_on_store_less_home_never_minting(self) -> None:
+        """Encryption is unconditional: a store-less home still gets a
+        verdict, but the diagnostic must never seal/mint key material just
+        to answer (the probe stays get-only)."""
+        # No store.enc seeded; a strong-tier verdict is already provisioned.
+        self._set_verdict(self._keystore.KeystoreVerdict(
+            backend=self._keystore.KeystoreBackend.TPM,
+            key=self._sentinel_master,
+        ))
         from daecore.doctor.checks import _check_machine_derived_tier_refused
         finding = _check_machine_derived_tier_refused()
-        self.assertEqual(finding.status, 'SKIP')
+        self.assertEqual(finding.status, 'OK')
         # And no key material was sealed under the home as a side effect.
         self.assertFalse((self._home / '.keystore').exists())
 
@@ -871,90 +866,6 @@ class EncryptedStorePresenceHonorsConfigTests(_EncstoreSignalsBase):
             shutil.rmtree(other_root, ignore_errors=True)
 
 
-class MigrationVerifyFailTests(_EncstoreSignalsBase):
-    def test_migration_verify_fail_check_fires(self) -> None:
-        """New-shape event: typed event_type + metadata['project_id'] → WARN.
-
-        Verifies doctor matches on event_type enum value and reads real
-        project_id from metadata — not from path.parent.name
-        (which would yield 'memory' for the plaintext fallback path).
-        """
-        from daecore.memory.schema import MemoryEventType
-        # Land the failure event in the plaintext fallback surface.
-        events_log = self._home / 'memory' / 'events.jsonl'
-        events_log.parent.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now(UTC) - timedelta(hours=4)
-        # New-shape event: typed event_type + metadata['project_id'] stamped.
-        record = {
-            'record_id': '__migration_to_encrypted__',
-            'event_type': MemoryEventType.MIGRATION_TO_ENCRYPTED_FAILED.value,
-            'created_at': ts.isoformat().replace('+00:00', 'Z'),
-            'reason': 'daecore store encrypt',
-            'metadata': {
-                'project_id': 'proj-failed-migrate',
-                'detail': 'row count mismatch: wrote 5 read 3',
-            },
-        }
-        events_log.write_text(
-            json.dumps(record) + '\n',
-            encoding='utf-8',
-        )
-
-        from daecore.doctor.checks import _check_migration_verify_fail
-        from daecore.doctor.signals import EncStoreFailure
-        finding = _check_migration_verify_fail()
-        self.assertEqual(finding.name, 'migration-verify-fail')
-        self.assertEqual(finding.status, 'WARN')
-        self.assertIn('store-encryption migration failure', finding.message)
-        # Assert the real project_id appears in the message, not 'memory'.
-        self.assertIn('proj-failed-migrate', finding.message)
-        self.assertNotIn('memory@', finding.message)
-        # Structured payload carries the affected project id directly.
-        self.assertIsInstance(finding.payload, EncStoreFailure)
-        self.assertEqual(finding.payload.failure_mode, 'migration_verify_fail')
-        self.assertIn('proj-failed-migrate', finding.payload.affected_projects)
-
-    def test_migration_verify_fail_backward_compat_legacy_event(self) -> None:
-        """Legacy event with metadata['migration_kind'] still fires WARN.
-
-        Backward-compat branch in _check_migration_verify_fail detects
-        events written before the typed enum existed (pre R-3). The
-        project_id falls back to path.parent.name for per-project event
-        logs; for the plaintext fallback path it falls back to 'unknown'.
-        This test pins that a legacy on-disk log does not go silent.
-        """
-        # Land the legacy event in a per-project events log (not the plaintext
-        # fallback), so path.parent.name gives a meaningful project-like name.
-        project_id = 'legacy-project'
-        project_events_dir = self._home / 'projects' / project_id
-        project_events_dir.mkdir(parents=True, exist_ok=True)
-        events_log = project_events_dir / 'events.jsonl'
-        ts = datetime.now(UTC) - timedelta(hours=2)
-        # Legacy shape: event_type is the old 'used' sentinel; migration_kind
-        # lives in metadata (legacy format).
-        legacy_record = {
-            'record_id': '__migration_to_encrypted__',
-            'event_type': 'used',  # old legacy sentinel value
-            'created_at': ts.isoformat().replace('+00:00', 'Z'),
-            'reason': 'daecore migrate-to-encrypted',
-            'metadata': {
-                'migration_kind': 'migration_to_encrypted_failed',
-                'detail': 'legacy test row count mismatch',
-            },
-        }
-        events_log.write_text(
-            json.dumps(legacy_record) + '\n',
-            encoding='utf-8',
-        )
-
-        from daecore.doctor.checks import _check_migration_verify_fail
-        finding = _check_migration_verify_fail()
-        self.assertEqual(finding.name, 'migration-verify-fail')
-        self.assertEqual(finding.status, 'WARN',
-            'legacy migration_kind event must still produce WARN')
-        self.assertIn('store-encryption migration failure', finding.message)
-
-
 class NoFindingsOnHealthyStoreTests(_EncstoreSignalsBase):
     """Clean encrypted store + healthy keystore → zero F-encstore-* findings."""
 
@@ -984,7 +895,6 @@ class NoFindingsOnHealthyStoreTests(_EncstoreSignalsBase):
         from daecore.doctor.checks import (
             _check_keychain_unreachable_at_startup,
             _check_machine_derived_tier_refused,
-            _check_migration_verify_fail,
             _check_page_checksum_mismatch,
             _check_project_key_decrypt_fail,
             _check_tpm_unavailable_after_opt_in,
@@ -996,7 +906,6 @@ class NoFindingsOnHealthyStoreTests(_EncstoreSignalsBase):
             _check_page_checksum_mismatch(),
             _check_tpm_unavailable_after_opt_in(),
             _check_machine_derived_tier_refused(),
-            _check_migration_verify_fail(),
         ]
         offenders = [
             f for f in checks
@@ -1011,13 +920,12 @@ class NoFindingsOnHealthyStoreTests(_EncstoreSignalsBase):
 class MemoryStoreStatsEncryptedBackendTests(_EncstoreSignalsBase):
     def test_memory_stats_counts_sqlcipher_backend_rows(self) -> None:
         """doctor memory-store stats must count SQLCipher rows, not JSONL stubs."""
-        from daecore.memory.store import ECS_MARKER_FILENAME, MemoryStore
+        from daecore.memory.store import MemoryStore
 
         config = types.SimpleNamespace(
             memory_root=self._home / 'memory',
             repo_root=self._home,
         )
-        (self._home / ECS_MARKER_FILENAME).touch()
 
         store = MemoryStore(config)
         try:
@@ -1038,47 +946,9 @@ class MemoryStoreStatsEncryptedBackendTests(_EncstoreSignalsBase):
         self.assertEqual(stats['records'], 1)
         self.assertEqual(stats['active_records'], 1)
         self.assertGreaterEqual(stats['events'], 1)
-        self.assertEqual(stats['states'], {'active': 1})
+        self.assertEqual(stats['attention'], {'candidate': 1})
         self.assertEqual(stats['tiers'], {'long': 1})
         self.assertIn('1 records, 1 active', finding.message)
-
-
-class ContentRekeyChecksGetOnlyTests(_EncstoreSignalsBase):
-    """The read-only content-rekey census + integrity checks must open the
-    store GET-ONLY (create=False) once one is present — a diagnostic never
-    provisions or re-keys. Regression: they constructed MemoryStore(config)
-    with the default create=True, the same mint-on-read window Finding #1
-    closed for the hot path."""
-
-    def test_rekey_checks_construct_store_get_only(self) -> None:
-        from types import SimpleNamespace
-        from unittest.mock import patch
-
-        from daecore.doctor.checks import (
-            _check_content_rekey_integrity,
-            _check_content_rekey_pending,
-        )
-
-        config = SimpleNamespace(memory_root=self._home / 'memory')
-        for check in (_check_content_rekey_pending, _check_content_rekey_integrity):
-            captured: dict = {}
-
-            def fake_store(_cfg, **kwargs):
-                captured.update(kwargs)  # noqa: B023 — fresh `captured` per iteration
-                raise RuntimeError('synthetic: get-only miss, nothing to open')
-
-            with patch(
-                'daecore.doctor.checks.encryption._store_presence',
-                return_value=('present', None),
-            ), patch('daecore.memory.MemoryStore', side_effect=fake_store):
-                finding = check(config)
-
-            self.assertIs(
-                captured.get('create'), False,
-                f'{check.__name__} must open the store get-only (create=False), '
-                'never provisioning/re-keying from a read-only diagnostic',
-            )
-            self.assertEqual(finding.status, 'SKIP')
 
 
 class PlaintextWalResiduesDeadletterPathTests(unittest.TestCase):
@@ -1131,9 +1001,9 @@ class PlaintextWalResiduesDeadletterPathTests(unittest.TestCase):
 
 
 class PlaintextAtRestTests(unittest.TestCase):
-    """`_check_plaintext_at_rest`: ACTIVATION when an encrypted store still has
-    plaintext index/WAL residue; WARN when a probe could not verify; SKIP with
-    no encrypted store; never echoes record content."""
+    """`_check_plaintext_at_rest`: ACTIVATION when plaintext index/WAL residue
+    remains; WARN when a probe could not verify; never echoes record content.
+    Encryption is unconditional, so store absence never skips the check."""
 
     def _check(self, *, present, index=None, index_probe=None, wal_residue=()):
         from unittest.mock import patch
@@ -1151,21 +1021,24 @@ class PlaintextAtRestTests(unittest.TestCase):
              patch.object(enc, '_plaintext_index_residues', return_value=[]):
             return enc._check_plaintext_at_rest(None)
 
-    def test_skip_when_no_encrypted_store(self):
-        finding = self._check(present=False, wal_residue=[Path('h/write_queue.wal.jsonl')])
+    def test_absent_store_still_enforces_at_rest_policy(self):
+        """Encryption is unconditional: no store on disk never skips the check."""
+        home = Path(tempfile.mkdtemp(prefix='daecore-plaintext-absent-'))
+        self.addCleanup(shutil.rmtree, home, True)
+        wal = home / 'write_queue.wal.jsonl'
+        wal.write_text(json.dumps({'content': 'body'}) + '\n', encoding='utf-8')
+        finding = self._check(present=False, wal_residue=[wal])
         self.assertEqual(finding.name, 'plaintext-at-rest')
-        self.assertEqual(finding.status, 'SKIP')
+        self.assertEqual(finding.status, 'ACTIVATION')
 
-    def test_ecs_marker_enforces_index_encryption_before_first_store(self):
+    def test_index_encryption_enforced_before_first_store(self):
         import types as _types
         from unittest.mock import patch
 
         from daecore.doctor.checks import encryption as enc
-        from daecore.memory.store import ECS_MARKER_FILENAME
 
-        home = Path(tempfile.mkdtemp(prefix='daecore-at-rest-marker-'))
+        home = Path(tempfile.mkdtemp(prefix='daecore-at-rest-prestore-'))
         self.addCleanup(shutil.rmtree, home, True)
-        (home / ECS_MARKER_FILENAME).touch()
         config = _types.SimpleNamespace(
             memory_root=home / 'memory',
             index_path=home / 'index.db',
@@ -1202,7 +1075,9 @@ class PlaintextAtRestTests(unittest.TestCase):
         self.assertEqual(finding.status, 'ACTIVATION')
         self.assertIn(str(wal), finding.message)          # names the path
         self.assertNotIn(secret, finding.message)         # never the body
-        self.assertIn('store encrypt-index', finding.message)
+        # Remediation names only commands that exist: an encrypted rebuild
+        # heals a plaintext index; residue disposal is manual.
+        self.assertIn('daecore refresh --all', finding.message)
         # Regression guard: the message describes the remediation action in
         # neutral terms and never cites a private planning document.
         self.assertNotIn('master-design', finding.message)

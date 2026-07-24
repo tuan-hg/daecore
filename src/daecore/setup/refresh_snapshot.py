@@ -19,16 +19,16 @@ from daecore._atomic_file import atomic_write_bytes
 _SCHEMA_VERSION = 1
 
 
+def _sha256_file(path: Path | str) -> str:
+    """Canonical file hash. Lazy: setup -> storage is not a module-level
+    layering edge."""
+    from daecore.storage.schema import sha256_file
+
+    return sha256_file(path)
+
+
 def _sha256_bytes(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        while block := stream.read(1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _entry_payload(entry: Any) -> dict[str, Any]:
@@ -284,7 +284,13 @@ def load_frozen_refresh_inputs(
             )
         from daecore.config.loader import _build_config
 
-        frozen_sources = _build_config(item['sources'], None, repo_root).sources
+        # The frozen manifest is the internal trusted path: it carries the
+        # RESOLVED provenance facts (origin/origin_subtype) the serializer
+        # stamped, which the user-config parser would otherwise refuse.
+        frozen_sources = _build_config(
+            item['sources'], None, repo_root,
+            trusted_source_provenance=True,
+        ).sources
         from daecore.auto_init.walker import DiscoveryContentSnapshotStore
 
         snapshot_store = DiscoveryContentSnapshotStore.from_export(

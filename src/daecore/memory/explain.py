@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from daecore.memory.coordinates import governance, standing
 from daecore.memory.store import MemoryStore
 
-EXPLAIN_SCHEMA_VERSION = "1.0"
+EXPLAIN_SCHEMA_VERSION = "2.0"
 
 
 class MemoryExplainError(ValueError):
@@ -33,10 +34,13 @@ def explain_memory_record(store: MemoryStore, memory_id: str) -> dict[str, Any]:
             or "manual_remember"
         ),
         "used_entities": used_entities,
-        "responsible_agent": record.source,
+        "responsible_agent": record.origin_subtype,
         "session_id": metadata.get("session_id"),
         "workspace_id": record.workspace_id,
-        "source_epistemic_class": record.epistemic_class,
+        "origin": record.origin.value,
+        "origin_subtype": record.origin_subtype,
+        "standing": standing(record.origin, record.origin_subtype).value,
+        "governance": governance(record.origin).value,
         "pssf_outcome": metadata.get("pssf_outcome") or evidence.get("pssf_outcome"),
         "causal_parents": causal_parents,
         "supersedes": metadata.get("supersedes"),
@@ -44,9 +48,10 @@ def explain_memory_record(store: MemoryStore, memory_id: str) -> dict[str, Any]:
         "authors_chain": list(metadata.get("authors_chain") or []),
         "record_state": {
             "tier": record.tier.value,
-            "state": record.state.value,
-            "lifecycle_state": record.lifecycle_state,
-            "validation_status": record.validation_status,
+            "attention": record.attention.value,
+            "current": record.is_current,
+            "valid_at": record.valid_at.isoformat() if record.valid_at else None,
+            "invalid_at": record.invalid_at.isoformat() if record.invalid_at else None,
         },
     }
 

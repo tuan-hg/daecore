@@ -3,8 +3,26 @@
 from __future__ import annotations
 
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
+import sqlcipher3
+
+
+def _install_key(monkeypatch, home) -> None:
+    from daecore.storage import index_key
+
+    home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    monkeypatch.setattr(
+        'daecore.security.sqlcipher_keystore.resolve_key',
+        lambda **_kwargs: SimpleNamespace(
+            key=b'r' * 32,
+            backend=SimpleNamespace(value='test'),
+            warning=None,
+        ),
+    )
+    index_key.clear_index_key_cache()
 
 
 def test_open_db_readonly_preserves_bytes_mtime_mode_and_sidecars(
@@ -12,13 +30,15 @@ def test_open_db_readonly_preserves_bytes_mtime_mode_and_sidecars(
 ):
     from daecore import storage
 
+    _install_key(monkeypatch, tmp_path / 'home')
     db_path = tmp_path / 'index.db'
-    conn = sqlite3.connect(db_path)
-    conn.execute('PRAGMA journal_mode=WAL')
+    conn = storage.open_db(db_path)
     conn.execute('CREATE TABLE evidence (value TEXT NOT NULL)')
     conn.execute('INSERT INTO evidence VALUES (?)', ('settled',))
     conn.commit()
-    conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    # Flip out of the persistent WAL mode open_db installs so a -wal after
+    # the probe is unambiguous writer evidence.
+    conn.execute('PRAGMA journal_mode=DELETE')
     conn.close()
 
     monkeypatch.setattr(storage.sqlite_vec, 'load', lambda _conn: None)
@@ -28,9 +48,9 @@ def test_open_db_readonly_preserves_bytes_mtime_mode_and_sidecars(
 
     probe = storage.open_db_readonly(db_path)
     try:
-        assert probe.execute('SELECT value FROM evidence').fetchone()['value'] == 'settled'
+        assert probe.execute('SELECT value FROM evidence').fetchone()[0] == 'settled'
         assert probe.execute('PRAGMA journal_mode').fetchone()[0] == 'delete'
-        with pytest.raises(sqlite3.OperationalError):
+        with pytest.raises(sqlcipher3.dbapi2.OperationalError):
             probe.execute('INSERT INTO evidence VALUES (?)', ('mutation',))
     finally:
         probe.close()
@@ -55,12 +75,14 @@ def test_open_db_readonly_refuses_uncheckpointed_wal(tmp_path):
     assert not db_path.with_name('index.db-shm').exists()
 
 
-def test_open_db_readonly_never_creates_a_missing_parent(tmp_path):
+def test_open_db_readonly_never_creates_a_missing_parent(tmp_path, monkeypatch):
     from daecore import storage
+    from daecore.storage.encrypted import EncryptedDbUnavailable
 
+    _install_key(monkeypatch, tmp_path / 'home')
     missing = tmp_path / 'missing' / 'index.db'
 
-    with pytest.raises(sqlite3.OperationalError):
+    with pytest.raises(EncryptedDbUnavailable):
         storage.open_db_readonly(missing)
 
     assert not missing.parent.exists()

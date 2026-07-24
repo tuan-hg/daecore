@@ -32,6 +32,7 @@ ROOT_LEAVES = {
     "_version",
     "envconf",
     "paths",
+    "schema_versions",
     "sqlite_identity",
     "term",
     "time_utils",
@@ -63,15 +64,23 @@ ALLOWED: dict[str, set[str]] = {
         "security",
         "setup",
         "storage",
-        "store",
     },
     # Maintenance fence, manifest, adjudication, and background schedulers
     # bind admitted operation contexts and policy descriptors.
     "daemon": {"operations"},
-    # Operator plane: doctor inspects daemon/inference/setup state; the index
-    # check resolves the generational pointer (storage.index_generations)
-    # before probing index health.
-    "doctor": {"daemon", "inference", "sentinel", "setup", "storage"},
+    # Operator plane: doctor inspects config, daemon, memory, inference,
+    # setup, and storage state (retrieval only via function-scoped imports).
+    # Coordinate-schema health deliberately compares the permanent store and
+    # projection contracts across domains.
+    "doctor": {
+        "config",
+        "daemon",
+        "inference",
+        "memory",
+        "sentinel",
+        "setup",
+        "storage",
+    },
     "eval": {"memory", "retrieval", "salience"},
     # memory: CLASSIFIER_FACETS in comprehension_classifier — one half of the
     # documented memory<->inference pair (see 'memory' below).
@@ -112,10 +121,8 @@ ALLOWED: dict[str, set[str]] = {
     "security": {"operations"},
     # operations: host/configuration mutation guards on setup writers.
     "setup": {"agent_use", "config", "observability", "operations", "sentinel"},
-    # detect.py's MEMORY_SCHEMA_VERSION compat probe ONLY — pinned by
-    # test_storage_memory_edge_is_schema_version_only.
     # operations: canonical-store and recovery-artifact guards on writers.
-    "storage": {"memory", "operations"},
+    "storage": {"operations"},
     "ui": {"config", "observability", "storage"},
 }
 
@@ -239,30 +246,6 @@ class LayeringContractTests(unittest.TestCase):
             "daecore.memory must never import daecore.eval at module level "
             "(import cycle + eager eval cost on `import daecore.memory`)",
         )
-
-    def test_storage_memory_edge_is_schema_version_only(self):
-        # storage may know memory's schema VERSION (compat detection) and
-        # nothing else — anything more inverts the storage<-memory layering.
-        offenders: list[str] = []
-        for py in sorted((SRC / "storage").rglob("*.py")):
-            for target in _daecore_imports(py):
-                if not target.startswith("daecore.memory"):
-                    continue
-                tree = ast.parse(py.read_text(encoding="utf-8"))
-                names: set[str] = set()
-                for node in _iter_module_level_stmts(tree.body):
-                    if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
-                        "daecore.memory"
-                    ):
-                        names.update(alias.name for alias in node.names)
-                if py.name != "detect.py" or names - {"MEMORY_SCHEMA_VERSION"}:
-                    offenders.append(f"{py.relative_to(SRC).as_posix()} imports {sorted(names)}")
-        self.assertEqual(
-            offenders,
-            [],
-            f"storage may import only MEMORY_SCHEMA_VERSION, only in detect.py: {offenders}",
-        )
-
 
 if __name__ == "__main__":
     unittest.main()

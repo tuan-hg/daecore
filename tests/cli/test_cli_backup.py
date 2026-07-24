@@ -70,42 +70,6 @@ def test_cmd_restore_reports_fs_unsafe_error_cleanly(monkeypatch, tmp_path, caps
     assert 'relocate first' in capsys.readouterr().err
 
 
-def test_snapshot_memory_store_falls_back_to_recovery_ro_for_jsonl(monkeypatch, tmp_path):
-    import contextlib
-
-    from daecore.backup import core
-    from daecore.storage.fs_safety import StoreFsUnsafeError
-
-    recovery_flags: list[bool] = []
-
-    class _FakeStore:
-        backend_kind = 'jsonl'
-
-        def __init__(self, _config, *, recovery_ro=False):
-            recovery_flags.append(recovery_ro)
-            if not recovery_ro:
-                raise StoreFsUnsafeError('active refused')
-            self.records_path = tmp_path / 'records.jsonl'
-            self.events_path = tmp_path / 'events.jsonl'
-            self.edges_path = tmp_path / 'edges.jsonl'
-            self.records_path.write_text('{"id": "r1"}\n', encoding='utf-8')
-            self.events_path.write_text('', encoding='utf-8')
-            self.edges_path.write_text('', encoding='utf-8')
-
-        def _locked(self):
-            return contextlib.nullcontext()
-
-    monkeypatch.setattr(core, 'MemoryStore', _FakeStore)
-    target = tmp_path / 'out'
-    target.mkdir()
-
-    # A JSONL store on a guard-refused home still backs up: active construction
-    # is tried first, then the read-only fallback (pure read, no WAL).
-    assert core._snapshot_memory_store(SimpleNamespace(), target) is True
-    assert recovery_flags == [False, True]
-    assert (target / 'records.jsonl').read_text(encoding='utf-8') == '{"id": "r1"}\n'
-
-
 def test_encrypted_backup_verifies_partial_in_recovery_ro(monkeypatch, tmp_path):
     from daecore.backup import core
     from daecore.storage import encrypted

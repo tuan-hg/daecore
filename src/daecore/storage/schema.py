@@ -1,0 +1,414 @@
+"""Single source of truth for the current retrieval-index schema."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+SCHEMA_VERSION = 14
+PROJECTION_IDENTITY_SCHEMA = "stable-projection-identity.v1"
+PROJECTION_VERSION = "corpus-projection.v1"
+
+
+@dataclass(frozen=True)
+class CorpusRevisionIdentity:
+    source_uid: str
+    revision_occurrence_id: str
+    content_revision_id: str
+    content_blob_id: str
+
+
+@dataclass(frozen=True)
+class MemoryProjectionIdentity:
+    source_uid: str
+    revision_occurrence_id: str
+    content_revision_id: str
+    content_blob_id: str
+    atom_identity: str
+    passage_content_hash: str
+    qrel_target_id: str
+
+CHUNK_COLUMNS = (
+    "id",
+    "qrel_target_id",
+    "source_uid",
+    "revision_occurrence_id",
+    "content_revision_id",
+    "content_blob_id",
+    "atom_identity",
+    "passage_content_hash",
+    "projection_version",
+    "source",
+    "source_path",
+    "section_path",
+    "content",
+    "date",
+    "type",
+    "title",
+    "metadata",
+    "content_type",
+    "content_types",
+    "facet_confidence",
+    "facet_posteriors",
+    "classifier_version",
+    "tau_version",
+    "memory_id",
+    "correction_revision_identity",
+    "workspace_id",
+    "origin",
+    "origin_subtype",
+    "corpus_state",
+    "corpus_state_reason",
+    "attention",
+    "zone",
+    "valid_at",
+    "invalid_at",
+    "corpus_date",
+    "source_authored_at",
+    "observed_at",
+    "served_from",
+    "served_to",
+    "edit_episode_id",
+    "edit_episode_policy_id",
+    "edit_episode_last_change_at",
+    "edit_episode_closed_at",
+    "edit_episode_close_reason",
+    "edit_episode_successor_id",
+    "coverage_state",
+    "coverage_gap_evidence",
+    "clock_confidence",
+    "provisional",
+    "created_at",
+    "updated_at",
+)
+
+
+def chunks_ddl(table: str = "chunks", *, if_not_exists: bool = True) -> str:
+    """Render the checked current chunks table for a validated SQL identifier."""
+
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table) is None:
+        raise ValueError(f"invalid chunks table name: {table!r}")
+    existence = "IF NOT EXISTS " if if_not_exists else ""
+    return f"""
+CREATE TABLE {existence}{table} (
+    id                           TEXT PRIMARY KEY,
+    qrel_target_id               TEXT NOT NULL UNIQUE CHECK (
+        length(qrel_target_id) = 64 AND qrel_target_id NOT GLOB '*[^0-9a-f]*'
+    ),
+    source_uid                   TEXT NOT NULL CHECK (
+        length(source_uid) = 64 AND source_uid NOT GLOB '*[^0-9a-f]*'
+    ),
+    revision_occurrence_id       TEXT NOT NULL CHECK (
+        length(revision_occurrence_id) = 64
+        AND revision_occurrence_id NOT GLOB '*[^0-9a-f]*'
+    ),
+    content_revision_id          TEXT NOT NULL CHECK (
+        length(content_revision_id) = 64 AND content_revision_id NOT GLOB '*[^0-9a-f]*'
+    ),
+    content_blob_id              TEXT NOT NULL CHECK (
+        length(content_blob_id) = 64 AND content_blob_id NOT GLOB '*[^0-9a-f]*'
+    ),
+    atom_identity                TEXT NOT NULL CHECK (
+        length(atom_identity) = 64 AND atom_identity NOT GLOB '*[^0-9a-f]*'
+    ),
+    passage_content_hash         TEXT NOT NULL CHECK (
+        length(passage_content_hash) = 64
+        AND passage_content_hash NOT GLOB '*[^0-9a-f]*'
+    ),
+    projection_version           TEXT NOT NULL,
+    source                       TEXT NOT NULL,
+    source_path                  TEXT,
+    section_path                 TEXT,
+    content                      TEXT NOT NULL,
+    date                         TEXT,
+    type                         TEXT,
+    title                        TEXT,
+    metadata                     TEXT,
+    content_type                 TEXT NOT NULL CHECK (
+        content_type IN ('trap', 'decision', 'constraint', 'mechanism', 'procedure', 'observation')
+    ),
+    content_types                TEXT NOT NULL,
+    facet_confidence             REAL CHECK (
+        facet_confidence IS NULL
+        OR (facet_confidence >= 0.0 AND facet_confidence <= 1.0)
+    ),
+    facet_posteriors             TEXT,
+    classifier_version           TEXT,
+    tau_version                  TEXT,
+    memory_id                    TEXT,
+    correction_revision_identity TEXT,
+    workspace_id                 TEXT,
+    origin                       TEXT NOT NULL CHECK (
+        origin IN ('declared', 'discovered', 'authored', 'imported', 'derived')
+    ),
+    origin_subtype               TEXT,
+    corpus_state                 TEXT CHECK (corpus_state IN ('live', 'sealed')),
+    corpus_state_reason          TEXT,
+    attention                    TEXT CHECK (
+        attention IN ('candidate', 'established', 'dormant')
+    ),
+    zone                         TEXT,
+    valid_at                     TEXT,
+    invalid_at                   TEXT,
+    corpus_date                  TEXT,
+    source_authored_at           TEXT,
+    observed_at                  TEXT NOT NULL,
+    served_from                  TEXT NOT NULL,
+    served_to                    TEXT,
+    edit_episode_id              TEXT,
+    edit_episode_policy_id       TEXT,
+    edit_episode_last_change_at  TEXT,
+    edit_episode_closed_at       TEXT,
+    edit_episode_close_reason    TEXT,
+    edit_episode_successor_id    TEXT,
+    coverage_state               TEXT CHECK (
+        coverage_state IN ('complete', 'gap', 'unknown')
+    ),
+    coverage_gap_evidence        TEXT,
+    clock_confidence             TEXT CHECK (
+        clock_confidence IN ('high', 'low', 'unknown')
+    ),
+    provisional                  INTEGER NOT NULL CHECK (provisional IN (0, 1)),
+    created_at                   INTEGER NOT NULL,
+    updated_at                   INTEGER NOT NULL,
+    CHECK (
+        (origin = 'declared' AND origin_subtype IS NULL)
+        OR (origin = 'discovered' AND origin_subtype IN ('cascade', 'convention'))
+        OR (origin = 'derived' AND origin_subtype = 'coactivation')
+        OR (
+            origin IN ('authored', 'imported')
+            AND origin_subtype IS NOT NULL
+            AND length(origin_subtype) BETWEEN 1 AND 64
+            AND origin_subtype NOT GLOB '*[^a-z0-9_-]*'
+            AND substr(origin_subtype, 1, 1) GLOB '[a-z]'
+        )
+    ),
+    CHECK (
+        (corpus_state = 'live' AND corpus_state_reason IS NULL)
+        OR (corpus_state = 'sealed' AND corpus_state_reason IS NOT NULL)
+        OR corpus_state IS NULL
+    ),
+    CHECK (
+        (memory_id IS NULL AND corpus_state IS NOT NULL AND attention IS NULL
+         AND correction_revision_identity IS NULL AND coverage_state IS NOT NULL
+         AND clock_confidence IS NOT NULL)
+        OR (memory_id IS NOT NULL AND corpus_state IS NULL AND attention IS NOT NULL
+            AND correction_revision_identity IS NOT NULL AND coverage_state IS NULL
+            AND clock_confidence IS NULL)
+    ),
+    CHECK (
+        (coverage_state = 'complete' AND coverage_gap_evidence IS NULL)
+        OR (coverage_state IN ('gap', 'unknown') AND coverage_gap_evidence IS NOT NULL)
+        OR coverage_state IS NULL
+    )
+)
+"""
+
+
+def canonical_json(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def sha256_file(path: Path | str) -> str:
+    """Stream a file's SHA-256 without loading it fully into RAM."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        while block := handle.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def normalize_path(value: str) -> str:
+    path = str(value or "").strip().replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return re.sub(r"/+", "/", path)
+
+
+def normalize_content(value: str) -> str:
+    return str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def stable_source_uid(workspace_id: str | None, source_path: str) -> str:
+    return sha256_text(
+        "source_uid.v1\n"
+        + str(workspace_id or "installation-global")
+        + "\n"
+        + normalize_path(source_path)
+    )
+
+
+def corpus_revision_identity(
+    *,
+    workspace_id: str | None,
+    source_path: str,
+    normalized_source_content: str,
+    occurrence_boundary: str,
+) -> CorpusRevisionIdentity:
+    """Construct projection-independent corpus revision identities."""
+
+    source_uid = stable_source_uid(workspace_id, source_path)
+    normalized = normalize_content(normalized_source_content)
+    content_revision_id = sha256_text("content_revision.v1\n" + normalized)
+    content_blob_id = sha256_text("content_blob.v1\n" + normalized)
+    revision_occurrence_id = sha256_text(
+        "revision_occurrence.v1\n"
+        + source_uid
+        + "\n"
+        + content_revision_id
+        + "\n"
+        + occurrence_boundary
+    )
+    return CorpusRevisionIdentity(
+        source_uid=source_uid,
+        revision_occurrence_id=revision_occurrence_id,
+        content_revision_id=content_revision_id,
+        content_blob_id=content_blob_id,
+    )
+
+
+def normalized_source_projection(chunks: list[dict[str, object]]) -> str:
+    """Canonical content identity for one parser-produced source revision."""
+
+    if not chunks:
+        raise ValueError("a source revision must contain at least one chunk")
+    return canonical_json(
+        [
+            {
+                "section_path": str(chunk.get("section_path") or ""),
+                "content": normalize_content(str(chunk.get("content") or "")),
+            }
+            for chunk in chunks
+        ]
+    )
+
+
+def stable_atom_identity(source_uid: str, section_path: str | None, ordinal: int) -> str:
+    return sha256_text(
+        f"atom_identity.v1\n{source_uid}\n{str(section_path or '').strip()}\n{ordinal}"
+    )
+
+
+def passage_content_hash(content: str) -> str:
+    return sha256_text(normalize_content(content))
+
+
+def memory_projection_identity(
+    *,
+    memory_id: str,
+    correction_revision_identity: str,
+    content: str,
+) -> MemoryProjectionIdentity:
+    """Build generation-independent identities for one memory revision."""
+
+    if not str(memory_id).strip():
+        raise ValueError("memory_id must not be empty")
+    if re.fullmatch(r"[0-9a-f]{64}", correction_revision_identity) is None:
+        raise ValueError("correction_revision_identity must be a SHA-256 digest")
+    normalized = normalize_content(content)
+    source_uid = sha256_text(f"memory_source_uid.v1\n{memory_id}")
+    content_revision_id = sha256_text("content_revision.v1\n" + normalized)
+    content_blob_id = sha256_text("content_blob.v1\n" + normalized)
+    revision_occurrence_id = sha256_text(
+        "memory_revision_occurrence.v1\n"
+        + memory_id
+        + "\n"
+        + correction_revision_identity
+    )
+    atom_identity = sha256_text(
+        "memory_atom_identity.v1\n"
+        + memory_id
+        + "\n"
+        + correction_revision_identity
+    )
+    # Value-identical to passage_content_hash(content): normalize_content is
+    # idempotent, so hashing the already-normalized text skips a second pass.
+    content_hash = sha256_text(normalized)
+    qrel_target_id = stable_qrel_target_id(
+        source_uid=source_uid,
+        revision_occurrence_id=revision_occurrence_id,
+        atom_identity=atom_identity,
+        passage_hash=content_hash,
+        memory_id=memory_id,
+        correction_revision_identity=correction_revision_identity,
+    )
+    return MemoryProjectionIdentity(
+        source_uid=source_uid,
+        revision_occurrence_id=revision_occurrence_id,
+        content_revision_id=content_revision_id,
+        content_blob_id=content_blob_id,
+        atom_identity=atom_identity,
+        passage_content_hash=content_hash,
+        qrel_target_id=qrel_target_id,
+    )
+
+
+def stable_qrel_target_id(
+    *,
+    source_uid: str,
+    revision_occurrence_id: str,
+    atom_identity: str,
+    passage_hash: str,
+    memory_id: str | None = None,
+    correction_revision_identity: str | None = None,
+) -> str:
+    """Return the projection-independent retrieval-judgment identity."""
+
+    for label, value in (
+        ("source_uid", source_uid),
+        ("revision_occurrence_id", revision_occurrence_id),
+        ("atom_identity", atom_identity),
+        ("passage_hash", passage_hash),
+    ):
+        if re.fullmatch(r"[0-9a-f]{64}", str(value or "")) is None:
+            raise ValueError(f"{label} must be a SHA-256 hex digest")
+    if memory_id is None:
+        if correction_revision_identity is not None:
+            raise ValueError("corpus identity cannot carry a correction identity")
+        payload = {
+            "identity_schema": "qrel-target.corpus.v1",
+            "source_uid": source_uid,
+            "revision_occurrence_id": revision_occurrence_id,
+            "atom_identity": atom_identity,
+            "passage_content_hash": passage_hash,
+        }
+    else:
+        if not memory_id.strip() or not str(correction_revision_identity or "").strip():
+            raise ValueError("memory identity requires memory and correction identities")
+        payload = {
+            "identity_schema": "qrel-target.memory.v1",
+            "memory_id": memory_id,
+            "correction_revision_identity": correction_revision_identity,
+            "passage_content_hash": passage_hash,
+        }
+    return sha256_text(canonical_json(payload))
+
+
+__all__ = [
+    "CHUNK_COLUMNS",
+    "CorpusRevisionIdentity",
+    "MemoryProjectionIdentity",
+    "PROJECTION_IDENTITY_SCHEMA",
+    "PROJECTION_VERSION",
+    "SCHEMA_VERSION",
+    "canonical_json",
+    "chunks_ddl",
+    "corpus_revision_identity",
+    "normalize_content",
+    "normalize_path",
+    "normalized_source_projection",
+    "passage_content_hash",
+    "memory_projection_identity",
+    "sha256_file",
+    "sha256_text",
+    "stable_atom_identity",
+    "stable_qrel_target_id",
+    "stable_source_uid",
+]

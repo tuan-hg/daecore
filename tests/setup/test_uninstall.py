@@ -181,13 +181,10 @@ def _seed_install(fake_home: Path, project_root: Path) -> None:
         encoding='utf-8',
     )
 
-    # Memory store with one record.
-    records = fake_home / '.daecore' / 'memory' / 'records.jsonl'
-    records.parent.mkdir(parents=True)
-    records.write_text(
-        json.dumps({'id': 'x', 'content': 'durable signal', 'schema_version': 1}) + '\n',
-        encoding='utf-8',
-    )
+    # Canonical encrypted memory store.
+    store = fake_home / '.daecore' / 'projects' / 'default' / 'store.enc'
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b'encrypted-store-fixture')
 
     # `daecore.toml` at project root — uninstall must not touch this.
     (project_root / 'daecore.toml').write_text(
@@ -212,9 +209,8 @@ def test_uninstall_preserves_memory_store_by_default(fake_home, tmp_path):
     # Stop hook gone.
     assert not (fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').exists()
     # Memory store intact.
-    records = fake_home / '.daecore' / 'memory' / 'records.jsonl'
-    assert records.exists()
-    assert 'durable signal' in records.read_text(encoding='utf-8')
+    store = fake_home / '.daecore' / 'projects' / 'default' / 'store.enc'
+    assert store.read_bytes() == b'encrypted-store-fixture'
 
 
 def test_uninstall_removes_codex_context_hook_and_owned_config_blocks(fake_home, tmp_path):
@@ -509,8 +505,8 @@ def test_cmd_uninstall_default_preserves_memory_and_shows_receipt(
     rc = cmd_uninstall(_uninstall_args(project))
 
     assert rc == exit_codes.OK
-    records = fake_home / '.daecore' / 'memory' / 'records.jsonl'
-    assert records.exists(), 'default uninstall must preserve the memory store'
+    store = fake_home / '.daecore' / 'projects' / 'default' / 'store.enc'
+    assert store.exists(), 'default uninstall must preserve the memory store'
     out = capsys.readouterr().out
     assert 'recoverable memory bundle retained' in out
     assert 'pipx uninstall daecore' in out
@@ -600,13 +596,10 @@ def test_cmd_purge_relocated_store_swap_refuses_before_any_mutation(
     project.mkdir()
     _seed_install(fake_home, project)
     store_home = tmp_path / 'relocated-store'
-    records = store_home / 'memory' / 'records.jsonl'
-    records.parent.mkdir(parents=True)
-    records.write_text(
-        json.dumps({'id': 'r', 'schema_version': 1, 'content': 'memory'}) + '\n',
-        encoding='utf-8',
-    )
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(records.parent))
+    store = store_home / 'projects' / 'default' / 'store.enc'
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b'encrypted-store-fixture')
+    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(store_home / 'memory'))
     original_store = tmp_path / 'relocated-store-before-approval'
     mcp = project / '.mcp.json'
 

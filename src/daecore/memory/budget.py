@@ -1,36 +1,28 @@
-"""Memory budget reporting and archive-candidate selection."""
+"""Memory budget reporting and dormancy-candidate selection."""
 from __future__ import annotations
 
 import json
 from typing import Any
 
+from daecore.memory.coordinates import Attention
 from daecore.memory.decay import current_strength
-from daecore.memory.schema import MemoryEventType, MemoryState, MemoryTier
+from daecore.memory.schema import MemoryEventType, MemoryTier
 from daecore.memory.synthesis import synthesize_coactivations
 from daecore.time_utils import utc_now
 
-DEFAULT_ACTIVE_CAPS = {
+DEFAULT_WORKING_CAPS = {
     MemoryTier.SHORT: 2000,
     MemoryTier.LONG: 10000,
 }
 
-ACTIVE_RETRIEVAL_STATES = {
-    MemoryState.ACTIVE,
-    MemoryState.CANDIDATE,
-    MemoryState.DECAYED,
-}
-
-ARCHIVE_ELIGIBLE_STATES = ACTIVE_RETRIEVAL_STATES | {MemoryState.EXPIRED}
-
-
 def memory_budget_report(
     store,
     *,
-    active_caps: dict[MemoryTier, int] | None = None,
+    working_caps: dict[MemoryTier, int] | None = None,
     now=None,
-    archive_candidate_limit: int = 10,
+    dormancy_candidate_limit: int = 10,
 ) -> dict[str, Any]:
-    active_caps = active_caps or DEFAULT_ACTIVE_CAPS
+    working_caps = working_caps or DEFAULT_WORKING_CAPS
     records = store.list_records(include_inactive=True)
     edges = store.list_edges()
     total_bytes = 0
@@ -38,25 +30,32 @@ def memory_budget_report(
     candidates: list[dict[str, Any]] = []
     for tier in MemoryTier:
         tier_records = [record for record in records if record.tier == tier]
-        active_records = [record for record in tier_records if record.state in ACTIVE_RETRIEVAL_STATES]
-        active_cap = int(active_caps.get(tier, DEFAULT_ACTIVE_CAPS[tier]))
+        working_records = [
+            record for record in tier_records
+            if record.is_current and record.attention is not Attention.DORMANT
+        ]
+        working_cap = int(working_caps.get(tier, DEFAULT_WORKING_CAPS[tier]))
         tier_bytes = sum(_record_bytes(record) for record in tier_records)
         total_bytes += tier_bytes
         tiers[tier.value] = {
             'total_count': len(tier_records),
-            'active_count': len(active_records),
-            'active_cap': active_cap,
-            'over_active_cap': max(0, len(active_records) - active_cap),
+            'working_count': len(working_records),
+            'working_cap': working_cap,
+            'over_working_cap': max(0, len(working_records) - working_cap),
             'bytes': tier_bytes,
-            'states': {
-                state.value: sum(1 for record in tier_records if record.state == state)
-                for state in MemoryState
+            'attention': {
+                attention.value: sum(
+                    1 for record in tier_records
+                    if record.attention is attention and record.is_current
+                )
+                for attention in Attention
             },
+            'retired_count': sum(1 for record in tier_records if not record.is_current),
         }
-        overage = max(0, len(active_records) - active_cap)
+        overage = max(0, len(working_records) - working_cap)
         if overage:
             ranked = sorted(
-                active_records,
+                working_records,
                 key=lambda record: (
                     current_strength(record, now=now),
                     record.validated_use_count,
@@ -65,39 +64,42 @@ def memory_budget_report(
                 ),
             )
             for record in ranked[:overage]:
-                candidates.append(_archive_candidate(record, now=now, reason='over_active_cap'))
-    for record in records:
-        if record.state in {MemoryState.EXPIRED, MemoryState.DECAYED}:
-            candidates.append(_archive_candidate(record, now=now, reason=record.state.value))
+                candidates.append(
+                    _dormancy_candidate(record, now=now, reason='over_working_cap')
+                )
+    # Already-DORMANT records are deliberately NOT candidates: dormancy is
+    # their end state, so they would be no-ops for the compaction apply while
+    # their low strength crowds actionable over-cap records out of the
+    # truncated list. Their population is reported in tiers[...]['attention'].
     candidates = sorted(
         {candidate['id']: candidate for candidate in candidates}.values(),
         key=lambda candidate: (candidate['strength'], candidate['tier'], candidate['id']),
-    )[:archive_candidate_limit]
+    )[:dormancy_candidate_limit]
     return {
         'total_records': len(records),
-        'active_records': sum(tier['active_count'] for tier in tiers.values()),
+        'working_records': sum(tier['working_count'] for tier in tiers.values()),
         'total_edges': len(edges),
         'total_bytes': total_bytes,
         'tiers': tiers,
-        'archive_candidates': candidates,
+        'dormancy_candidates': candidates,
     }
 
 
 def memory_compaction_plan(
     store,
     *,
-    active_caps: dict[MemoryTier, int] | None = None,
+    working_caps: dict[MemoryTier, int] | None = None,
     now=None,
     apply: bool = False,
     synthesis_threshold: int = 2,
-    archive_candidate_limit: int = 10,
+    dormancy_candidate_limit: int = 10,
 ) -> dict[str, Any]:
     now = now or utc_now()
     budget = memory_budget_report(
         store,
-        active_caps=active_caps,
+        working_caps=working_caps,
         now=now,
-        archive_candidate_limit=archive_candidate_limit,
+        dormancy_candidate_limit=dormancy_candidate_limit,
     )
     synthesis = synthesize_coactivations(
         store,
@@ -105,31 +107,32 @@ def memory_compaction_plan(
         threshold=synthesis_threshold,
         apply=apply,
     )
-    archived_ids: list[str] = []
-    if apply and budget['archive_candidates']:
-        archive_ids = {candidate['id'] for candidate in budget['archive_candidates']}
+    dormant_ids: list[str] = []
+    if apply and budget['dormancy_candidates']:
+        dormancy_ids = {candidate['id'] for candidate in budget['dormancy_candidates']}
 
-        def _archive(record):
-            record.state = MemoryState.ARCHIVED
-            archived_ids.append(record.id)
+        def _make_dormant(record):
+            record.attention = Attention.DORMANT
+            dormant_ids.append(record.id)
 
         # Re-check eligibility on the FRESH in-lock record. A VALIDATED
         # activation landing between the budget snapshot and the write may have
         # raised validated_use_count (no longer low-value) or otherwise updated
         # the record. patch_matching_under_lock applies the predicate to the
-        # in-lock copy and mutates only `state` (+ stamps updated_at, emits one
-        # ARCHIVED event per match), so it never clobbers that concurrent update
+        # in-lock copy and mutates only attention (plus updated_at and one
+        # dormancy event per match), so it never clobbers that concurrent update
         # the way a whole-record update_many of the stale snapshot would.
         store.patch_matching_under_lock(
             match=lambda record: (
-                record.id in archive_ids
-                and record.state in ARCHIVE_ELIGIBLE_STATES
+                record.id in dormancy_ids
+                and record.is_current
+                and record.attention is not Attention.DORMANT
                 and not record.validated_use_count
             ),
-            patch=_archive,
+            patch=_make_dormant,
             apply=True,
-            event_type=MemoryEventType.ARCHIVED,
-            reason='memory compaction archived low-value records',
+            event_type=MemoryEventType.DORMANCY,
+            reason='memory compaction moved low-value records to dormancy',
             now=now,
         )
     return {
@@ -139,8 +142,8 @@ def memory_compaction_plan(
             item.to_dict() if hasattr(item, 'to_dict') else item
             for item in synthesis
         ],
-        'archive_candidates': budget['archive_candidates'],
-        'archived_ids': archived_ids,
+        'dormancy_candidates': budget['dormancy_candidates'],
+        'dormant_ids': dormant_ids,
     }
 
 
@@ -148,11 +151,11 @@ def _record_bytes(record) -> int:
     return len(json.dumps(record.to_dict(), sort_keys=True).encode('utf-8'))
 
 
-def _archive_candidate(record, *, now, reason: str) -> dict[str, Any]:
+def _dormancy_candidate(record, *, now, reason: str) -> dict[str, Any]:
     return {
         'id': record.id,
         'tier': record.tier.value,
-        'state': record.state.value,
+        'attention': record.attention.value,
         'strength': round(current_strength(record, now=now), 4),
         'reason': reason,
         'content_preview': record.content[:160],

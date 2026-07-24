@@ -4,11 +4,11 @@ Public surface kept narrow on purpose; most consumers go through the CLI
 (`daecore ...`) or the MCP server (`daecore-mcp` console-script). Programmatic
 embedders import a small set of names directly.
 
-`Daecore` is the agent-facing alias for `MemoryStore` — the orchestrator that
-holds the records / events / edges JSONL files and exposes lifecycle-managed
-write methods (`remember`, `activate`, `validate`, `decay`, etc.). Internal
-modules continue to import `MemoryStore` directly; agent docs reference the
-shorter `Daecore` name on the public surface.
+`Daecore` is the agent-facing alias for `MemoryStore` — the orchestrator over
+the canonical SQLCipher store that exposes lifecycle-managed write methods
+(`remember`, `activate`, `validate`, `decay`, etc.). Internal modules continue
+to import `MemoryStore` directly; agent docs reference the shorter `Daecore`
+name on the public surface.
 """
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version

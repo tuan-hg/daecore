@@ -54,7 +54,7 @@ from daecore.retrieval.build.state import (
 def _contract() -> BuildSemanticContract:
     return BuildSemanticContract(
         build_state_version=2,
-        index_schema_version="13.1",
+        index_schema_version=str(storage.SCHEMA_VERSION),
         resolved_config_sha256="0" * 64,
         parser_contract_version=1,
         facet_contract_version=1,
@@ -343,13 +343,18 @@ def test_record_publication_phase_does_not_commit_pending_work(
 # ---------------------------------------------------------------------------
 
 def _stage_one_row(conn: sqlite3.Connection) -> str:
-    chunk = {
-        "source": "docs",
-        "source_path": "readme.md",
-        "section_path": None,
-        "content": "reconcilable content",
-        "workspace_id": "ws",
-    }
+    # The writer accepts only fully projected rows; stamp through the shared
+    # projection helper (the same CorpusProjector the indexer uses).
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    chunk = make_chunk(
+        "reconcilable content",
+        source="docs",
+        source_path="readme.md",
+        section_path=None,
+        workspace_id="ws",
+    )
+    project_chunks([chunk], source_name="docs")
     chunk_id = storage.chunk_id(
         chunk["content"], chunk["source_path"], None, workspace_id="ws"
     )

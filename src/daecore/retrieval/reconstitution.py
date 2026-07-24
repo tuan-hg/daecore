@@ -36,21 +36,21 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
                 'best_score': result.get('score'),
                 'chunk_id': result.get('chunk_id'),
                 'chunk_ids': [],
+                'qrel_target_id': result.get('qrel_target_id'),
+                'qrel_target_ids': [],
                 'date': result.get('date'),
                 'title': result.get('title'),
                 'source': result.get('source'),
                 'source_path': result.get('source_path'),
                 'section_path': base,
-                # Facets are per-section (same source_path+base → same root),
-                # so the first sibling's stamp applies to the merged entry.
-                # Dropping them here would fail-open: a reconstituted hit under
-                # a local/imported root would reach from_corpus_hit with no
-                # authority and fire as canonical (pedigree-floor bypass).
                 'content_type': result.get('content_type'),
-                'lifecycle_state': result.get('lifecycle_state'),
-                'authority': result.get('authority'),
+                'content_types': result.get('content_types'),
+                'origin': result.get('origin'),
+                'origin_subtype': result.get('origin_subtype'),
+                'standing': result.get('standing'),
+                'governance': result.get('governance'),
+                'corpus_state': result.get('corpus_state'),
                 'facet_confidence': result.get('facet_confidence'),
-                'action_vector': result.get('action_vector'),
                 # Per-section temporal stamp — carried so a reconstituted hit
                 # keeps its date for timeline ordering (same source_path+base
                 # → same document → same corpus_date).
@@ -59,6 +59,9 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
         chunk_id = result.get('chunk_id')
         if chunk_id and chunk_id not in groups[key]['chunk_ids']:
             groups[key]['chunk_ids'].append(chunk_id)
+        qrel_target_id = result.get('qrel_target_id')
+        if qrel_target_id and qrel_target_id not in groups[key]['qrel_target_ids']:
+            groups[key]['qrel_target_ids'].append(qrel_target_id)
         text = result.get('text') or ''
         title = result.get('title') or ''
         if title and text.startswith(title + '\n'):
@@ -70,6 +73,7 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
             if not isinstance(best, int | float) or score > best:
                 groups[key]['best_score'] = score
                 groups[key]['chunk_id'] = result.get('chunk_id')
+                groups[key]['qrel_target_id'] = result.get('qrel_target_id')
 
     merged: list[tuple[int, dict[str, Any]]] = []
     for key, group in groups.items():
@@ -87,16 +91,21 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
             'text': merged_text,
             'chunk_id': group['chunk_id'],
             'chunk_ids': list(group['chunk_ids']),
+            'qrel_target_id': group['qrel_target_id'],
+            'qrel_target_ids': list(group['qrel_target_ids']),
             'source': group['source'],
             'source_path': group['source_path'],
             'section_path': group['section_path'],
             'date': group['date'],
             'title': group['title'],
             'content_type': group['content_type'],
-            'lifecycle_state': group['lifecycle_state'],
-            'authority': group['authority'],
+            'content_types': group['content_types'],
+            'origin': group['origin'],
+            'origin_subtype': group['origin_subtype'],
+            'standing': group['standing'],
+            'governance': group['governance'],
+            'corpus_state': group['corpus_state'],
             'facet_confidence': group['facet_confidence'],
-            'action_vector': group['action_vector'],
             'corpus_date': group['corpus_date'],
             'score': group['best_score'],
         }))

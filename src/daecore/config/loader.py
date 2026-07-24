@@ -34,12 +34,6 @@ Schema (all sections optional unless marked required):
     # NB: there is no `parser =` field. Every source is chunked by the universal
     # auto parser, which detects each file's shape internally.
 
-    [graph]
-    enabled = false
-    [[graph.patterns]]
-    type = "code"                               # "code" | "path" | "slug"
-    regex = "\\b(IDR|ADR)-(\\d{3,4})\\b"
-
 """
 from __future__ import annotations
 
@@ -60,28 +54,23 @@ from daecore.config.schema import (
     DEFAULT_RRF_K,
     VALID_CROSS_WORKSPACE_DEFAULTS,
     VALID_FUSION_MODES,
-    VALID_GRAPH_REF_TYPES,
     Config,
     ConfigError,
     CrossWorkspaceConfig,
     DaemonConfig,
     DiscoveryConfig,
     FusionConfig,
-    GraphConfig,
-    GraphPattern,
     InduceClassifierConfig,
     InduceConfig,
     LiveReindexConfig,
     MaintenanceConfig,
     McpConfig,
     MemoryConfig,
-    OverrideConfig,
-    RootConfig,
     SalienceConfig,
-    SecurityConfig,
     SourceConfig,
     SpatialBiasConfig,
     UpdateConfig,
+    validate_current_config_data,
 )
 from daecore.paths import home
 
@@ -127,7 +116,12 @@ def _require(d: dict, key: str, where: str):
 _SOURCE_NAME_RE = __import__("re").compile(r'^[a-z][a-z0-9_]{0,31}$')
 
 
-def _parse_source(d: dict, idx: int) -> SourceConfig:
+def _parse_source(
+    d: dict,
+    idx: int,
+    *,
+    allow_internal_provenance: bool = False,
+) -> SourceConfig:
     where = f"sources[{idx}]"
     name = _require(d, "name", where)
     # `source.name` is a durable provenance and diagnostics identifier. Reject
@@ -143,9 +137,12 @@ def _parse_source(d: dict, idx: int) -> SourceConfig:
         raise ConfigError(f"{where}: must declare either 'path' or 'path_glob'")
     # `parser` is internal and fixed: every source is chunked by the universal
     # `auto` parser, which detects each file's shape and dispatches to the
-    # matching extractor. It is NOT a configurable TOML field — a stray
-    # `parser =` key is ignored (see `_warn_if_parser_pinned`) so a user cannot
-    # pin a removed shape name and break indexing.
+    # matching extractor. Reject the retired TOML field so the file cannot
+    # claim to configure behavior that the runtime ignores.
+    if "parser" in d:
+        raise ConfigError(
+            f"{where}.parser is not configurable; remove the field"
+        )
     parser = "auto"
     raw_excludes = d.get("exclude_globs") or []
     if not isinstance(raw_excludes, list) or not all(isinstance(g, str) for g in raw_excludes):
@@ -156,6 +153,22 @@ def _parse_source(d: dict, idx: int) -> SourceConfig:
     raw_examples = d.get("examples") or []
     if not isinstance(raw_examples, list) or not all(isinstance(e, str) for e in raw_examples):
         raise ConfigError(f"{where}.examples must be a list of strings (got {raw_examples!r})")
+    raw_sealed_globs = d.get("sealed_globs") or []
+    if not isinstance(raw_sealed_globs, list) or not all(
+        isinstance(pattern, str) and pattern.strip()
+        for pattern in raw_sealed_globs
+    ):
+        raise ConfigError(
+            f"{where}.sealed_globs must be a list of non-empty strings "
+            f"(got {raw_sealed_globs!r})"
+        )
+    if not allow_internal_provenance and (
+        "origin" in d or "origin_subtype" in d
+    ):
+        raise ConfigError(
+            f"{where}: origin and origin_subtype are resolved admission facts, "
+            "not configurable fields"
+        )
     return SourceConfig(
         name=name,
         path=d.get("path"),
@@ -169,114 +182,11 @@ def _parse_source(d: dict, idx: int) -> SourceConfig:
         purpose=raw_purpose,
         examples=tuple(raw_examples),
         embedding_eligible=bool(d.get("embedding_eligible", True)),
+        sealed=bool(d.get("sealed", False)),
+        sealed_globs=tuple(raw_sealed_globs),
+        origin=str(d.get("origin") or "declared"),
+        origin_subtype=d.get("origin_subtype"),
     )
-
-
-def _warn_if_parser_pinned(raw_sources: list) -> None:
-    """`parser` is internal (always `auto`); warn once if a config still pins it.
-
-    The key is ignored, never an error — a user cannot break indexing by pinning
-    a removed shape name. The note tells them the pin had no effect so they can
-    drop it.
-    """
-    pinned = sorted({
-        s["parser"] for s in raw_sources
-        if isinstance(s, dict)
-        and isinstance(s.get("parser"), str)
-        and s["parser"] != "auto"
-    })
-    if pinned:
-        names = ", ".join(repr(p) for p in pinned)
-        print(
-            f"daecore: ignoring `parser = ` in daecore.toml ({names}) -- every "
-            "source is chunked by the universal auto parser; remove the key.",
-            file=sys.stderr,
-        )
-
-
-# Config-level authority labels. A distinct vocabulary from
-# EpistemicClass: `local` is config-only and bridges to the `imported`
-# epistemic value at ingest. Validated here so a typo fails the
-# load, not silently mis-stamps every matched chunk.
-_VALID_AUTHORITIES = frozenset({"canonical", "local", "imported"})
-
-
-def _parse_override(d: dict, idx: int) -> OverrideConfig:
-    where = f"overrides[{idx}]"
-    # Local import: keep `daecore.config` importable without pulling the
-    # memory package (and its config back-reference) at module load.
-    from daecore.memory.coordinates import (
-        ROUTING_FACETS,
-        ROUTING_FOLD_ALIASES,
-        LifecycleState,
-    )
-
-    path_glob = _require(d, "path_glob", where)
-    if not isinstance(path_glob, str) or not path_glob.strip():
-        raise ConfigError(f"{where}.path_glob must be a non-empty string")
-
-    # An override pins the routing column directly, so it is held to the closed
-    # set: routing facets plus the foldable legacy aliases
-    # (`rule`/`design`, which fold to their successors at ingest). A non-routing
-    # pin fails the load here rather than being silently clamped at ingest.
-    content_type = d.get("content_type")
-    acceptable_cts = ROUTING_FACETS | set(ROUTING_FOLD_ALIASES)
-    if content_type is not None and content_type not in acceptable_cts:
-        raise ConfigError(
-            f"{where}.content_type {content_type!r} must be a routing facet, one of "
-            f"{sorted(acceptable_cts)}"
-        )
-    authority = d.get("authority")
-    if authority is not None and authority not in _VALID_AUTHORITIES:
-        raise ConfigError(
-            f"{where}.authority {authority!r} must be one of {sorted(_VALID_AUTHORITIES)}"
-        )
-    lifecycle = d.get("lifecycle")
-    if lifecycle is not None and lifecycle not in {s.value for s in LifecycleState}:
-        raise ConfigError(
-            f"{where}.lifecycle {lifecycle!r} must be one of "
-            f"{sorted(s.value for s in LifecycleState)}"
-        )
-    if content_type is None and authority is None and lifecycle is None:
-        raise ConfigError(
-            f"{where}: must pin at least one of content_type / authority / lifecycle"
-        )
-    return OverrideConfig(
-        path_glob=path_glob,
-        content_type=content_type,
-        authority=authority,
-        lifecycle=lifecycle,
-    )
-
-
-def _parse_root(d: dict, idx: int) -> RootConfig:
-    where = f"roots[{idx}]"
-    path = _require(d, "path", where)
-    if not isinstance(path, str) or not path.strip():
-        raise ConfigError(f"{where}.path must be a non-empty string")
-    authority = d.get("authority", "canonical")
-    if authority not in _VALID_AUTHORITIES:
-        raise ConfigError(
-            f"{where}.authority {authority!r} must be one of {sorted(_VALID_AUTHORITIES)}"
-        )
-    return RootConfig(path=path, authority=authority)
-
-
-def _parse_graph(d: dict) -> GraphConfig:
-    if not d:
-        return GraphConfig()
-    enabled = bool(d.get("enabled", False))
-    raw_patterns = d.get("patterns") or []
-    patterns: list[GraphPattern] = []
-    for i, p in enumerate(raw_patterns):
-        ptype = _require(p, "type", f"graph.patterns[{i}]")
-        if ptype not in VALID_GRAPH_REF_TYPES:
-            raise ConfigError(
-                f"graph.patterns[{i}].type must be one of {sorted(VALID_GRAPH_REF_TYPES)}"
-            )
-        regex = _require(p, "regex", f"graph.patterns[{i}]")
-        patterns.append(GraphPattern(type=ptype, regex=regex))
-    return GraphConfig(enabled=enabled, patterns=tuple(patterns))
 
 
 def _parse_fusion(d: dict) -> FusionConfig:
@@ -745,8 +655,8 @@ def _compute_registry_signature(registry, embedder_model: str) -> str:
 
     Single-repo mode uses `Config.index_signature()` for stale detection; global
     mode must be equally sensitive. Membership alone (`registry.signature()`) is
-    not enough: editing a registered workspace's `[[sources]]`/`parser`/
-    `[[overrides]]`/`[[roots]]`/`[graph]`/`[induce]`/sidecar leaves membership
+    not enough: editing a registered workspace's `[[sources]]`/parser/sidecar
+    settings leaves membership
     unchanged but changes what the build core indexes for that workspace, so the
     shared index would be served stale.
 
@@ -833,7 +743,10 @@ def _build_config(
     data: dict,
     config_path: Path | None,
     explicit_root: Path | None,
+    *,
+    trusted_source_provenance: bool = False,
 ) -> Config:
+    validate_current_config_data(data)
     schema_version = data.get("schema_version", CONFIG_SCHEMA_VERSION)
     if schema_version != CONFIG_SCHEMA_VERSION:
         raise ConfigError(
@@ -911,26 +824,20 @@ def _build_config(
     raw_sources = data.get("sources") or []
     if not raw_sources:
         raise ConfigError("daecore.toml: at least one [[sources]] entry is required")
-    _warn_if_parser_pinned(raw_sources)
-    sources = tuple(_parse_source(s, i) for i, s in enumerate(raw_sources))
+    sources = tuple(
+        _parse_source(
+            source,
+            index,
+            allow_internal_provenance=trusted_source_provenance,
+        )
+        for index, source in enumerate(raw_sources)
+    )
 
     seen_names: set[str] = set()
     for s in sources:
         if s.name in seen_names:
             raise ConfigError(f"duplicate source name: {s.name!r}")
         seen_names.add(s.name)
-
-    raw_overrides = data.get("overrides") or []
-    if not isinstance(raw_overrides, list):
-        raise ConfigError("daecore.toml: [[overrides]] must be an array of tables")
-    overrides = tuple(_parse_override(o, i) for i, o in enumerate(raw_overrides))
-
-    raw_roots = data.get("roots") or []
-    if not isinstance(raw_roots, list):
-        raise ConfigError("daecore.toml: [[roots]] must be an array of tables")
-    roots = tuple(_parse_root(r, i) for i, r in enumerate(raw_roots))
-
-    graph = _parse_graph(data.get("graph") or {})
 
     lr_section = data.get("live_reindex") or {}
     live_reindex = LiveReindexConfig(
@@ -1050,19 +957,11 @@ def _build_config(
         tool_timeout_sec=tool_timeout_sec,
     )
 
-    security_section = data.get("security") or {}
-    raw_encrypt_at_rest = security_section.get("encrypt_at_rest")
-    if raw_encrypt_at_rest is not None and not isinstance(raw_encrypt_at_rest, bool):
+    if "security" in data:
         raise ConfigError(
-            f"security.encrypt_at_rest must be a boolean (got {raw_encrypt_at_rest!r})"
+            "[security] is retired: generated memory and retrieval indexes are "
+            "always encrypted; remove the table"
         )
-    security_cfg = SecurityConfig(
-        encrypt_at_rest=(
-            raw_encrypt_at_rest
-            if raw_encrypt_at_rest is not None
-            else True
-        ),
-    )
 
     if "scope" in data:
         raise ConfigError(
@@ -1084,16 +983,12 @@ def _build_config(
         reranker_model=reranker_model,
         fusion=fusion,
         sources=sources,
-        overrides=overrides,
-        roots=roots,
-        graph=graph,
         discovery=discovery_cfg,
         live_reindex=live_reindex,
         induce=induce_cfg,
         daemon=daemon_cfg,
         update=update_cfg,
         mcp=mcp_cfg,
-        security=security_cfg,
         spatial_bias=spatial_bias,
         salience=salience,
         cross_workspace=cross_workspace_cfg,

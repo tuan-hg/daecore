@@ -6,21 +6,15 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize(
-    ('backend', 'encryption_key'),
-    [('jsonl', None), ('sqlcipher', b'k' * 32)],
-)
 def test_memory_store_refuses_unsafe_home_before_backend_use(
     monkeypatch,
     tmp_path,
-    backend,
-    encryption_key,
 ):
     from daecore.memory.store import MemoryStore
     from daecore.setup import fs_probe
     from daecore.storage import fs_safety
 
-    repo = tmp_path / f'unsafe-{backend}'
+    repo = tmp_path / 'unsafe'
     guarded: list[tuple[Path, bool]] = []
 
     def refuse(home, *, ack_present=False):
@@ -31,7 +25,7 @@ def test_memory_store_refuses_unsafe_home_before_backend_use(
     monkeypatch.setattr(fs_probe, 'read_virtualization_ack', lambda: None)
 
     with pytest.raises(fs_safety.StoreFsUnsafeError, match='injected unsafe'):
-        MemoryStore(repo, backend=backend, encryption_key=encryption_key)
+        MemoryStore(repo)
 
     assert guarded == [(repo / '.daecore', False)]
     assert not (repo / '.daecore').exists()

@@ -14,7 +14,6 @@ from daecore.inference import residency
 from daecore.inference.accelerator import probe_memory_snapshot
 from daecore.retrieval.build.candidate import CandidateCompatibility
 from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
-from daecore.retrieval.build.graph import rebuild_references
 from daecore.retrieval.build.memory import (
     MemoryProjectionCleanupError,
     MemoryProjectionMetrics,
@@ -44,6 +43,11 @@ from daecore.retrieval.build.vectors import (
     embed_missing_vectors,
     reuse_serving_vectors,
 )
+from daecore.retrieval.projection import (
+    CorpusProjector,
+    read_previous_source_revisions,
+)
+from daecore.storage.schema import PROJECTION_VERSION
 from daecore.term import Progress
 
 FACET_WINDOW_GROUPS = 480
@@ -170,6 +174,7 @@ def _project_memories(
     from daecore.retrieval import indexer as ix
 
     cache_source = serving if _serving_vectors_compatible(serving, contract) else None
+    store = None
     try:
         store = MemoryStore(root_config)
         return project_memory_records(
@@ -202,6 +207,11 @@ def _project_memories(
             degraded=True,
             error_type=type(exc).__name__,
         )
+    finally:
+        # Close the projection's store handle; a leaked SQLCipher connection
+        # keeps store.enc open, which on Windows blocks later file operations.
+        if store is not None:
+            store.close()
 
 
 def run_candidate_pipeline(
@@ -299,10 +309,25 @@ def run_candidate_pipeline(
         with metrics.measure("write"):
             rows_need_staging = begin_row_staging(conn)
         if rows_need_staging:
+            from datetime import UTC, datetime
+
+            projection_time = datetime.fromtimestamp(
+                started_micro,
+                tz=UTC,
+            ).isoformat().replace("+00:00", "Z")
+            projector = CorpusProjector(
+                projection_version=PROJECTION_VERSION,
+                observed_at=projection_time,
+                served_from=projection_time,
+                previous_revisions=(
+                    read_previous_source_revisions(serving)
+                    if serving is not None
+                    else None
+                ),
+            )
             for workspace_index, prepared in enumerate(workspaces):
                 entry = prepared.entry
                 pcfg = prepared.config
-                discovered_names = ix._discovered_source_names(entry, pcfg)
                 workspace_count = 0
                 windows = iter(
                     iter_workspace_chunk_windows(
@@ -310,6 +335,7 @@ def run_candidate_pipeline(
                         include_auto=prepared.include_auto,
                         enrich=True,
                         max_groups=FACET_WINDOW_GROUPS,
+                        projector=projector,
                     )
                 )
                 while True:
@@ -335,7 +361,6 @@ def run_candidate_pipeline(
                             classifier=prepared.classifier,
                             facet_cache=facet_cache,
                             workspace_id=entry.workspace_id,
-                            discovered_source_names=discovered_names,
                         )
                         if plan is not None:
                             reused_facets = len(plan["clf_stamps"])
@@ -460,11 +485,9 @@ def run_candidate_pipeline(
             )
         build_progress.update(len(workspaces) + 1)
 
-        with metrics.measure("graph"):
-            references = rebuild_references(conn, workspaces)
         from daecore.testing.crashpoints import crashpoint
 
-        crashpoint("build-graph-complete")
+        crashpoint("build-corpus-complete")
         build_progress.update(len(workspaces) + 2)
         with metrics.measure("memory"):
             memory_metrics = _project_memories(
@@ -595,7 +618,6 @@ def run_candidate_pipeline(
             "memory_rows": memory_rows,
             "memory_projection_degraded": memory_metrics.degraded,
             "memory_projection_error_type": memory_metrics.error_type,
-            "references": references,
             "embedded": vector_metrics.embedded,
             "cached": (
                 metrics.vectors_reused_candidate

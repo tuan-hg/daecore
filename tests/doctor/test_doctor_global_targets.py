@@ -432,15 +432,14 @@ class TestPerTargetDispatch:
 
     @pytest.mark.usefixtures('generation_publication_authority')
     def test_index_checks_share_one_generation_snapshot(self, monkeypatch, tmp_path):
-        import sqlite3
-
+        from daecore import storage
         from daecore.doctor import checks as checks_mod
         from daecore.storage import index_generations as gens
 
         index_base = tmp_path / 'index.db'
 
         def _make_generation(path: Path, marker: str) -> None:
-            conn = sqlite3.connect(path)
+            conn = storage.open_db(path)
             try:
                 conn.execute('CREATE TABLE marker (value TEXT)')
                 conn.execute('INSERT INTO marker VALUES (?)', (marker,))

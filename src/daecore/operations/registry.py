@@ -37,20 +37,20 @@ REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
 
 
 _CLI_PATHS = (
-    "store prune", "store export", "store import", "store backup", "store restore",
-    "store forget", "store recover", "store encrypt", "store encrypt-index",
-    "store relocate", "store rekey", "report stats", "report oci", "report routing",
+    "store prune", "store export", "store import archive", "store import list",
+    "store import detach", "store backup", "store restore",
+    "store forget", "store recover",
+    "store relocate", "report stats", "report oci", "report routing",
     "report observability reset", "report inspect", "report info", "report explain",
     "runtime rollback", "runtime versions", "runtime warm", "runtime hosts",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
     "verify anchor", "archon log", "archon breach", "archon acknowledge",
     "archon feedback submit", "archon feedback list", "refresh", "absorb", "discover",
     "use", "setup", "install", "uninstall", "disable", "version", "update",
-    "reconcile", "migrate-schema", "restart", "enable", "status", "doctor", "serve",
+    "reconcile", "restart", "enable", "status", "doctor", "serve",
     "maintenance status", "maintenance recover", "_context-bind",
     "console", "search", "remember", "brief", "memory search", "memory activate",
-    "memory decay", "memory resolve-conflicts", "memory conflicts",
-    "memory apply-resolution", "memory synthesize", "memory budget", "memory graph",
+    "memory decay", "memory synthesize", "memory budget", "memory graph",
     "memory map", "memory clear-flag", "memory compact", "memory sync-native",
     "memory bootstrap-golden", "memory eval", "memory eval-context",
     "memory capture-context", "memory baseline", "memory export-training",
@@ -58,10 +58,7 @@ _CLI_PATHS = (
 )
 
 _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
-    "store encrypt": ("preview", "apply", "cleanup"),
-    "store encrypt-index": ("preview", "apply"),
     "store relocate": ("preview", "apply"),
-    "store rekey": ("preview", "apply"),
     "memory reclassify": ("preview", "apply"),
     "memory decay": ("preview", "apply"),
     "memory synthesize": ("preview", "apply"),
@@ -275,6 +272,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "enable": _CONTROL_WRITE,
     # Read-only surfaces.
     "store export": _READ,
+    "store import list": _READ,
     "report stats": _READ,
     "report oci": _READ,
     "report routing": _READ,
@@ -314,7 +312,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "console": _READ,
     "search": _READ,
     "memory search": _READ,
-    "memory conflicts": _READ,
     "memory budget": _READ,
     "memory graph": _READ,
     "memory map": _READ,
@@ -327,10 +324,15 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "remember": _STORE_WRITE,
     "brief": _STORE_WRITE,
     "memory activate": _STORE_WRITE,
-    "memory resolve-conflicts": _STORE_WRITE,
-    "memory apply-resolution": _STORE_WRITE,
     "memory clear-flag": _STORE_WRITE,
     "memory sync-native": _STORE_WRITE,
+    "store import detach": {
+        "claims": _claims(
+            (Authority.CONFIGURATION, Effect.MUTATE),
+            (Authority.CANONICAL_STORE, Effect.MUTATE),
+            (Authority.INDEX_GENERATION, Effect.OBSERVE),
+        ),
+    },
     "memory bootstrap-golden": _STORE_WRITE,
     "memory revert-correction": _STORE_WRITE,
     "archon feedback submit": _STORE_WRITE,
@@ -390,7 +392,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         ),
         "resource": "heavy-io",
     },
-    "migrate-schema": _INDEX_WRITE_HEAVY,
     # Host and configuration writers. `install --confirm-detected` imports
     # detected native memories into the canonical store as part of first-run
     # provisioning, so its descriptor carries the store-mutation claim
@@ -451,41 +452,9 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         },
     },
     # Offline fenced operations.
-    "store import": _offline_spec("store import"),
+    "store import archive": _offline_spec("store import archive"),
     "store restore": _offline_spec("store restore"),
     "store recover": _offline_spec("store recover"),
-    "store encrypt": {
-        "preview": _READ,
-        "apply": _offline_spec(
-            "store encrypt",
-            claims=_claims(
-                (Authority.CONFIGURATION, Effect.MUTATE),
-                (Authority.CANONICAL_STORE, Effect.REPLACE),
-                (Authority.INDEX_GENERATION, Effect.REPLACE),
-                (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
-                (Authority.KEY_MATERIAL, Effect.MUTATE),
-                (Authority.CONTROL_PLANE, Effect.MUTATE),
-            ),
-        ),
-        "cleanup": _offline_spec(
-            "store encrypt",
-            claims=_claims(
-                (Authority.CONFIGURATION, Effect.OBSERVE),
-                (Authority.CANONICAL_STORE, Effect.OBSERVE),
-                (Authority.INDEX_GENERATION, Effect.OBSERVE),
-                (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
-                (Authority.CONTROL_PLANE, Effect.MUTATE),
-            ),
-        ),
-    },
-    "store encrypt-index": {
-        "preview": _READ,
-        "apply": _offline_spec("store encrypt-index"),
-    },
-    "store rekey": {
-        "preview": _READ,
-        "apply": _offline_spec("store rekey"),
-    },
     "store relocate": {
         "preview": _READ,
         "apply": _offline_spec(
@@ -793,6 +762,8 @@ def cli_entrypoint_path(args: Any) -> str:
             child = f"observability {getattr(args, 'observability_cmd', '')}".strip()
         if cmd == "archon" and child == "feedback":
             child = f"feedback {getattr(args, 'feedback_cmd', '')}".strip()
+        if cmd == "store" and child == "import":
+            child = f"import {getattr(args, 'import_cmd', '')}".strip()
         return f"{cmd} {child}".strip()
     return cmd
 
@@ -803,15 +774,9 @@ def operation_type_for_cli(args: Any) -> str:
     if known is None:
         return _op("cli", f"unknown {path or 'missing'}")
     base = _op("cli", path)
-    if path == "store encrypt":
-        if bool(getattr(args, "confirm_cleanup", False)):
-            return f"{base}.cleanup"
-        return f"{base}.apply" if bool(getattr(args, "no_dry_run", False)) else f"{base}.preview"
-    if path == "store encrypt-index":
-        return f"{base}.apply" if bool(getattr(args, "no_dry_run", False)) else f"{base}.preview"
     if path == "store relocate":
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
-    if path in {"store rekey", "memory decay", "memory synthesize", "memory compact"}:
+    if path in {"memory decay", "memory synthesize", "memory compact"}:
         return f"{base}.apply" if bool(getattr(args, "apply", False)) else f"{base}.preview"
     if path == "memory reclassify":
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"

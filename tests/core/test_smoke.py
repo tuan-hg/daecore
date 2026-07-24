@@ -125,7 +125,6 @@ class DoctorSmokeTests(unittest.TestCase):
         'path = "docs"\n'
         "recursive = true\n"
         'glob = "*.md"\n'
-        'parser = "auto"\n'
     )
 
     def setUp(self):
@@ -367,7 +366,7 @@ class McpStdioSmokeTests(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=30,
-            env={**{k: v for k, v in os.environ.items() if k != "DAECORE_CONFIG"}, "DAECORE_DISABLE_MIGRATION": "1"},
+            env={k: v for k, v in os.environ.items() if k != "DAECORE_CONFIG"},
         )
         self.assertEqual(
             probe.returncode, 0,

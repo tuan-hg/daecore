@@ -88,16 +88,9 @@ def _check_schema(config) -> DoctorFinding:
             )
         if stored_version is None:
             return DoctorFinding('schema', 'FAIL', 'no schema_version recorded — corrupt index')
-        # Route ALL schema state — version drift included — through the typed
-        # read-path classifier, so doctor severity is single-sourced with the
-        # searcher's serving verdict rather than a parallel hardcoded branch.
-        # `check_version_drift` reports a stale schema_version as refuse=True
-        # (the searcher declines — the reader can crash on a renamed/added
-        # column) but severity='warn': routine post-update drift a `daecore
-        # refresh` fixes (a "needs reconcile" drift, exit 3), NOT corruption
-        # (exit 1). Map severity → finding status so every state — including
-        # version drift, which an earlier hard-FAIL branch used to shadow — is
-        # reachable and consistent with the reconcile-drift check.
+        # Route all schema state through the typed read-path classifier.
+        # Persistent schema mismatch is a refusal/failure; current-layout lane
+        # faults may remain warnings when one retrieval lane is serviceable.
         model = getattr(config, 'embedder_model', None) or storage.EMBED_MODEL
         report = storage.check_version_drift(
             conn, embed_dim=storage.infer_embed_dim(model), embedder_model=model,
@@ -355,7 +348,7 @@ def _check_source_quality(config) -> DoctorFinding:
                 "GROUP BY workspace_id, source"
             ).fetchall():
                 low_abstain[(ws_id, src_name)] = n_files
-        except Exception:  # noqa: BLE001 — JSON1 missing / legacy index; arm is additive
+        except Exception:  # noqa: BLE001 — unavailable JSON1; arm is additive
             low_abstain = {}
 
         # Oversized-blob arm: a chunk longer than MAX_SECTION_CHARS that carries
@@ -363,8 +356,7 @@ def _check_source_quality(config) -> DoctorFinding:
         # window. The `sections` / plaintext paths split via `_split_long_body`
         # (section_path suffix `(part N/M)` / `part N/M` / `block N/M`), so this
         # targets the bullet / jsonl paths, where one oversized bullet or record
-        # is NOT run through the splitter. Degrades to no-op on a legacy index
-        # with no section_path column.
+        # is NOT run through the splitter.
         from daecore.parsers.builtin import MAX_SECTION_CHARS
         oversized: dict[tuple, int] = {}
         try:
@@ -634,8 +626,8 @@ def _check_discovery_cascade_notice(config) -> DoctorFinding:
     Instead this reuses the exact `_check_source_quality` idiom (``SELECT
     source, COUNT(DISTINCT source_path) ... GROUP BY source``) against the
     LAST BUILT index and diffs the source names against the declared set --
-    zero new persistence, zero full-repo re-walk. ``memory_class = 'corpus'``
-    is required in the WHERE clause: a generated-memory row's ``source``
+    zero new persistence, zero full-repo re-walk. ``memory_id IS NULL`` is
+    required in the WHERE clause: a generated-memory row's ``source``
     defaults to the literal ``'memory'`` (``storage.upsert_memory_chunk``),
     which is never a declared ``[[sources]]`` name and would otherwise
     misfire this notice for any workspace with generated memory -- i.e.
@@ -674,7 +666,8 @@ def _check_discovery_cascade_notice(config) -> DoctorFinding:
         try:
             rows = conn.cursor().execute(
                 "SELECT source, COUNT(DISTINCT source_path) FROM chunks "
-                "WHERE memory_class = 'corpus' GROUP BY source"
+                "WHERE memory_id IS NULL AND served_to IS NULL "
+                "AND invalid_at IS NULL GROUP BY source"
             ).fetchall()
         except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL (see docstring)
             return DoctorFinding('discovery-cascade-notice', 'SKIP', f'query failed: {e}')

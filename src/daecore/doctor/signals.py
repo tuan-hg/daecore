@@ -3,8 +3,7 @@
 DoctorFinding replaces the legacy (name, status, message) tuple return
 form. The optional ``payload`` field carries structured data for
 reconciliation consumers: page-checksum mismatches name the affected
-project, migration-verify-fail names the failed project and timestamp,
-and keychain-unreachable names the backend tier observed. Structured
+project and keychain-unreachable names the backend tier observed. Structured
 payloads keep downstream automation from regex-parsing English messages.
 
 ``SignalName`` is a ``Literal[...]`` union over every name registered in
@@ -90,7 +89,6 @@ SignalName = Literal[
     'page-checksum-mismatch',
     'tpm-unavailable-after-opt-in',
     'machine-derived-tier-refused',
-    'migration-verify-fail',
     'update-available',
     'seed-drift',
     'reconcile-drift',
@@ -98,8 +96,6 @@ SignalName = Literal[
     'salience-fire-unverified',
     'salience-relay',
     'reconciler-readback',
-    'content-rekey-pending',
-    'content-rekey-integrity',
     'projection-outbox-lag',
     'plaintext-at-rest',
 ]

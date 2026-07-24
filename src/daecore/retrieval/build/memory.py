@@ -5,7 +5,6 @@ from dataclasses import dataclass
 
 from daecore import storage
 from daecore.memory.index_projection import record_to_chunk
-from daecore.memory.policy import TERMINAL_STATES
 
 
 @dataclass(frozen=True)
@@ -46,7 +45,7 @@ def _projectable(records):
     return [
         record
         for record in records
-        if record.state not in TERMINAL_STATES
+        if record.is_current
         and (getattr(record, "metadata", None) or {}).get("scanner_flagged")
         is not True
     ]

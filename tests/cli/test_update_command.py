@@ -239,7 +239,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.addCleanup(self._lifecycle_patch.stop)
 
     def _args(self, **kw):
-        base = {'source': None, 'check': False, 'no_refresh': False,
+        base = {'source': None, 'check': False,
                 'no_reconcile': False, 'full': False}
         base.update(kw)
         return Namespace(**base)
@@ -608,14 +608,13 @@ class CmdUpdateFlowTests(unittest.TestCase):
             remove_tree.assert_called_once_with(target_dir)
 
     def test_update_invokes_reconcile_via_the_new_executable(self):
-        # `update` talks to neither migrate-schema nor refresh directly:
-        # it invokes the ONE shared `daecore reconcile` verb, streamed
+        # `update` does not refresh directly. It invokes the ONE shared
+        # `daecore reconcile` verb, streamed
         # (stdout inherited, not captured -- see cmd_update's `quiet=False`).
         rc, calls, _, _ = self._run_full(reconcile_rc=0)
         self.assertEqual(rc, 0)
         self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)
         self.assertFalse(any('refresh' in c for c in calls))
-        self.assertFalse(any('migrate-schema' in c for c in calls))
 
     def test_streamed_reconcile_child_keeps_update_as_the_only_final_verdict(self):
         from daecore.cli import reconcile_commands as reconcile
@@ -717,7 +716,6 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
         self.assertFalse(any(c[-1] == 'reconcile' for c in calls), calls)
-        self.assertFalse(any('migrate-schema' in c for c in calls))
         self.assertFalse(any('refresh' in c for c in calls))
 
     def test_registry_workspace_without_toml_still_reconciles(self):
@@ -785,7 +783,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         )
         stderr = io.StringIO()
         with mock.patch.object(up, 'build_plan', return_value=plan), \
-             mock.patch.object(up, '_source_tree_hash', return_value=None), \
+             mock.patch.object(up, 'source_tree_hash', return_value=None), \
              mock.patch.object(up, '_code_current', return_value=False), \
              mock.patch.object(up, '_build_wheel_once', return_value=None), \
              mock.patch('daecore.daemon.runtime.current_target', return_value=None), \
@@ -1010,7 +1008,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         with mock.patch.object(up, 'build_plan', return_value=plan), \
              mock.patch('daecore.daemon.runtime.current_target',
                         return_value=Path('C:/u/.daecore/runtime/daecore-1.9.0')), \
-             mock.patch.object(up, '_source_tree_hash', return_value=None), \
+             mock.patch.object(up, 'source_tree_hash', return_value=None), \
              mock.patch.object(up, '_code_current', return_value=False), \
              mock.patch.object(up, '_published_code_current', return_value=False), \
              mock.patch.object(au, 'detect_seed_drift', return_value=drift), \
@@ -1297,7 +1295,7 @@ class CwdWorkspaceLabelTests(unittest.TestCase):
 
 class SourceHashAndMarkerTests(unittest.TestCase):
     def test_source_hash_none_for_published_spec(self):
-        self.assertIsNone(up._source_tree_hash('daecore'))  # not a local tree
+        self.assertIsNone(up.source_tree_hash('daecore'))  # not a local tree
 
     def test_source_hash_stable_then_content_and_rename_sensitive(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1306,15 +1304,15 @@ class SourceHashAndMarkerTests(unittest.TestCase):
             leaf = root / 'src' / 'daecore' / 'a.py'
             leaf.write_text('x = 1\n', encoding='utf-8')
             (root / 'pyproject.toml').write_text('[project]\n', encoding='utf-8')
-            h1 = up._source_tree_hash(str(root))
-            self.assertEqual(h1, up._source_tree_hash(str(root)))      # deterministic
+            h1 = up.source_tree_hash(str(root))
+            self.assertEqual(h1, up.source_tree_hash(str(root)))      # deterministic
             leaf.write_text('x = 2\n', encoding='utf-8')
-            self.assertNotEqual(h1, up._source_tree_hash(str(root)))   # content folded in
+            self.assertNotEqual(h1, up.source_tree_hash(str(root)))   # content folded in
             leaf.write_text('x = 1\n', encoding='utf-8')
-            restored = up._source_tree_hash(str(root))
+            restored = up.source_tree_hash(str(root))
             self.assertEqual(h1, restored)
             leaf.rename(root / 'src' / 'daecore' / 'b.py')
-            self.assertNotEqual(restored, up._source_tree_hash(str(root)))  # path folded in
+            self.assertNotEqual(restored, up.source_tree_hash(str(root)))  # path folded in
 
     def test_marker_round_trip_and_none_never_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1342,9 +1340,9 @@ class SourceHashAndMarkerTests(unittest.TestCase):
             tpl = root / 'src' / 'daecore' / 'setup' / 'templates' / 'AGENTS.md'
             tpl.write_text('v1\n', encoding='utf-8')
             (root / 'pyproject.toml').write_text('[project]\n', encoding='utf-8')
-            before = up._source_tree_hash(str(root))
+            before = up.source_tree_hash(str(root))
             tpl.write_text('v2\n', encoding='utf-8')   # data-only edit, no *.py change
-            self.assertNotEqual(before, up._source_tree_hash(str(root)))
+            self.assertNotEqual(before, up.source_tree_hash(str(root)))
 
 
 class CodeCurrencyTests(unittest.TestCase):

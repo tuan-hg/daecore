@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Sequence
 from pathlib import Path
 
 from daecore import storage
@@ -24,6 +23,23 @@ from daecore.config import Config
 from daecore.parsers import expand_paths
 from daecore.storage.index_generations import index_exists
 from daecore.term import task as _term_task
+
+
+def _stamp_discovered_sources(data: dict, subtype: str) -> dict:
+    """Stamp trusted discovery provenance onto synthesized source rows."""
+
+    if subtype not in {"cascade", "convention"}:
+        raise ValueError(f"unsupported discovery subtype: {subtype!r}")
+    stamped = dict(data)
+    stamped["sources"] = [
+        {
+            **dict(source),
+            "origin": "discovered",
+            "origin_subtype": subtype,
+        }
+        for source in data.get("sources", ())
+    ]
+    return stamped
 
 
 def _autodetect_workspace_config(
@@ -139,10 +155,18 @@ def _autodetect_workspace_config(
         if not embed_for_admission and snapshot_store is not None:
             snapshot_store.close()
             snapshot_store = None
-        data = _admission.build_config_data(report)
+        data = _stamp_discovered_sources(
+            _admission.build_config_data(report),
+            "convention",
+        )
         import dataclasses
         resolved = dataclasses.replace(
-            _loader._build_config(data, None, root),
+            _loader._build_config(
+                data,
+                None,
+                root,
+                trusted_source_provenance=True,
+            ),
             discovery_inventory=report.discovery_inventory,
             discovery_snapshot_required=embed_for_admission,
             discovery_content_snapshot_store=snapshot_store,
@@ -180,6 +204,9 @@ def _sources_to_manifest_data(sources) -> dict:
             'recursive': bool(s.recursive),
             'reconstitute': bool(s.reconstitute),
             'embedding_eligible': bool(s.embedding_eligible),
+            'sealed': bool(s.sealed),
+            'origin': s.origin,
+            'origin_subtype': s.origin_subtype,
         }
         if s.path is not None:
             d['path'] = s.path
@@ -189,6 +216,8 @@ def _sources_to_manifest_data(sources) -> dict:
             d['glob'] = s.glob
         if s.exclude_globs:
             d['exclude_globs'] = list(s.exclude_globs)
+        if s.sealed_globs:
+            d['sealed_globs'] = list(s.sealed_globs)
         if s.parser_options:
             d['parser_options'] = dict(s.parser_options)
         if s.purpose:
@@ -222,7 +251,12 @@ def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
         data = json.loads(raw)
         if not data.get('sources'):
             return None
-        return _loader._build_config(data, None, Path(root))
+        return _loader._build_config(
+            data,
+            None,
+            Path(root),
+            trusted_source_provenance=True,
+        )
     except Exception:  # noqa: BLE001 — manifest is an optimization; any failure falls back
         return None
 
@@ -316,8 +350,6 @@ def _declared_lane_suppressed_by_ignore(cfg: Config) -> Config:
 def _discovery_lane_report(
     root: Path, *, embedder_model: str, embed_for_admission: bool,
     scope_label: str | None,
-    roots: Sequence = (),
-    overrides: Sequence = (),
     persistent_admission_cache: bool = True,
     embed_lease=None,
 ):
@@ -335,11 +367,6 @@ def _discovery_lane_report(
     hybrid lane is new, additive behavior gated behind `[discovery]
     cascade = true`, not a refactor of already-tested code.
 
-    `roots` / `overrides`: the caller (`_merge_discovery_lane`) passes the
-    SAME workspace's already-loaded `cfg.roots` / `cfg.overrides` -- the
-    discovery lane sweeps the REMAINDER of that same repo, so a file it newly
-    admits is stamped authority under the SAME declared `[[roots]]` /
-    `[[overrides]]` zones the declared lane uses, instead of 'unknown'.
     `embedder_model` doubles as the Stage-2 prototype-cache fingerprint (see
     `admission.classify_workspace`), activating the persistent home cache
     instead of the ephemeral per-pass one.
@@ -371,12 +398,12 @@ def _discovery_lane_report(
                 stream=sys.stderr,
             ):
                 return _admission.classify_workspace(
-                    root, embed_fn=_embed_fn, roots=roots, overrides=overrides,
+                    root, embed_fn=_embed_fn,
                     embedder_fingerprint=fingerprint,
                     capture_content_snapshot=True,
                 )
         return _admission.classify_workspace(
-            root, embed_fn=None, roots=roots, overrides=overrides,
+            root, embed_fn=None,
             embedder_fingerprint=fingerprint,
         )
     except Exception as e:  # noqa: BLE001 -- discovery lane is additive; a
@@ -427,12 +454,6 @@ def _merge_discovery_lane(
     `.daecoreignore` at all; `_declared_lane_suppressed_by_ignore` (the
     single tested precedence point) applies it here.
 
-    Passes this workspace's own `cfg.roots` / `cfg.overrides` through to the
-    discovery lane so a remainder file it newly admits is authority-stamped
-    under the same declared `[[roots]]` / `[[overrides]]` zones as the
-    declared lane (previously always 'unknown' -- `classify_workspace` had
-    no way to receive them here).
-
     Fails open to `cfg` unchanged on any internal error -- this whole lane is
     additive, layered onto an already-successfully-loaded declared config,
     and must never regress currently-working declared-only behavior.
@@ -452,7 +473,6 @@ def _merge_discovery_lane(
         report = _discovery_lane_report(
             cfg.repo_root, embedder_model=embedder_model,
             embed_for_admission=embed_for_admission, scope_label=scope_label,
-            roots=cfg.roots, overrides=cfg.overrides,
             persistent_admission_cache=persistent_admission_cache,
             embed_lease=embed_lease,
         )
@@ -500,8 +520,16 @@ def _merge_discovery_lane(
             admitted=tuple(remainder_admitted),
             rejected=report.rejected + tuple(already_declared),
         )
-        data = _admission.build_config_data(filtered_report)
-        discovery_cfg = _loader._build_config(data, None, cfg.repo_root)
+        data = _stamp_discovered_sources(
+            _admission.build_config_data(filtered_report),
+            "cascade",
+        )
+        discovery_cfg = _loader._build_config(
+            data,
+            None,
+            cfg.repo_root,
+            trusted_source_provenance=True,
+        )
 
         # Cross-lane source-name collision guard: `build_config_data` only
         # de-dups names WITHIN the discovery set it just built, and
@@ -540,45 +568,6 @@ def _merge_discovery_lane(
             file=sys.stderr,
         )
         return cfg
-
-
-def _discovered_source_names(entry, pcfg: Config) -> frozenset[str]:
-    """Names in `pcfg.sources` the two-lane discovery cascade added for this
-    workspace, as opposed to an operator-declared `[[sources]]` entry.
-
-    Re-parses `entry`'s `daecore.toml` (a cheap, side-effect-free TOML read --
-    no filesystem walk, no embedding; `daecore.config.load_config` does
-    nothing beyond parsing + dataclass construction) rather than threading an
-    out-parameter through `_resolve_workspace_config`: that function's plain
-    single-`Config` return is relied on by test doubles that stub it with a
-    narrower signature (e.g. `tests/indexing/test_scoped_absorb.py`'s
-    `_fake_resolve`), so widening its parameter list is a wider, less-reviewable
-    blast radius than this redundant, additive re-read. `_merge_discovery_lane`
-    never renames or drops a declared source's identity ("Declared sources are
-    never touched in identity"), and any name collision is already broken on
-    the discovery side (`_cap_source_name` salt loop), so a plain set
-    difference against the freshly re-parsed declared names recovers exactly
-    the names `_merge_discovery_lane` would have added -- byte-identical to
-    resolving it from inside `_resolve_workspace_config` itself.
-
-    Returns an empty set for a toml-less workspace (no `[[sources]]` were ever
-    declared there, so "discovered vs declared" is not the two-lane-cascade
-    distinction this exists for -- see `_stamp_chunks_from_plan`) and on any
-    re-parse failure (mirrors `_resolve_workspace_config`'s own bad-toml
-    fallback to the toml-less/autodetect path, where nothing is "declared"
-    either).
-    """
-    toml_path = Path(entry.root_path) / 'daecore.toml'
-    if not toml_path.exists():
-        return frozenset()
-    try:
-        from daecore.config import load_config as _load_config
-        declared_cfg = _load_config(toml_path, repo_root=Path(entry.root_path))
-    except Exception:  # noqa: BLE001 -- mirrors _resolve_workspace_config's own
-        # bad-toml fallback (autodetect): nothing is "declared" in that case.
-        return frozenset()
-    declared_names = {s.name for s in declared_cfg.sources}
-    return frozenset(s.name for s in pcfg.sources if s.name not in declared_names)
 
 
 def _resolve_workspace_config(

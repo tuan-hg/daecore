@@ -243,8 +243,6 @@ def _search_corpus_by_facets(
     content_types=None,
     profile_facet=None,
     tool_name=None,
-    lifecycle=None,
-    authority=None,
     reconstitute=False,
     top_k: int,
     top_n: int,
@@ -274,17 +272,11 @@ def _search_corpus_by_facets(
     import daecore.server as _s
 
     config = _s._get_config()
-    # `memory_classes=['corpus']` is unconditional, not a default: channel
-    # ownership is what keeps projected memory out of the corpus-formatted
-    # channel, where it would duplicate the separately loaded store record and
-    # carry the wrong authority. A caller-supplied class list would reopen that,
-    # so this takes no such parameter.
+    # Corpus ownership is structural: projected store records carry memory_id.
+    # Only LIVE corpus is recallable as current guidance — sealed/terminal
+    # revisions stay out of every recall channel.
     facet_rowids = _s._get_searcher()._rowids_for_facets(
-        content_types,
-        lifecycle=lifecycle,
-        authority=authority,
-        memory_classes=['corpus'],
-        include_derived=False,
+        content_types, corpus_state='live',
     )
     if not facet_rowids:
         return []
@@ -413,16 +405,13 @@ def _memory_timeline_items(
     since: str | None,
     until: str | None,
     max_results: int,
+    include_dormant: bool = False,
     request_cwd: str | None = None,
 ) -> list[dict]:
     """Memory records matching `query_text`, shaped as timeline hits.
 
-    Reads the store directly via `list_records(include_inactive=True)` — NOT
-    `search_memory`/`retrieve_memory_context`, for two reasons that both matter
-    on a timeline: those paths drop `SUPERSEDED` (a terminal state) and so would
-    hide the historical records a timeline must show, and `retrieve_memory_context`
-    activates every hit (recall_count++), which a non-mutating historical browse
-    must not do. A light token-overlap filter (the same `_tokens` recall_memory
+    Reads all retained revisions directly from the store because normal recall
+    excludes closed revisions. A light token-overlap filter (the same `_tokens` recall_memory
     scores on) keeps "matches topic" consistent across the two tools without
     re-running lifecycle scoring.
 
@@ -436,7 +425,7 @@ def _memory_timeline_items(
     overlay here: their canonical store timestamps are already available.
     """
     import daecore.server as _s
-    from daecore.memory.index_projection import memory_class_for_record
+    from daecore.memory.coordinates import Attention, governance, standing
     from daecore.memory.search import _tokens
 
     store = _s._get_memory_store()
@@ -444,6 +433,8 @@ def _memory_timeline_items(
     q_terms = _tokens(query_text)
     items: list[dict] = []
     for record in store.list_records(include_inactive=True):
+        if record.attention is Attention.DORMANT and not include_dormant:
+            continue
         if (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True:
             # Content-safety: a scanner-flagged body is withheld from the timeline
             # like every other recall surface (see memory.policy.is_scanner_flagged);
@@ -466,21 +457,24 @@ def _memory_timeline_items(
             continue
         items.append({
             'channel': 'generated_memory',
-            'authority': 'generated_memory',
             'source': 'generated_memory',
             'source_path': 'generated_memory',
-            'memory_class': memory_class_for_record(record),
+            'lane': 'generated_memory',
             'memory_id': record.id,
             'title': f'memory:{record.id}',
             'text': record.content,
             'corpus_date': corpus_date,
-            'state': record.state.value,
+            'origin': record.origin.value,
+            'origin_subtype': record.origin_subtype,
+            'standing': standing(record.origin, record.origin_subtype).value,
+            'governance': governance(record.origin).value,
+            'attention': record.attention.value,
             'tier': record.tier.value,
             'evidence': {
                 'retrieval_pipeline': 'generated_memory_timeline',
                 'memory_id': record.id,
                 'corpus_date': corpus_date,
-                'state': record.state.value,
+                'attention': record.attention.value,
             },
         })
         # Bound the scan contribution; the merge re-sorts and caps anyway, but
@@ -499,6 +493,7 @@ def _search_timeline_merged(
     order: str = 'desc',
     max_results: int,
     dense_threshold: float,
+    include_dormant: bool = False,
     request_cwd: str | None = None,
 ) -> list[dict]:
     """Unified timeline: corpus `corpus_date` hits + memory bi-temporal records.
@@ -526,6 +521,7 @@ def _search_timeline_merged(
     try:
         memory_items = _memory_timeline_items(
             query_text, since=since, until=until, max_results=max_results,
+            include_dormant=include_dormant,
             request_cwd=request_cwd,
         )
     except Exception:  # noqa: BLE001 — memory is best-effort; degrade to corpus-only
@@ -556,36 +552,42 @@ def _to_utc_iso(dt) -> str:
     return aware.astimezone(UTC).isoformat()
 
 
-def _memory_history_item(rec, klass: str) -> dict | None:
+def _memory_history_item(rec) -> dict | None:
     """Shape one currently eligible memory record for history/orientation."""
 
     if (getattr(rec, 'metadata', None) or {}).get('scanner_flagged') is True:
         return None
-    if klass == 'derived':
+    from daecore.memory.coordinates import Origin, governance, standing
+
+    if rec.origin is Origin.DERIVED:
         return None
     updated = getattr(rec, 'updated_at', None)
     if updated is None:
         return None
-    state = getattr(rec, 'state', None)
     revision = _to_utc_iso(updated)
     return {
         'title': f'memory:{rec.id}',
         'text': rec.content,
         'source_path': 'generated_memory',
-        'memory_class': klass,
+        'lane': 'generated_memory',
         'memory_id': rec.id,
-        'lifecycle_state': getattr(state, 'value', None) or (
-            str(state) if state else None
-        ),
+        'origin': rec.origin.value,
+        'origin_subtype': rec.origin_subtype,
+        'standing': standing(rec.origin, rec.origin_subtype).value,
+        'governance': governance(rec.origin).value,
+        'attention': rec.attention.value,
         'last_modified': revision,
         'evidence_ref': f'memory:{rec.id}',
         'revision': revision,
-        'authority': 'generated-memory',
     }
 
 
 def _recent_memory_items(
-    max_results: int, *, request_cwd: str | None = None, strict: bool = False,
+    max_results: int,
+    *,
+    include_dormant: bool = False,
+    request_cwd: str | None = None,
+    strict: bool = False,
 ) -> list[dict]:
     """Active written/imported memory records, most-recently-MODIFIED first.
 
@@ -594,9 +596,11 @@ def _recent_memory_items(
     records (no recall_count bump — this is a non-mutating recency browse).
     """
     import daecore.server as _s
-    from daecore.memory.index_projection import memory_class_for_record
+    from daecore.memory.coordinates import Attention
     try:
-        records = _s._get_memory_store().list_records(include_inactive=False)
+        records = _s._get_memory_store().list_records(
+            include_inactive=include_dormant,
+        )
     except Exception:  # noqa: BLE001 — public history is best-effort
         if strict:
             raise
@@ -604,8 +608,11 @@ def _recent_memory_items(
 
     rows = []
     for rec in records:
-        klass = memory_class_for_record(rec)
-        item = _memory_history_item(rec, klass)
+        if not rec.is_current:
+            continue
+        if rec.attention is Attention.DORMANT and not include_dormant:
+            continue
+        item = _memory_history_item(rec)
         if item is None:
             continue
         rows.append((rec.updated_at, item))
@@ -618,19 +625,32 @@ def _row_col(row, key: str, idx: int):
 
 
 def _corpus_history_item(row) -> dict:
+    from daecore.memory.coordinates import standing
+
     chunk_id = _row_col(row, 'id', 0)
     cd = _row_col(row, 'corpus_date', 4)
+    origin = _row_col(row, 'origin', 5)
+    origin_subtype = _row_col(row, 'origin_subtype', 6)
+    try:
+        resolved_standing = standing(origin, origin_subtype).value
+    except ValueError:
+        # Chunk rows are never revalidated on read; one malformed
+        # (origin, origin_subtype) pair degrades attribution instead of
+        # failing the whole history read.
+        resolved_standing = None
     return {
         'title': _row_col(row, 'source_path', 2)
         or _row_col(row, 'source', 1)
         or '?',
         'text': _row_col(row, 'content', 3) or '',
         'source_path': _row_col(row, 'source_path', 2),
-        'memory_class': 'corpus',
+        'lane': 'corpus',
+        'origin': origin,
+        'origin_subtype': origin_subtype,
+        'standing': resolved_standing,
         'last_modified': f'{cd}T00:00:00+00:00' if cd else None,
         'evidence_ref': f'corpus:{chunk_id}',
         'revision': str(chunk_id),
-        'authority': _row_col(row, 'authority', 5) or 'canonical',
     }
 
 
@@ -661,7 +681,10 @@ def _recent_corpus_items(
     allowed = _workspace_rowids_for(selection, config)
     if allowed == set():
         return []
-    predicate = "memory_class = 'corpus' AND corpus_date IS NOT NULL"
+    predicate = (
+        "memory_id IS NULL AND invalid_at IS NULL AND served_to IS NULL "
+        "AND corpus_state = 'live' AND corpus_date IS NOT NULL"
+    )
     params: list[object] = []
     if allowed is not None:
         placeholders = ','.join('?' for _ in allowed)
@@ -670,8 +693,10 @@ def _recent_corpus_items(
     params.append(max_results)
     try:
         rows = conn.execute(
-            "SELECT id, source, source_path, content, corpus_date, authority FROM ("
-            "SELECT id, source, source_path, content, corpus_date, authority, "
+            "SELECT id, source, source_path, content, corpus_date, origin, "
+            "origin_subtype FROM ("
+            "SELECT id, source, source_path, content, corpus_date, origin, "
+            "origin_subtype, "
             "ROW_NUMBER() OVER (PARTITION BY source_path "
             "ORDER BY corpus_date DESC, id ASC) AS recency_rank "
             "FROM chunks "
@@ -696,7 +721,6 @@ def _orientation_items_for_refs(
     """Rehydrate only exact receipt refs without a new broad recency browse."""
 
     import daecore.server as _s
-    from daecore.memory.index_projection import memory_class_for_record
 
     requested = {evidence_ref for evidence_ref, _revision in refs}
     if len(requested) != len(refs):
@@ -722,7 +746,7 @@ def _orientation_items_for_refs(
             evidence_ref = memory_refs.get(str(rec.id))
             if evidence_ref is None:
                 continue
-            item = _memory_history_item(rec, memory_class_for_record(rec))
+            item = _memory_history_item(rec)
             if item is not None:
                 by_ref[evidence_ref] = item
 
@@ -737,8 +761,10 @@ def _orientation_items_for_refs(
         )
         placeholders = ','.join('?' for _ in corpus_refs)
         rows = conn.execute(
-            "SELECT id, source, source_path, content, corpus_date, authority, rowid "
-            f"FROM chunks WHERE id IN ({placeholders}) AND memory_class = 'corpus'",
+            "SELECT id, source, source_path, content, corpus_date, origin, "
+            "origin_subtype, rowid FROM chunks "
+            f"WHERE id IN ({placeholders}) AND memory_id IS NULL "
+            "AND invalid_at IS NULL AND served_to IS NULL",
             tuple(corpus_refs),
         ).fetchall()
         for row in rows:
@@ -746,7 +772,7 @@ def _orientation_items_for_refs(
             evidence_ref = corpus_refs.get(chunk_id)
             if evidence_ref is None:
                 continue
-            rowid = int(_row_col(row, 'rowid', 6))
+            rowid = int(_row_col(row, 'rowid', 7))
             if allowed is not None and rowid not in allowed:
                 continue
             by_ref[evidence_ref] = _corpus_history_item(row)
@@ -757,7 +783,10 @@ def _orientation_items_for_refs(
 
 
 def _search_history_merged(
-    max_results: int, *, request_cwd: str | None = None
+    max_results: int,
+    *,
+    include_dormant: bool = False,
+    request_cwd: str | None = None,
 ) -> list[dict]:
     """Most-recently-modified items across corpus + written + imported memory.
 
@@ -770,7 +799,11 @@ def _search_history_merged(
     """
     items = [
         it for it in (
-            _recent_memory_items(max_results, request_cwd=request_cwd)
+            _recent_memory_items(
+                max_results,
+                include_dormant=include_dormant,
+                request_cwd=request_cwd,
+            )
             + _recent_corpus_items(max_results, request_cwd=request_cwd)
         )
         if it.get('last_modified')
@@ -793,8 +826,8 @@ def _search_corpus(
 ):
     """Search the whole configured corpus once for global top-K context.
 
-    Corpus-class rows ONLY: memory records live in the same index but are a
-    separate channel with their own lifecycle gating and authority ceiling —
+    Corpus rows only: memory records live in the same index but are a
+    separate channel with their own working-set gating —
     letting them surface here would double-count them against the memory
     channel and mislabel them as canonical corpus.
 
@@ -820,8 +853,10 @@ def _search_corpus(
         fusion=config.fusion.mode,
         alpha=config.fusion.alpha,
         query_variants=_query_variant_pairs(query_text, query_embedding),
+        # Only LIVE corpus is recallable as current guidance; sealed rows are
+        # excluded here just as on the recent-corpus/timeline path.
         facet_rowids=_s._get_searcher()._rowids_for_facets(
-            None, memory_classes=['corpus'],
+            None, corpus_state='live',
         ),
         workspace_rowids=_workspace_rowids_for(workspace_ids, config),
         local_workspace_ids=local_workspace_ids,

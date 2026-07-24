@@ -83,18 +83,23 @@ def _query_log_summary(limit: int = 500) -> dict[str, Any]:
 
 
 def _memory_summary(config) -> dict[str, Any]:
-    from daecore.memory import MemoryStore, apply_decay
+    from daecore.memory import Attention, MemoryStore, apply_decay
 
     store = MemoryStore(config)
     records = store.list_records(include_inactive=True)
     by_tier: Counter[str] = Counter(r.tier.value for r in records)
-    by_state: Counter[str] = Counter(r.state.value for r in records)
+    by_attention: Counter[str] = Counter(r.attention.value for r in records)
     decay_preview = apply_decay(store, apply=False)
     return {
         'path': str(store.memory_dir),
         'record_count': len(records),
         'by_tier': dict(by_tier),
-        'by_state': dict(by_state),
+        'by_attention': dict(by_attention),
+        'current_record_count': sum(record.is_current for record in records),
+        'working_record_count': sum(
+            record.is_current and record.attention is not Attention.DORMANT
+            for record in records
+        ),
         'decay_preview': decay_preview,
     }
 

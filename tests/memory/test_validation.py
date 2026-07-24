@@ -5,23 +5,15 @@ from datetime import UTC, datetime
 
 import pytest
 
+from daecore.memory.coordinates import Origin
 from daecore.memory.schema import MemoryRecord, MemoryTier
 from daecore.memory.validation import RecordValidationError, validate_record
+from tests._helpers.records import make_record
 
 
 def _base() -> MemoryRecord:
-    return MemoryRecord(
-        id='mem_test',
-        content='c',
-        tier=MemoryTier.LONG,
-        types=['trap'],
-        content_type='trap',
-        epistemic_class='observed_runtime',
-        lifecycle_state='active',
-        validation_status='empirically_validated',
-        action_vector='guard',
-        memory_kind='semantic',
-        zone='api',
+    return make_record(
+        'c', tier=MemoryTier.LONG, content_types=['trap'], id='mem_test', zone='api',
     )
 
 
@@ -32,57 +24,64 @@ def test_valid_record_passes() -> None:
 def test_unknown_content_type_raises() -> None:
     rec = _base()
     rec.content_type = 'unknown_type'
-    with pytest.raises(RecordValidationError, match='content_type'):
+    with pytest.raises(RecordValidationError, match='ContentType'):
         validate_record(rec)
 
 
-def test_unknown_epistemic_class_raises() -> None:
+def test_unknown_attention_raises() -> None:
     rec = _base()
-    rec.epistemic_class = 'invalid_epistemic'
-    with pytest.raises(RecordValidationError, match='epistemic_class'):
+    rec.attention = 'limbo'
+    with pytest.raises(RecordValidationError, match='Attention'):
         validate_record(rec)
 
 
-def test_unknown_lifecycle_state_raises() -> None:
+def test_unknown_origin_raises() -> None:
     rec = _base()
-    rec.lifecycle_state = 'invalid_lifecycle'
-    with pytest.raises(RecordValidationError, match='lifecycle_state'):
+    rec.origin = 'summoned'
+    with pytest.raises(RecordValidationError, match='Origin'):
         validate_record(rec)
 
 
-def test_unknown_validation_status_raises() -> None:
+def test_open_origin_without_subtype_raises() -> None:
+    # authored / imported are open-subtype origins; a null subtype is invalid.
     rec = _base()
-    rec.validation_status = 'wishful'
-    with pytest.raises(RecordValidationError, match='validation_status'):
+    rec.origin_subtype = None
+    with pytest.raises(RecordValidationError, match='subtype'):
         validate_record(rec)
 
 
-def test_unknown_action_vector_raises() -> None:
+def test_declared_origin_with_subtype_raises() -> None:
+    # The pairing rule from the other side: declared carries no subtype.
     rec = _base()
-    rec.action_vector = 'plead'
-    with pytest.raises(RecordValidationError, match='action_vector'):
+    rec.origin = Origin.DECLARED
+    rec.origin_subtype = 'claude'
+    with pytest.raises(RecordValidationError, match='subtype'):
         validate_record(rec)
 
 
-def test_unknown_memory_kind_raises() -> None:
+def test_types_outside_routing_facets_raise() -> None:
+    # Construction folds/diverts unknown declared labels, so only a direct
+    # mutation can produce a non-facet routing list — validation rejects it.
     rec = _base()
-    rec.memory_kind = 'invalid_kind'
-    with pytest.raises(RecordValidationError, match='memory_kind'):
+    rec.content_types = ['nonsense']
+    with pytest.raises(RecordValidationError, match='routing facets'):
         validate_record(rec)
 
 
-def test_refuted_lifecycle_state_is_valid() -> None:
-    # refuted belongs on lifecycle_state, not epistemic_class.
+def test_facet_confidence_must_match_the_stamp() -> None:
+    # facet_confidence is derived classifier metadata; a free-standing value
+    # with no complete stamp behind it is rejected.
     rec = _base()
-    rec.lifecycle_state = 'refuted'
-    validate_record(rec)  # no raise
+    rec.facet_confidence = 0.9
+    with pytest.raises(RecordValidationError, match='facet_confidence'):
+        validate_record(rec)
 
 
-def test_epistemic_class_refuted_is_rejected() -> None:
-    # refuted is not part of the EpistemicClass enum.
+def test_missing_valid_at_raises() -> None:
+    # valid_at / observed_at are required on current records.
     rec = _base()
-    rec.epistemic_class = 'refuted'
-    with pytest.raises(RecordValidationError, match='epistemic_class'):
+    rec.valid_at = None
+    with pytest.raises(RecordValidationError, match='valid_at'):
         validate_record(rec)
 
 
@@ -103,19 +102,31 @@ def test_invalid_at_equal_to_valid_at_is_valid() -> None:
     validate_record(rec)  # no raise
 
 
-def test_procedural_memory_kind_is_accepted_by_schema_v2() -> None:
-    # Procedural payload checks live outside basic enum membership validation.
+def test_superseded_by_requires_superseded_at() -> None:
+    # Construction auto-stamps superseded_at; only a direct mutation can split
+    # the pair, and validation enforces it.
     rec = _base()
-    rec.memory_kind = 'procedural'
-    validate_record(rec)  # no raise
+    rec.superseded_by = 'mem_other'
+    with pytest.raises(RecordValidationError, match='superseded'):
+        validate_record(rec)
+
+
+def test_correction_revision_identity_must_be_sha256_hex() -> None:
+    rec = _base()
+    rec.correction_revision_identity = 'not-a-digest'
+    with pytest.raises(RecordValidationError, match='correction_revision_identity'):
+        validate_record(rec)
 
 
 def test_null_optional_fields_are_valid() -> None:
+    # The fields that remain nullable on a current record. valid_at,
+    # observed_at, and content_type are required and no longer in this set.
     rec = _base()
-    rec.content_type = None
-    rec.epistemic_class = None
-    rec.action_vector = None
-    rec.memory_kind = None
-    rec.valid_at = None
     rec.invalid_at = None
+    rec.facet_posteriors = None
+    rec.classifier_version = None
+    rec.tau_version = None
+    rec.declared_types = None
+    rec.workspace_id = None
+    rec.last_activated_at = None
     validate_record(rec)  # no raise — optional fields permitted nullable

@@ -293,28 +293,6 @@ def test_locked_store_precedes_recall_breach_probe(monkeypatch):
     assert raised.value.error.data['store_locked'] is True
 
 
-def test_pending_retired_wal_refuses_remember_but_not_reads(monkeypatch, tmp_path):
-    from mcp.shared.exceptions import McpError
-
-    from daecore.server import tool_runtime
-
-    config = type('Config', (), {'memory_root': tmp_path / 'memory'})()
-    monkeypatch.setattr('daecore.server._get_config', lambda: config)
-    monkeypatch.setattr(
-        'daecore.storage.fs_safety.ensure_active_config_filesystems',
-        lambda _config: None,
-    )
-    monkeypatch.setattr(
-        'daecore.store.legacy.pending_legacy_entries',
-        lambda _home: [(tmp_path / 'write_queue.wal.jsonl', {'id': 'mem-old'})],
-    )
-    monkeypatch.setattr(tool_runtime, '_dispatch_autonomous_forget_sweep', lambda: None)
-    monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 0)
-
-    with pytest.raises(McpError) as captured:
-        tool_runtime.run_mcp_tool(
-            'remember', None, lambda: pytest.fail('write handler must not run'),
-        )
-
-    assert captured.value.error.data['migration_required'] is True
-    assert tool_runtime.run_mcp_tool('recall_memory', None, lambda: 'read-ok') == 'read-ok'
+# The legacy-WAL migration gate was retired with daecore.store.legacy: the
+# plaintext write-queue WAL no longer exists, so there is no pending-entry
+# state left for `remember` to refuse on.

@@ -7,4 +7,4 @@ back to it when running from a source tree without installed metadata.
 
 Bump on release; keep PEP 440 compliant.
 """
-__version__ = "0.1.0"
+__version__ = "0.2.0"

@@ -60,19 +60,18 @@ dependencies = [
     # Windows Credential Manager / macOS Keychain Services / freedesktop
     # Secret Service. Required so the OS-keychain tier in
     # `daecore.security.sqlcipher_keystore` is reachable on default
-    # install; without it the chain silently falls through to the
-    # machine-derived weak tier and `DAECORE_ENCRYPT_AT_REST=1` refuses
-    # to start unless `_ALLOW_WEAK=1` is also set.
+    # install; without it the chain falls through to the machine-derived weak
+    # tier, which mandatory encryption refuses unless
+    # `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1` is explicitly set.
     "keyring>=24.0",
     # Live reindex is enabled by default and advertised as normal operation.
     # Watchdog uses native filesystem events, so it adds no polling loop or
     # meaningful idle cost; keeping it in the base runtime also ensures the
     # side-by-side updater cannot silently drop live reindex.
     "watchdog>=4.0",
-    # SQLCipher driver for encrypted canonical storage. Promoted from
-    # the `[sqlcipher]` extra to a base dependency: the migrate verb,
-    # backup, and portable export/import paths all import it
-    # unconditionally, and a default install needs encrypted-storage
+    # SQLCipher driver for encrypted canonical storage. It is a base
+    # dependency because the memory authority, retrieval index, backup, and
+    # portable export/import paths all require encrypted storage
     # support reachable without an extras dance.
     "sqlcipher3>=0.6.2",
     # uv ships as a base dependency so `daecore update`'s incremental dep-sync

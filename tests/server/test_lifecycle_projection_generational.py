@@ -15,13 +15,13 @@ isolates the gate, which is the regressed surface.
 """
 from __future__ import annotations
 
-import sqlite3
 import types
 from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
 
+from tests._helpers.crypto import TEST_KEY
 from tests._server_test_helpers import _stub_deps
 
 _stub_deps()
@@ -40,27 +40,40 @@ class _FakeEmbedder:
             yield [0.0] * _EMBED_DIM
 
 
-def _make_generational_index(tmp_path):
-    """A committed generation with NO bare index.db — the steady-state layout."""
+def _make_generational_index(tmp_path, monkeypatch):
+    """A committed encrypted generation with NO bare index.db — steady state.
+
+    Encrypted generations are mandatory: `commit_generation` verifies the
+    artifact with the key and refuses plaintext. The ambient index-key
+    resolution is pinned to the same fixture key so the lifecycle path's
+    keyless `storage.open_db(config.index_path)` opens this generation.
+    """
+    from daecore import storage
+    from daecore.storage import index_key
+
+    monkeypatch.setattr(index_key, 'resolve_index_key', lambda: TEST_KEY)
     base = tmp_path / 'index.db'
     gen = ig.generation_path(base, 1)
-    conn = sqlite3.connect(str(gen))
-    conn.execute('CREATE TABLE proof(value TEXT)')
-    conn.commit()
-    conn.close()
-    ig.commit_generation(base, gen)
+    conn = storage.open_db(gen, encryption_key=TEST_KEY)
+    try:
+        conn.execute('CREATE TABLE proof(value TEXT)')
+        conn.commit()
+    finally:
+        conn.close()
+    ig.commit_generation(base, gen, encryption_key=TEST_KEY)
     assert not base.exists(), 'fixture: bare index.db must be absent'
     assert index_exists(base), 'fixture: the generation must resolve as existing'
     return base
 
 
 def test_project_record_reaches_index_under_generational_layout(tmp_path, monkeypatch):
-    from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+    from daecore.memory.coordinates import Attention
+    from daecore.memory.schema import MemoryRecord, MemoryTier
     from daecore.server import _state, lifecycle
 
-    base = _make_generational_index(tmp_path)
+    base = _make_generational_index(tmp_path, monkeypatch)
     rec = MemoryRecord(id='m1', content='hello world', tier=MemoryTier.LONG,
-                       state=MemoryState.ACTIVE)
+                       attention=Attention.ESTABLISHED)
     monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
     monkeypatch.setattr(_state, '_searcher', None)
 
@@ -74,7 +87,7 @@ def test_project_record_reaches_index_under_generational_layout(tmp_path, monkey
 def test_remove_record_reaches_index_under_generational_layout(tmp_path, monkeypatch):
     from daecore.server import _state, lifecycle
 
-    base = _make_generational_index(tmp_path)
+    base = _make_generational_index(tmp_path, monkeypatch)
     monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
     monkeypatch.setattr(_state, '_searcher', None)
 
@@ -85,13 +98,14 @@ def test_remove_record_reaches_index_under_generational_layout(tmp_path, monkeyp
 
 
 def test_projection_commit_is_inside_generation_lease(tmp_path, monkeypatch):
-    from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+    from daecore.memory.coordinates import Attention
+    from daecore.memory.schema import MemoryRecord, MemoryTier
     from daecore.server import _state, lifecycle
 
-    base = _make_generational_index(tmp_path)
+    base = _make_generational_index(tmp_path, monkeypatch)
     rec = MemoryRecord(
         id='m1', content='hello world', tier=MemoryTier.LONG,
-        state=MemoryState.ACTIVE,
+        attention=Attention.ESTABLISHED,
     )
     monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
     monkeypatch.setattr(_state, '_searcher', None)
@@ -115,14 +129,15 @@ def test_projection_commit_is_inside_generation_lease(tmp_path, monkeypatch):
 
 
 def test_projection_without_index_is_deferred_not_acknowledged(tmp_path, monkeypatch):
-    from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+    from daecore.memory.coordinates import Attention
+    from daecore.memory.schema import MemoryRecord, MemoryTier
     from daecore.server import _state, lifecycle
     from daecore.store.outbox import ProjectionDeferred
 
     base = tmp_path / 'index.db'
     rec = MemoryRecord(
         id='m1', content='hello world', tier=MemoryTier.LONG,
-        state=MemoryState.ACTIVE,
+        attention=Attention.ESTABLISHED,
     )
     monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
 

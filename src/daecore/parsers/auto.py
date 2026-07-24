@@ -1,8 +1,7 @@
 """Universal parser — auto-detects markdown shape and dispatches to a per-shape extractor.
 
-`auto` is the only parser a daecore.toml source names; the `parser =` key is
-otherwise inert. The detector classifies each file's shape from its raw text
-and dispatches to the matching per-shape extractor in `builtin.py`
+The detector classifies each file's shape from its raw text and dispatches to
+the matching per-shape extractor in `builtin.py`
 (`parse_dated_entries` / `parse_dated_incidents` / `parse_sections` /
 `parse_titled_sections`, plus `parse_jsonl_records` / `parse_plaintext_blocks`
 by extension).

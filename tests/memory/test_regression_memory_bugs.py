@@ -44,35 +44,39 @@ class MemoryEventFutureVersionGuardTests(unittest.TestCase):
             MemoryEvent.from_dict(self._payload(MEMORY_SCHEMA_VERSION + 1))
 
 
-class RetiredContentTypeReadToleranceTests(unittest.TestCase):
-    """A persisted record carrying a content_type retired by a later schema
-    (the pre-5-facet 'design') must DESERIALIZE, not raise — one such record
-    otherwise poisons the whole store, since read_records() runs from_dict on
-    every row (recall/reclassify/list all crash). Coerce to the OBSERVATION
-    residual; `reclassify --all` re-stamps it. Write-side enforcement
-    (validate_record) is unaffected — see tests/memory/test_validation.py."""
+class ContentTypeDerivationReadTests(unittest.TestCase):
+    """content_type is derived from content_types on every construction.
 
-    def _payload(self, content_type: str) -> dict:
+    A persisted stamp — retired ('design'), mismatched-but-valid
+    ('decision' on an observation record), or junk — is ignored rather than
+    trusted or raised on, so one divergent derived field can never poison
+    ``read_records()`` (recall/reclassify/list all run ``from_dict`` on
+    every row)."""
+
+    def _payload(
+        self,
+        content_type: str,
+        *,
+        content_types: list[str] | None = None,
+    ) -> dict:
         rec = MemoryRecord(
-            id='mem_legacy', content='some legacy design-doc knowledge',
-            tier=MemoryTier.LONG, types=['observation'], content_type='observation',
+            id='mem_derived_field', content='some design-doc knowledge',
+            tier=MemoryTier.LONG, content_types=content_types or ['observation'],
         )
         data = rec.to_dict()
-        data['content_type'] = content_type  # stamp the retired value onto the row
+        data['content_type'] = content_type  # stamp a divergent value onto the row
         return data
 
-    def test_retired_content_type_coerces_to_observation(self) -> None:
-        rec = MemoryRecord.from_dict(self._payload('design'))
-        self.assertEqual(rec.content_type, 'observation')
+    def test_persisted_stamp_is_ignored_in_favor_of_content_types(self) -> None:
+        for stamp in ('design', 'decision', 'reference', 'totally-made-up'):
+            rec = MemoryRecord.from_dict(self._payload(stamp))
+            self.assertEqual(rec.content_type, 'observation')
 
-    def test_valid_content_type_is_preserved(self) -> None:
-        # The coercion must be scoped to unknown values only.
-        rec = MemoryRecord.from_dict(self._payload('decision'))
+    def test_content_types_drive_content_type(self) -> None:
+        rec = MemoryRecord.from_dict(
+            self._payload('observation', content_types=['decision'])
+        )
         self.assertEqual(rec.content_type, 'decision')
-
-    def test_read_does_not_raise_on_any_unknown_content_type(self) -> None:
-        for bogus in ('design', 'reference', 'note', 'totally-made-up'):
-            MemoryRecord.from_dict(self._payload(bogus))  # no raise
 
 
 if __name__ == '__main__':  # pragma: no cover

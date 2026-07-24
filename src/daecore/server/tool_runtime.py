@@ -38,7 +38,6 @@ MCP_TOOL_TIMEOUT_ERROR_CODE = -32030
 MCP_TOOL_BUSY_ERROR_CODE = -32031
 MCP_TOOL_CONFIG_ERROR_CODE = -32032
 MCP_TOOL_STORE_LOCKED_ERROR_CODE = -32033
-MCP_TOOL_MIGRATION_REQUIRED_ERROR_CODE = -32034
 MCP_TOOL_MAINTENANCE_ERROR_CODE = -32035
 MCP_TOOL_OPERATION_REFUSED_ERROR_CODE = -32036
 MCP_TOOL_TIMEOUT_HARD_EXIT_CODE = 124
@@ -227,29 +226,6 @@ def _dispatch_autonomous_forget_sweep() -> None:
         pass
 
 
-_legacy_backlog_clean_homes: set[str] = set()
-
-
-def _pending_legacy_entries_cached(home) -> list:
-    """Legacy-backlog gate probe with a sticky clean verdict per home.
-
-    The retired write-queue files can only disappear (the one-time
-    migration removes them; nothing recreates them), so a home proven
-    clean once stays clean for this process — no re-read/re-parse on every
-    ``remember``. A home WITH a backlog is never cached: the gate must
-    observe the migration clearing it.
-    """
-    from daecore.store.legacy import pending_legacy_entries
-
-    key = str(home)
-    if key in _legacy_backlog_clean_homes:
-        return []
-    pending = pending_legacy_entries(home)
-    if not pending:
-        _legacy_backlog_clean_homes.add(key)
-    return pending
-
-
 def run_mcp_tool(
     tool_name: str,
     ctx: Any | None,
@@ -300,32 +276,6 @@ def run_mcp_tool(
 
                     config = _server._get_config()
                     ensure_active_config_filesystems(config)
-                    if tool_name == 'remember':
-                        from pathlib import Path
-
-                        memory_root = getattr(config, 'memory_root', None)
-                        if memory_root is not None:
-                            pending = _pending_legacy_entries_cached(
-                                Path(memory_root).parent,
-                            )
-                            if pending:
-                                raise McpError(ErrorData(
-                                    code=MCP_TOOL_MIGRATION_REQUIRED_ERROR_CODE,
-                                    message=(
-                                        'remember refused: retired acknowledged '
-                                        'writes must be absorbed before new writes '
-                                        'are accepted'
-                                    ),
-                                    data={
-                                        'migration_required': True,
-                                        'pending_legacy_writes': len(pending),
-                                        'action_hint': (
-                                            'Stop the daemon, run `daecore store '
-                                            'encrypt-index` to review, then apply '
-                                            'with `--no-dry-run`.'
-                                        ),
-                                    },
-                                ))
                     _dispatch_autonomous_forget_sweep()
                     return fn()
         except OperationRefusedError as exc:

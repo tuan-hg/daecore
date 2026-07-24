@@ -71,6 +71,19 @@ ROOMY_SNAPSHOT = MemorySnapshot(
 
 
 @pytest.fixture(autouse=True)
+def _allow_deterministic_test_key(monkeypatch):
+    """Keep encrypted-storage tests independent of the host keychain.
+
+    Encryption remains mandatory. The suite opts into the documented
+    machine-derived development key so an isolated temporary database does not
+    depend on Windows Credential Manager, TPM state, or a developer's shell
+    environment. Security-posture tests explicitly clear this variable when
+    they exercise the production refusal.
+    """
+    monkeypatch.setenv("DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK", "1")
+
+
+@pytest.fixture(autouse=True)
 def _pin_roomy_residency_probe(monkeypatch):
     """Pin every residency probe seam to a roomy snapshot (host-independent)."""
     from daecore.operations import resource_posture
@@ -320,7 +333,7 @@ def offline_store_replacement_authority():
     from daecore.operations.lease import acquire_operation_admission_lease
 
     context = admit_operation(
-        'daecore.cli.store.rekey.apply',
+        'daecore.cli.store.restore',
         initiator=Initiator.CLI,
     )
     lease = acquire_operation_admission_lease(exclusive=True)
@@ -341,6 +354,11 @@ def _isolate_external_control_state(
 ) -> None:
     """Keep lifecycle and operation-control artifacts out of the live profile."""
     external = tmp_path.parent / f'{tmp_path.name}-external-control'
+    # A staged model in the operator's real profile must never leak into a
+    # unit test that merely unsets an explicit bundle override. Besides making
+    # outcomes machine-dependent, semantic-contract sealing would hash the
+    # multi-gigabyte live bundle on every test build.
+    monkeypatch.setenv('DAECORE_MODELS_HOME', str(external / 'models'))
     if os.name == 'nt':
         monkeypatch.setenv('LOCALAPPDATA', str(external / 'local-app-data'))
     else:
@@ -353,11 +371,9 @@ if _SRC in sys.path:
     sys.path.remove(_SRC)
 sys.path.insert(0, _SRC)
 
-# Hermetic-suite guard: operator machines legitimately persist these env vars
-# (the live classifier bundle, GPU provider pins), but a unit suite that sees
-# them silently loads a REAL model — slow at best, and on Windows a native
-# DLL-order crash (exit 5, no traceback) at worst. Tests that want a
-# classifier construct one explicitly.
+# Hermetic-suite guard: explicit operator model/provider overrides must not
+# leak into collection. The per-test fixture above also isolates the staged
+# model root before test bodies run.
 for _ambient in ('DAECORE_COMPREHENSION_CLASSIFIER_DIR', 'DAECORE_USE_GPU'):
     os.environ.pop(_ambient, None)
 
@@ -540,7 +556,6 @@ def _daecore_env_isolation(tmp_path):
         'DAECORE_CONFIG',
         'DAECORE_INDEX',
         'DAECORE_OUTBOX',
-        'DAECORE_ROOT',
         'DAECORE_PROFILE_LOG_PATH',
         'DAECORE_HOOK_DATA_DIR',
         'DAECORE_SEED_VENV',

@@ -15,7 +15,6 @@ def _install_key(monkeypatch, home: Path, master: bytes) -> bytes:
     from daecore.storage import index_key
 
     home.mkdir(parents=True, exist_ok=True)
-    (home / '.daecore_ecs_enabled').touch()
     monkeypatch.setenv('DAECORE_HOME', str(home))
     monkeypatch.setattr(
         'daecore.security.sqlcipher_keystore.resolve_key',
@@ -38,7 +37,7 @@ def test_index_key_is_deterministic_and_domain_separated() -> None:
     assert derive_index_key(master) != derive_project_key(master, 'index')
 
 
-def test_new_index_is_sqlcipher_when_ecs_is_active(tmp_path, monkeypatch) -> None:
+def test_new_index_is_sqlcipher(tmp_path, monkeypatch) -> None:
     from daecore import storage
 
     home = tmp_path / 'home'
@@ -68,10 +67,11 @@ def test_new_index_is_sqlcipher_when_ecs_is_active(tmp_path, monkeypatch) -> Non
     assert expected_key
 
 
-def test_plain_legacy_index_remains_readable_before_index_cutover(
-    tmp_path, monkeypatch,
-) -> None:
+def test_plaintext_index_is_refused_even_readonly(tmp_path, monkeypatch) -> None:
+    # Encryption is mandatory: a plaintext index is refused on every open
+    # path, including read-only, whenever the home key is resolvable.
     from daecore import storage
+    from daecore.storage.index_key import PlaintextIndexAfterEncryptionError
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'm' * 32)
@@ -82,43 +82,21 @@ def test_plain_legacy_index_remains_readable_before_index_cutover(
     plain.commit()
     plain.close()
 
-    conn = storage.open_db_readonly(db)
-    try:
-        assert conn.execute('SELECT value FROM proof').fetchone()[0] == 'legacy'
-    finally:
-        conn.close()
-
-
-def test_encryption_marker_forbids_plaintext_fallback(tmp_path, monkeypatch) -> None:
-    from daecore import storage
-    from daecore.storage.index_key import (
-        PlaintextIndexAfterEncryptionError,
-        index_activation_marker,
-    )
-
-    home = tmp_path / 'home'
-    _install_key(monkeypatch, home, b'n' * 32)
-    base = home / 'index.db'
-    plain = sqlite3.connect(base)
-    plain.execute('CREATE TABLE proof(value TEXT)')
-    plain.commit()
-    plain.close()
-    index_activation_marker(base).write_text(
-        json.dumps({'schema': 1, 'state': 'active'}), encoding='utf-8',
-    )
-
     with pytest.raises(PlaintextIndexAfterEncryptionError):
-        storage.open_db_readonly(base)
+        storage.open_db_readonly(db)
 
 
-def test_generation_open_inherits_logical_base_encryption_marker(
+def test_generation_open_encrypts_outside_home_directory(
     tmp_path, monkeypatch,
 ) -> None:
+    # A generation whose logical base lives outside DAECORE_HOME still
+    # encrypts under the resolved home key — encryption follows the key,
+    # not the directory layout.
     from daecore import storage
     from daecore.storage import index_generations as gens
     from daecore.storage import index_key
 
-    system_home = tmp_path / 'system-home-without-ecs-marker'
+    system_home = tmp_path / 'system-home'
     system_home.mkdir()
     base = tmp_path / 'relocated-index' / 'index.db'
     base.parent.mkdir()
@@ -132,7 +110,6 @@ def test_generation_open_inherits_logical_base_encryption_marker(
         ),
     )
     index_key.clear_index_key_cache()
-    index_key.mark_index_encrypted(base)
     built = gens.generation_path(base, 1)
 
     conn = storage.open_db(built)
@@ -168,12 +145,11 @@ def test_generation_activation_marker_forbids_legacy_fallback(
         gens.resolve_index_path(base)
 
 
-def test_encrypted_generation_commit_publishes_both_markers(
+def test_encrypted_generation_commit_publishes_activation_marker(
     tmp_path, monkeypatch,
 ) -> None:
     from daecore import storage
     from daecore.storage import index_generations as gens
-    from daecore.storage.index_key import index_activation_marker
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'p' * 32)
@@ -191,7 +167,6 @@ def test_encrypted_generation_commit_publishes_both_markers(
 
     assert ptr.path == built
     assert gens.generation_activation_marker(base).is_file()
-    assert index_activation_marker(base).is_file()
     logical = storage.open_db_readonly(base)
     try:
         assert logical.execute('SELECT value FROM proof').fetchone()[0] == 'encrypted'
@@ -199,13 +174,46 @@ def test_encrypted_generation_commit_publishes_both_markers(
         logical.close()
 
 
-def test_encryption_marker_precedes_generation_pointer_publication(
+def test_generation_commit_verifies_with_explicit_target_key(
+    tmp_path, monkeypatch,
+) -> None:
+    """An explicit build key must reach the pre-publication integrity probe."""
+    from daecore import storage
+    from daecore.storage import index_generations as gens
+
+    home = tmp_path / 'home'
+    ambient_key = _install_key(monkeypatch, home, b'a' * 32)
+    target_key = b't' * 32
+    assert target_key != ambient_key
+
+    base = home / 'index.db'
+    built = gens.generation_path(base, 1)
+    conn = storage.open_db(built, encryption_key=target_key)
+    try:
+        conn.execute('CREATE TABLE proof(value TEXT)')
+        conn.execute('INSERT INTO proof(value) VALUES ("target-key")')
+        conn.commit()
+    finally:
+        conn.close()
+
+    ptr = gens.commit_generation(base, built, encryption_key=target_key)
+
+    assert ptr.path == built
+    reopened = storage.open_db_readonly(built, encryption_key=target_key)
+    try:
+        assert reopened.execute('SELECT value FROM proof').fetchone()[0] == 'target-key'
+    finally:
+        reopened.close()
+
+
+def test_activation_marker_crash_forbids_pointer_publication(
     tmp_path,
     monkeypatch,
 ) -> None:
+    # The activation marker publishes BEFORE the pointer; a crash inside the
+    # marker write must leave the pointer unpublished (fail closed).
     from daecore import storage
     from daecore.storage import index_generations as gens
-    from daecore.storage.index_key import index_activation_marker
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'r' * 32)
@@ -219,107 +227,55 @@ def test_encryption_marker_precedes_generation_pointer_publication(
         conn.close()
 
     def fail_before_pointer(_base):
-        assert index_activation_marker(base).is_file()
         raise RuntimeError('simulated crash before pointer publication')
 
     monkeypatch.setattr(gens, '_write_activation_marker', fail_before_pointer)
     with pytest.raises(RuntimeError, match='simulated crash'):
         gens.commit_generation(base, built)
 
-    assert index_activation_marker(base).is_file()
     assert not gens.pointer_path(base).exists()
 
 
-def test_plain_generation_commit_does_not_claim_encryption(
-    tmp_path, monkeypatch,
-) -> None:
+def test_plain_generation_commit_is_refused(tmp_path, monkeypatch) -> None:
+    # Encrypted generations are mandatory: a plaintext build artifact must
+    # never publish, and neither the activation marker nor the pointer may
+    # appear after the refusal.
     from daecore.storage import index_generations as gens
-    from daecore.storage.index_key import index_activation_marker
 
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'empty-home'))
-    base = tmp_path / 'index.db'
+    home = tmp_path / 'home'
+    _install_key(monkeypatch, home, b'q' * 32)
+    base = home / 'index.db'
     built = gens.generation_path(base, 1)
     conn = sqlite3.connect(built)
     conn.execute('CREATE TABLE proof(value TEXT)')
     conn.commit()
     conn.close()
 
-    ptr = gens.commit_generation(base, built)
+    with pytest.raises((gens.GenerationActivationError, gens.IndexIntegrityError)):
+        gens.commit_generation(base, built)
 
-    assert ptr.path == built
-    assert gens.generation_activation_marker(base).is_file()
-    assert not index_activation_marker(base).exists()
+    assert not gens.generation_activation_marker(base).exists()
+    assert not gens.pointer_path(base).exists()
 
 
-def test_snapshot_index_copy_preserves_plaintext_layout(tmp_path, monkeypatch) -> None:
+def test_snapshot_index_copy_refuses_plaintext_source(tmp_path, monkeypatch) -> None:
     from daecore import storage
+    from daecore.storage.index_key import PlaintextIndexAfterEncryptionError
 
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'empty-home'))
-    source = tmp_path / 'plain.db'
-    target = tmp_path / 'plain-copy.db'
+    home = tmp_path / 'home'
+    _install_key(monkeypatch, home, b'u' * 32)
+    source = home / 'plain.db'
+    target = home / 'plain-copy.db'
     conn = sqlite3.connect(source)
     conn.execute('CREATE TABLE proof(value TEXT)')
     conn.execute('INSERT INTO proof VALUES ("plain-snapshot")')
     conn.commit()
     conn.close()
 
-    storage.snapshot_index_copy(source, target)
+    with pytest.raises(PlaintextIndexAfterEncryptionError):
+        storage.snapshot_index_copy(source, target)
 
-    assert target.read_bytes()[:16] == b'SQLite format 3\x00'
-    copied = sqlite3.connect(target)
-    try:
-        assert copied.execute('SELECT value FROM proof').fetchone()[0] == 'plain-snapshot'
-    finally:
-        copied.close()
-
-
-def test_fresh_build_derives_encrypted_target_from_config(tmp_path, monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    from daecore.retrieval import indexer
-    from daecore.security.keys import derive_index_key
-
-    master = b's' * 32
-    monkeypatch.setattr(
-        'daecore.security.keys.bootstrap_master_key',
-        lambda _config: master,
-    )
-    config = SimpleNamespace(
-        security=SimpleNamespace(encrypt_at_rest=True),
-    )
-
-    assert indexer._target_encryption_key_for_build(
-        config,
-        serving_path=tmp_path / 'missing-index.db',
-        explicit_key=None,
-    ) == derive_index_key(master)
-
-
-def test_existing_plaintext_index_requires_explicit_cutover(tmp_path, monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    from daecore.retrieval import indexer
-
-    serving = tmp_path / 'index.db'
-    conn = sqlite3.connect(serving)
-    conn.execute('CREATE TABLE proof(value TEXT)')
-    conn.commit()
-    conn.close()
-    monkeypatch.setattr(
-        'daecore.security.keys.bootstrap_master_key',
-        lambda _config: (_ for _ in ()).throw(
-            AssertionError('ordinary refresh must not perform the one-time cutover')
-        ),
-    )
-    config = SimpleNamespace(
-        security=SimpleNamespace(encrypt_at_rest=True),
-    )
-
-    assert indexer._target_encryption_key_for_build(
-        config,
-        serving_path=serving,
-        explicit_key=None,
-    ) is None
+    assert not target.exists()
 
 
 def test_snapshot_index_copy_preserves_ciphertext_layout(
@@ -345,33 +301,6 @@ def test_snapshot_index_copy_preserves_ciphertext_layout(
     copied = storage.open_db_readonly(target)
     try:
         assert copied.execute('SELECT value FROM proof').fetchone()[0] == 'cipher-snapshot'
-    finally:
-        copied.close()
-
-
-def test_snapshot_index_copy_can_encrypt_plaintext_source(
-    tmp_path, monkeypatch,
-) -> None:
-    from daecore import storage
-
-    home = tmp_path / 'home'
-    _install_key(monkeypatch, home, b't' * 32)
-    source = home / 'legacy.db'
-    target = home / 'encrypted-generation.db'
-    plain = sqlite3.connect(source)
-    plain.execute('CREATE TABLE proof(value TEXT)')
-    plain.execute('INSERT INTO proof VALUES ("migrated-snapshot")')
-    plain.commit()
-    plain.close()
-
-    storage.snapshot_index_copy(source, target, encrypt_target=True)
-
-    assert target.read_bytes()[:16] != b'SQLite format 3\x00'
-    copied = storage.open_db_readonly(target)
-    try:
-        assert copied.execute('SELECT value FROM proof').fetchone()[0] == (
-            'migrated-snapshot'
-        )
     finally:
         copied.close()
 

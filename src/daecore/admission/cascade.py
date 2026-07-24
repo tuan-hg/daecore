@@ -158,11 +158,6 @@ class FileVerdict:
     stage: Literal['stage1', 'stage2', 'fail-open']
     reason: str
     confidence: float | None = None   # Stage-2 prototype MARGIN, when an embed decided
-    # Authority resolved from non-embedding signals (override > frontmatter >
-    # [[roots]] longest-path) via `resolve_deterministic_facets`. 'unknown' is
-    # ranking-neutral -- stamped when no roots/overrides are supplied (the
-    # indexer wire that passes them is a follow-up; see `classify_workspace`).
-    authority: str = 'unknown'
     # Provenance: 'cascade' marks a discovery-lane admit; None for the declared
     # lane / non-discovery callers. Consumed by report/doctor/audit, not ranking.
     discovered_by: str | None = None
@@ -818,36 +813,10 @@ def stage2_admit_unsure(
 # Orchestration
 # ---------------------------------------------------------------------------
 
-def _stamp_discovery(
-    verdict: FileVerdict, roots: Sequence, overrides: Sequence,
-) -> FileVerdict:
-    """Stamp deterministic authority + discovery provenance on an admitted file.
+def _stamp_discovery(verdict: FileVerdict) -> FileVerdict:
+    """Stamp discovery provenance on an admitted file."""
 
-    Authority reuses the shared retrieval resolver `resolve_deterministic_facets`
-    (override > frontmatter > `[[roots]]` longest-path). Frontmatter is not read
-    here -- the wire passes only path + roots + overrides, so with no roots/
-    overrides the result is 'unknown' (ranking-neutral), exactly the documented
-    contract until the indexer threads `config.roots` / `config.overrides`
-    through (a follow-up). `discovered_by='cascade'` marks every admission-
-    cascade admit, distinguishing it from a declared-`[[sources]]` file (which
-    never reaches this cascade). Imported lazily so admission carries no
-    top-level `daecore.retrieval` package import (the indexer imports admission).
-    """
-    from daecore.retrieval.facet_classifier import resolve_deterministic_facets
-
-    facets = resolve_deterministic_facets(
-        source_path=verdict.rel_path,
-        section_path=None,
-        content='',
-        frontmatter=None,
-        overrides=overrides,
-        roots=roots,
-    )
-    return replace(
-        verdict,
-        authority=facets.authority or 'unknown',
-        discovered_by='cascade',
-    )
+    return replace(verdict, discovered_by='cascade')
 
 
 def classify_workspace(
@@ -855,8 +824,6 @@ def classify_workspace(
     *,
     embed_fn: EmbedFn | None = None,
     extra_skip_dirs: tuple[str, ...] = (),
-    roots: Sequence = (),
-    overrides: Sequence = (),
     embedder_fingerprint: str | None = None,
     capture_content_snapshot: bool = False,
 ) -> AdmissionReport:
@@ -867,13 +834,6 @@ def classify_workspace(
     UNSURE file is admitted via fail-open -- admission never depends on a model
     being available (a doc must never be dropped because the embedder failed to
     load).
-
-    `roots` / `overrides` (optional; the `[[roots]]` / `[[overrides]]` config
-    tables) drive authority stamping via `resolve_deterministic_facets`. They
-    default to empty so the existing indexer call sites keep working unchanged;
-    with nothing supplied every admit is stamped `authority='unknown'`
-    (ranking-neutral). Threading `config.roots` / `config.overrides` from the
-    indexer is a follow-up.
 
     `embedder_fingerprint` (optional) identifies the embedder for the Stage-2
     prototype-vector cache; when None (the current indexer reality) Stage-2
@@ -959,8 +919,7 @@ def classify_workspace(
         else:
             rejected.append(v)
 
-    # Stamp authority + discovery provenance on every admitted file.
-    admitted = [_stamp_discovery(v, roots, overrides) for v in admitted]
+    admitted = [_stamp_discovery(verdict) for verdict in admitted]
 
     admitted.sort(key=lambda v: v.rel_path)
     rejected.sort(key=lambda v: v.rel_path)

@@ -97,7 +97,7 @@ class BackupEncryptedTests(unittest.TestCase):
             'daecore.security.sqlcipher_keystore.resolve_key',
             return_value=verdict,
         ) as resolve:
-            assert core._resolve_encrypted_master_key(config) == verdict.key
+            assert core.resolve_encrypted_master_key(config) == verdict.key
 
         resolve.assert_called_once_with(
             config=config,

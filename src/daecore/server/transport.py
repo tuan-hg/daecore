@@ -1219,7 +1219,7 @@ def _salience_evaluate_sync(payload: dict) -> dict:
             token_cost=result.token_cost,
             fired=len(result.fired_record_ids),
             fired_facets=result.fired_content_types,
-            fired_classes=result.fired_epistemic_classes,
+            fired_standings=result.fired_standings,
             fired_record_ids=result.fired_record_ids,
             duration_ms=duration_ms,
             reasons=result.reasons,

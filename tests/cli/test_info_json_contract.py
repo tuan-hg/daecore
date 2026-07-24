@@ -26,6 +26,7 @@ import pytest
 
 from daecore.cli import exit_codes
 from daecore.cli import info_commands as info
+from daecore.storage.schema import SCHEMA_VERSION
 
 
 @pytest.fixture(autouse=True)
@@ -57,7 +58,12 @@ def _run_json(args):
 
 
 def test_full_success_envelope_and_exit_zero(tmp_path):
-    idx = {'schema': '13.1', 'chunks': 5, 'embedder_dim': '768', 'indexed_at': None}
+    idx = {
+        'schema': str(SCHEMA_VERSION),
+        'chunks': 5,
+        'embedder_dim': '768',
+        'indexed_at': None,
+    }
     with mock.patch.object(info, '_load_config', return_value=_config_stub(tmp_path / 'index.db')), \
          mock.patch.object(info, '_index_facts', return_value=idx), \
          mock.patch('daecore.inference.comprehension_classifier.available', return_value=True):

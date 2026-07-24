@@ -13,8 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from daecore.memory.policy import TERMINAL_STATES
-from daecore.memory.schema import MemoryRecord, MemoryState
+from daecore.memory.schema import MemoryRecord
 
 EvidenceRefExists = Callable[[str], bool]
 _MAX_EVIDENCE_REFS = 32
@@ -339,11 +338,14 @@ def prepare_memory_action(
                     f"correction {normalized_correction_id!r} lacks a recoverable target snapshot.",
                 )
             target = store.get(target_id)
-            if target is None or target.state is not MemoryState.SUPERSEDED:
+            # A correction is revertible while its effect is still in force:
+            # the target is non-current whether it was replaced (successor set)
+            # or retired (interval closed with no successor).
+            if target is None or target.is_current:
                 return _refuse(
                     intent,
                     "action_preflight.correction_inactive",
-                    f"correction target {target_id!r} is no longer superseded.",
+                    f"correction target {target_id!r} is no longer corrected.",
                 )
             target_ids.append(target_id)
         return PreparedMemoryAction(
@@ -418,11 +420,11 @@ def prepare_memory_action(
         return reason_refusal
     assert normalized_reason is not None
     for target in targets:
-        if target.state in TERMINAL_STATES:
+        if not target.is_current:
             return _refuse(
                 intent,
                 "action_preflight.target_ineligible",
-                f"{target.id!r} is already retired (state={target.state.value}).",
+                f"{target.id!r} is not a current memory revision.",
             )
         if is_source_anchored(target):
             return _refuse(

@@ -1,22 +1,11 @@
-"""Unified Salience candidate — normalizes both durable-memory surfaces.
-
-Stage 2 (Infer) draws from two surfaces with different field shapes: canonical
-corpus (source-doc chunks) and generated-memory records. Both normalize into one
-SalienceCandidate carrying the pedigree the attention gate filters on
-(epistemic_class / validation_status / action_vector) and the OCI coordinate
-attributes the coordinate-bias scorer ranks on (zone / code_anchors / valid_at /
-invalid_at / evidence / linked_memory_ids — the same attribute names the scorer
-reads off a record, so apply_coordinate_bias works on a candidate directly).
-Corpus chunks are not record-backed, so they take canonical pedigree and null
-coordinates.
-"""
+"""Unified Salience candidate for corpus rows and store-owned memory records."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from daecore.memory.coordinates import epistemic_class_for_authority
+from daecore.memory.coordinates import governance, standing
 from daecore.memory.schema import MemoryRecord
 
 
@@ -25,10 +14,15 @@ class SalienceCandidate:
     id: str
     content: str
     score: float
-    source: str  # 'generated_memory' | 'canonical_corpus'
-    epistemic_class: str | None
-    validation_status: str | None
-    action_vector: str | None
+    source: str  # 'generated_memory' | 'corpus'
+    origin: str
+    origin_subtype: str | None
+    # Attribution degrades to None when a raw chunk row's provenance pair
+    # does not normalize; record-backed candidates always carry both.
+    standing: str | None
+    governance: str | None
+    attention: str | None
+    corpus_state: str | None
     content_type: str | None = None  # intake comprehension facet (trap/decision/
     # constraint/mechanism/procedure/observation) — the non-imperative label the
     # push surface renders so inferred memory presents as evidence, never as a
@@ -63,9 +57,12 @@ class SalienceCandidate:
             score=float(score),
             source=source,
             score_kind=score_kind,
-            epistemic_class=record.epistemic_class,
-            validation_status=record.validation_status,
-            action_vector=record.action_vector,
+            origin=record.origin.value,
+            origin_subtype=record.origin_subtype,
+            standing=standing(record.origin, record.origin_subtype).value,
+            governance=governance(record.origin).value,
+            attention=record.attention.value,
+            corpus_state=None,
             content_type=record.content_type,
             zone=record.zone or 'unanchored',
             code_anchors=tuple(record.code_anchors or ()),
@@ -77,23 +74,32 @@ class SalienceCandidate:
         )
 
     @classmethod
-    def from_corpus_hit(cls, hit: dict[str, Any], *, source: str = 'canonical_corpus') -> SalienceCandidate:
-        """Normalize a corpus search hit. Pedigree is bridged from the chunk's
-        stored `authority` facet, NOT hardcoded: a canonical-root chunk
-        stays floor-eligible `canonical`; a local/imported-root chunk becomes
-        `imported` (outside the floor — recall-able but never pushed
-        pre-attentively). A hit with no authority
-        defaults to canonical (the prior behavior). `action_vector` is carried
-        from the stamped facet. OCI coordinate axes stay null (no spatial bias)."""
-        epistemic = epistemic_class_for_authority(hit.get('authority'))
+    def from_corpus_hit(cls, hit: dict[str, Any], *, source: str = 'corpus') -> SalienceCandidate:
+        """Normalize a current-schema corpus search hit."""
+        raw_origin = hit.get('origin')
+        origin = str(raw_origin or 'declared')
+        # A hit with no origin defaults to declared, which requires a null
+        # subtype — a stray subtype must not ride along with the default.
+        origin_subtype = hit.get('origin_subtype') if raw_origin else None
+        try:
+            resolved_standing = standing(origin, origin_subtype).value
+            resolved_governance = governance(origin).value
+        except ValueError:
+            # Chunk rows are unvalidated; a non-normalizable pair degrades
+            # attribution instead of aborting pre-attentive inference.
+            resolved_standing = None
+            resolved_governance = None
         return cls(
             id=str(hit.get('chunk_id') or hit.get('source_path') or hit.get('source') or 'corpus'),
             content=str(hit.get('text') or hit.get('content') or ''),
             score=float(hit.get('score') or 0.0),
             source=source,
-            epistemic_class=epistemic,
-            validation_status='canonical' if epistemic == 'canonical' else 'unverified',
-            action_vector=hit.get('action_vector'),
+            origin=origin,
+            origin_subtype=origin_subtype,
+            standing=resolved_standing,
+            governance=resolved_governance,
+            attention=None,
+            corpus_state=hit.get('corpus_state'),
             content_type=hit.get('content_type'),
             zone='unanchored',
             code_anchors=(),

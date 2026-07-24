@@ -62,6 +62,22 @@ def test_load_prototypes_returns_expected_counts():
     assert all(p.source == 'synthetic' for p in protos if p.label == 'junk')
 
 
+def test_knowledge_prototype_sources_still_exist():
+    """A calibrated exemplar must not silently outlive its claimed source."""
+    root = Path(__file__).resolve().parents[2]
+    prototype_path = root / "src" / "daecore" / "data" / "admission_prototypes.jsonl"
+    rows = [
+        json.loads(line)
+        for line in prototype_path.read_text(encoding="utf-8").splitlines()
+    ]
+    missing = [
+        row["path"]
+        for row in rows
+        if row["label"] == "knowledge" and not (root / row["path"]).is_file()
+    ]
+    assert missing == []
+
+
 def test_load_prototypes_covers_required_archetypes():
     protos = load_prototypes()
     archetypes = {p.archetype for p in protos}
@@ -85,14 +101,21 @@ def test_load_prototypes_is_cached_and_reentrant():
     assert [p.id for p in first] == [p.id for p in second]
 
 
-def test_embedded_runbook_prototypes_match_their_public_docs():
+def test_embedded_doc_prototypes_match_their_public_sources():
     """Doc-derived exemplars must not preserve superseded operator guidance."""
     root = Path(__file__).resolve().parents[2]
     prototype_path = root / "src" / "daecore" / "data" / "admission_prototypes.jsonl"
     rows = [json.loads(line) for line in prototype_path.read_text(encoding="utf-8").splitlines()]
     by_path = {row.get("path"): row for row in rows}
 
-    for relative in ("docs/configuring.md", "docs/quickstart.md", "docs/setup.md"):
+    for relative in (
+        "docs/ARCHITECTURE.md",
+        "docs/schema-versioning.md",
+        "docs/configuring.md",
+        "docs/env-vars.md",
+        "docs/quickstart.md",
+        "docs/setup.md",
+    ):
         assert by_path[relative]["content"] == (root / relative).read_text(encoding="utf-8")
 
 

@@ -470,58 +470,8 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _legacy_records_path() -> Path:
-    _mem_home = envconf.get('DAECORE_MEMORY_HOME')
-    return (
-        Path(_mem_home).expanduser() / 'records.jsonl'
-        if _mem_home
-        else home() / 'memory' / 'records.jsonl'
-    )
-
-
-def _raw_jsonl_safety_counts(records_path: Path) -> tuple[int, int]:
-    """Read the pre-encryption JSONL shape during the explicit cutover window."""
-    if not records_path.exists():
-        return 0, 0
-    flagged = 0
-    unavailable = 0
-    try:
-        for line in records_path.read_text(encoding='utf-8').splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-                meta = obj.get('metadata') if isinstance(obj.get('metadata'), dict) else None
-                if (
-                    obj.get('_daecore_scanner_flagged') is True
-                    or (meta and meta.get('scanner_flagged') is True)
-                ):
-                    flagged += 1
-                if (
-                    obj.get('_daecore_scanner_unavailable') is True
-                    or (meta and meta.get('scanner_unavailable') is True)
-                ):
-                    unavailable += 1
-            except json.JSONDecodeError:
-                pass
-    except OSError:
-        pass
-    return flagged, unavailable
-
-
 def _record_safety_counts() -> tuple[int, int]:
-    """Return scanner-flagged/unavailable counts from the canonical store.
-
-    A surviving legacy JSONL file is read directly so the one-time migration
-    can still report its historical top-level markers. Otherwise the active
-    backend is opened read-only and inspected through ``MemoryStore``; this is
-    the only path that can see records inside ``store.enc``.
-    """
-    legacy_path = _legacy_records_path()
-    if legacy_path.is_file():
-        return _raw_jsonl_safety_counts(legacy_path)
-
+    """Return scanner-flagged/unavailable counts from the canonical store."""
     store = None
     try:
         from daecore.config import load_config
@@ -776,12 +726,11 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     """Resolve, approve, apply, and verify the one-shot install intent DAG.
 
     Before walking the steps, adopt an orphaned memory bundle (from a prior
-    `daecore uninstall`) and run the memory-store schema auto-detect so a
-    `daecore uninstall && daecore install` round-trip is lossless. The detect
-    step refuses a newer-schema *plaintext* store up-front (before any partial
-    state mutation); an encrypted bundle is adopted in place and its store's own
-    load path fail-closes on a schema it cannot read, so a newer-schema
-    encrypted store degrades loudly at first use rather than at install.
+    `daecore uninstall`) and probe the canonical encrypted authority so a
+    `daecore uninstall && daecore install` round-trip is lossless. Retired
+    plaintext store artifacts refuse the install before any partial mutation;
+    encrypted schema/key failures remain fail-closed on the store's own open
+    path.
     """
     from daecore.daemon.uninstall_transaction import (
         RecoveryStatus,
@@ -821,27 +770,17 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         return 1
     flow.stage('preflight', 'Filesystem safety', detail='passed')
     # Adopt an orphaned memory bundle (from a prior `daecore uninstall`) BEFORE
-    # provisioning. The legacy plaintext detector below is blind to the
-    # encrypted store, so suppress its "no store" banner once adopted —
-    # the two lines would otherwise contradict each other.
+    # provisioning. Suppress the ordinary presence banner once adoption has
+    # already announced the restore.
     orphan_manifest = _adopt_orphaned_bundle()
     try:
-        detected = _detect_and_report_memory_store(quiet=orphan_manifest is not None)
+        _detect_and_report_memory_store(quiet=orphan_manifest is not None)
     except Exception as exc:  # noqa: BLE001 - safety preflight fails closed
         flow.stage('preflight', 'Memory-store compatibility', detail='refused')
         term.step(
             'fail',
             'memory-store detection failed',
             detail=f'{type(exc).__name__}: {exc}; nothing was changed',
-            stream=sys.stderr,
-        )
-        return 1
-    if detected is not None and detected.install_should_refuse:
-        flow.stage('preflight', 'Memory-store compatibility', detail='refused')
-        term.step(
-            'fail',
-            'memory-store compatibility refused install',
-            detail=detected.detail or detected.verdict,
             stream=sys.stderr,
         )
         return 1
@@ -1481,36 +1420,40 @@ def _release_uninstall_tombstone_after_readiness(
     )
 
 
-def _detect_and_report_memory_store(*, quiet: bool = False):
-    """Run memory-store presence/compatibility checks and print the banner.
+def _detect_and_report_memory_store(*, quiet: bool = False) -> None:
+    """Probe the canonical encrypted store and print the install banner.
 
-    Returns the DetectedStore on success (so `run_install` can branch
-    on `install_should_refuse`). The schema detector covers the legacy
-    plaintext layout. When that layout is absent, the shared pure presence
-    probe distinguishes the current encrypted layout from a genuinely fresh
-    home. Probe failures propagate to the bootstrap safety gate and refuse
+    Retired plaintext backend artifacts are a refusal, never a second readable
+    layout. Probe failures propagate to the bootstrap safety gate and refuse
     before mutation. ``quiet`` suppresses the banner after an encrypted-bundle
     adoption has already announced the restore.
     """
-    from daecore.paths import store_presence
-    from daecore.storage.detect import (
-        detect_existing_store,
-        render_install_notice,
+    from daecore.paths import (
+        effective_home,
+        retired_plaintext_memory_residues,
+        store_presence,
     )
-    detected = detect_existing_store()
-    notice = render_install_notice(detected)
-    if not detected.present:
-        presence, detail = store_presence()
-        if presence == 'error':
-            raise OSError(
-                'current memory-store presence probe failed: '
-                f'{detail or "unknown filesystem error"}'
-            )
-        if presence == 'present':
-            notice = (
-                '[daecore install] existing encrypted memory store detected '
-                '— preserving and validating it during install.'
-            )
+    residues = retired_plaintext_memory_residues(effective_home())
+    if residues:
+        raise RuntimeError(
+            'retired plaintext memory artifacts require manual disposition: '
+            + ', '.join(str(path) for path in residues)
+        )
+    presence, detail = store_presence()
+    if presence == 'error':
+        raise OSError(
+            'current memory-store presence probe failed: '
+            f'{detail or "unknown filesystem error"}'
+        )
+    notice = (
+        '[daecore install] existing encrypted memory store detected '
+        '— preserving and validating it during install.'
+        if presence == 'present'
+        else (
+            '[daecore install] no existing memory store — an encrypted store '
+            'will be created on first write.'
+        )
+    )
     if not quiet:
         term.step(
             'info',
@@ -1518,7 +1461,6 @@ def _detect_and_report_memory_store(*, quiet: bool = False):
             detail=notice,
             stream=sys.stdout,
         )
-    return detected
 
 
 def _adopt_orphaned_bundle() -> dict | None:
@@ -1702,8 +1644,8 @@ def _apply_native_memory_plan(
         'external memory import',
         detail=(
             f'{report.records_imported} new, {report.records_updated} updated, '
-            f'{report.records_archived} archived, '
-            f'{report.records_pruned} pruned, '
+            f'{report.records_withdrawn} withdrawn, '
+            f'{report.records_pending_removal} awaiting confirmation, '
             f'{report.skipped_unchanged} unchanged, '
             f'{report.skipped_tombstoned} tombstoned skip(s)'
         ),
@@ -3625,7 +3567,8 @@ def _refresh_install_plan_currentness(
             indexed_at = _indexed_at_threshold(conn)
             rows = conn.execute(
                 "SELECT DISTINCT source_path FROM chunks "
-                "WHERE memory_class = 'corpus' AND workspace_id = ? "
+                "WHERE memory_id IS NULL AND served_to IS NULL "
+                "AND invalid_at IS NULL AND workspace_id = ? "
                 "AND source_path IS NOT NULL AND source_path <> ''",
                 (plan.workspace_id,),
             ).fetchall()

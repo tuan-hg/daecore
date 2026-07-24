@@ -22,6 +22,7 @@ from daecore.server.transport import (
     quiesce_for_maintenance,
     reopen_after_failed_maintenance,
 )
+from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 
 _OPERATION_TYPE = "daecore.cli.memory.reclassify.apply"
 
@@ -307,7 +308,7 @@ def test_cancel_refuses_after_operation_reaches_fenced_phase(
     identity = InstallationIdentity(
         runtime_fingerprint="a" * 32,
         store_semantic_sha256="a" * 64,
-        store_schema_version="8",
+        store_schema_version=str(ENCRYPTED_SCHEMA_VERSION),
         store_record_count=0,
         projection_outbox_count=0,
         projection_outbox_max_seq=0,

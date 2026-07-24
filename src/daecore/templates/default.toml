@@ -23,6 +23,3 @@ glob = "*.md"
 # Shape detection is automatic — Daecore's universal parser detects each file's
 # shape (markdown variants / JSONL / plain text) and chunks it accordingly.
 # There is no `parser =` field to set.
-
-[graph]
-enabled = false

@@ -715,36 +715,16 @@ def _is_daecore_manifest(path: Path) -> bool:
 def _daecore_store_present(target: Path) -> bool:
     """True when ``target`` holds a Daecore-authored memory store.
 
-    Deliberately STRICTER than :func:`paths.memory_store_dirs` (which is broad
-    so the reducer never overlooks a store to PRESERVE): AUTHORISING the
-    destructive sweep requires Daecore-specific evidence — an encrypted
-    ``store.enc`` (a Daecore-unique name) or a plaintext ``records.jsonl`` whose
-    first record carries a Daecore ``schema_version``. A generic
-    ``memory/notes.jsonl`` from an unrelated agent-memory tool must not qualify.
+    Authorising the destructive sweep requires Daecore-specific evidence:
+    an encrypted ``store.enc`` below ``projects/``. Retired plaintext files
+    never count as ownership proof.
     """
-    import json
     try:
-        record_candidates: list[Path] = []
         projects_root = target / 'projects'
-        if projects_root.is_dir():
-            for child in projects_root.iterdir():
-                if not child.is_dir():
-                    continue
-                if (child / 'store.enc').exists():
-                    return True
-                record_candidates.append(child / 'records.jsonl')
-        record_candidates.append(target / 'memory' / 'records.jsonl')
-        for records in record_candidates:
-            if not records.is_file():
-                continue
-            with records.open('r', encoding='utf-8') as fh:
-                first_line = fh.readline()
-            try:
-                if 'schema_version' in json.loads(first_line):
-                    return True
-            except (ValueError, TypeError):
-                continue
-        return False
+        return projects_root.is_dir() and any(
+            child.is_dir() and (child / 'store.enc').is_file()
+            for child in projects_root.iterdir()
+        )
     except OSError:
         return False
 
@@ -981,7 +961,7 @@ def reduce_home_to_bundle(
 
     Preserve-by-ALLOWLIST, not delete-by-denylist: an unrecognised top-level
     entry is deleted, but any recognised store is preserved wholesale, so a new
-    or legacy store layout is never silently destroyed.
+    encrypted store layout is never silently destroyed.
 
     ``runtime/`` is routed through ``remove_runtime`` (the busy-interpreter-
     tolerant remover injected by the CLI) instead of a blind ``rmtree`` that
@@ -1039,7 +1019,7 @@ def reduce_home_to_bundle(
             )
             continue
         if resolved in store_dirs:
-            continue  # a legacy <home>/memory store — preserve wholesale
+            continue  # an encrypted store — preserve wholesale
         if resolved == projects_root and entry.is_dir():
             if _is_fs_link(entry):
                 # A linked projects root — its children live outside the
@@ -1228,8 +1208,8 @@ def count_bundle_records(
     from the resolved master (``derive_project_key(master, <dir name>)`` —
     the same derivation the store itself uses; the raw master never opens a
     project store), runs ``SELECT COUNT(*) FROM records``, and CLOSES before
-    returning (so no handle is left to block the reducer on Windows) — plus
-    any legacy plaintext ``memory/records.jsonl``. Returns None on ANY failure
+    returning (so no handle is left to block the reducer on Windows). Returns
+    None on ANY failure
     (no key, driver missing, locked/corrupt store): the count is a nicety for
     the manifest and the "restored N records" line, and uninstall must never
     fail on the crypto stack. Stop the daemon before calling so its own handle
@@ -1272,15 +1252,6 @@ def count_bundle_records(
                             conn.close()
                         except Exception:  # noqa: BLE001
                             pass
-
-    legacy = target / 'memory' / 'records.jsonl'
-    if legacy.exists():
-        try:
-            with legacy.open('r', encoding='utf-8') as fh:
-                total += sum(1 for line in fh if line.strip())
-                found = True
-        except OSError:
-            pass
 
     return total if found else None
 

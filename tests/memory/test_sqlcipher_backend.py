@@ -18,29 +18,24 @@ if str(SRC) not in sys.path:
 
 
 def _make_record(idx: int):
-    from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+    from daecore.memory.coordinates import Attention, Origin
+    from daecore.memory.schema import MemoryRecord, MemoryTier
     created = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
     return MemoryRecord(
         id=f'mem_test_{idx:04d}',
         content=f'sqlcipher backend round-trip content {idx}',
         tier=MemoryTier.LONG,
-        state=MemoryState.ACTIVE,
-        source='test',
-        types=['trap', 'pattern'],
-        facet_confidence=0.85,
-        facet_posteriors={'trap': 0.85, 'pattern': 0.40},
+        attention=Attention.ESTABLISHED,
+        origin=Origin.AUTHORED,
+        origin_subtype='test',
+        content_types=['procedure', 'trap'],
+        facet_posteriors={'procedure': 0.75, 'trap': 0.85},
         classifier_version='test-classifier-v1',
         tau_version='test-tau-v1',
         workspace_id='ws-unit-test',
         created_at=created,
         updated_at=created,
         observed_at=created,
-        content_type='trap',
-        epistemic_class='agent_authored',
-        lifecycle_state='active',
-        validation_status='unverified',
-        action_vector='inform',
-        memory_kind='semantic',
         zone='unanchored',
     )
 
@@ -132,7 +127,7 @@ class SqlcipherBackendTests(unittest.TestCase):
                 got = loaded[rid]
                 self.assertEqual(got.content, orig.content)
                 self.assertEqual(got.tier, orig.tier)
-                self.assertEqual(got.types, orig.types)
+                self.assertEqual(got.content_types, orig.content_types)
                 self.assertEqual(got.zone, orig.zone)
                 self.assertAlmostEqual(
                     got.facet_confidence, orig.facet_confidence, places=4
@@ -141,7 +136,8 @@ class SqlcipherBackendTests(unittest.TestCase):
                 self.assertEqual(got.observed_at, orig.observed_at)
                 # multi-axis fields preserved
                 self.assertEqual(got.content_type, orig.content_type)
-                self.assertEqual(got.epistemic_class, orig.epistemic_class)
+                self.assertEqual(got.origin, orig.origin)
+                self.assertEqual(got.attention, orig.attention)
                 # origin-workspace attribution survives the round trip
                 self.assertEqual(got.workspace_id, orig.workspace_id)
         finally:
@@ -372,28 +368,44 @@ class SqlcipherBackendTests(unittest.TestCase):
             'recovery-ro must not create the missing parent directory',
         )
 
+    def _patch_store_key(self):
+        """Pin the store master key for MemoryStore-level tests."""
+        from unittest.mock import patch
+
+        from daecore.security.sqlcipher_keystore import (
+            KeystoreBackend,
+            KeystoreVerdict,
+        )
+
+        patcher = patch(
+            'daecore.security.sqlcipher_keystore.resolve_key',
+            lambda **_kwargs: KeystoreVerdict(
+                backend=KeystoreBackend.OS_KEYCHAIN,
+                key=b'k' * 32,
+            ),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_memory_store_dispatches_to_sqlcipher_backend(self) -> None:
-        """End-to-end smoke: MemoryStore(backend='sqlcipher', key=...) round-trips.
+        """End-to-end smoke: MemoryStore round-trips through the encrypted store.
 
         Verifies the dispatch path: ``MemoryStore.__init__`` constructs
         a SqlcipherBackend, ``remember()`` flows through the engine into
         ``backend.write_records()``, and ``list_records()`` reads back
         from the encrypted store. This is the only test that exercises
-        the swap at the public API surface; bare-backend tests above
+        the path at the public API surface; bare-backend tests above
         cover the persistence primitive in isolation.
         """
         from daecore.memory import MemoryStore
         from daecore.memory.schema import MemoryTier
+        self._patch_store_key()
         config = types.SimpleNamespace(memory_root=self._tmp / 'memory')
-        store = MemoryStore(
-            config, backend='sqlcipher', encryption_key=b'k' * 32,
-        )
-        self.assertEqual(store.backend_kind, 'sqlcipher')
+        store = MemoryStore(config)
         rec = store.remember(
             'sqlcipher dispatch round-trip',
             tier=MemoryTier.LONG,
-            source='test',
-            types=['trap'],
+            content_types=['trap'],
         )
         loaded = store.list_records(include_inactive=True)
         ids = {r.id for r in loaded}
@@ -402,9 +414,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         # must survive. Drop the in-process backend handle by losing the
         # reference; SQLite WAL ensures durability.
         store.backend.close()
-        store2 = MemoryStore(
-            config, backend='sqlcipher', encryption_key=b'k' * 32,
-        )
+        store2 = MemoryStore(config)
         survived = store2.list_records(include_inactive=True)
         self.assertIn(rec.id, {r.id for r in survived})
         store2.backend.close()
@@ -455,16 +465,16 @@ class SqlcipherBackendTests(unittest.TestCase):
             reopened.close()
 
     def test_store_meta_helpers_route_through_encrypted_backend(self) -> None:
-        # content_migration.{read,write}_store_meta must persist the anchor
+        # facet_restamp.{read,write}_store_meta must persist the anchor
         # INSIDE store.enc for a sqlcipher-backed MemoryStore (no plaintext
         # meta.json sidecar) -- the wiring the reconcile registry's
         # idempotency depends on on the DEFAULT (encrypted) install.
         from daecore.memory import MemoryStore
-        from daecore.memory.migrations.content_migration import read_store_meta, write_store_meta
+        from daecore.memory.facet_restamp import read_store_meta, write_store_meta
+        self._patch_store_key()
         config = types.SimpleNamespace(memory_root=self._tmp / 'memory')
-        store = MemoryStore(config, backend='sqlcipher', encryption_key=b'k' * 32)
+        store = MemoryStore(config)
         try:
-            self.assertEqual(store.backend_kind, 'sqlcipher')
             self.assertEqual(read_store_meta(store), {})
             write_store_meta(store, 'classifier_version', 'clf-v9')
             self.assertEqual(read_store_meta(store), {'classifier_version': 'clf-v9'})
@@ -658,13 +668,11 @@ class SqlcipherBackendTests(unittest.TestCase):
             bad = SqlcipherBackend(path.parent, b'b' * 32)
             bad.read_records()
 
-    def test_older_schema_version_heals_in_place_on_open(self) -> None:
-        """A store stamped by an older additive schema (e.g. restored from a
-        pre-upgrade backup) self-heals through the idempotent DDL on open
-        instead of becoming permanently unopenable."""
+    def test_unsupported_schema_version_is_refused_without_mutation(self) -> None:
+        """A non-current store refuses rather than silently self-healing."""
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
         from daecore.storage.encrypted import open_encrypted_db
-        from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+        from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
 
         backend = self._backend()
         backend.write_records({})
@@ -680,24 +688,26 @@ class SqlcipherBackendTests(unittest.TestCase):
         conn.close()
 
         reopened = SqlcipherBackend(path.parent, b'k' * 32)
+        with self.assertRaises(EncryptedSchemaMismatchError):
+            reopened.read_records()
+        reopened.close()
+
+        verify = open_encrypted_db(path, b'k' * 32, mode='recovery-ro')
         try:
-            self.assertEqual(reopened.read_records(), {})
-            row = reopened._connection().execute(
+            row = verify.execute(
                 "SELECT value FROM daecore_meta "
                 "WHERE key = 'encrypted_schema_version'"
             ).fetchone()
-            self.assertEqual(row[0], str(ENCRYPTED_SCHEMA_VERSION))
+            self.assertEqual(row[0], '2')
         finally:
-            reopened.close()
+            verify.close()
 
     def test_newer_schema_version_is_not_downgraded(self) -> None:
-        """A store written by a NEWER runtime stays refused — the self-heal
-        stamp guard never downgrades, so forward-compat detection holds."""
-        from daecore.memory.sqlcipher_backend import (
-            EncryptedSchemaMismatchError,
-            SqlcipherBackend,
-        )
+        """A store written by a NEWER runtime stays refused — the stamp guard
+        never downgrades, so forward-compat detection holds."""
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
         from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
 
         backend = self._backend()
         backend.write_records({})

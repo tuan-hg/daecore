@@ -176,32 +176,27 @@ def test_status_notes_no_memory_store_present(fake_daecore_home, tmp_path):
 def test_status_detects_present_memory_store(fake_daecore_home, tmp_path):
     project = tmp_path / 'project'
     project.mkdir()
-    (fake_daecore_home / 'memory').mkdir()
-    (fake_daecore_home / 'memory' / 'records.jsonl').write_text(
-        json.dumps({'id': 'x', 'schema_version': 1}) + '\n',
-        encoding='utf-8',
-    )
+    store = fake_daecore_home / 'projects' / 'default' / 'store.enc'
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b'encrypted')
     report = status(project_root=project)
     assert report.memory_store_present is True
     # No "No memory store" note when one is present.
     assert not any('No memory store' in note for note in report.notes)
 
 
-def test_status_detects_encrypted_project_store(fake_daecore_home, tmp_path):
-    """Canonical per-project encrypted store (projects/<id>/store.enc) counts as present.
-
-    Regression for the legacy glob that only saw ``$DAECORE_HOME/memory/*.jsonl``
-    and false-reported 'absent' for the live encrypted store that lives under
-    ``$DAECORE_HOME/projects/<id>/``.
-    """
+def test_status_does_not_treat_archon_store_as_generated_memory(
+    fake_daecore_home, tmp_path,
+):
+    """Only projects/default is the generated-memory authority."""
     project = tmp_path / 'project'
     project.mkdir()
-    store_dir = fake_daecore_home / 'projects' / 'default'
+    store_dir = fake_daecore_home / 'projects' / 'workspace-a'
     store_dir.mkdir(parents=True)
     (store_dir / 'store.enc').write_bytes(b'\x00encrypted-store-bytes')
     report = status(project_root=project)
-    assert report.memory_store_present is True
-    assert not any('No memory store' in note for note in report.notes)
+    assert report.memory_store_present is False
+    assert any('No memory store' in note for note in report.notes)
 
 
 def test_is_disabled_any_short_circuits_on_user_scope(fake_daecore_home, tmp_path):
@@ -217,20 +212,15 @@ def test_disable_preserves_memory_store(fake_daecore_home, tmp_path):
     """The whole point: lifecycle toggle does NOT touch memory."""
     project = tmp_path / 'project'
     project.mkdir()
-    (fake_daecore_home / 'memory').mkdir()
-    records = fake_daecore_home / 'memory' / 'records.jsonl'
-    records.write_text(
-        json.dumps({'id': 'x', 'content': 'must survive disable', 'schema_version': 1}) + '\n',
-        encoding='utf-8',
-    )
+    store = fake_daecore_home / 'projects' / 'default' / 'store.enc'
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b'must survive disable')
 
     disable(scope='user', project_root=project)
-    assert records.exists()
-    assert 'must survive disable' in records.read_text(encoding='utf-8')
+    assert store.read_bytes() == b'must survive disable'
 
     enable(scope='user', project_root=project)
-    assert records.exists()
-    assert 'must survive disable' in records.read_text(encoding='utf-8')
+    assert store.read_bytes() == b'must survive disable'
 
 
 def test_sentinel_body_records_reason_and_timestamp(fake_daecore_home, tmp_path):

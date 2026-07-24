@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from daecore.memory.store import ECS_MARKER_FILENAME, MemoryStore
+from daecore.memory.store import MemoryStore
 from daecore.operations.rollback_snapshot import (
     RollbackSnapshotFamily,
     rollback_journal_hash,
@@ -205,7 +205,8 @@ def _copy_file_or_empty(source: Path, target: Path) -> None:
         target.write_text('', encoding='utf-8', newline='\n')
 
 
-def _encrypted_project_stores(root: Path) -> list[tuple[str, Path]]:
+def encrypted_project_stores(root: Path) -> list[tuple[str, Path]]:
+    """Enumerate every registered per-project encrypted store under ``root``."""
     projects = root / 'projects'
     if not projects.is_dir():
         return []
@@ -216,7 +217,7 @@ def _encrypted_project_stores(root: Path) -> list[tuple[str, Path]]:
     ]
 
 
-def _resolve_encrypted_master_key(config) -> bytes:
+def resolve_encrypted_master_key(config) -> bytes:
     from daecore.security.sqlcipher_keystore import resolve_key
 
     try:
@@ -241,11 +242,11 @@ def _snapshot_encrypted_memory_store(config, target: Path) -> bool:
     from daecore.security.keys import derive_project_key
 
     daecore_home = _daecore_home(config)
-    projects = _encrypted_project_stores(daecore_home)
+    projects = encrypted_project_stores(daecore_home)
     if not projects:
         return False
 
-    master_key = _resolve_encrypted_master_key(config)
+    master_key = resolve_encrypted_master_key(config)
     for project_id, store_path in projects:
         project_key = derive_project_key(master_key, project_id)
         backup_encrypted_store(
@@ -262,20 +263,11 @@ def _snapshot_memory_store(config, target: Path) -> bool:
     try:
         store = MemoryStore(config)
     except StoreFsUnsafeError:
-        # Store home refused for active use. A JSONL store is a pure-read
-        # snapshot (no WAL), so a read-only construction can still back it up
-        # in place. An encrypted store's snapshot below performs a WAL
-        # checkpoint -- a write the unsafe filesystem is exactly what the guard
-        # blocks -- so backup_encrypted_store re-raises there and cmd_backup
-        # directs the operator to relocate to a local path first.
+        # The encrypted snapshot performs a WAL checkpoint, so the caller will
+        # receive the filesystem-safety failure and can relocate before retrying.
         store = MemoryStore(config, recovery_ro=True)
-    if getattr(store, 'backend_kind', None) == 'sqlcipher':
-        return _snapshot_encrypted_memory_store(config, target)
-    with store._locked():
-        _copy_file_or_empty(store.records_path, target / 'records.jsonl')
-        _copy_file_or_empty(store.events_path, target / 'events.jsonl')
-        _copy_file_or_empty(store.edges_path, target / 'edges.jsonl')
-    return True
+    store.close()
+    return _snapshot_encrypted_memory_store(config, target)
 
 
 def _write_manifest(
@@ -336,14 +328,9 @@ def _memory_store_manifest(memory_dir: Path, *, included: bool) -> dict[str, Any
         ]
         return {
             **base,
-            'backend': 'sqlcipher',
             'projects': projects,
         }
-    return {
-        **base,
-        'backend': 'jsonl',
-        'files': ['records.jsonl', 'events.jsonl', 'edges.jsonl'],
-    }
+    return {**base, 'projects': []}
 
 
 def create_full_backup(
@@ -408,7 +395,7 @@ def _load_manifest(path: Path) -> tuple[Path, dict[str, Any]]:
         raise BackupRestoreError(
             f'unsupported backup schema_version {schema_version}; this runtime '
             f'restores only schema_version {BACKUP_SCHEMA_VERSION}. Create a '
-            'fresh backup after completing the one-time local store cutover.'
+            'fresh backup with the current runtime.'
         )
     return manifest_path, manifest
 
@@ -427,16 +414,13 @@ def _preflight_restore_inputs(config, backup_dir: Path, manifest: dict[str, Any]
     """Validate restore inputs before mutating any destination file."""
 
     memory_info = manifest.get('memory_store') or {}
-    memory_backend = (
-        memory_info.get('backend') if isinstance(memory_info, dict) else None
-    ) or 'jsonl'
     memory_dir = backup_dir / MEMORY_BACKUP_DIR
     memory_included = bool(
         isinstance(memory_info, dict) and memory_info.get('included')
     )
     if memory_included and not memory_dir.exists():
         raise BackupRestoreError(f'backup memory directory missing: {memory_dir}')
-    if memory_included and memory_backend == 'sqlcipher':
+    if memory_included:
         projects = memory_info.get('projects') if isinstance(memory_info, dict) else None
         if not isinstance(projects, list) or not projects:
             raise BackupRestoreError('encrypted backup manifest has no project stores')
@@ -449,14 +433,6 @@ def _preflight_restore_inputs(config, backup_dir: Path, manifest: dict[str, Any]
             source = memory_dir / str(rel_path)
             if not source.is_file():
                 raise BackupRestoreError(f'encrypted backup store missing: {source}')
-    elif memory_included and memory_backend == 'jsonl':
-        for filename in ('records.jsonl', 'events.jsonl', 'edges.jsonl'):
-            source = memory_dir / filename
-            if source.exists() and not source.is_file():
-                raise BackupRestoreError(f'backup memory path is not a file: {source}')
-    elif memory_included:
-        raise BackupRestoreError(f'unsupported memory backup backend: {memory_backend!r}')
-
     sqlite_info = manifest.get('sqlite_index') or {}
     if isinstance(sqlite_info, dict) and sqlite_info.get('included'):
         source_name = sqlite_info.get('path') or INDEX_BACKUP_NAME
@@ -506,7 +482,7 @@ def _load_restore_rollback_manifest(
         rollback_dir,
         journal_id=journal_id,
     )
-    for section in ('index', 'index_control', 'memory'):
+    for section in ('index', 'index_control'):
         rows = manifest.get(section)
         if not isinstance(rows, list):
             raise BackupRestoreError(
@@ -529,20 +505,14 @@ def _load_restore_rollback_manifest(
                         f'restore recovery snapshot is incomplete: {source}'
                     )
     projects = manifest.get('projects')
-    marker = manifest.get('ecs_marker')
     if (
         not isinstance(projects, dict)
         or not isinstance(projects.get('target'), str)
         or type(projects.get('existed')) is not bool
-        or not isinstance(marker, dict)
-        or not isinstance(marker.get('target'), str)
-        or type(marker.get('existed')) is not bool
     ):
         raise BackupRestoreError('restore recovery journal target metadata is invalid')
     if projects['existed'] and not (rollback_dir / 'projects').is_dir():
         raise BackupRestoreError('restore recovery projects snapshot is incomplete')
-    if marker['existed'] and not (rollback_dir / ECS_MARKER_FILENAME).is_file():
-        raise BackupRestoreError('restore recovery marker snapshot is incomplete')
     return manifest
 
 
@@ -559,15 +529,12 @@ def _snapshot_restore_targets(
         pointer_path,
         resolve_index_path,
     )
-    from daecore.storage.index_key import index_activation_marker
-
     manifest: dict[str, Any] = {
         'schema_version': 1,
         'operation_type': 'daecore.cli.store.restore',
         'journal_id': journal_id,
         'index': [],
         'index_control': [],
-        'memory': [],
     }
 
     index_base = _config_path(config, 'index_path')
@@ -586,7 +553,6 @@ def _snapshot_restore_targets(
         for source in (
             pointer_path(index_base),
             generation_activation_marker(index_base),
-            index_activation_marker(index_base),
         ):
             backup_name = source.name
             existed = _copy_existing(
@@ -594,17 +560,6 @@ def _snapshot_restore_targets(
             )
             manifest['index_control'].append({
                 'name': backup_name,
-                'target': str(source),
-                'existed': existed,
-            })
-
-    memory_root = _config_path(config, 'memory_root')
-    if memory_root is not None:
-        for filename in ('records.jsonl', 'events.jsonl', 'edges.jsonl'):
-            source = memory_root / filename
-            existed = _copy_existing(source, rollback_dir / 'memory' / filename)
-            manifest['memory'].append({
-                'name': filename,
                 'target': str(source),
                 'existed': existed,
             })
@@ -617,13 +572,6 @@ def _snapshot_restore_targets(
     manifest['projects'] = {
         'target': str(projects),
         'existed': projects_existed,
-    }
-
-    marker = home / ECS_MARKER_FILENAME
-    marker_existed = _copy_existing(marker, rollback_dir / ECS_MARKER_FILENAME)
-    manifest['ecs_marker'] = {
-        'target': str(marker),
-        'existed': marker_existed,
     }
 
     manifest['journal_hash'] = rollback_journal_hash(manifest)
@@ -660,15 +608,6 @@ def _restore_rollback(config, rollback_dir: Path, *, journal_id: str) -> None:
         else:
             target.unlink(missing_ok=True)
 
-    for item in manifest.get('memory', []):
-        target = Path(item['target'])
-        source = rollback_dir / 'memory' / item['name']
-        if item.get('existed'):
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-        else:
-            target.unlink(missing_ok=True)
-
     projects = manifest.get('projects') or {}
     if isinstance(projects, dict):
         target = Path(projects['target'])
@@ -676,16 +615,6 @@ def _restore_rollback(config, rollback_dir: Path, *, journal_id: str) -> None:
             shutil.rmtree(target)
         if projects.get('existed'):
             shutil.copytree(rollback_dir / 'projects', target)
-
-    marker = manifest.get('ecs_marker') or {}
-    if isinstance(marker, dict):
-        target = Path(marker['target'])
-        source = rollback_dir / ECS_MARKER_FILENAME
-        if marker.get('existed'):
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-        else:
-            target.unlink(missing_ok=True)
 
 
 class _StoreRestoreRecoveryAdapter:
@@ -793,11 +722,6 @@ def _restore_sqlite_index(config, backup_dir: Path, manifest: dict[str, Any]) ->
         generation_may_be_referenced,
         prune_generations,
     )
-    from daecore.storage.index_key import (
-        index_encryption_expected,
-        is_plaintext_sqlite,
-    )
-
     built: Path | None = None
     try:
         with generation_lease(dest):
@@ -807,15 +731,7 @@ def _restore_sqlite_index(config, backup_dir: Path, manifest: dict[str, Any]) ->
 
             quarantine_next_generation_candidate(dest)
             built = begin_generation(dest)
-            encrypted_target = (
-                not is_plaintext_sqlite(source)
-                or index_encryption_expected(dest)
-            )
-            storage.snapshot_index_copy(
-                source,
-                built,
-                encrypt_target=encrypted_target,
-            )
+            storage.snapshot_index_copy(source, built)
             commit_generation(dest, built)
             prune_generations(dest)
     except Exception as exc:
@@ -840,38 +756,12 @@ def _restore_memory_store(config, backup_dir: Path, *, force: bool) -> tuple[boo
         isinstance(memory_info, dict) and memory_info.get('included')
     ):
         return False, False
-    memory_backend = (
-        memory_info.get('backend') if isinstance(memory_info, dict) else None
-    ) or 'jsonl'
-    if memory_backend == 'sqlcipher':
-        return _restore_encrypted_memory_store(
-            config,
-            backup_dir,
-            memory_info,
-            force=force,
-        )
-    if memory_backend != 'jsonl':
-        raise BackupRestoreError(f'unsupported memory backup backend: {memory_backend!r}')
-
-    memory_dir = backup_dir / MEMORY_BACKUP_DIR
-    if not memory_dir.exists():
-        raise BackupRestoreError(f'backup memory directory missing: {memory_dir}')
-    store = MemoryStore(config)
-    with store._locked():
-        existing = store._backend._read_records()
-        if existing and not force:
-            raise BackupRestoreError(
-                'memory store is non-empty; pass --force to replace it'
-            )
-        for filename, dest in (
-            ('records.jsonl', store.records_path),
-            ('events.jsonl', store.events_path),
-            ('edges.jsonl', store.edges_path),
-        ):
-            source = memory_dir / filename
-            text = source.read_text(encoding='utf-8') if source.exists() else ''
-            store._backend._atomic_write_text(dest, text)
-    return True, bool(existing)
+    return _restore_encrypted_memory_store(
+        config,
+        backup_dir,
+        memory_info,
+        force=force,
+    )
 
 
 def _restore_encrypted_memory_store(
@@ -881,11 +771,10 @@ def _restore_encrypted_memory_store(
     *,
     force: bool,
 ) -> tuple[bool, bool]:
-    from daecore.cli.migrate_commands import _write_marker
     from daecore.security.keys import derive_project_key
 
     daecore_home = _daecore_home(config)
-    existing = _encrypted_project_stores(daecore_home)
+    existing = encrypted_project_stores(daecore_home)
     if existing and not force:
         raise BackupRestoreError(
             'memory store is non-empty; pass --force to replace it'
@@ -898,7 +787,7 @@ def _restore_encrypted_memory_store(
     if force and (daecore_home / 'projects').exists():
         shutil.rmtree(daecore_home / 'projects')
 
-    master_key = _resolve_encrypted_master_key(config)
+    master_key = resolve_encrypted_master_key(config)
     memory_dir = backup_dir / MEMORY_BACKUP_DIR
     for item in projects:
         if not isinstance(item, dict):
@@ -912,7 +801,6 @@ def _restore_encrypted_memory_store(
         project_key = derive_project_key(master_key, project_id)
         restore_encrypted_store(source, dest, project_key)
 
-    _write_marker(daecore_home)
     return True, bool(existing)
 
 

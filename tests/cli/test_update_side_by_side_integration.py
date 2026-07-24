@@ -64,7 +64,7 @@ class _Harness:
     tests/daemon/test_runtime.py's `_Sandbox`: `with _Harness() as h: h.update()`.
 
     Seams faked: wheel build (`_build_wheel_once`), the source-tree fingerprint
-    (`_source_tree_hash`, so a test can force a new runtime dir by changing
+    (`source_tree_hash`, so a test can force a new runtime dir by changing
     `h.source_hash` between `update()` calls), the pip-install closure
     (`_runtime_pip_install`), venv creation (`_default_create_venv`), the
     reconcile-pending probe (best-effort but not hermetic -- see review), the
@@ -110,7 +110,7 @@ class _Harness:
             up, '_build_wheel_once',
             return_value=('C:/fake/daecore-9.9.9-py3-none-any.whl', '9.9.9')))
         self._stack.enter_context(mock.patch.object(
-            up, '_source_tree_hash', side_effect=lambda _spec: self.source_hash))
+            up, 'source_tree_hash', side_effect=lambda _spec: self.source_hash))
         self._stack.enter_context(mock.patch.object(
             up, '_runtime_pip_install', return_value=(lambda venv_dir, ver: None)))
         self._stack.enter_context(mock.patch(
@@ -140,8 +140,8 @@ class _Harness:
 
     def update(self, **kw) -> int:
         base = dict(
-            source=str(self.source), check=False, no_refresh=False,
-            no_reconcile=False, no_restart=True, full=False, skip_warm=False,
+            source=str(self.source), check=False, no_reconcile=False,
+            no_restart=True, full=False, skip_warm=False,
             config=None, project_root=None, enable=False, disable=False,
         )
         base.update(kw)

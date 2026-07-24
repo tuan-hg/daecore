@@ -30,20 +30,11 @@ def encrypted_artifacts_present(home: Path | None = None) -> bool:
         from daecore.paths import home as system_home
 
         home = system_home()
-    for marker in (
-        home / '.daecore_ecs_enabled',
-        home / 'index.db.encrypted.json',
-    ):
-        try:
-            if marker.exists():
-                return True
-        except OSError:
-            return True
     probes = (
         (home / '.keystore', '*.sealed'),
         (home, '*.enc'),
         (home / 'projects', '*/store.enc'),
-        (home, '*.encrypted.json'),
+        (home, '*.gen-*'),
     )
     for root, pattern in probes:
         try:
@@ -60,20 +51,32 @@ def encrypted_artifacts_present_for_config(config) -> bool:
     from daecore.paths import home as system_home
 
     roots = [system_home(), effective_home(config)]
-    return any(
+    if any(
         encrypted_artifacts_present(root)
         for index, root in enumerate(roots)
         if root not in roots[:index]
-    )
+    ):
+        return True
+    index_path = getattr(config, 'index_path', None)
+    if index_path is None:
+        return False
+    from daecore.storage.index_generations import pointer_path
+
+    base = Path(index_path)
+    try:
+        return base.exists() or pointer_path(base).exists() or any(
+            base.parent.glob(base.name + '.gen-*')
+        )
+    except OSError:
+        return True
 
 
-def bootstrap_master_key(config) -> bytes | None:
+def bootstrap_master_key(config) -> bytes:
     """Resolve the operator master key at daemon startup.
 
-    Returns the raw 32-byte master key on success, or ``None`` when
-    encryption-at-rest is disabled (the default until the operator opts
-    in). Raises :class:`KeystoreUnavailableError` when encryption is
-    enabled but no keystore backend can deliver a key. The daemon boundary
+    Returns the raw 32-byte master key on success. Raises
+    :class:`KeystoreUnavailableError` when no keystore backend can deliver a
+    key. The daemon boundary
     maps that failure to locked diagnostic mode when encrypted artifacts
     already exist; first-time provisioning still refuses before creating
     content state.
@@ -92,11 +95,7 @@ def bootstrap_master_key(config) -> bytes | None:
     # bypass the patch.
     from daecore.security import sqlcipher_keystore as _keystore
 
-    required = _keystore.encryption_enabled(config=config)
-    if not required:
-        # Explicit encryption-at-rest opt-out: no master key is installed in
-        # the process and the store dispatcher remains on its plaintext path.
-        return None
+    required = True
     # Probe both the system home (`paths.home()`) and the effective store
     # home (`paths.effective_home(config)`), which differs once the store
     # is relocated via `DAECORE_MEMORY_HOME` / `config.memory_root`.
@@ -175,14 +174,12 @@ def validate_master_key_against_existing_artifacts(
     unavailable key.
 
     Fresh homes have nothing to prove and return without creating files.
-    Plaintext pre-cutover artifacts are deliberately ignored here; their
-    one-time transition is owned by ``daecore store encrypt-index``.
+    Plaintext content artifacts are invalid in the current runtime.
     """
     from daecore.paths import effective_home
     from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
     from daecore.storage.encrypted import open_encrypted_db
     from daecore.storage.index_generations import resolve_index_path
-    from daecore.storage.index_key import index_activation_marker
 
     try:
         active_home = effective_home(config)
@@ -207,7 +204,9 @@ def validate_master_key_against_existing_artifacts(
         index_base_raw = getattr(config, 'index_path', None)
         if index_base_raw is not None:
             index_base = Path(index_base_raw)
-            if index_activation_marker(index_base).exists():
+            from daecore.storage.index_generations import index_exists
+
+            if index_exists(index_base):
                 index_path = resolve_index_path(index_base)
                 conn = open_encrypted_db(
                     index_path,

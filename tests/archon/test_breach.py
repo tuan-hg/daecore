@@ -24,6 +24,20 @@ class BreachWatcherTests(unittest.TestCase):
     def _cleanup(self) -> None:
         shutil.rmtree(self._tmp, ignore_errors=True)
 
+    def _acknowledge(self, watcher, *, reason: str):
+        from daecore.archon.decisions import DecisionLog
+        from daecore.storage.meta_store import open_meta_store
+
+        meta = open_meta_store(self._tmp, self._master)
+        try:
+            return watcher.acknowledge(
+                reason=reason,
+                meta_store=meta,
+                decision_log=DecisionLog(meta),
+            )
+        finally:
+            meta.close()
+
     def _seed_chain(self, n: int):
         """Seed a chained meta store with ``n`` clean global rows."""
         from daecore.archon.chain import GENESIS_PREV_HASH, compute_row_hash
@@ -200,7 +214,9 @@ class BreachWatcherTests(unittest.TestCase):
         w.check_page_checksum(conn=None, verifier=lambda _c: False)
         self.assertTrue(w.current_state().active)
         # Acknowledge with a reason.
-        ack = w.acknowledge(reason='Operator verified false-positive after restore')
+        ack = self._acknowledge(
+            w, reason='Operator verified false-positive after restore'
+        )
         self.assertFalse(ack.active)
         self.assertEqual(ack.acknowledged_reason, 'Operator verified false-positive after restore')
         self.assertIsNotNone(ack.acknowledged_at)
@@ -224,7 +240,9 @@ class BreachWatcherTests(unittest.TestCase):
 
         with patch('pathlib.Path.unlink', blocked_unlink):
             with self.assertRaises(RuntimeError) as ctx:
-                w.acknowledge(reason='operator verified false-positive after restore')
+                self._acknowledge(
+                    w, reason='operator verified false-positive after restore'
+                )
         self.assertIn('breach sentinel still active', str(ctx.exception).lower())
         self.assertTrue(w.current_state().active)
 
@@ -233,16 +251,29 @@ class BreachWatcherTests(unittest.TestCase):
         w = BreachWatcher(self._tmp)
         w.check_page_checksum(conn=None, verifier=lambda _c: False)
         with self.assertRaises(ValueError):
-            w.acknowledge(reason='')
+            self._acknowledge(w, reason='')
         with self.assertRaises(ValueError):
-            w.acknowledge(reason='   ')
+            self._acknowledge(w, reason='   ')
         # Breach still active after refused acknowledgements.
+        self.assertTrue(w.current_state().active)
+
+    def test_acknowledge_requires_durable_audit_stores(self) -> None:
+        from daecore.archon.breach import BreachWatcher
+
+        w = BreachWatcher(self._tmp)
+        w.check_page_checksum(conn=None, verifier=lambda _c: False)
+        with self.assertRaises(ValueError):
+            w.acknowledge(
+                reason='operator verified false-positive',
+                meta_store=None,
+                decision_log=None,
+            )
         self.assertTrue(w.current_state().active)
 
     def test_acknowledge_is_idempotent_when_healthy(self) -> None:
         from daecore.archon.breach import BreachWatcher
         w = BreachWatcher(self._tmp)
-        state = w.acknowledge(reason='no-op call')
+        state = self._acknowledge(w, reason='no-op call')
         self.assertFalse(state.active)
 
     def test_acknowledge_writes_decision_and_chain_anchor(self) -> None:

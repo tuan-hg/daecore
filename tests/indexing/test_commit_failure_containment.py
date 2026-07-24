@@ -27,7 +27,6 @@ exception arm around ``commit_generation``, not parsing or embedding.
 """
 from __future__ import annotations
 
-import sqlite3
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,7 +34,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import storage
-from daecore.config import SecurityConfig, load_config
+from daecore.config import load_config
 from daecore.retrieval import indexer
 from daecore.storage import index_generations as gens
 
@@ -51,8 +50,8 @@ def _flip_then_fail_commit(monkeypatch):
     """
     real_commit = gens.commit_generation
 
-    def _commit(base, built):
-        real_commit(base, built)
+    def _commit(base, built, **kwargs):
+        real_commit(base, built, **kwargs)
         raise gens.PointerDurabilityError(
             'injected readback failure after the replacement', committed=True,
         )
@@ -63,7 +62,7 @@ def _flip_then_fail_commit(monkeypatch):
 def _fail_before_commit(monkeypatch):
     """A commit that fails before the replacement is ever attempted."""
 
-    def _commit(base, built):
+    def _commit(base, built, **kwargs):
         raise gens.IndexIntegrityError('injected pre-commit verification failure')
 
     monkeypatch.setattr(gens, 'commit_generation', _commit)
@@ -78,10 +77,11 @@ def _reembed_harness(tmp_path, monkeypatch):
     config = replace(
         load_config(repo_root=tmp_path),
         index_path=tmp_path / 'index.db',
-        security=SecurityConfig(encrypt_at_rest=False),
     )
     base = Path(config.index_path)
-    sqlite3.connect(str(base)).close()  # legacy layout: reembed snapshots this
+    # Legacy bare layout the reembed snapshots — encrypted, like every index
+    # artifact the current runtime will open.
+    storage.open_db(str(base)).close()
 
     from daecore.retrieval.build import identity
 
@@ -113,7 +113,7 @@ def test_reembed_keeps_the_generation_when_commit_fails_after_the_replacement(
     )
     assert gens.read_pointer(base).generation == 1
     assert gens.resolve_index_path(base) == built
-    sqlite3.connect(str(built)).close()  # a reader can open the served index
+    storage.open_db_readonly(str(built)).close()  # a reader can open the served index
 
 
 def test_reembed_still_discards_the_target_on_a_pre_commit_failure(
@@ -145,7 +145,6 @@ def _workspace_harness(tmp_path, monkeypatch):
     config = replace(
         load_config(repo_root=ws_root),
         index_path=tmp_path / 'index.db',
-        security=SecurityConfig(encrypt_at_rest=False),
     )
     base = Path(config.index_path)
     conn = storage.open_db(str(base))
@@ -170,7 +169,6 @@ def _workspace_harness(tmp_path, monkeypatch):
         '_enrich_chunks_after_parse',
         lambda _cfg, raw, full_corpus=False: raw,
     )
-    monkeypatch.setattr(indexer, '_discovered_source_names', lambda *_a: frozenset())
     monkeypatch.setattr(
         indexer, '_build_workspace_rows_into', lambda *_a, **_k: {'chunk_count': 1},
     )
@@ -196,7 +194,7 @@ def test_workspace_build_keeps_the_generation_when_commit_fails_after_the_replac
     )
     assert gens.read_pointer(base).generation == 1
     assert gens.resolve_index_path(base) == built
-    sqlite3.connect(str(built)).close()
+    storage.open_db_readonly(str(built)).close()
 
 
 def test_workspace_build_still_discards_the_target_on_a_pre_commit_failure(

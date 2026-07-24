@@ -1,0 +1,59 @@
+"""Fully projected corpus-chunk fixtures for the current writer contract.
+
+The chunk writer accepts only fully projected rows, so every corpus fixture
+must run through the same ``CorpusProjector`` stamping the indexer uses.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+
+def make_chunk(content: str = "fixture content", **overrides: Any) -> dict[str, Any]:
+    """One raw pre-projection chunk dict with sane workspace defaults."""
+
+    base: dict[str, Any] = {
+        "source": "lessons",
+        "source_path": "docs/agents/logs/lessons.md",
+        "section_path": "## A Section",
+        "content": content,
+        "date": None,
+        "type": "TRAP",
+        "title": None,
+        "workspace_id": "ws-test",
+        "content_type": "observation",
+        "content_types": ["observation"],
+    }
+    base.update(overrides)
+    return base
+
+
+def project_chunks(
+    chunks: list[dict[str, Any]],
+    *,
+    source_name: str = "lessons",
+    source_path: str = "docs",
+) -> list[dict[str, Any]]:
+    """Stamp the full projection identity the way the indexer does."""
+
+    from daecore.config.schema import SourceConfig
+    from daecore.retrieval.projection import CorpusProjector
+    from daecore.storage.schema import PROJECTION_VERSION
+
+    stamp = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    CorpusProjector(
+        projection_version=PROJECTION_VERSION,
+        observed_at=stamp,
+        served_from=stamp,
+    ).project_source(chunks, SourceConfig(name=source_name, path=source_path))
+    return chunks
+
+
+def projected_chunk(content: str = "fixture content", **overrides: Any) -> dict[str, Any]:
+    """One chunk already carrying the complete projection identity."""
+
+    return project_chunks([make_chunk(content, **overrides)])[0]
+
+
+__all__ = ["make_chunk", "project_chunks", "projected_chunk"]

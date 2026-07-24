@@ -10,7 +10,8 @@ import numpy as np
 
 from daecore import storage
 from daecore.memory import index_projection
-from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier, memory_id
+from daecore.memory.coordinates import Attention
+from daecore.memory.schema import MemoryRecord, MemoryTier, memory_id
 
 _DIM = 8
 
@@ -18,7 +19,10 @@ _DIM = 8
 def _rec(content: str) -> MemoryRecord:
     rid = memory_id(content)
     return MemoryRecord(
-        id=rid, content=content, tier=MemoryTier.SHORT, state=MemoryState.ACTIVE,
+        id=rid,
+        content=content,
+        tier=MemoryTier.SHORT,
+        attention=Attention.ESTABLISHED,
         types=["observation"],
     )
 

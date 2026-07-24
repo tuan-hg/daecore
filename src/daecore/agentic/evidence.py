@@ -5,33 +5,12 @@ import hashlib
 import math
 from typing import Any
 
-EVIDENCE_SCHEMA_VERSION = 2
+EVIDENCE_SCHEMA_VERSION = 3
 
 
 def content_hash(text: str | None) -> str:
     """Full SHA256 for retrieved chunk content."""
     return hashlib.sha256((text or '').encode('utf-8')).hexdigest()
-
-
-def _epistemic_class(result: dict[str, Any]) -> str | None:
-    """The provenance epistemic class for a result. `_to_result` resolves it
-    onto the row — memory-class rows carry the fine-grained stored class, corpus
-    rows the authority-bridge value — so prefer that. Fall back to the authority
-    bridge for synthetic rows that did not pass through `_to_result`: an
-    unstamped CORPUS row is canonical (None -> canonical), unstamped memory
-    stays null. Emitting the bridged value for a corpus row is bridge output,
-    not fabrication — the same class the ranker scored the row under."""
-    resolved = result.get('epistemic_class')
-    if resolved:
-        return resolved
-    from daecore.memory.coordinates import epistemic_class_for_authority
-    authority = result.get('authority')
-    if authority:
-        return epistemic_class_for_authority(authority)
-    memory_class = result.get('memory_class') or 'corpus'
-    if memory_class == 'corpus':
-        return epistemic_class_for_authority(None)
-    return None
 
 
 def _top_posteriors(posteriors: Any, limit: int = 3) -> dict[str, float] | None:
@@ -54,12 +33,9 @@ def _top_posteriors(posteriors: Any, limit: int = 3) -> dict[str, float] | None:
 
 def _coordinate_vector(result: dict[str, Any]) -> dict[str, Any]:
     """The visible ontological coordinates for one result — the evidence an
-    agent weighs: content types, top facet posteriors, provenance
-    (epistemic_class + authority), lifecycle, zone, validity interval.
-    Null-safe: an absent axis is omitted, never fabricated. `superseded_by` is
-    intentionally absent in V1 — the supersession edge is not projected onto
-    retrieval rows; a `superseded` lifecycle is the available terminal signal,
-    and the predecessor chain surfaces via `include_superseded`/`as_of`."""
+    agent weighs: content types, top facet posteriors, origin attribution,
+    working-set state, zone, and validity interval. Null-safe: an absent axis is
+    omitted, never fabricated."""
     vec: dict[str, Any] = {}
     content_types = result.get('content_types')
     if content_types:
@@ -67,15 +43,13 @@ def _coordinate_vector(result: dict[str, Any]) -> dict[str, Any]:
     posteriors = _top_posteriors(result.get('facet_posteriors'))
     if posteriors:
         vec['facet_posteriors'] = posteriors
-    epistemic = _epistemic_class(result)
-    if epistemic:
-        vec['epistemic_class'] = epistemic
-    authority = result.get('authority')
-    if authority:
-        vec['authority'] = authority
-    lifecycle = result.get('lifecycle_state')
-    if lifecycle:
-        vec['lifecycle'] = lifecycle
+    for name in (
+        'origin', 'origin_subtype', 'standing', 'governance',
+        'corpus_state', 'attention',
+    ):
+        value = result.get(name)
+        if value is not None:
+            vec[name] = value
     zone = result.get('zone')
     if zone:
         vec['zone'] = zone
@@ -141,18 +115,27 @@ def _format_coordinates(coords: dict[str, Any]) -> str:
     if not coords:
         return ''
     parts: list[str] = []
-    types = coords.get('content_types')
-    if types:
-        parts.append(f"types={','.join(str(t) for t in types)}")
+    content_types = coords.get('content_types')
+    if content_types:
+        parts.append(
+            f"content_types={','.join(str(value) for value in content_types)}"
+        )
     posteriors = coords.get('facet_posteriors')
     if posteriors:
         parts.append(f"facet={','.join(f'{k}:{v}' for k, v in posteriors.items())}")
-    epistemic = coords.get('epistemic_class')
-    if epistemic:
-        parts.append(f"epistemic={epistemic}")
-    lifecycle = coords.get('lifecycle')
-    if lifecycle:
-        parts.append(f"lifecycle={lifecycle}")
+    origin = coords.get('origin')
+    if origin:
+        subtype = coords.get('origin_subtype')
+        parts.append(f"origin={origin}{'.' + str(subtype) if subtype else ''}")
+    standing = coords.get('standing')
+    if standing:
+        parts.append(f"standing={standing}")
+    attention = coords.get('attention')
+    if attention:
+        parts.append(f"attention={attention}")
+    corpus_state = coords.get('corpus_state')
+    if corpus_state:
+        parts.append(f"corpus_state={corpus_state}")
     zone = coords.get('zone')
     if zone:
         parts.append(f"zone={zone}")

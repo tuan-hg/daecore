@@ -26,7 +26,7 @@ from daecore.memory.store import MemoryStore
 from daecore.observability.semconv import validate_event_record
 from daecore.paths import home as default_home
 
-FORGET_SCHEMA_VERSION = 2
+FORGET_SCHEMA_VERSION = 3
 FORGET_OPERATION_KIND = 'daecore_forget_operation'
 FORGET_SNAPSHOT_KIND = 'daecore_forget_snapshot'
 FORGET_OPERATIONS_FILE = 'forget_operations.jsonl'
@@ -467,18 +467,6 @@ def cancel_forget(
     return operation
 
 
-def _write_records(path: Path, records: list[MemoryRecord]) -> None:
-    _write_jsonl(path, [record.to_dict() for record in records])
-
-
-def _write_events(path: Path, events: list[MemoryEvent]) -> None:
-    _write_jsonl(path, [event.to_dict() for event in events])
-
-
-def _write_edges(path: Path, edges: list[MemoryEdge]) -> None:
-    _write_jsonl(path, [edge.to_dict() for edge in edges])
-
-
 def _snapshot_path(config, operation: ForgetOperation, *, now: datetime) -> Path:
     stamp = format_time(now).replace(':', '').replace('-', '').replace('.', '')
     stamp = stamp.replace('Z', 'Z')
@@ -497,56 +485,25 @@ def _create_snapshot(
 ) -> Path:
     """Materialize a recovery snapshot directory.
 
-    Encrypted homes write a standard ``memory/store.enc`` with the SAME
-    installation-global memory key as the canonical store. This closes the durable plaintext
-    recovery copy without adding a second key hierarchy. Legacy JSONL homes
-    retain their native JSONL snapshot layout.
+    The snapshot is a standard encrypted store using the same installation
+    memory key as the canonical store. Recovery therefore adds no plaintext
+    copy and no second key hierarchy.
     """
     path = _snapshot_path(config, operation, now=now)
     if path.exists():
         raise ForgetError(f'forget snapshot already exists: {path}')
     memory_dir = path / 'memory'
     memory_dir.mkdir(parents=True)
-    main_store_backend = getattr(store, 'backend_kind', 'jsonl')
-    if main_store_backend == 'sqlcipher':
-        snapshot_backend = store._snapshot_backend(memory_dir)
-        try:
-            snapshot_backend.commit_rekey(
-                records={record.id: record for record in records},
-                events=events,
-                edges={edge.id: edge for edge in edges},
-                bindings=[],
-            )
-        finally:
-            snapshot_backend.close()
-        snapshot_files = {'store': 'memory/store.enc'}
-        snapshot_backend_kind = 'sqlcipher'
-    else:
-        _write_records(memory_dir / 'records.jsonl', records)
-        _write_events(memory_dir / 'events.jsonl', events)
-        _write_edges(memory_dir / 'edges.jsonl', edges)
-        snapshot_files = {
-            'records': 'memory/records.jsonl',
-            'events': 'memory/events.jsonl',
-            'edges': 'memory/edges.jsonl',
-        }
-        snapshot_backend_kind = 'jsonl'
-    # Forensic-manifest accuracy: under the SqlcipherBackend the main
-    # store has no records.jsonl/events.jsonl/edges.jsonl files —
-    # records live in store.enc tables. Reflect that reality so the
-    # manifest is honest about where the records came from.
-    if main_store_backend == 'sqlcipher':
-        main_store_files: dict[str, str] = {
-            'records': 'store.enc:records',
-            'events': 'store.enc:events',
-            'edges': 'store.enc:edges',
-        }
-    else:
-        main_store_files = {
-            'records': 'records.jsonl',
-            'events': 'events.jsonl',
-            'edges': 'edges.jsonl',
-        }
+    snapshot_backend = store._snapshot_backend(memory_dir)
+    try:
+        snapshot_backend.replace_snapshot_contents(
+            records={record.id: record for record in records},
+            events=events,
+            edges={edge.id: edge for edge in edges},
+            bindings=[],
+        )
+    finally:
+        snapshot_backend.close()
     manifest = {
         'schema_version': FORGET_SCHEMA_VERSION,
         'kind': FORGET_SNAPSHOT_KIND,
@@ -556,12 +513,7 @@ def _create_snapshot(
         'selector': dict(operation.selector),
         'record_ids': [record.id for record in records],
         'record_count': len(records),
-        'snapshot_backend': snapshot_backend_kind,
-        'files': snapshot_files,
-        # Main store backend at snapshot time — restore tooling reads
-        # this to decide JSONL repopulation vs SQLCipher INSERT.
-        'main_store_backend': main_store_backend,
-        'main_store_files': main_store_files,
+        'files': {'store': 'memory/store.enc'},
     }
     _atomic_write_text(
         path / 'manifest.json',
@@ -689,6 +641,13 @@ def execute_due_forgets(
                         f'forget recovery snapshot is missing: {snapshot}'
                     )
                 result_count = operation.record_count
+            from daecore.memory.native_import import (
+                write_import_tombstones_for_records,
+            )
+            write_import_tombstones_for_records(
+                [records[record_id] for record_id in sorted(delete_ids)],
+                reason=f'operator-forget:{operation.forget_id}',
+            )
             for record_id in delete_ids:
                 records.pop(record_id, None)
             edges = {
@@ -863,55 +822,27 @@ def _load_snapshot(
     if manifest.get('kind') != FORGET_SNAPSHOT_KIND:
         raise ForgetError(f"unsupported forget snapshot kind: {manifest.get('kind')!r}")
     schema_version = int(manifest.get('schema_version', 0))
-    if schema_version > FORGET_SCHEMA_VERSION:
+    if schema_version != FORGET_SCHEMA_VERSION:
         raise ForgetError(
-            f'forget snapshot schema_version {schema_version} is newer than '
-            f'this runtime supports ({FORGET_SCHEMA_VERSION})'
+            f'forget snapshot schema_version {schema_version} is not the '
+            f'current schema ({FORGET_SCHEMA_VERSION})'
         )
     files = manifest.get('files')
     if not isinstance(files, dict):
         raise ForgetError('forget snapshot manifest files must be an object')
-    snapshot_backend = str(manifest.get('snapshot_backend') or 'jsonl')
-    if snapshot_backend == 'sqlcipher':
-        store_path = _snapshot_member_path(path, files.get('store'), field='store')
-        if not store_path.is_file():
-            raise ForgetError(f'encrypted forget snapshot store not found: {store_path}')
-        main_store = MemoryStore(config)
-        backend = main_store._snapshot_backend(store_path.parent, recovery_ro=True)
-        try:
-            records = list(backend.read_records().values())
-            events = backend.read_events()
-            edges = list(backend.read_edges().values())
-        except Exception as exc:
-            raise ForgetError(f'encrypted forget snapshot could not be read: {exc}') from exc
-        finally:
-            backend.close()
-        return manifest, records, events, edges
-    if snapshot_backend != 'jsonl':
-        raise ForgetError(f'unsupported forget snapshot backend: {snapshot_backend!r}')
-    memory_dir = path
-
-    def read_rows(name: str) -> list[dict[str, Any]]:
-        file_path = _snapshot_member_path(memory_dir, files.get(name), field=name)
-        if not file_path.is_file():
-            raise ForgetError(f'forget snapshot member not found: {file_path}')
-        return [
-            json.loads(line)
-            for line in file_path.read_text(encoding='utf-8').splitlines()
-            if line.strip()
-        ]
-
-    record_rows = read_rows('records')
-    # A row predating workspace attribution still restores. Its id was always
-    # derived from normalized content ALONE — the retired free-text `scope`
-    # never contributed — so the id a snapshot carries is exactly the id the
-    # current algorithm mints, and `from_dict` simply ignores the dead field.
-    # Such a record comes back unattributed rather than not at all: recovery
-    # exists to make forget reversible, and refusing the snapshot to avoid
-    # losing an attribution tag would trade the whole body for the label on it.
-    records = [MemoryRecord.from_dict(row) for row in record_rows]
-    events = [MemoryEvent.from_dict(row) for row in read_rows('events')]
-    edges = [MemoryEdge.from_dict(row) for row in read_rows('edges')]
+    store_path = _snapshot_member_path(path, files.get('store'), field='store')
+    if not store_path.is_file():
+        raise ForgetError(f'encrypted forget snapshot store not found: {store_path}')
+    main_store = MemoryStore(config)
+    backend = main_store._snapshot_backend(store_path.parent, recovery_ro=True)
+    try:
+        records = list(backend.read_records().values())
+        events = backend.read_events()
+        edges = list(backend.read_edges().values())
+    except Exception as exc:
+        raise ForgetError(f'encrypted forget snapshot could not be read: {exc}') from exc
+    finally:
+        backend.close()
     return manifest, records, events, edges
 
 
@@ -955,15 +886,8 @@ def recover_forget_snapshot(
             existing_edges[edge.id] = edge
         # Events carry no id, so convergence keys on the full serialized
         # payload: a rerun after a crash re-merges instead of double-
-        # appending. The full-state commit is journaled on JSONL and a single
-        # transaction on the encrypted backend, so a kill mid-restore can
-        # never leave records, edges, and events torn across files.
-        #
-        # A torn tail in the event log is exactly the state recovery is
-        # invoked for, so an unreadable line must not make the restore
-        # impossible. ``events=None`` preserves the existing bytes and selects
-        # append-only recovery. Rewriting an incompletely parsed log would
-        # destroy the readable history it still holds.
+        # appending. The full-state SQLCipher commit uses one transaction, so
+        # a kill mid-restore cannot expose a partial state.
         events_unreadable: Exception | None = None
         try:
             current_events = store._backend.list_events()

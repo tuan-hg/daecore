@@ -1,5 +1,6 @@
 """daecore.server regression tests."""
 import importlib
+import json
 import os
 import tempfile
 import unittest
@@ -154,14 +155,10 @@ class ResultCacheTests(unittest.TestCase):
             self.server._state._config = SimpleNamespace(
                 index_path=self._index_path,
             )
+        self._index_path.write_bytes(b'index-v1')
         # Each test starts with a clean cache.
         self.server._cache_clear()
-        # Pin the mtime watermark above any real file's mtime so the
-        # automatic stale-detection in `_cache_get` does not flush the
-        # synthetic entries on the first read. Tests that exercise the
-        # mtime path override this explicitly. (The watermark lives solely
-        # in server_cache now — the module-level shadow copy is gone.)
-        self.server.server_cache.set_index_mtime(float('inf'))
+        self.server.server_cache.mark_index_refreshed(self._index_path)
         self._saved = os.environ.get('DAECORE_RESULT_CACHE')
         os.environ.pop('DAECORE_RESULT_CACHE', None)
 
@@ -175,57 +172,141 @@ class ResultCacheTests(unittest.TestCase):
             self.server._state._config = self._previous_config
         self._index_tmp.cleanup()
 
+    def _lookup(self, key):
+        return self.server._cache_lookup(key)
+
+    def _get(self, key):
+        return self._lookup(key)[0]
+
+    def _put(self, key, body, hits):
+        _, identity = self._lookup(key)
+        return self.server._cache_put(
+            key,
+            body,
+            hits,
+            expected_identity=identity,
+        )
+
     def test_miss_then_hit(self):
         key = ('recall_risks', 'a query', 0.35, 20)
-        self.assertIsNone(self.server._cache_get(key))
-        self.server._cache_put(key, 'BODY', 5)
+        self.assertIsNone(self._get(key))
+        self.assertTrue(self._put(key, 'BODY', 5))
         # Second get hits. _cache_put stores a (body, hits, results)
         # 3-tuple — the trailing `results` field caches the raw search
         # output so SSE `query_recorded` events fire on cache hits too.
-        got = self.server._cache_get(key)
+        got = self._get(key)
         self.assertEqual(got, ('BODY', 5, None))
 
     def test_lru_eviction_at_bound(self):
         # Fill past the bound and confirm the oldest entry is evicted.
         bound = self.server._CACHE_MAX
         for i in range(bound + 5):
-            self.server._cache_put(('t', f'q{i}', 0.0, 1), f'b{i}', i)
+            self._put(('t', f'q{i}', 0.0, 1), f'b{i}', i)
         # Cache holds at most _CACHE_MAX entries.
         self.assertLessEqual(len(self.server._RESULT_CACHE), bound)
         # The very first inserts were evicted.
-        self.assertIsNone(self.server._cache_get(('t', 'q0', 0.0, 1)))
+        self.assertIsNone(self._get(('t', 'q0', 0.0, 1)))
         # Recent inserts survived.
         recent_key = ('t', f'q{bound + 4}', 0.0, 1)
-        self.assertIsNotNone(self.server._cache_get(recent_key))
+        self.assertIsNotNone(self._get(recent_key))
 
     def test_clear_empties(self):
-        self.server._cache_put(('t', 'q', 0.0, 1), 'b', 1)
+        self._put(('t', 'q', 0.0, 1), 'b', 1)
         self.server._cache_clear()
-        self.assertIsNone(self.server._cache_get(('t', 'q', 0.0, 1)))
+        self.assertIsNone(self._get(('t', 'q', 0.0, 1)))
 
     def test_disabled_via_env_returns_none(self):
         os.environ['DAECORE_RESULT_CACHE'] = '0'
         # Even after put, get returns None when disabled.
-        self.server._cache_put(('t', 'q', 0.0, 1), 'b', 1)
-        self.assertIsNone(self.server._cache_get(('t', 'q', 0.0, 1)))
+        self.assertFalse(self._put(('t', 'q', 0.0, 1), 'b', 1))
+        self.assertIsNone(self._get(('t', 'q', 0.0, 1)))
 
-    def test_mtime_invalidation(self):
-        # Pin the watermark to a known finite value so the test controls the
-        # whole test flow (setUp's `inf` would mask the bump).
-        self._index_path.touch()
+    def test_in_generation_database_change_invalidates(self):
         os.utime(self._index_path, (1000.0, 1000.0))
-        self.server.server_cache.set_index_mtime(1000.0)
+        self.server.server_cache.mark_index_refreshed(self._index_path)
 
         key = ('t', 'q', 0.0, 1)
-        self.server._cache_put(key, 'OLD', 1)
+        self._put(key, 'OLD', 1)
 
-        # First get at the watermark is a hit. The 3-tuple mirrors the
+        # First get at the bound identity is a hit. The 3-tuple mirrors the
         # (body, hits, results) write path.
-        self.assertEqual(self.server._cache_get(key), ('OLD', 1, None))
+        self.assertEqual(self._get(key), ('OLD', 1, None))
 
-        # Bump mtime past the watermark — next get must invalidate.
+        # An in-place delta keeps generation=-1 but changes the database
+        # fingerprint, so the next get must invalidate.
         os.utime(self._index_path, (2000.0, 2000.0))
-        self.assertIsNone(self.server._cache_get(key))
+        self.assertIsNone(self._get(key))
+
+    def test_generation_flip_invalidates_even_when_file_stats_collide(self):
+        from daecore.storage.index_generations import (
+            generation_path,
+            pointer_path,
+        )
+
+        base = self._index_path
+        base.unlink()
+        fixed_mtime = 1_000_000_000.0
+
+        def publish(generation: int) -> None:
+            generation_file = generation_path(base, generation)
+            generation_file.write_bytes(b'same-size')
+            os.utime(generation_file, (fixed_mtime, fixed_mtime))
+            pointer = pointer_path(base)
+            pointer.write_text(
+                json.dumps({
+                    'schema': 1,
+                    'generation': generation,
+                    'filename': generation_file.name,
+                    'created_at': 111.0,
+                }),
+                encoding='utf-8',
+            )
+            os.utime(pointer, (fixed_mtime, fixed_mtime))
+
+        publish(1)
+        self.server.server_cache.mark_index_refreshed(base)
+        key = ('t', 'q', 0.0, 1)
+        self._put(key, 'GEN-1', 1)
+        self.assertEqual(self._get(key), ('GEN-1', 1, None))
+
+        publish(2)
+        self.assertIsNone(self._get(key))
+
+    def test_result_started_on_prior_generation_is_not_cached_after_flip(self):
+        from daecore.storage.index_generations import generation_path, pointer_path
+
+        base = self._index_path
+        base.unlink()
+
+        def publish(generation: int) -> None:
+            generation_file = generation_path(base, generation)
+            generation_file.write_bytes(f'gen-{generation}'.encode())
+            pointer_path(base).write_text(
+                json.dumps({
+                    'schema': 1,
+                    'generation': generation,
+                    'filename': generation_file.name,
+                    'created_at': float(generation),
+                }),
+                encoding='utf-8',
+            )
+
+        publish(1)
+        key = ('t', 'slow-query', 0.0, 1)
+        cached, generation_one_identity = self._lookup(key)
+        self.assertIsNone(cached)
+        self.assertIsNotNone(generation_one_identity)
+
+        publish(2)
+        stored = self.server._cache_put(
+            key,
+            'GEN-1 RESULT',
+            1,
+            expected_identity=generation_one_identity,
+        )
+
+        self.assertFalse(stored)
+        self.assertIsNone(self._get(key))
 
 
 class MetadataPropagationTests(unittest.TestCase):

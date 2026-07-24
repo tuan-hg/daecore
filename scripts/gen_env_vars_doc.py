@@ -30,9 +30,7 @@ Generated from `daecore.envconf.REGISTRY` by `scripts/gen_env_vars_doc.py`.
 Do not edit by hand — re-run the generator after changing the registry.
 
 Empty-string env values are treated as unset; the registry default
-applies. Deprecated entries are kept until a future release and emit a
-`DeprecationWarning` at first read.
-
+applies.
 '''
 
 TYPE_LABELS = {
@@ -73,15 +71,9 @@ def render() -> str:
         out.append('| Name | Type | Default | Description |')
         out.append('|---|---|---|---|')
         for name, spec in sorted(by_owner[owner]):
-            depr = ' _(deprecated)_' if spec.deprecated else ''
-            depr_since = (
-                f' — deprecated since {spec.deprecated_since}'
-                if spec.deprecated and spec.deprecated_since
-                else ''
-            )
-            description = spec.description.replace('|', '\\|') + depr_since
+            description = spec.description.replace('|', '\\|')
             out.append(
-                f'| `{name}`{depr} | {_type_label(spec.type_)} | {_default_label(spec.default)} | {description} |'
+                f'| `{name}` | {_type_label(spec.type_)} | {_default_label(spec.default)} | {description} |'
             )
         out.append('')
     return '\n'.join(out) + '\n'

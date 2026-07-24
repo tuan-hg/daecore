@@ -12,7 +12,8 @@ from datetime import UTC, datetime
 import pytest
 
 from daecore.memory.as_of import apply_as_of, parse_as_of, version_at, walk_chain
-from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+from daecore.memory.coordinates import Attention
+from daecore.memory.schema import MemoryRecord, MemoryTier
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)   # v1 born
 T1 = datetime(2026, 3, 1, tzinfo=UTC)   # v1 -> v2
@@ -21,13 +22,13 @@ NOW = datetime(2026, 9, 1, tzinfo=UTC)
 
 
 def _rec(rid, content, *, created_at, superseded_by=None, superseded_at=None,
-         invalid_at=None, state=MemoryState.SUPERSEDED, lifecycle='superseded',
+         invalid_at=None, attention=Attention.ESTABLISHED,
          types=None):
     return MemoryRecord(
-        id=rid, content=content, tier=MemoryTier.LONG, state=state,
+        id=rid, content=content, tier=MemoryTier.LONG, attention=attention,
         created_at=created_at, superseded_by=superseded_by,
         superseded_at=superseded_at, invalid_at=invalid_at,
-        lifecycle_state=lifecycle, types=types or [],
+        types=types or [],
     )
 
 
@@ -48,14 +49,14 @@ class _FakeStore:
         recs = list(self._by_id.values())
         if include_inactive:
             return recs
-        return [r for r in recs if r.state == MemoryState.ACTIVE]
+        return [r for r in recs if r.is_current and r.attention is not Attention.DORMANT]
 
 
 @pytest.fixture
 def thread():
     v1 = _rec('v1', 'alpha release', created_at=T0, superseded_by='v2', superseded_at=T1)
     v2 = _rec('v2', 'beta release', created_at=T1, superseded_by='v3', superseded_at=T2)
-    v3 = _rec('v3', 'stable release', created_at=T2, state=MemoryState.ACTIVE, lifecycle='active')
+    v3 = _rec('v3', 'stable release', created_at=T2)
     return _FakeStore([v1, v2, v3])
 
 
@@ -79,7 +80,7 @@ def test_version_at_per_t(thread, at, expected):
 
 def test_apply_as_of_keeps_head_at_now(thread):
     items = [{'memory_id': 'v3', 'text': 'stable release', 'content': 'stable release',
-              'lifecycle_state': 'active', 'score': 0.9}]
+              'attention': 'established', 'score': 0.9}]
     out, sub, drop, _ = apply_as_of(items, NOW, thread)
     assert (sub, drop) == (0, 0)
     assert out[0]['memory_id'] == 'v3' and out[0]['text'] == 'stable release'
@@ -87,13 +88,14 @@ def test_apply_as_of_keeps_head_at_now(thread):
 
 def test_apply_as_of_substitutes_predecessor(thread):
     items = [{'memory_id': 'v3', 'text': 'stable release', 'content': 'stable release',
-              'lifecycle_state': 'active', 'score': 0.9}]
+              'attention': 'established', 'score': 0.9}]
     out, sub, drop, _ = apply_as_of(items, datetime(2026, 4, 1, tzinfo=UTC), thread)
     assert (sub, drop) == (1, 0)
     assert out[0]['memory_id'] == 'v2'
     assert out[0]['text'] == 'beta release' and out[0]['content'] == 'beta release'
     assert out[0]['score'] == 0.9                 # inherits the head's slot/score
-    assert out[0]['lifecycle_state'] == 'superseded'
+    assert out[0]['attention'] == 'established'
+    assert out[0]['current'] is False
 
 
 def test_apply_as_of_drops_before_thread(thread):
@@ -145,8 +147,7 @@ def test_apply_as_of_expands_merge_into_co_valid_set():
     jan, feb, mar = (datetime(2026, m, 1, tzinfo=UTC) for m in (1, 2, 3))
     m1 = _rec('m1', 'cache for reads', created_at=jan, superseded_by='w', superseded_at=mar)
     m2 = _rec('m2', 'cache for writes', created_at=feb, superseded_by='w', superseded_at=mar)
-    w = _rec('w', 'cache for reads and writes', created_at=mar,
-             state=MemoryState.ACTIVE, lifecycle='active')
+    w = _rec('w', 'cache for reads and writes', created_at=mar)
     store = _FakeStore([m1, m2, w])
     item = {'memory_id': 'w', 'text': 'cache for reads and writes', 'score': 0.9}
     out, sub, drop, exp = apply_as_of([item], feb, store)   # feb: m1 & m2 both active
@@ -170,7 +171,7 @@ def test_convergence_flattens_and_co_valid_pick_is_deterministic(caplog):
     # walk_chain's traversal order instead of being deterministic).
     v1 = _rec('v1', 'alpha release', created_at=T0, superseded_by='v3', superseded_at=T1)
     v1b = _rec('v1b', 'alpha hotfix', created_at=T0, superseded_by='v3', superseded_at=T2)
-    v3 = _rec('v3', 'stable release', created_at=T2, state=MemoryState.ACTIVE, lifecycle='active')
+    v3 = _rec('v3', 'stable release', created_at=T2)
     store = _FakeStore([v1, v1b, v3])
     assert {r.id for r in walk_chain(store, v3)} == {'v3', 'v1', 'v1b'}
     with caplog.at_level(logging.WARNING, logger='daecore.memory.as_of'):
@@ -185,7 +186,7 @@ def test_non_nested_convergence_returns_the_branch_valid_at_t():
     jan, mar, may, jun = (datetime(2026, m, 1, tzinfo=UTC) for m in (1, 3, 5, 6))
     pb = _rec('pb', 'B', created_at=jan, superseded_by='n', superseded_at=mar)
     pa = _rec('pa', 'A', created_at=may, superseded_by='n', superseded_at=jun)
-    n = _rec('n', 'N', created_at=jun, state=MemoryState.ACTIVE, lifecycle='active')
+    n = _rec('n', 'N', created_at=jun)
     store = _FakeStore([pb, pa, n])
     got = version_at(walk_chain(store, n), datetime(2026, 2, 1, tzinfo=UTC))
     assert got is not None and got.id == 'pb'
@@ -194,8 +195,7 @@ def test_non_nested_convergence_returns_the_branch_valid_at_t():
 def test_retire_without_replacement_drops_after_invalid_at():
     # A head retired with no successor (superseded_at None, invalid_at set) is
     # current until invalid_at, then dropped.
-    retired = _rec('r', 'gone', created_at=T0, invalid_at=T2,
-                   state=MemoryState.SUPERSEDED, lifecycle='superseded')
+    retired = _rec('r', 'gone', created_at=T0, invalid_at=T2)
     store = _FakeStore([retired])
     chain = walk_chain(store, retired)
     assert version_at(chain, T1).id == 'r'           # before invalid_at
@@ -228,10 +228,10 @@ def test_resolve_history_recovers_superseded_predecessor_behind_active_noise():
     pdec = _rec('pdec', 'widget note', created_at=T0, types=['decision'],
                 superseded_by='head_dec', superseded_at=T2)            # weak overlap, SUPERSEDED
     head_dec = _rec('head_dec', 'unrelated current text', created_at=T2,
-                    types=['decision'], state=MemoryState.ACTIVE, lifecycle='active')
+                    types=['decision'])
     noise = [
         _rec(f'n{i}', 'widget alpha beta gamma delta extra', created_at=T0,
-             types=['observation'], state=MemoryState.ACTIVE, lifecycle='active')  # strong, ACTIVE
+             types=['observation'])  # strong, current
         for i in range(60)
     ]
     store = _FakeStore([pdec, head_dec, *noise])

@@ -281,7 +281,7 @@ class ResolveContextPathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             doc = Path(tmp) / 'doc.md'
             doc.write_text('hi', encoding='utf-8')
-            from daecore.config import Config, FusionConfig, GraphConfig
+            from daecore.config import Config, FusionConfig
             cfg = Config(
                 repo_root=Path(tmp),
                 config_path=None,
@@ -289,14 +289,13 @@ class ResolveContextPathTests(unittest.TestCase):
                 embedder_model='x', reranker_model='y',
                 fusion=FusionConfig(),
                 sources=(),
-                graph=GraphConfig(),
             )
             resolved = server._resolve_context_path(str(doc), cfg)
         self.assertIsInstance(resolved, Path)
 
     def test_path_outside_repo_root_rejected(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
-        from daecore.config import Config, FusionConfig, GraphConfig
+        from daecore.config import Config, FusionConfig
         with tempfile.TemporaryDirectory() as repo_dir, tempfile.TemporaryDirectory() as outside_dir:
             outside_doc = Path(outside_dir) / 'doc.md'
             outside_doc.write_text('hi', encoding='utf-8')
@@ -307,7 +306,6 @@ class ResolveContextPathTests(unittest.TestCase):
                 embedder_model='x', reranker_model='y',
                 fusion=FusionConfig(),
                 sources=(),
-                graph=GraphConfig(),
             )
             result = server._resolve_context_path(str(outside_doc), cfg)
         self.assertIsInstance(result, str)
@@ -317,7 +315,7 @@ class ResolveContextPathTests(unittest.TestCase):
 class CollectTermsTests(unittest.TestCase):
     def test_description_and_headings_extracted(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
-        from daecore.config import Config, FusionConfig, GraphConfig
+        from daecore.config import Config, FusionConfig
         cfg = Config(
             repo_root=Path('.'),
             config_path=None,
@@ -325,7 +323,6 @@ class CollectTermsTests(unittest.TestCase):
             embedder_model='x', reranker_model='y',
             fusion=FusionConfig(),
             sources=(),
-            graph=GraphConfig(),
         )
         content = (
             'description: review webhook flow\n'
@@ -512,7 +509,9 @@ class SearchSourceQueryVariantTests(unittest.TestCase):
         self.assertNotIn('source_filter', calls['kwargs'])
         self.assertEqual(calls['kwargs']['top_k'], 5)
         self.assertEqual(calls['kwargs']['top_n'], 20)
-        # The global search is unfiltered by source but pinned to corpus-class
-        # rows (memory records are a separate channel).
-        self.assertEqual(calls['facet_args'], (None, {'memory_classes': ['corpus']}))
+        # The global search is unfiltered by source and by facet; corpus-only
+        # membership is structural — `_rowids_for_facets` returns corpus rowids
+        # exclusively (memory rows come from `_rowids_for_memory`, a separate
+        # channel) and serving always narrows to live corpus_state.
+        self.assertEqual(calls['facet_args'], (None, {'corpus_state': 'live'}))
         self.assertEqual(calls['kwargs']['facet_rowids'], {1, 2, 3})

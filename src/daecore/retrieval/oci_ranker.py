@@ -1,24 +1,19 @@
-"""Second-stage coordinate-conditioned ranking over the fused candidate pool.
+"""Second-stage relevance ranking over the fused candidate pool.
 
-Reorders the hybrid pipeline's fused top-N pool using each row's ontological
-coordinates (facets, provenance authority, lifecycle, recency, zone). Three
-contract guarantees, in priority order:
+Reorders the hybrid pipeline's fused top-N pool using calibrated retrieval
+features (facet affinity, recency, and zone). Three contract guarantees, in
+priority order:
 
 1. Membership-monotone: the ranker returns a permutation of the pool it was
    given — it never adds, drops, or threshold-filters candidates. Membership
    changes belong to the explicit filter/threshold/slice mechanics around it.
 2. Null-axis rule: an axis missing on either the query context or the
-   candidate row contributes exactly zero — neither boost nor penalty. One
-   deliberate exception: a corpus row with no authority stamp is canonical
-   by the epistemic bridge contract (None -> canonical), not unknown. A pool
-   with no coordinate data still keeps its incoming (fused) order
-   byte-identically — the normalization is uniform and ties keep incoming
-   order.
-3. Provenance ladder: at equal everything-else, higher provenance authority
-   (canonical > local > imported > generated) never ranks below lower. The
-   guarantee is structural — authority uses an ascending encoding and every
-   coefficient is constrained non-negative — so no coefficient assignment can
-   violate it; tuning changes magnitudes only.
+   candidate row contributes exactly zero — neither boost nor penalty. A pool
+   with no coordinate data therefore keeps its incoming order byte-identically.
+3. Provenance is attribution only. Origin, standing, governance, attention,
+   and ledger evidence cannot become uncalibrated sort keys here. The bounded
+   origin close-call prior is intentionally disabled until its independent
+   evaluation promotes a concrete policy.
 
 Modes: 'on' (the default) reorders; 'shadow' computes and reports per-row
 feature layers without touching the order (telemetry/training rows at zero
@@ -35,25 +30,6 @@ from datetime import UTC, datetime
 
 MODES = ('off', 'shadow', 'on')
 
-# Ascending provenance ladder. Unknown labels map to None (null axis), not 0:
-# an unrecognized authority must stay neutral rather than sink to the floor.
-_AUTHORITY_LADDER = {
-    'generated': 0.0,
-    'generated_memory': 0.0,
-    'imported': 1.0 / 3.0,
-    'local': 2.0 / 3.0,
-    'canonical': 1.0,
-}
-
-_LIFECYCLE_SCORE = {
-    'active': 1.0,
-    'candidate': 0.5,
-    'superseded': 0.0,
-    'refuted': 0.0,
-    'deprecated': 0.0,
-    'archived': 0.0,
-}
-
 # Which classifier facet a tool's results should lean toward. Tools without
 # an affinity (brief, general search) leave the facet axis null.
 _TOOL_FACET_AFFINITY = {
@@ -69,9 +45,6 @@ _RECENCY_HALFLIFE_DAYS = 90.0
 FEATURE_NAMES = (
     'fused',        # incoming-order anchor, always present
     'facet_match',  # posterior mass on the tool's affine facet
-    'authority',    # provenance ladder position
-    'validation',   # earned trust (no corpus plumbing yet; null until wired)
-    'lifecycle',    # active > candidate > terminal
     'recency',      # halflife decay over corpus_date
     'zone_overlap', # query zone == row zone (needs query context)
 )
@@ -118,19 +91,9 @@ class Coefficients:
     # perturbation is net-beneficial. Revisit the magnitude if a CI-backed
     # re-tune is run.
     facet_match: float = 0.15
-    # Authority and recency magnitudes are paired-eval-calibrated against the
-    # reciprocal anchor's tail gaps: 0.02 engages cross-class lift only from
-    # ~rank 6 down, 0.01 limits recency reach to ~rank 9 down. Larger values
-    # (0.10/0.05) let deep-pool rows leapfrog into the visible window past
-    # fused-stronger candidates and regressed paired hit@20 with the CI
-    # excluding zero.
-    authority: float = 0.02
-    validation: float = 0.0
-    # Terminal lifecycle states are filtered before ranking, so a lifecycle
-    # weight at entry only rewarded stamp PRESENCE (active vs unstamped) —
-    # a metadata artifact, not relevance. Zero until calibration data earns
-    # it a magnitude.
-    lifecycle: float = 0.0
+    # Recency was paired-eval-calibrated against the reciprocal anchor's tail
+    # gaps. A 0.01 weight limits its reach to roughly rank 9 and avoids letting
+    # deep-pool rows leapfrog fused-stronger candidates.
     recency: float = 0.01
     zone_overlap: float = 0.0
 
@@ -140,8 +103,7 @@ class Coefficients:
             if value < 0:
                 raise ValueError(
                     f'coefficient {name!r} is negative ({value}); the '
-                    f'provenance-ladder guarantee requires non-negative '
-                    f'weights over ascending encodings'
+                    'ranking features must have non-negative weights'
                 )
 
     def as_dict(self) -> dict:
@@ -251,30 +213,6 @@ def extract_features(row, *, position: int, pool_size: int,
         )
     else:
         features['facet_match'] = None
-
-    authority = _row_get(row, 'authority')
-    if authority:
-        features['authority'] = _AUTHORITY_LADDER.get(str(authority))
-    else:
-        # Unstamped corpus is canonical by the epistemic bridge contract
-        # (None -> canonical); indexes built before write-time stamping
-        # carry NULL authority on every corpus row, and treating that as a
-        # null axis would let explicitly stamped imported/generated rows
-        # outrank canonical content. Memory-class rows are always stamped
-        # at projection, so a missing authority there stays a null axis.
-        memory_class = _row_get(row, 'memory_class') or 'corpus'
-        features['authority'] = (
-            _AUTHORITY_LADDER['canonical'] if memory_class == 'corpus' else None
-        )
-
-    # Earned trust lives on memory records and is not projected into result
-    # rows yet; the axis stays null (and its entry coefficient zero) until
-    # the plumbing exists, so enabling it later is a data change, not a
-    # contract change.
-    features['validation'] = None
-
-    lifecycle = _row_get(row, 'lifecycle_state')
-    features['lifecycle'] = _LIFECYCLE_SCORE.get(str(lifecycle)) if lifecycle else None
 
     corpus_date = _parse_date(_row_get(row, 'corpus_date'))
     if corpus_date is not None:

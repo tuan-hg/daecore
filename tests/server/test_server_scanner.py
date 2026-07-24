@@ -60,8 +60,8 @@ class _CapturingStore:
             metadata['scanner_unavailable'] = True
         record = types.SimpleNamespace(
             id='mem_scanner_test',
-            state=types.SimpleNamespace(value='candidate'),
-            types=['observation'],
+            attention=types.SimpleNamespace(value='candidate'),
+            content_types=['observation'],
             metadata=metadata,
         )
         if kwargs.get('_return_result'):

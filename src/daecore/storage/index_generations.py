@@ -15,12 +15,11 @@ each database its own sidecars, so that failure class cannot occur. The same
 side-by-side + atomic-flip shape is already daecore's auto-update model for
 runtime venvs.
 
-Before the one-time generation cutover, a missing pointer resolves to the bare
-base path (``index.db``). The first committed generation publishes an
-irreversible activation marker before the pointer; after that marker exists, a
-missing, malformed, or dangling pointer fails closed instead of reopening a
-stale legacy file. :func:`prune_generations` then retires the legacy file when
-no process holds it.
+Before the first generation is committed, a missing pointer resolves to the
+bare base path (``index.db``), which also supports isolated temporary database
+files. The first committed generation publishes an irreversible activation
+marker before the pointer; after that marker exists, a missing, malformed, or
+dangling pointer fails closed instead of reopening the base file.
 """
 from __future__ import annotations
 
@@ -70,7 +69,7 @@ class PointerDurabilityError(RuntimeError):
     (a failed replace is ambiguous on filesystems that can apply the rename
     before reporting the failure, and a readback failure follows a replace
     that ran), so deleting the target could strand every reader on a dangling
-    pointer that forbids legacy fallback. Callers gate cleanup on
+    pointer that forbids base-file fallback. Callers gate cleanup on
     :func:`generation_may_be_referenced` rather than reading this directly.
     """
 
@@ -175,7 +174,7 @@ def _invalid_pointer(base: str | Path, detail: str) -> None:
     if marker.exists():
         raise GenerationActivationError(
             f'generations are activated at {marker}, but the generation '
-            f'pointer is {detail}; refusing legacy {Path(base)} fallback.'
+            f'pointer is {detail}; refusing {Path(base)} base-file fallback.'
         )
 
 
@@ -200,10 +199,10 @@ def logical_index_base(path: str | Path) -> Path:
 
 
 def read_pointer(base: str | Path) -> Pointer | None:
-    """Return the installed generation or the pre-cutover ``None`` state.
+    """Return the installed generation or the not-yet-activated ``None`` state.
 
     Once the activation marker exists, an unset, invalid, or dangling pointer
-    raises :class:`GenerationActivationError`; legacy fallback is then
+    raises :class:`GenerationActivationError`; base-file fallback is then
     permanently forbidden.
     """
     pp = pointer_path(base)
@@ -239,14 +238,14 @@ def resolve_index_path(base: str | Path) -> Path:
     """The file to OPEN for the index logically located at ``base``.
 
     Pointer present and valid → its generation file; otherwise the base path
-    itself (legacy layout, or nothing built yet).
+    itself (an isolated direct database, or nothing built yet).
     """
     ptr = read_pointer(base)
     return ptr.path if ptr is not None else Path(base)
 
 
 def index_exists(base: str | Path) -> bool:
-    """Whether a readable index exists at ``base`` under either layout."""
+    """Whether a readable index exists at ``base``."""
     return resolve_index_path(base).exists()
 
 
@@ -266,7 +265,7 @@ def begin_generation(base: str | Path) -> Path:
     new build, and numbering stays monotonic. The caller's generation lease
     (which also excludes concurrent builders from this reclaim) then permits a
     verified pointer replacement to heal the installation without ever serving
-    the legacy base file.
+    the direct base file.
     """
     base = Path(base)
     try:
@@ -403,7 +402,11 @@ def _quarantine_generation(target: Path) -> tuple[Path, ...]:
     return tuple(moved)
 
 
-def verify_index_file(path: str | Path) -> None:
+def verify_index_file(
+    path: str | Path,
+    *,
+    encryption_key: bytes | None = None,
+) -> None:
     """PRAGMA quick_check gate — raise IndexIntegrityError unless 'ok'.
 
     Build success is claimed only after the artifact itself verifies: the
@@ -416,7 +419,7 @@ def verify_index_file(path: str | Path) -> None:
     try:
         from daecore import storage
 
-        conn = storage.open_db_readonly(path)
+        conn = storage.open_db_readonly(path, encryption_key=encryption_key)
         try:
             row = conn.execute('PRAGMA quick_check').fetchone()
         finally:
@@ -438,7 +441,12 @@ def verify_index_file(path: str | Path) -> None:
         )
 
 
-def commit_generation(base: str | Path, built_path: Path) -> Pointer:
+def commit_generation(
+    base: str | Path,
+    built_path: Path,
+    *,
+    encryption_key: bytes | None = None,
+) -> Pointer:
     """Verify the built file, then install it with one durable pointer write.
 
     The pointer is staged to a ``.tmp.<pid>`` file that is flushed to stable
@@ -474,23 +482,19 @@ def commit_generation(base: str | Path, built_path: Path) -> Pointer:
     if not name.startswith(prefix):
         raise ValueError(f'{built_path} is not a generation of {base}')
     generation = int(name[len(prefix):])
-    verify_index_file(built_path)
+    verify_index_file(built_path, encryption_key=encryption_key)
     crashpoint('generation-verified-pre-marker')
 
-    # Encryption posture becomes irreversible before the generation pointer is
-    # visible. A crash after publishing an encrypted pointer but before writing
-    # this marker could otherwise let the next rebuild allocate a plaintext
-    # generation on a relocated home whose global ECS marker is elsewhere.
-    # First cutover runs while the daemon is stopped; existing encrypted
-    # rebuilds already serve an encrypted predecessor.
-    from daecore.storage.index_key import mark_index_encrypted, plain_sqlite_can_read
+    from daecore.storage.index_key import plain_sqlite_can_read
 
-    if not plain_sqlite_can_read(built_path):
-        mark_index_encrypted(base, generation=generation)
+    if plain_sqlite_can_read(built_path):
+        raise GenerationActivationError(
+            f'generation {built_path} is plaintext; encrypted generations are mandatory'
+        )
 
     # Publish the irreversible generations marker BEFORE the pointer. A crash
     # in this narrow window fails closed on restart instead of reopening a
-    # stale legacy index. A subsequent retry can finish the pointer commit.
+    # stale base-file index. A subsequent retry can finish the pointer commit.
     _write_activation_marker(base)
     crashpoint('activation-marker-published')
 
@@ -505,7 +509,7 @@ def commit_generation(base: str | Path, built_path: Path) -> Pointer:
     tmp = pp.with_name(pp.name + f'.tmp.{os.getpid()}')
     # Stage the pointer durably BEFORE the rename. A flush failure here (a full
     # or failing device) aborts publication rather than renaming a pointer whose
-    # bytes may never reach disk: the activation marker already forbids legacy
+    # bytes may never reach disk: the activation marker already forbids base-file
     # fallback, so a half-published pointer must fail closed, not silently
     # install. The tmp is cleaned up so a retry starts from a clean slate.
     try:
@@ -604,7 +608,7 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     """Reclaim superseded generation files; returns the count removed.
 
     Keeps the ``keep`` newest generations (the pointer's current one always
-    survives regardless of numbering). Once a pointer exists the legacy bare
+    survives regardless of numbering). Once a pointer exists the direct bare
     ``index.db`` and orphaned ``.rebuild`` temps are retired too. Every unlink
     is best-effort: a file held open (Windows sharing violation) is skipped
     silently and reclaimed by a later prune — pruning never blocks or fails a
@@ -620,7 +624,7 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     the pointer, so superseded copies are dead weight and must not starve the
     recovery build of disk. In that state the newest numeric generation alone
     survives (a recovery build may be writing it; prune is not guaranteed the
-    generation lease) and everything else, the forbidden legacy file included,
+    generation lease) and everything else, the forbidden base file included,
     is reclaimed.
     """
     from daecore.testing.crashpoints import crashpoint
@@ -642,7 +646,7 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     survivors.add(ptr.generation)
 
     doomed = [p for g, p in gens if g not in survivors]
-    # The legacy layout's file + sidecars + any orphaned rename-era temp are
+    # The direct base file, its sidecars, and any orphaned build temp are
     # superseded the moment a pointer exists.
     doomed.extend([base, base.with_name(base.name + '.rebuild')])
     return _unlink_generation_set(doomed) + _sweep_orphaned_sidecars(base)

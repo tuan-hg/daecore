@@ -8,14 +8,15 @@ from pathlib import Path
 
 import pytest
 
+from daecore.memory.coordinates import Attention
 from daecore.memory.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
-    MemoryState,
     MemoryTier,
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 
 
 def _record(record_id: str = 'mem-1', content: str = 'durable body') -> MemoryRecord:
@@ -24,17 +25,13 @@ def _record(record_id: str = 'mem-1', content: str = 'durable body') -> MemoryRe
         id=record_id,
         content=content,
         tier=MemoryTier.LONG,
-        state=MemoryState.CANDIDATE,
-        source='test',
-        types=['mechanism'],
+        attention=Attention.CANDIDATE,
+        content_types=['mechanism'],
         created_at=now,
         updated_at=now,
         last_activated_at=now,
         observed_at=now,
         content_type='mechanism',
-        epistemic_class='agent_authored',
-        lifecycle_state='active',
-        validation_status='unverified',
     )
 
 
@@ -48,7 +45,19 @@ def _event(record_id: str = 'mem-1') -> MemoryEvent:
 
 
 def _backend(tmp_path) -> SqlcipherBackend:
-    return SqlcipherBackend(tmp_path / 'memory', b'q' * 32)
+    backend = SqlcipherBackend(tmp_path / 'memory', b'q' * 32)
+    _OPEN_BACKENDS.append(backend)
+    return backend
+
+
+_OPEN_BACKENDS: list[SqlcipherBackend] = []
+
+
+@pytest.fixture(autouse=True)
+def _close_backends():
+    yield
+    while _OPEN_BACKENDS:
+        _OPEN_BACKENDS.pop().close()
 
 
 def _run_abrupt_writer(memory_dir: Path, mode: str) -> subprocess.CompletedProcess[str]:
@@ -68,9 +77,9 @@ from daecore.memory.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
-    MemoryState,
     MemoryTier,
 )
+from daecore.memory.coordinates import Attention
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -83,17 +92,13 @@ record = MemoryRecord(
     id='abrupt-record',
     content='acknowledged durable body',
     tier=MemoryTier.LONG,
-    state=MemoryState.CANDIDATE,
-    source='test',
-    types=['mechanism'],
+    attention=Attention.CANDIDATE,
+    content_types=['mechanism'],
     created_at=now,
     updated_at=now,
     last_activated_at=now,
     observed_at=now,
     content_type='mechanism',
-    epistemic_class='agent_authored',
-    lifecycle_state='active',
-    validation_status='unverified',
 )
 backend = SqlcipherBackend(memory_dir, b'q' * 32)
 if mode == 'commit':
@@ -128,7 +133,7 @@ os._exit(0)
     )
 
 
-def test_schema_v3_adds_encrypted_outbox_and_stamp_ledger(tmp_path) -> None:
+def test_current_schema_includes_encrypted_outbox_and_stamp_ledger(tmp_path) -> None:
     backend = _backend(tmp_path)
     conn = backend._connection()
     tables = {
@@ -138,7 +143,7 @@ def test_schema_v3_adds_encrypted_outbox_and_stamp_ledger(tmp_path) -> None:
         ).fetchall()
     }
     assert {'projection_outbox', 'stamp_ledger'} <= tables
-    assert backend.get_meta('encrypted_schema_version') == '3'
+    assert backend.get_meta('encrypted_schema_version') == str(ENCRYPTED_SCHEMA_VERSION)
     record_columns = {
         row['name'] for row in conn.execute('PRAGMA table_info(records)').fetchall()
     }
@@ -360,13 +365,13 @@ def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
 
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')
-def test_commit_rekey_replaces_stale_outbox_with_current_records(tmp_path) -> None:
+def test_snapshot_replacement_rebuilds_outbox_from_current_records(tmp_path) -> None:
     backend = _backend(tmp_path)
     old = _record('old', 'old body')
     new = _record('new', 'replacement body')
     backend.commit_remember(old, _event('old'))
 
-    backend.commit_rekey(
+    backend.replace_snapshot_contents(
         records={new.id: new},
         events=[],
         edges={},
@@ -388,7 +393,7 @@ def test_snapshot_restore_keeps_an_undrained_forget_delete_obligation(
     """A restore must not cancel an earlier forget's pending delete.
 
     The forgotten record is already out of the records table, so a
-    rebuild-from-current-records (what `commit_rekey` does) drops its
+    rebuild-from-current-records would drop its
     `delete` obligation entirely and the forgotten content keeps being
     served from the retrieval index.
     """

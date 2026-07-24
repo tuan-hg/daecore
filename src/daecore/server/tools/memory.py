@@ -12,7 +12,6 @@ import time
 
 from mcp.server.fastmcp import Context
 
-from daecore.memory.coordinates import EpistemicClass
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
 
@@ -56,7 +55,7 @@ def _format_remember_success_body(
     )
     lines = [
         f"Stored `{record_id}`",
-        f"status: {stored_record.state.value} | facets: "
+        f"attention: {stored_record.attention.value} | facets: "
         f"{', '.join(stored_record.types) or 'observation'}",
         f'durability: {durability}',
         f"workspace: {workspace_label}",
@@ -94,6 +93,7 @@ def recall_memory(
     query: str,
     max_results: int = 20,
     include_candidates: bool = True,
+    include_dormant: bool = False,
     include_superseded: bool = False,
     as_of: str | None = None,
     ctx: Context | None = None,
@@ -101,41 +101,33 @@ def recall_memory(
     """Hybrid search over generated adaptive memory (peer source to canonical recalls).
 
     **Intent it answers:** what has this Daecore installation remembered about <topic>?
-    Returns lifecycle-gated memory items with their tier / state / authority
-    surfaced, so the calling agent can weigh them against canonical evidence.
+    Returns recallable memory items with their origin and attention labels
+    surfaced, so the calling agent can weigh them against corpus evidence.
 
     **Use when:** an agent wants memory-specific introspection ("what has been
     learned about X?", "is there an active note on Y?") without going through
     the unified composer. Canonical context is NOT layered in — call
-    `brief(task)` instead for canonical + memory in
-    one packet with authority precedence rendered.
+    `brief(task)` instead for corpus + memory in one packet.
 
-    **Authority:** results carry `authority='generated_memory'`. Treat as
-    lower default authority than canonical corpus, but not automatically wrong
-    on conflict: canon may be stale and generated memory may be correct.
-    Investigate evidence, recency, and provenance before resolving.
-
-    **State filter:** by default `recall_memory` includes candidates
-    so freshly-written memories (which land in `state='candidate'` under the
-    tiered-trust policy) can surface and feed the promotion gate
-    via `activate(query=)` — without this, the cold-start case where
-    the first agent recall after a write would filter out every
-    record. The lifecycle scoring already penalises CANDIDATE records
-    by -0.14 so they rank lower than ACTIVE / VALIDATED ones; agents
-    can read the `state` and `authority` labels on each result.
+    **Attention filter:** by default `recall_memory` includes candidates
+    so freshly-written memories (which land in `attention='candidate'` under the
+    attention policy) can surface. Retrieval itself never establishes them;
+    delivery credit remains disabled until its separate receipt policy ships.
+    The durability scorer penalises candidates by -0.14, and each result carries
+    its attention label.
     Pass `include_candidates=False` to match the stricter
     `brief` gating (e.g., when feeding canonical-
     augmented context to a downstream consumer that should see only
-    promoted memories). Overload-flagged memories are always
-    suppressed regardless.
+    established memories). Dormant memories remain excluded unless
+    `include_dormant=True`. Overload-flagged memories are always suppressed.
 
     **Workspace posture:** store-owned memory is installation-global. There is
     no per-call or configuration-level workspace membership selector, and
     workspace attribution is provenance rather than ranking evidence. Corpus
     workspace pins do not change memory candidates, scores, or order.
 
-    Each call activates the returned memories (recall_count++) — recall is
-    itself a lifecycle event. Caching is bypassed for the same reason.
+    The operation is read-only. Caching is bypassed because the canonical store
+    can change independently of the corpus index.
 
     Args:
         query: a natural-language question. Same shape constraints as
@@ -148,6 +140,7 @@ def recall_memory(
             is reaped from the index, so it never surfaces as its own result.
             Default False; the cheap winner-side provenance (`correction`:
             corrected id + reason) is always present.
+        include_dormant: opt in to dormant current records (default False).
         as_of: ISO-8601 timestamp for bi-temporal recall — return each memory
             at the version current at that time (supersession-aware). Omit for
             current state.
@@ -184,12 +177,9 @@ def recall_memory(
     memory_context = retrieve_memory_context(
         store, query, limit=max_results,
         include_candidates=include_candidates,
+        include_dormant=include_dormant,
         include_superseded=include_superseded,
         searcher=_searcher, query_embedding=_q_emb,
-        # An as_of query is a read-only historical view ("what was believed at
-        # T?"); it must NOT reinforce or promote today's active head. Suppress
-        # activation on the time-travel path; normal recall still activates.
-        record_activation=(as_of_dt is None),
     )
     items = memory_context.get('items', [])
 
@@ -204,7 +194,11 @@ def recall_memory(
         # archived/quarantined memories never resurface.
         from daecore.memory.as_of import resolve_history
         items, _sub, _drop, _exp = resolve_history(
-            items, query, as_of_dt, store, limit=max_results,
+            items,
+            query,
+            as_of_dt,
+            store,
+            limit=max_results,
         )
         as_of_note = (
             f"\n\n_as_of {as_of}: substituted {_sub}, dropped {_drop}, "
@@ -329,7 +323,7 @@ def remember(
     use `brief` as a substitute; `brief` is retrieval-only and will not persist
     memory.
 
-    **Trust model:** writes from this tool land in `state='candidate'` under
+    **Trust model:** writes from this tool land in `attention='candidate'` under
     the tiered-trust policy. Promotion to `state='active'`
     (visible to default `recall_memory` filters) happens automatically
     when the same record surfaces under at least 2 distinct queries —
@@ -378,8 +372,6 @@ def remember(
     _request_cwd = _s._extract_request_cwd(ctx)
     resolved_workspace_id = _s._resolve_active_workspace(cwd=_request_cwd)
 
-    from daecore.memory.schema import MemoryState
-
     scanner_flagged = False
     scanner_unavailable = False
 
@@ -399,10 +391,10 @@ def remember(
 
     store = _s._get_memory_store()
     remember_kwargs = {
-        'state': MemoryState.CANDIDATE,
+        'attention': 'candidate',
         'workspace_id': resolved_workspace_id,
-        '_stamped_source': agent_runtime,
-        'epistemic_class': EpistemicClass.AGENT_AUTHORED.value,
+        'producer_kind': 'agent_write',
+        'producer_id': agent_runtime,
         'scanner_flagged': scanner_flagged,
         'scanner_unavailable': scanner_unavailable,
     }
@@ -436,7 +428,7 @@ def remember(
         stored,
         workspace_label=_workspace_attribution_label(resolved_workspace_id),
         agent_runtime=agent_runtime,
-        durable_outbox=(store.backend_kind == 'sqlcipher'),
+        durable_outbox=True,
     )
     body += f'\ndisposition: {outcome.disposition.value}'
     if outcome.degradation_codes:
@@ -458,6 +450,7 @@ def brief(
     ctx: Context | None = None,
     max_corpus: int = 10,
     max_memory: int = 10,
+    include_dormant: bool = False,
     source_profile: str | None = None,
     as_of: str | None = None,
     format: str = 'markdown',
@@ -488,6 +481,7 @@ def brief(
             vocabulary.
         max_corpus: total canonical-corpus chunks across all sources (default 10).
         max_memory: lifecycle-gated memory items (default 10).
+        include_dormant: opt in to dormant current memories (default False).
         source_profile: optional retrieval profile for automatic context
             injectors. `reflex_actionable` searches trap-log sources
             (lessons/errors) only; `reflex_planning` searches
@@ -561,11 +555,9 @@ def brief(
             _s._get_memory_store(),
             query,
             limit=max_memory,
+            include_dormant=include_dormant,
             searcher=_s._get_searcher(),
             query_embedding=q,
-            # as_of is a read-only historical view — do not activate / promote
-            # the current heads on a time-travel query.
-            record_activation=(as_of_dt is None),
         )
     except (OSError, MemoryStoreWriteError) as exc:
         memory_context = {

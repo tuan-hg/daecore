@@ -1,17 +1,16 @@
 """Stage 2 Infer — retrieve over both surfaces, normalize, OCI-rank."""
 from __future__ import annotations
 
-from daecore.memory.schema import MemoryRecord, MemoryTier
 from daecore.salience.infer import infer_candidates
 from daecore.salience.situation import SituationVector
+from tests._helpers.records import make_record
 
 
-def _rec(rid, *, content='c', epistemic_class=None, zone='unanchored',
-         code_anchors=None, action_vector=None, metadata=None) -> MemoryRecord:
-    return MemoryRecord(
-        id=rid, content=content, tier=next(iter(MemoryTier)),
-        epistemic_class=epistemic_class, zone=zone,
-        code_anchors=list(code_anchors or []), action_vector=action_vector,
+def _rec(rid, *, content='c', zone='unanchored', code_anchors=None,
+         metadata=None):
+    return make_record(
+        content, id=rid, zone=zone,
+        code_anchors=list(code_anchors or []),
         metadata=dict(metadata or {}),
     )
 
@@ -33,7 +32,7 @@ class _FakeBackend:
 
 
 def test_infer_normalizes_both_surfaces():
-    rec = _rec('m1', content='gen lesson', epistemic_class='canonical', zone='payments')
+    rec = _rec('m1', content='gen lesson', zone='payments')
     backend = _FakeBackend(
         items=[{'memory_id': 'm1', 'score': 0.8}],
         records={'m1': rec},
@@ -41,11 +40,15 @@ def test_infer_normalizes_both_surfaces():
     )
     out = infer_candidates(SituationVector(prompt='refund', zone='payments'), backend)
     assert len(out) == 2
-    assert {c.source for c in out} == {'generated_memory', 'canonical_corpus'}
+    assert {c.source for c in out} == {'generated_memory', 'corpus'}
     gen = next(c for c in out if c.source == 'generated_memory')
-    assert gen.content == 'gen lesson' and gen.epistemic_class == 'canonical'
-    corp = next(c for c in out if c.source == 'canonical_corpus')
-    assert corp.epistemic_class == 'canonical' and corp.zone == 'unanchored'
+    assert gen.content == 'gen lesson' and gen.zone == 'payments'
+    assert gen.origin == 'authored' and gen.standing == 'provisional'
+    assert gen.attention == 'established'
+    corp = next(c for c in out if c.source == 'corpus')
+    # An unstamped corpus hit resolves to the declared entry channel.
+    assert corp.origin == 'declared' and corp.standing == 'canonical'
+    assert corp.attention is None and corp.zone == 'unanchored'
 
 
 def test_infer_empty_prompt_returns_empty():
@@ -61,7 +64,7 @@ def test_infer_skips_items_without_a_record():
 def test_infer_preserves_raw_scores_and_orders_by_bias():
     # OCI bias drives the ORDER, but each candidate keeps its RAW relevance score
     # (not the min-max-normalized ranking artifact).
-    rec = _rec('m1', content='zone match', epistemic_class='canonical', zone='payments')
+    rec = _rec('m1', content='zone match', zone='payments')
     backend = _FakeBackend(
         items=[{'memory_id': 'm1', 'score': 0.5}],
         records={'m1': rec},
@@ -69,10 +72,10 @@ def test_infer_preserves_raw_scores_and_orders_by_bias():
     )
     out = infer_candidates(SituationVector(prompt='x', zone='payments'), backend)
     gen = next(c for c in out if c.source == 'generated_memory')
-    corp = next(c for c in out if c.source == 'canonical_corpus')
+    corp = next(c for c in out if c.source == 'corpus')
     assert gen.score == 0.5          # raw relevance preserved, not inflated by ranking
     assert corp.score == 1.0         # raw relevance preserved
-    assert out[0].source == 'canonical_corpus'  # OCI order: bounded bias keeps top base first
+    assert out[0].source == 'corpus'  # OCI order: bounded bias keeps top base first
 
 
 def test_infer_single_candidate_keeps_raw_low_score():
@@ -90,9 +93,9 @@ def test_infer_no_results_returns_empty():
 
 def test_infer_withholds_scanner_flagged_record_from_firing():
     # Membrane: a scanner-flagged memory record is INERT — it must never become a
-    # firing candidate, regardless of pedigree class or score. Withheld upstream of
+    # firing candidate, regardless of provenance or score. Withheld upstream of
     # the gate, so it cannot reach the pre-attentive surface or inflate corroboration.
-    flagged = _rec('m1', content='flagged note', epistemic_class='agent_authored',
+    flagged = _rec('m1', content='flagged note',
                    metadata={'scanner_flagged': True})
     backend = _FakeBackend(
         items=[{'memory_id': 'm1', 'score': 0.9}],
@@ -105,8 +108,8 @@ def test_infer_admits_unflagged_record_alongside_flagged():
     # Record-scoped, not a blanket drop: a clean record on the same surface still
     # becomes a candidate while only the flagged one is withheld (even though the
     # flagged record carries the higher score).
-    clean = _rec('ok', content='clean note', epistemic_class='agent_authored')
-    flagged = _rec('bad', content='flagged note', epistemic_class='agent_authored',
+    clean = _rec('ok', content='clean note')
+    flagged = _rec('bad', content='flagged note',
                    metadata={'scanner_flagged': True})
     backend = _FakeBackend(
         items=[{'memory_id': 'ok', 'score': 0.8},
@@ -160,9 +163,11 @@ def test_daemon_backend_never_passes_a_workspace_filter(monkeypatch):
 
 
 def test_daemon_backend_inference_never_activates(monkeypatch):
-    # Salience inference is retrieval, not delivery — the backend must pass
-    # record_activation=False so a candidate that never clears the gate leaves
-    # recall counts and promotion state untouched.
+    # Salience inference is retrieval, not delivery — the backend passes ONLY
+    # the retrieval inputs (searcher + query embedding), so a candidate that
+    # never clears the gate leaves attention and the evidence ledger untouched.
+    # The retrieval composer carries no activation channel at all; the
+    # real-store test below verifies the neutrality end-to-end.
     from types import SimpleNamespace
 
     import daecore.retrieval.context_composer as composer
@@ -177,7 +182,7 @@ def test_daemon_backend_inference_never_activates(monkeypatch):
     monkeypatch.setattr(composer, 'retrieve_memory_context', fake_retrieve)
     backend = DaemonRetrievalBackend(SimpleNamespace(), store=object())
     backend.memory_items('q', limit=5)
-    assert captured['kwargs']['record_activation'] is False
+    assert set(captured['kwargs']) == {'searcher', 'query_embedding'}
 
 
 def test_daemon_backend_activation_free_on_a_real_store(tmp_path, canonical_store_authority):
@@ -191,7 +196,8 @@ def test_daemon_backend_activation_free_on_a_real_store(tmp_path, canonical_stor
 
     store = MemoryStore(SimpleNamespace(repo_root=tmp_path))
     record = store.remember('Ledger postings must use Decimal precision.')
-    store.activate(record.id, MemoryEventType.VALIDATED)
+    # VALIDATED is an operator-attributed event on the current store.
+    store.activate(record.id, MemoryEventType.VALIDATED, operator_attributed=True)
     before = store.get(record.id)
 
     backend = DaemonRetrievalBackend(SimpleNamespace(), store=store)
@@ -255,7 +261,7 @@ def test_infer_lexical_fallback_items_contribute_no_candidate():
     # Degradation identity: a lexically-scored memory item is availability
     # behavior for explicit reactive recall only — it must not become a
     # proactive candidate (its score can never be honestly thresholded).
-    rec = _rec('m1', content='lexically recalled note', epistemic_class='canonical')
+    rec = _rec('m1', content='lexically recalled note')
     backend = _FakeBackend(
         items=[{'memory_id': 'm1', 'score': 2.4, 'score_kind': 'lexical_overlap'}],
         records={'m1': rec},
@@ -264,7 +270,7 @@ def test_infer_lexical_fallback_items_contribute_no_candidate():
 
 
 def test_infer_threads_score_kind_onto_candidates():
-    rec = _rec('m1', content='hybrid note', epistemic_class='canonical')
+    rec = _rec('m1', content='hybrid note')
     backend = _FakeBackend(
         items=[{'memory_id': 'm1', 'score': 0.7, 'score_kind': 'hybrid_fused'}],
         records={'m1': rec},
@@ -272,7 +278,7 @@ def test_infer_threads_score_kind_onto_candidates():
     )
     out = infer_candidates(SituationVector(prompt='x'), backend)
     gen = next(c for c in out if c.source == 'generated_memory')
-    corp = next(c for c in out if c.source == 'canonical_corpus')
+    corp = next(c for c in out if c.source == 'corpus')
     assert gen.score_kind == 'hybrid_fused' and gen.score == 0.7
     assert corp.score_kind == 'corpus_fused'
 

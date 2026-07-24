@@ -1,7 +1,7 @@
 """Shared utility helpers for the Daecore MCP server.
 
-Covers file-context term extraction, path validation, memory health
-rendering, and JSONL counting. No dependency on daecore.server.__init__
+Covers file-context term extraction, path validation, and memory health
+rendering. No dependency on daecore.server.__init__
 so these can be imported without triggering a circular import.
 """
 from __future__ import annotations
@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from daecore.config import Config
-from daecore.memory.schema import MemoryState
+from daecore.memory.coordinates import Attention
 
 
 def _collect_terms(content: str, config: Config) -> list[str]:
@@ -44,17 +44,6 @@ def _resolve_context_path(file_path: str, config: Config) -> Path | str:
     return resolved
 
 
-def _count_jsonl_lines(path: Path) -> int:
-    if not path.exists():
-        return 0
-    count = 0
-    with path.open('r', encoding='utf-8') as f:
-        for line in f:
-            if line.strip():
-                count += 1
-    return count
-
-
 def _count_attr(records: list, attr: str) -> dict[str, int]:
     counts: dict[str, int] = {}
     for record in records:
@@ -84,35 +73,27 @@ def _memory_health_block(config: Config) -> str:
 
         store = _server._get_memory_store()
         records = store.list_records(include_inactive=True)
-        if store.backend_kind == 'sqlcipher':
-            events = len(store.list_events())
-            edges = len(store.list_edges())
-        else:
-            events = _count_jsonl_lines(store.events_path)
-            edges = _count_jsonl_lines(store.edges_path)
+        events = len(store.list_events())
+        edges = len(store.list_edges())
         from daecore.store.outbox import MAX_PROJECTION_ATTEMPTS, summarize_pending
 
-        pending_reader = getattr(store.backend, 'pending_projection', None)
-        pending = pending_reader(limit=None) if callable(pending_reader) else []
+        pending = store.backend.pending_projection(limit=None)
         backlog = summarize_pending(pending)
-        by_state = _count_attr(records, 'state')
+        by_attention = _count_attr(records, 'attention')
         by_tier = _count_attr(records, 'tier')
-        active = sum(
-            n for state, n in by_state.items()
-            if state not in {
-                MemoryState.EXPIRED.value,
-                MemoryState.ARCHIVED.value,
-                MemoryState.SUPERSEDED.value,
-                MemoryState.QUARANTINED.value,
-            }
+        current = sum(record.is_current for record in records)
+        working = sum(
+            record.is_current and record.attention is not Attention.DORMANT
+            for record in records
         )
-        state_summary = _format_counts(by_state)
+        attention_summary = _format_counts(by_attention)
         tier_summary = _format_counts(by_tier)
         return (
             f"  memory_path:   {store.memory_dir}\n"
-            f"  memories:      {len(records)} records ({active} active), "
+            f"  memories:      {len(records)} records ({current} current, "
+            f"{working} working), "
             f"{events} events, {edges} edges\n"
-            f"  memory_state:  {state_summary or '-'}\n"
+            f"  attention:     {attention_summary or '-'}\n"
             f"  memory_tiers:  {tier_summary or '-'}\n"
             f"  outbox_pending: {backlog.count} "
             f"(failed>={MAX_PROJECTION_ATTEMPTS}: {backlog.failed_at_cap}, "

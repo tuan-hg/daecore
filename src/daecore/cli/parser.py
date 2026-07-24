@@ -66,11 +66,9 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # but it is installation machinery rather than a command family users
     # should learn from the general or developer help inventory.
     'maintenance': VisibilityClass.INTERNAL,
-    # Hidden (DEV_ONLY): serve is launcher-spawned (name FROZEN); migrate-schema
-    # is the reconcile registry's escape hatch; verify/archon are governance
-    # groups an operator never drives directly.
+    # Hidden (DEV_ONLY): serve is launcher-spawned (name FROZEN);
+    # verify/archon are governance groups an operator never drives directly.
     'serve': VisibilityClass.DEV_ONLY,
-    'migrate-schema': VisibilityClass.DEV_ONLY,
     'verify': VisibilityClass.DEV_ONLY,
     'archon': VisibilityClass.DEV_ONLY,
     # Host adapters invoke this exact-runtime bridge. It is machinery, not an
@@ -87,9 +85,6 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'recover': VisibilityClass.OPERATOR,
     'prune': VisibilityClass.OPERATOR,
     'relocate': VisibilityClass.OPERATOR,
-    'encrypt': VisibilityClass.DEV_ONLY,
-    'encrypt-index': VisibilityClass.DEV_ONLY,
-    'rekey': VisibilityClass.DEV_ONLY,
 }
 
 _REPORT_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -133,15 +128,12 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'search': VisibilityClass.OPERATOR,
     'activate': VisibilityClass.OPERATOR,
     'decay': VisibilityClass.OPERATOR,
-    'resolve-conflicts': VisibilityClass.OPERATOR,
     'reclassify': VisibilityClass.OPERATOR,
     'budget': VisibilityClass.OPERATOR,
     'graph': VisibilityClass.OPERATOR,
     'compact': VisibilityClass.OPERATOR,
     'sync-native': VisibilityClass.OPERATOR,
     # Agent-protocol + governance-internal surfaces (DEV_ONLY).
-    'conflicts': VisibilityClass.DEV_ONLY,
-    'apply-resolution': VisibilityClass.DEV_ONLY,
     'revert-correction': VisibilityClass.DEV_ONLY,
     'maintain': VisibilityClass.DEV_ONLY,
     'synthesize': VisibilityClass.DEV_ONLY,
@@ -573,7 +565,7 @@ def build_parser() -> argparse.ArgumentParser:
     # --- Data portability & backup -------------------------------------------
     export_p = store_sub.add_parser(
         'export',
-        help='Export generated memory as portable JSONL records',
+        help='Export generated memory as a portable archive',
     )
     export_p.add_argument(
         '--format',
@@ -581,7 +573,7 @@ def build_parser() -> argparse.ArgumentParser:
         default='portable',
         help='Export format (default: portable)',
     )
-    export_p.add_argument('archive', help='Output JSONL archive path')
+    export_p.add_argument('archive', help='Output portable archive path')
     export_p.add_argument(
         '--exclude-conversations',
         action='store_true',
@@ -603,35 +595,73 @@ def build_parser() -> argparse.ArgumentParser:
     export_p.set_defaults(store_func=_cli.cmd_export)
     import_p = store_sub.add_parser(
         'import',
-        help='Import portable generated-memory JSONL records and refresh',
+        help='Import portable archives or manage native-memory families',
     )
-    import_p.add_argument('archive', help='Portable JSONL archive path')
-    import_p.add_argument(
+    import_sub = import_p.add_subparsers(dest='import_cmd', required=True)
+    import_archive_p = import_sub.add_parser(
+        'archive',
+        help='Import a portable generated-memory archive and refresh',
+    )
+    import_archive_p.add_argument('archive', help='Portable archive path')
+    import_archive_p.add_argument(
         '--force',
         action='store_true',
         help='Replace existing generated-memory records',
     )
-    import_p.add_argument(
+    import_archive_p.add_argument(
         '--allow-unscanned',
         action='store_true',
         help='Admit archive records the content scanner cannot inspect '
              '(stamped scanner_unavailable). Default: refuse the import '
              'when the scanner is unavailable.',
     )
-    import_p.add_argument(
+    import_archive_p.add_argument(
         '--non-interactive',
         action='store_true',
         help='Skip TTY check + confirmation prompt; must be paired with '
              '--confirm-decrypt-import for CI use',
     )
-    import_p.add_argument(
+    import_archive_p.add_argument(
         '--confirm-decrypt-import',
         action='store_true',
         help='Acknowledge that the import will overwrite local memory and '
              're-encrypt foreign content under the local master key; must '
              'be paired with --non-interactive',
     )
-    import_p.set_defaults(store_func=_cli.cmd_import)
+    import_archive_p.set_defaults(store_func=_cli.cmd_import)
+    import_list_p = import_sub.add_parser(
+        'list',
+        help='List native-memory import families, sources, consent, and health',
+    )
+    import_list_p.add_argument(
+        '--format',
+        choices=['markdown', 'json'],
+        default='markdown',
+        help=_unstable_json_help(),
+    )
+    import_list_p.set_defaults(store_func=_cli.cmd_store_import_list)
+    import_detach_p = import_sub.add_parser(
+        'detach',
+        help='Revoke native-source consent and delete its imported records',
+    )
+    import_detach_p.add_argument('family', help='Family id from `store import list`')
+    import_detach_p.add_argument(
+        '--dry-run',
+        action='store_true',
+        help='Show the exact consent and record set without changing it',
+    )
+    import_detach_p.add_argument(
+        '--yes',
+        action='store_true',
+        help='Approve the resolved detach plan without an interactive prompt',
+    )
+    import_detach_p.add_argument(
+        '--format',
+        choices=['markdown', 'json'],
+        default='markdown',
+        help=_unstable_json_help(),
+    )
+    import_detach_p.set_defaults(store_func=_cli.cmd_store_import_detach)
     backup_p = store_sub.add_parser(
         'backup',
         help='Create a WAL-safe same-host Daecore backup directory',
@@ -855,11 +885,6 @@ def build_parser() -> argparse.ArgumentParser:
              'up to date, 3 when an update or reconcile is pending.',
     )
     update_p.add_argument(
-        '--no-refresh', action='store_true', dest='no_refresh',
-        help="Deprecated no-op: `update` never rebuilds the index (a full rebuild "
-             "is `daecore refresh`'s job). Accepted for compatibility; has no effect",
-    )
-    update_p.add_argument(
         '--no-reconcile', action='store_true', dest='no_reconcile',
         help='Skip the post-install `daecore reconcile` step (schema/embedder/'
              'classifier fingerprint diff -> refresh/reclassify). Defers every '
@@ -914,13 +939,6 @@ def build_parser() -> argparse.ArgumentParser:
         help='Emit the reconcile plan as a versioned JSON object and exit '
              '(implies --check; never runs a reconcile). Exit 0 when nothing '
              'is planned, 3 when drift is planned.',
-    )
-
-    sub.add_parser(
-        'migrate-schema',
-        help='Bring an existing index up to the current corpus schema in place '
-             '(no re-embed) when a minor migration exists; else report that a '
-             'full `daecore refresh` rebuild is required',
     )
 
     sub.add_parser(
@@ -1051,66 +1069,6 @@ def build_parser() -> argparse.ArgumentParser:
             'detected via meta.enc. Auto-enabled when meta.enc exists.'
         ),
     )
-
-    # --- store encrypt: plaintext JSONL -> encrypted store.enc ---------------
-    from daecore.cli.migrate_commands import (
-        cmd_migrate_to_encrypted as _cmd_migrate_to_encrypted,
-    )
-    encrypt_p = store_sub.add_parser(
-        'encrypt',
-        help=(
-            'Migrate plaintext JSONL memory artifacts to the encrypted '
-            'canonical store (store.enc). Default dry-run; --no-dry-run '
-            'mutates. Plaintext preserved for 7d under .migrated_plaintext/.'
-        ),
-    )
-    encrypt_p.add_argument(
-        '--no-dry-run', action='store_true',
-        help=(
-            'Mutate. Without this flag the verb prints the plan + counts '
-            'and exits without touching disk; dry-run is the default.'
-        ),
-    )
-    encrypt_p.add_argument(
-        '--confirm-cleanup', action='store_true',
-        help=(
-            'Separate verb mode: remove .migrated_plaintext/ after the '
-            '7-day grace period elapses. Refuses earlier with a clear '
-            'message.'
-        ),
-    )
-    encrypt_p.add_argument(
-        '--force-virtualized-fs', action='store_true',
-        help=(
-            'Override only the name-based OneDrive/Dropbox/GDrive advisory. '
-            'Does not override network, cloud-tagged, unknown, or indeterminate '
-            'filesystems.'
-        ),
-    )
-    encrypt_p.set_defaults(store_func=_cmd_migrate_to_encrypted)
-
-    from daecore.cli.index_migrate_commands import (
-        cmd_encrypt_index as _cmd_encrypt_index,
-    )
-    encrypt_index_p = store_sub.add_parser(
-        'encrypt-index',
-        help=(
-            'Absorb retired plaintext write artifacts and rebuild the retrieval '
-            'index as a verified encrypted generation (dry-run by default).'
-        ),
-    )
-    encrypt_index_p.add_argument(
-        '--no-dry-run', action='store_true',
-        help='Apply the one-time migration; default is a read-only inventory.',
-    )
-    encrypt_index_p.add_argument(
-        '--ingest-deadletter', action='store_true',
-        help=(
-            'Explicitly retry every retired write-queue dead-letter record. '
-            'Without this flag any dead-letter row refuses the migration.'
-        ),
-    )
-    encrypt_index_p.set_defaults(store_func=_cmd_encrypt_index)
 
     # --- verify: transparency-log integrity ----------------------------------
     verify_events_p = verify_sub.add_parser(
@@ -1421,10 +1379,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     brief_p = sub.add_parser(
         'brief',
-        help='Build an agent memory brief and reinforce included memories',
+        help='Build a read-only agent memory brief',
     )
     brief_p.add_argument('query')
     brief_p.add_argument('--limit', type=int, default=8)
+    brief_p.add_argument(
+        '--include-dormant',
+        action='store_true',
+        help='include dormant current memories',
+    )
     brief_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help(),
@@ -1440,6 +1403,11 @@ def build_parser() -> argparse.ArgumentParser:
     memory_search_p.add_argument('query')
     memory_search_p.add_argument('--tier', choices=['short', 'long'])
     memory_search_p.add_argument('--limit', type=int, default=10)
+    memory_search_p.add_argument(
+        '--include-dormant',
+        action='store_true',
+        help='include dormant current memories',
+    )
     memory_search_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help(),
@@ -1461,37 +1429,12 @@ def build_parser() -> argparse.ArgumentParser:
     memory_decay_p.add_argument('--apply', action='store_true')
     memory_decay_p.set_defaults(memory_func=_cli.cmd_memory_decay)
 
-    memory_resolve_p = memory_sub.add_parser(
-        'resolve-conflicts',
-        help='Auto-resolve generated-memory conflicts',
-    )
-    memory_resolve_p.add_argument('--apply', action='store_true')
-    memory_resolve_p.set_defaults(memory_func=_cli.cmd_memory_resolve)
-
-    memory_conflicts_p = memory_sub.add_parser(
-        'conflicts',
-        help='Emit generated-memory conflict packets for primary-agent reasoning',
-    )
-    memory_conflicts_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
-    )
-    memory_conflicts_p.set_defaults(memory_func=_cli.cmd_memory_conflicts)
-
-    memory_apply_resolution_p = memory_sub.add_parser(
-        'apply-resolution',
-        help='Apply a primary-agent conflict-resolution decision JSON file',
-    )
-    memory_apply_resolution_p.add_argument('--decision', required=True, help='Path to decision JSON')
-    memory_apply_resolution_p.add_argument('--min-confidence', type=float, default=0.70)
-    memory_apply_resolution_p.set_defaults(memory_func=_cli.cmd_memory_apply_resolution)
-
     memory_synth_p = memory_sub.add_parser('synthesize', help='Create coactivation synthesis candidates')
     memory_synth_p.add_argument('--threshold', type=int, default=2)
     memory_synth_p.add_argument('--apply', action='store_true')
     memory_synth_p.set_defaults(memory_func=_cli.cmd_memory_synthesize)
 
-    memory_budget_p = memory_sub.add_parser('budget', help='Report memory size and active cap pressure')
+    memory_budget_p = memory_sub.add_parser('budget', help='Report memory size and working cap pressure')
     memory_budget_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help(),
@@ -1509,20 +1452,20 @@ def build_parser() -> argparse.ArgumentParser:
         'map',
         help=(
             'Inventory of the generated-memory store (counts by type/tier/'
-            'lifecycle/scope, or a filtered record listing)'
+            'attention/origin, or a filtered record listing)'
         ),
     )
-    memory_map_p.add_argument('--type', help='Filter by content_type (routing facet)')
+    memory_map_p.add_argument(
+        '--type',
+        help='Filter by routing-facet membership',
+    )
     memory_map_p.add_argument(
         '--tier', choices=['short', 'long'], help='Filter by tier',
     )
     memory_map_p.add_argument(
-        '--lifecycle',
-        choices=[
-            'active', 'candidate', 'decayed', 'expired',
-            'archived', 'superseded', 'quarantined',
-        ],
-        help='Filter by runtime lifecycle state',
+        '--attention',
+        choices=['candidate', 'established', 'dormant'],
+        help='Filter by current attention state',
     )
     memory_map_p.add_argument(
         '--workspace',
@@ -1730,21 +1673,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     _finalize_help_surface(memory_sub, show_dev, _MEMORY_COMMAND_VISIBILITY)
 
-    # store rekey: collapse same-content memory records onto a content-only id.
-    from daecore.cli.migration_v2_commands import (
-        cmd_migrate_content_rekey as _cmd_migrate_content_rekey,
-    )
-    rekey_p = store_sub.add_parser(
-        'rekey',
-        help='Collapse same-content records onto a content-only id (idempotent; dry-run by default).',
-    )
-    rekey_p.add_argument(
-        '--apply',
-        action='store_true',
-        help='Write changes (default: dry-run census of would-merge groups).',
-    )
-    rekey_p.set_defaults(store_func=_cmd_migrate_content_rekey)
-
     _finalize_help_surface(store_sub, show_dev, _STORE_COMMAND_VISIBILITY)
     _finalize_help_surface(report_sub, show_dev, _REPORT_COMMAND_VISIBILITY)
     _finalize_help_surface(runtime_sub, show_dev, _RUNTIME_COMMAND_VISIBILITY)
@@ -1812,11 +1740,9 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
     """
     from daecore import cli as _cli
 
-    # `runtime` + `migrate-schema` bind by direct module reference (not
-    # re-exported via daecore.cli). `migrate-schema` is the reconcile registry's
-    # in-place index-schema escape hatch, kept top-level but hidden.
+    # `runtime` binds by direct module reference (not re-exported via
+    # daecore.cli).
     from daecore.cli.runtime_commands import cmd_runtime as _cmd_runtime
-    from daecore.cli.schema_commands import cmd_migrate_schema as _cmd_migrate_schema
     return {
         # Indexing & workspace intake
         'refresh': _cli.cmd_refresh,
@@ -1852,7 +1778,6 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         '_context-bind': _cli.cmd_context_bind,
         # Hidden (DEV_ONLY)
         'serve': _cli.cmd_serve,
-        'migrate-schema': _cmd_migrate_schema,
         'verify': _cmd_verify,
         'archon': _cmd_archon,
     }

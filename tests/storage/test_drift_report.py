@@ -1,9 +1,4 @@
-"""Per-branch characterization of ``check_version_drift`` — the typed sibling
-of ``verify_schema``. One row per drift state in the read-path serving matrix,
-asserting which lanes stay usable (dense / BM25) and the severity. The
-legacy-columns and missing-vec_chunks branches — previously exercised only by
-code inspection — get dedicated coverage here.
-"""
+"""Per-branch characterization of the current-schema serving matrix."""
 from __future__ import annotations
 
 import os
@@ -15,6 +10,22 @@ from daecore import storage
 _DIM = 768
 _MODEL = 'baseline-model'
 
+# Full current-schema chunks columns (typed) — a realistic fixture so the
+# column-completeness check sees a healthy layout. Derived from the live
+# CHUNK_COLUMNS contract so this fixture can never drift from what
+# `init_schema` builds.
+_COLUMN_TYPES = {
+    'id': 'TEXT PRIMARY KEY',
+    'facet_confidence': 'REAL',
+    'provisional': 'INTEGER',
+    'created_at': 'INTEGER',
+    'updated_at': 'INTEGER',
+}
+_ALL_COLUMNS = tuple(
+    (name, _COLUMN_TYPES.get(name, 'TEXT'))
+    for name in storage.CHUNK_COLUMNS
+)
+
 
 class CheckVersionDriftTests(unittest.TestCase):
     def setUp(self):
@@ -24,29 +35,15 @@ class CheckVersionDriftTests(unittest.TestCase):
     def tearDown(self):
         self.conn.close()
 
-    # Full current-schema chunks columns (typed) — a realistic fixture so the
-    # column-completeness check sees a healthy layout. `omit_columns` drops any
-    # to simulate a partial / older layout.
-    _ALL_COLUMNS = (
-        ('id', 'TEXT PRIMARY KEY'), ('source', 'TEXT'), ('source_path', 'TEXT'),
-        ('section_path', 'TEXT'), ('content', 'TEXT'), ('date', 'TEXT'),
-        ('type', 'TEXT'), ('title', 'TEXT'), ('metadata', 'TEXT'),
-        ('content_type', 'TEXT'), ('content_types', 'TEXT'),
-        ('lifecycle_state', 'TEXT'), ('authority', 'TEXT'),
-        ('facet_confidence', 'REAL'), ('action_vector', 'TEXT'),
-        ('facet_posteriors', 'TEXT'), ('classifier_version', 'TEXT'),
-        ('tau_version', 'TEXT'), ('memory_class', 'TEXT'), ('memory_id', 'TEXT'),
-        ('workspace_id', 'TEXT'), ('zone', 'TEXT'), ('valid_at', 'TEXT'),
-        ('invalid_at', 'TEXT'), ('corpus_date', 'TEXT'),
-        ('created_at', 'INTEGER'), ('updated_at', 'INTEGER'),
-    )
+    # `omit_columns` in `_build` drops any of the module-level _ALL_COLUMNS
+    # to simulate a partial current-token layout.
 
-    def _build(self, *, version=None, with_vec=True, with_fts=True, legacy=False,
-               embedder_dim=str(_DIM), embedder_model=_MODEL, omit_columns=()):
+    def _build(self, *, version=None, with_vec=True, with_fts=True,
+               embedder_dim=str(_DIM), embedder_model=_MODEL, omit_columns=(),
+               extra_columns=()):
         version = str(storage.SCHEMA_VERSION) if version is None else version
-        cols = [(n, t) for n, t in self._ALL_COLUMNS if n not in omit_columns]
-        if legacy:
-            cols += [('content_hash', 'TEXT'), ('context', 'TEXT')]
+        cols = [(n, t) for n, t in _ALL_COLUMNS if n not in omit_columns]
+        cols += [(name, 'TEXT') for name in extra_columns]
         col_defs = ', '.join(f'{n} {t}' for n, t in cols)
         self.conn.executescript(f'''
             CREATE TABLE chunks ({col_defs});
@@ -86,58 +83,26 @@ class CheckVersionDriftTests(unittest.TestCase):
         self.assertTrue(r.refuse)
         self.assertFalse(r.dense_usable or r.bm25_usable)
 
-    def test_schema_version_drift_serves_both_degraded(self):
-        # Canon C4 — reconcilable version drift NEVER takes recall down: an
-        # OLDER schema_version degrade-serves both lanes (best-effort, tagged),
-        # it does NOT refuse. A column the reader needs but an old layout lacks
-        # is contained by the SEARCHER into an empty degraded result at query
-        # time, not a refusal here. '13.0' is OLDER than storage.SCHEMA_VERSION
-        # (13.1); a NEWER version is a distinct refuse path.
-        self._build(version='13.0')
+    def test_retired_schema_version_refuses_both_lanes(self):
+        self._build(version='13')
         r = self._report()
-        self.assertEqual((r.kind, r.severity), ('schema-version', 'warn'))
-        self.assertTrue(r.dense_usable and r.bm25_usable)
-        self.assertTrue(r.degraded)
-        self.assertFalse(r.refuse)
+        self.assertEqual((r.kind, r.severity), ('schema-version', 'fail'))
+        self.assertFalse(r.dense_usable or r.bm25_usable)
+        self.assertTrue(r.refuse)
+        self.assertFalse(r.degraded)
 
-    def test_schema_version_drift_with_dim_mismatch_suppresses_dense(self):
-        # A schema-version drift is never MORE permissive than a bare dim
-        # mismatch: wrong-shape vectors still suppress dense, BM25 still serves.
-        self._build(version='13.0', embedder_dim='512')
-        r = self._report()
-        self.assertEqual(r.kind, 'schema-version')
-        self.assertEqual((r.dense_usable, r.bm25_usable), (False, True))
-        self.assertTrue(r.degraded)
-        self.assertFalse(r.refuse)
-
-    def test_schema_version_drift_with_model_mismatch_suppresses_dense(self):
-        self._build(version='13.0', embedder_model='other-model')
-        r = self._report()
-        self.assertEqual(r.kind, 'schema-version')
-        self.assertEqual((r.dense_usable, r.bm25_usable), (False, True))
-        self.assertTrue(r.degraded)
-        self.assertFalse(r.refuse)
-
-    def test_partial_schema_current_version_degrades_not_healthy(self):
-        # Codex #2: a CURRENT-version index missing a column the reader SELECTs
-        # (a partial / interrupted migration) must NOT read healthy. It
-        # degrade-serves both lanes at 'partial-schema' WARN so the doctor names
-        # the fix; the searcher contains the missing-column fault into an empty
-        # degraded result at query time.
+    def test_partial_schema_current_version_refuses(self):
         self._build(omit_columns=('source_path',))
         r = self._report()
-        self.assertEqual((r.kind, r.severity), ('partial-schema', 'warn'))
-        self.assertTrue(r.dense_usable and r.bm25_usable)
-        self.assertTrue(r.degraded)
-        self.assertFalse(r.refuse)
+        self.assertEqual((r.kind, r.severity), ('schema-columns', 'fail'))
+        self.assertFalse(r.dense_usable or r.bm25_usable)
+        self.assertTrue(r.refuse)
         self.assertIn('source_path', r.message)
 
     def test_missing_core_column_refuses(self):
-        # No `content` column → nothing retrievable can be built: a hard refusal
-        # like a missing chunks table, distinct from a reconcilable partial layout.
         self._build(omit_columns=('content',))
         r = self._report()
-        self.assertEqual((r.kind, r.severity), ('unusable', 'fail'))
+        self.assertEqual((r.kind, r.severity), ('schema-columns', 'fail'))
         self.assertTrue(r.refuse)
         self.assertFalse(r.dense_usable or r.bm25_usable)
 
@@ -158,22 +123,25 @@ class CheckVersionDriftTests(unittest.TestCase):
         self.assertEqual(set(storage.CURRENT_CHUNK_COLUMNS), actual)
 
     def test_future_schema_version_refuses_both_lanes(self):
-        # A schema NEWER than this daecore understands is not degrade-and-
-        # serve like an older/unknown version — the on-disk layout of a
-        # future daecore's index is not ours to assume safe to read.
         self._build(version=str(storage.SCHEMA_VERSION + 1))
         r = self._report()
-        self.assertEqual((r.kind, r.severity), ('schema-future', 'fail'))
+        self.assertEqual((r.kind, r.severity), ('schema-version', 'fail'))
         self.assertFalse(r.dense_usable or r.bm25_usable)
         self.assertTrue(r.refuse)
         self.assertFalse(r.degraded)
-        self.assertIn('daecore update', r.message)
-        self.assertNotIn('Upgrade daecore', r.message)
 
-    def test_multi_digit_minor_version_is_compared_component_wise(self):
-        self._build(version='13.10')
+    def test_opaque_schema_version_refuses_without_ordering_it(self):
+        self._build(version='future-preview')
         r = self._report()
-        self.assertEqual((r.kind, r.severity), ('schema-future', 'fail'))
+        self.assertEqual((r.kind, r.severity), ('schema-version', 'fail'))
+        self.assertTrue(r.refuse)
+
+    def test_missing_schema_version_refuses(self):
+        self._build()
+        self.conn.execute("DELETE FROM daecore_meta WHERE key = 'schema_version'")
+        self.conn.commit()
+        r = self._report()
+        self.assertEqual((r.kind, r.severity), ('schema-version', 'fail'))
         self.assertTrue(r.refuse)
 
     def test_missing_fts_with_dim_mismatch_is_unusable(self):
@@ -187,13 +155,10 @@ class CheckVersionDriftTests(unittest.TestCase):
         self.assertFalse(r.dense_usable or r.bm25_usable)
         self.assertTrue(r.refuse)
 
-    def test_legacy_columns_with_missing_fts_is_unusable(self):
-        # Regression: the old legacy-columns branch returned bm25_usable=True
-        # unconditionally, even when chunks_fts was absent — the searcher
-        # would then hit a missing FTS table and return a silent empty result.
-        self._build(legacy=True, with_fts=False)
+    def test_unexpected_column_with_missing_fts_refuses(self):
+        self._build(extra_columns=('obsolete_field',), with_fts=False)
         r = self._report()
-        self.assertEqual((r.kind, r.severity), ('unusable', 'fail'))
+        self.assertEqual((r.kind, r.severity), ('schema-columns', 'fail'))
         self.assertFalse(r.dense_usable or r.bm25_usable)
         self.assertTrue(r.refuse)
 
@@ -209,12 +174,12 @@ class CheckVersionDriftTests(unittest.TestCase):
         r = self._report()
         self.assertIs(r, storage._OK_REPORT)
 
-    def test_legacy_columns_serves_bm25_only(self):
-        self._build(legacy=True)
+    def test_unexpected_column_refuses_both_lanes(self):
+        self._build(extra_columns=('obsolete_field',))
         r = self._report()
-        self.assertEqual(r.kind, 'legacy-columns')
-        self.assertEqual((r.dense_usable, r.bm25_usable), (False, True))
-        self.assertTrue(r.degraded)
+        self.assertEqual((r.kind, r.severity), ('schema-columns', 'fail'))
+        self.assertFalse(r.dense_usable or r.bm25_usable)
+        self.assertTrue(r.refuse)
 
     def test_missing_vec_chunks_serves_bm25_only(self):
         self._build(with_vec=False)

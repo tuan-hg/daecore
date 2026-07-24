@@ -147,7 +147,7 @@ def test_semantic_contract_binds_workspace_induction_sidecars(tmp_path: Path) ->
 
 
 def test_config_signature_ignores_metadata_only_sidecar_touch(tmp_path: Path) -> None:
-    from daecore.config import Config, FusionConfig, GraphConfig
+    from daecore.config import Config, FusionConfig
 
     sidecar = tmp_path / ".daecore" / "induced-rules.json"
     sidecar.parent.mkdir()
@@ -160,7 +160,6 @@ def test_config_signature_ignores_metadata_only_sidecar_touch(tmp_path: Path) ->
         reranker_model="native-test-reranker",
         fusion=FusionConfig(),
         sources=(),
-        graph=GraphConfig(),
     )
 
     before = config.index_signature(full=True)

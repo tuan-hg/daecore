@@ -5,33 +5,47 @@ INFO when `[discovery] cascade` is defaulting AND has broadened a
 workspace's indexed corpus beyond its declared `[[sources]]`. See the
 check's own docstring in `daecore.doctor.checks` for the full detection
 rationale (why `discovered_by` can't be queried back out of `chunks`, why
-`memory_class = 'corpus'` is required in the WHERE clause, etc.).
+`memory_id IS NULL` is required in the WHERE clause, etc.).
 """
 from __future__ import annotations
 
 
-def _make_index(tmp_path, rows):
-    """rows: (source, source_path, memory_class) tuples.
+def _make_index(tmp_path, rows, *, with_memory_row=False):
+    """rows: (source, source_path) corpus tuples.
 
-    Minimal ad-hoc `chunks` table carrying only the columns
-    `_check_discovery_cascade_notice`'s query touches -- mirrors
-    `test_source_quality_band.py`'s `_make_index` idiom for its sibling
-    check. Returns the db path.
+    Builds a real current-schema index (`init_schema` + fully projected
+    corpus rows) so the check's live query — which scopes on `memory_id`,
+    `served_to`, and `invalid_at` — sees the columns it reads in
+    production. `with_memory_row=True` also projects one store-owned
+    memory record the way the outbox does. Returns the db path.
     """
     from daecore import storage
+    from daecore.memory.index_projection import record_to_chunk
+    from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.records import make_record
 
+    dim = 4
     db = tmp_path / "index.db"
     conn = storage.open_db(str(db))
     try:
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS chunks ("
-            "id TEXT PRIMARY KEY, source TEXT, source_path TEXT, memory_class TEXT)"
-        )
-        for i, (source, source_path, memory_class) in enumerate(rows):
-            conn.execute(
-                "INSERT INTO chunks (id, source, source_path, memory_class) "
-                "VALUES (?, ?, ?, ?)",
-                (f"c{i}", source, source_path, memory_class),
+        storage.init_schema(conn, embed_dim=dim)
+        for i, (source, source_path) in enumerate(rows):
+            chunk = make_chunk(
+                f"Indexed body number {i} for the cascade notice fixture.",
+                source=source,
+                source_path=source_path,
+            )
+            project_chunks([chunk], source_name=source)
+            storage.insert_chunk(
+                conn, chunk=chunk, embedding=[0.1] * dim, now_epoch=1000,
+            )
+        if with_memory_row:
+            record = make_record("a durable observation for the cascade notice")
+            storage.upsert_memory_chunk(
+                conn,
+                chunk=record_to_chunk(record),
+                embedding=[0.1] * dim,
+                now_epoch=1000,
             )
         conn.commit()
     finally:
@@ -76,8 +90,8 @@ def test_cascade_explicit_silences_even_if_broadened(tmp_path):
     from daecore.doctor import checks
 
     db = _make_index(tmp_path, [
-        ("docs", "docs/a.md", "corpus"),
-        ("scratch", "scratch/x.md", "corpus"),
+        ("docs", "docs/a.md"),
+        ("scratch", "scratch/x.md"),
     ])
     f = checks._check_discovery_cascade_notice(_cfg(db, "docs", cascade_explicit=True))
     assert f.status == "OK"
@@ -90,8 +104,8 @@ def test_nothing_broadened_is_ok(tmp_path):
     from daecore.doctor import checks
 
     db = _make_index(tmp_path, [
-        ("docs", "docs/a.md", "corpus"),
-        ("docs", "docs/b.md", "corpus"),
+        ("docs", "docs/a.md"),
+        ("docs", "docs/b.md"),
     ])
     f = checks._check_discovery_cascade_notice(_cfg(db, "docs"))
     assert f.status == "OK"
@@ -108,9 +122,9 @@ def test_broadened_beyond_declared_fires_info(tmp_path):
     from daecore.doctor import checks
 
     db = _make_index(tmp_path, [
-        ("docs", "docs/a.md", "corpus"),
-        ("scratch", "scratch/x.md", "corpus"),
-        ("scratch", "scratch/y.md", "corpus"),
+        ("docs", "docs/a.md"),
+        ("scratch", "scratch/x.md"),
+        ("scratch", "scratch/y.md"),
     ])
     f = checks._check_discovery_cascade_notice(_cfg(db, "docs"))
     assert f.status == "INFO"
@@ -131,9 +145,9 @@ def test_broadened_many_sources_stays_one_line(tmp_path):
     # file count.
     from daecore.doctor import checks
 
-    rows = [("docs", "docs/a.md", "corpus")]
+    rows = [("docs", "docs/a.md")]
     for i in range(40):
-        rows.append((f"stray_{i:02d}", f"stray_{i:02d}/f.md", "corpus"))
+        rows.append((f"stray_{i:02d}", f"stray_{i:02d}/f.md"))
     db = _make_index(tmp_path, rows)
     f = checks._check_discovery_cascade_notice(_cfg(db, "docs"))
     assert f.status == "INFO"
@@ -146,17 +160,14 @@ def test_broadened_many_sources_stays_one_line(tmp_path):
 
 
 def test_memory_rows_excluded_from_broadening(tmp_path):
-    # A generated-memory row's `source` defaults to the literal 'memory'
-    # (storage.upsert_memory_chunk) and its memory_class is never 'corpus' --
-    # it must never be mistaken for a cascade-discovered corpus source, or
-    # this notice would misfire for nearly every workspace with any
-    # generated memory at all.
+    # A generated-memory row's `source` is the literal 'memory'
+    # (memory.index_projection.record_to_chunk) and it carries a non-NULL
+    # memory_id -- it must never be mistaken for a cascade-discovered corpus
+    # source, or this notice would misfire for nearly every workspace with
+    # any generated memory at all.
     from daecore.doctor import checks
 
-    db = _make_index(tmp_path, [
-        ("docs", "docs/a.md", "corpus"),
-        ("memory", "memory://mem-1", "written"),
-    ])
+    db = _make_index(tmp_path, [("docs", "docs/a.md")], with_memory_row=True)
     f = checks._check_discovery_cascade_notice(_cfg(db, "docs"))
     assert f.status == "OK"
     assert "has not broadened" in f.message

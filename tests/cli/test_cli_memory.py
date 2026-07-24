@@ -161,9 +161,12 @@ def test_delegated_subcommand_config_overrides_global_config(
             {'cmd': 'store', 'store_cmd': 'export', 'format': 'portable', 'archive': 'backup.jsonl'},
         ),
         (
-            ['daecore', 'store', 'import', 'backup.jsonl', '--force'],
+            ['daecore', 'store', 'import', 'archive', 'backup.jsonl', '--force'],
             'cmd_import',
-            {'cmd': 'store', 'store_cmd': 'import', 'archive': 'backup.jsonl', 'force': True},
+            {
+                'cmd': 'store', 'store_cmd': 'import', 'import_cmd': 'archive',
+                'archive': 'backup.jsonl', 'force': True,
+            },
         ),
         (
             ['daecore', 'store', 'backup', '--force', 'full-backup'],
@@ -328,7 +331,7 @@ def test_memory_map_wires_handler_and_parses_flags() -> None:
 
     ns = build_parser().parse_args([
         'memory', 'map', '--type', 'trap', '--tier', 'long',
-        '--lifecycle', 'active', '--workspace', 'daecore',
+        '--attention', 'established', '--workspace', 'daecore',
         '--flagged', '--limit', '5', '--all', '--json',
     ])
 
@@ -336,7 +339,7 @@ def test_memory_map_wires_handler_and_parses_flags() -> None:
     assert ns.memory_cmd == 'map'
     assert ns.type == 'trap'
     assert ns.tier == 'long'
-    assert ns.lifecycle == 'active'
+    assert ns.attention == 'established'
     assert ns.workspace == 'daecore'
     assert ns.flagged is True
     assert ns.limit == 5
@@ -351,7 +354,7 @@ def test_memory_map_defaults_have_no_filters_and_json_off() -> None:
 
     assert ns.memory_func is cmd_memory_map
     assert ns.memory_cmd == 'map'
-    for attr in ('type', 'tier', 'lifecycle', 'workspace'):
+    for attr in ('type', 'tier', 'attention', 'workspace'):
         assert getattr(ns, attr) is None
     assert ns.flagged is False
     assert ns.limit == 50
@@ -359,11 +362,11 @@ def test_memory_map_defaults_have_no_filters_and_json_off() -> None:
     assert ns.json is False
 
 
-def test_memory_map_tier_and_lifecycle_reject_unknown_values() -> None:
+def test_memory_map_tier_and_attention_reject_unknown_values() -> None:
     with pytest.raises(SystemExit):
         build_parser().parse_args(['memory', 'map', '--tier', 'bogus'])
     with pytest.raises(SystemExit):
-        build_parser().parse_args(['memory', 'map', '--lifecycle', 'bogus'])
+        build_parser().parse_args(['memory', 'map', '--attention', 'bogus'])
 
 
 def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
@@ -397,12 +400,12 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
         id='cli_map_test_1',
         content='Mirror Daecore changes to the sibling OSS repo.',
         tier=MemoryTier.SHORT,
-        content_type='trap',
+        content_types=['trap'],
     ))
 
     def _args(**overrides):
         base = dict(
-            config=str(cfg), type=None, tier=None, lifecycle=None, workspace=None,
+            config=str(cfg), type=None, tier=None, attention=None, workspace=None,
             flagged=False, limit=50, all=False, json=False,
         )
         base.update(overrides)
@@ -475,15 +478,12 @@ def _seed_clear_flag_record(
     flagged: bool = True,
     matched_patterns: list[str] | None = None,
 ):
-    """Seed an ACTIVE record directly through the backend (mirrors the pattern
+    """Seed an established record directly through the backend (mirrors the pattern
     in tests/server/test_scanner_flagged_recall_gate.py) -- `remember()` would
-    land a CANDIDATE, which the recency browse and this handler's real-world
-    targets never are. ``epistemic_class`` is stamped explicitly: an
-    unstamped record round-trips through the backend as ``derived_synthesis``
-    (governance class DERIVED), which the recency browse excludes for a
-    reason unrelated to the scanner flag and would make a visibility
-    assertion vacuous."""
-    from daecore.memory import MemoryState, MemoryTier
+    land a candidate, which the recency browse and this handler's real-world
+    targets never are."""
+    from daecore.memory import MemoryTier
+    from daecore.memory.coordinates import Attention, Origin
     from daecore.memory.schema import MemoryRecord
 
     metadata: dict[str, object] = {}
@@ -495,9 +495,9 @@ def _seed_clear_flag_record(
         id=memory_id,
         content=f'Content for {memory_id}.',
         tier=MemoryTier.SHORT,
-        state=MemoryState.ACTIVE,
-        source='test',
-        epistemic_class='agent_authored',
+        attention=Attention.ESTABLISHED,
+        origin=Origin.AUTHORED,
+        origin_subtype='pytest',
         metadata=metadata,
     )
     with store._locked():

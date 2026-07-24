@@ -221,7 +221,6 @@ async def main():
         "DAECORE_MEMORY_HOME": {str(memory_home)!r},
         "DAECORE_DAEMON_MODE": "auto",
         "DAECORE_DAEMON_PORT": {str(port)!r},
-        "DAECORE_DISABLE_MIGRATION": "1",
         "DAECORE_EAGER_LOAD": "0",
         "DAECORE_SPAWN_TIMEOUT": "20",
         "PYTHONPATH": {str(SRC)!r},
@@ -329,7 +328,6 @@ os.environ.update({{
     "DAECORE_MEMORY_HOME": {str(memory_home)!r},
     "DAECORE_DAEMON_MODE": "auto",
     "DAECORE_DAEMON_PORT": {str(port)!r},
-    "DAECORE_DISABLE_MIGRATION": "1",
     "DAECORE_EAGER_LOAD": "0",
     "DAECORE_SPAWN_TIMEOUT": "20",
 }})

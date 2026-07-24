@@ -177,7 +177,7 @@ _HASH_SKIP_SUFFIXES = {'.pyc', '.pyo'}
 _HASH_SKIP_NAMES = {'.DS_Store'}
 
 
-def _source_tree_hash(install_spec: str) -> str | None:
+def source_tree_hash(install_spec: str) -> str | None:
     """Stable content hash of a LOCAL source tree, or None for a published spec.
 
     Fingerprints EVERY file the wheel ships from ``src/`` — not just ``*.py``.
@@ -960,7 +960,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
     published_poll = None
     published_target_version: str | None = None
     try:
-        source_hash = _source_tree_hash(plan.install_spec)
+        source_hash = source_tree_hash(plan.install_spec)
         full = bool(getattr(args, 'full', False))
         code_current = (not full) and _code_current(source_hash, current_rt)
         if source_hash is None and not full and not code_current:
@@ -1571,5 +1571,5 @@ def _cmd_update(args, *, activate_flow=None) -> int:
 
 
 __all__ = [
-    'UpdatePlan', 'build_plan', 'cmd_update', 'resolve_source',
+    'UpdatePlan', 'build_plan', 'cmd_update', 'resolve_source', 'source_tree_hash',
 ]

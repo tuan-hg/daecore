@@ -15,7 +15,6 @@ each insert path embeds via fastembed. The contract these tests lock:
 """
 from __future__ import annotations
 
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,7 +24,6 @@ from daecore import storage
 from daecore.config import (
     Config,
     FusionConfig,
-    GraphConfig,
     LiveReindexConfig,
     SourceConfig,
 )
@@ -64,7 +62,6 @@ def _make_config(repo: Path) -> Config:
                 recursive=True,
             ),
         ),
-        graph=GraphConfig(),
         live_reindex=LiveReindexConfig(),
         workspace_id=_WSID,
     )
@@ -106,8 +103,9 @@ def _chunk_count(db_path: Path) -> int:
 
 
 def _meta(db_path: Path, key: str) -> str | None:
+    # open_db installs its own (sqlcipher-compatible) row factory; the stdlib
+    # sqlite3.Row cannot wrap a sqlcipher cursor.
     conn = storage.open_db(db_path)
-    conn.row_factory = sqlite3.Row
     try:
         return storage.get_meta(conn, key)
     finally:
@@ -248,149 +246,6 @@ class VocabInvalidationTests(unittest.TestCase):
             searcher.close()
 
 
-class GraphReferencesAfterDeltaTests(unittest.TestCase):
-    """Live reindex must repopulate graph references for delta-added chunks."""
-
-    def test_inserted_chunk_gets_graph_references(self) -> None:
-        """Graph registry keys off filename stems (e.g. `idr-001-target`).
-        A new file whose content mentions the stem should produce a
-        chunk_references edge in the delta-applied index."""
-        from daecore.config import GraphConfig, GraphPattern
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp).resolve()
-            (repo / "docs").mkdir()
-            target = repo / "docs" / "idr-001-target.md"
-            target.write_text(
-                f"## Target\n\nIDR-001 target body. {LONG_BODY_A}\n"
-            )
-            cfg = Config(
-                repo_root=repo,
-                config_path=None,
-                index_path=repo / "index.db",
-                embedder_model="BAAI/bge-base-en-v1.5",
-                reranker_model="jinaai/jina-reranker-v1-turbo-en",
-                fusion=FusionConfig(),
-                sources=(
-                    SourceConfig(
-                        name="docs",
-                        path_glob="docs/**/*.md",
-                        parser="auto",
-                        recursive=True,
-                    ),
-                ),
-                graph=GraphConfig(
-                    enabled=True,
-                    patterns=(
-                        # Match the full stem `idr-001-target` so the
-                        # registry lookup hits.
-                        GraphPattern(
-                            type="code",
-                            regex=r"\b(idr-\d{3,4}-[a-z]+)\b",
-                        ),
-                    ),
-                ),
-                live_reindex=LiveReindexConfig(),
-                workspace_id=_WSID,
-            )
-            _seed(cfg)
-            initial_count = self._reference_count(cfg.index_path)
-
-            # Add a NEW file that mentions `idr-001-target` — should
-            # produce a chunk_references row pointing at target's path.
-            new_file = repo / "docs" / "follow_up.md"
-            new_file.write_text(
-                "## Follow-up\n\nThis follows up on idr-001-target with more "
-                f"detail. {LONG_BODY_B}\n"
-            )
-            indexer.delta_update_for_file(cfg, new_file)
-            after_count = self._reference_count(cfg.index_path)
-            self.assertGreater(after_count, initial_count)
-
-    def test_deleted_file_also_clears_dst_references(self) -> None:
-        """Related issue: when a file is removed, references in OTHER
-        files pointing AT this path become orphans. Delta path now
-        cleans them up so graph expansion doesn't return dead links."""
-        from daecore.config import GraphConfig, GraphPattern
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp).resolve()
-            (repo / "docs").mkdir()
-            target = repo / "docs" / "idr-001-target.md"
-            referrer = repo / "docs" / "referrer.md"
-            target.write_text(
-                f"## Target\n\nidr-001-target detail. {LONG_BODY_A}\n"
-            )
-            referrer.write_text(
-                "## Ref\n\nMentions idr-001-target with extra body. "
-                f"{LONG_BODY_B}\n"
-            )
-            cfg = Config(
-                repo_root=repo,
-                config_path=None,
-                index_path=repo / "index.db",
-                embedder_model="BAAI/bge-base-en-v1.5",
-                reranker_model="jinaai/jina-reranker-v1-turbo-en",
-                fusion=FusionConfig(),
-                sources=(
-                    SourceConfig(
-                        name="docs",
-                        path_glob="docs/**/*.md",
-                        parser="auto",
-                        recursive=True,
-                    ),
-                ),
-                graph=GraphConfig(
-                    enabled=True,
-                    patterns=(
-                        GraphPattern(
-                            type="code",
-                            regex=r"\b(idr-\d{3,4}-[a-z]+)\b",
-                        ),
-                    ),
-                ),
-                live_reindex=LiveReindexConfig(),
-                workspace_id=_WSID,
-            )
-            _seed(cfg)
-
-            # Confirm at least one dst-side reference was built.
-            self.assertGreater(
-                self._reference_count_for(
-                    cfg.index_path, "docs/idr-001-target.md",
-                ),
-                0,
-                "graph wiring didn't produce any reference to target",
-            )
-
-            # Delete target → delta should drop dst-side rows for it.
-            target.unlink()
-            indexer.delta_update_for_file(cfg, target)
-            left = self._reference_count_for(
-                cfg.index_path, "docs/idr-001-target.md",
-            )
-            self.assertEqual(left, 0, "stale dst_source_path rows remain")
-
-    @staticmethod
-    def _reference_count_for(db_path: Path, dst_path: str) -> int:
-        conn = storage.open_db(db_path)
-        try:
-            return conn.execute(
-                "SELECT COUNT(*) FROM chunk_references WHERE dst_source_path = ?",
-                (dst_path,),
-            ).fetchone()[0]
-        finally:
-            conn.close()
-
-    @staticmethod
-    def _reference_count(db_path: Path) -> int:
-        conn = storage.open_db(db_path)
-        try:
-            return conn.execute(
-                "SELECT COUNT(*) FROM chunk_references"
-            ).fetchone()[0]
-        finally:
-            conn.close()
-
-
 class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
     """A frontmatter-only edit (date:/authority:, identical body) changes no
     chunk content, so the H2 section chunks survive as `unchanged` (no inserts).
@@ -405,15 +260,16 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
         "threshold and stays byte-identical across the frontmatter edit.\n"
     )
 
-    def _doc(self, date: str, authority: str) -> str:
-        return f"---\ndate: {date}\nauthority: {authority}\n---\n\n{self._BODY}"
+    def _doc(self, date: str, *, sealed: bool = False) -> str:
+        status = "status: sealed\n" if sealed else ""
+        return f"---\ndate: {date}\n{status}---\n\n{self._BODY}"
 
-    def _h2_row(self, db_path: Path) -> sqlite3.Row:
+    def _h2_row(self, db_path: Path):
         conn = storage.open_db(db_path)
         try:
             # The H2 'Note' section chunk — stable across the frontmatter edit.
             return conn.execute(
-                "SELECT id, corpus_date, authority FROM chunks "
+                "SELECT id, corpus_date, corpus_state FROM chunks "
                 "WHERE section_path = '## Note'"
             ).fetchone()
         finally:
@@ -424,18 +280,18 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
             repo = Path(tmp).resolve()
             (repo / "docs").mkdir()
             f = repo / "docs" / "note.md"
-            f.write_text(self._doc("2024-01-01", "local"), encoding="utf-8")
+            f.write_text(self._doc("2024-01-01"), encoding="utf-8")
             cfg = _make_config(repo)
             _seed(cfg)
 
             before = self._h2_row(cfg.index_path)
             self.assertEqual(before["corpus_date"], "2024-01-01")
-            self.assertEqual(before["authority"], "local")
+            self.assertEqual(before["corpus_state"], "live")
             h2_id = before["id"]
 
             # Edit ONLY the frontmatter; the H2 body is byte-identical, so the
             # H2 chunk id does not change -> it is an `unchanged` chunk.
-            f.write_text(self._doc("2026-05-31", "canonical"), encoding="utf-8")
+            f.write_text(self._doc("2026-05-31", sealed=True), encoding="utf-8")
             result = indexer.delta_update_for_file(cfg, f)
 
             # The H2 chunk was not re-inserted (its content is unchanged); the
@@ -446,29 +302,34 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
             after = self._h2_row(cfg.index_path)
             self.assertEqual(after["id"], h2_id, "H2 chunk id must be stable")
             # The load-bearing assertions: the surviving chunk now carries the
-            # NEW frontmatter-derived corpus_date and authority, not the stale.
+            # NEW frontmatter-derived corpus_date and corpus_state, not the stale.
             self.assertEqual(after["corpus_date"], "2026-05-31")
-            self.assertEqual(after["authority"], "canonical")
+            self.assertEqual(after["corpus_state"], "sealed")
 
-    def test_authority_flip_signals_facets_restamped(self) -> None:
-        # A facet-FILTER column flip (authority local->canonical) on an
+    def test_corpus_state_flip_signals_facets_restamped(self) -> None:
+        # A facet-FILTER column flip (corpus_state live->sealed) on an
         # otherwise-unchanged chunk must set `facets_restamped` so the watcher
-        # invalidates the searcher's facet-rowid cache. Use a sub-30-char
-        # frontmatter so it is not itself a chunk -> zero inserts/deletes.
+        # invalidates the searcher's facet-rowid cache. The seal arrives via
+        # config (`sealed_globs`) with byte-identical file content, so the
+        # delta sees zero inserts/deletes — only the facet column moved.
+        import dataclasses
+
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp).resolve()
             (repo / "docs").mkdir()
             f = repo / "docs" / "note.md"
-            small = "---\nauthority: local\n---\n\n"
-            f.write_text(small + self._BODY, encoding="utf-8")
+            f.write_text(self._BODY, encoding="utf-8")
             cfg = _make_config(repo)
             _seed(cfg)
 
-            f.write_text(
-                "---\nauthority: canonical\n---\n\n" + self._BODY,
-                encoding="utf-8",
+            sealed_cfg = dataclasses.replace(
+                cfg,
+                sources=tuple(
+                    dataclasses.replace(src, sealed_globs=("docs/note.md",))
+                    for src in cfg.sources
+                ),
             )
-            result = indexer.delta_update_for_file(cfg, f)
+            result = indexer.delta_update_for_file(sealed_cfg, f)
             self.assertEqual(result["inserted"], 0)
             self.assertEqual(result["deleted"], 0)
             self.assertGreaterEqual(result["unchanged"], 1)
@@ -482,7 +343,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
             repo = Path(tmp).resolve()
             (repo / "docs").mkdir()
             f = repo / "docs" / "note.md"
-            doc = "---\nauthority: local\n---\n\n" + self._BODY
+            doc = "---\ndate: 2024-01-01\n---\n\n" + self._BODY
             f.write_text(doc, encoding="utf-8")
             cfg = _make_config(repo)
             _seed(cfg)
@@ -502,18 +363,18 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
             repo = Path(tmp).resolve()
             (repo / "docs").mkdir()
             f = repo / "docs" / "note.md"
-            f.write_text(self._doc("2024-01-01", "local"), encoding="utf-8")
+            f.write_text(self._doc("2024-01-01"), encoding="utf-8")
             cfg = _make_config(repo)
             _seed(cfg)
 
-            f.write_text(self._doc("2026-05-31", "canonical"), encoding="utf-8")
+            f.write_text(self._doc("2026-05-31", sealed=True), encoding="utf-8")
             indexer.delta_update_for_file(cfg, f)
 
             # indexed_at moved (index considered fresh) AND the facet is current.
             self.assertIsNotNone(_meta(cfg.index_path, "indexed_at"))
             after = self._h2_row(cfg.index_path)
             self.assertEqual(after["corpus_date"], "2026-05-31")
-            self.assertEqual(after["authority"], "canonical")
+            self.assertEqual(after["corpus_state"], "sealed")
 
 
 class FreshnessWatermarkTests(unittest.TestCase):

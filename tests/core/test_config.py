@@ -13,7 +13,6 @@ class LoadConfigTests(unittest.TestCase):
         self._env_keys = (
             'DAECORE_CONFIG', 'DAECORE_INDEX', 'DAECORE_EMBED_MODEL', 'DAECORE_RERANKER',
             'DAECORE_MCP_RATE_LIMIT_PER_MIN', 'DAECORE_MCP_TOOL_TIMEOUT_SEC',
-            'DAECORE_ENCRYPT_AT_REST',
         )
         self._saved = {k: os.environ.get(k) for k in self._env_keys}
         for k in self._env_keys:
@@ -36,20 +35,31 @@ class LoadConfigTests(unittest.TestCase):
         return f
 
     def test_minimal_config(self):
-        # FLAGGED (Rule C): parser = "markdown_section" in TOML is ignored
-        # post-cutover (forced to "auto"); expected value updated accordingly.
         f = self._write(
             'schema_version = 1\n'
             '[[sources]]\n'
             'name = "docs"\n'
             'path = "docs"\n'
-            'parser = "markdown_section"\n'
         )
         cfg = config.load_config(f)
         self.assertEqual(len(cfg.sources), 1)
         self.assertEqual(cfg.sources[0].name, 'docs')
         self.assertEqual(cfg.sources[0].parser, 'auto')
         self.assertEqual(cfg.fusion.mode, 'rrf')
+
+    def test_parser_field_is_rejected(self):
+        f = self._write(
+            'schema_version = 1\n'
+            '[[sources]]\n'
+            'name = "docs"\n'
+            'path = "docs"\n'
+            'parser = "auto"\n'
+        )
+        with self.assertRaisesRegex(
+            config.ConfigError,
+            r"sources\[0\]\.parser is not configurable",
+        ):
+            config.load_config(f)
 
     def test_schema_version_mismatch_raises(self):
         f = self._write('schema_version = 999\n[[sources]]\nname = "x"\npath = "x"\n')
@@ -156,27 +166,19 @@ class LoadConfigTests(unittest.TestCase):
             cfg = config.load_config(f, repo_root=tmp)
             self.assertEqual(cfg.index_path, (Path(tmp) / 'daecore' / 'index.db').resolve())
 
-    def test_graph_config_and_patterns(self):
+    def test_retired_graph_table_is_rejected_with_guidance(self):
+        # The reference-graph feature was retired; a config still carrying its
+        # table must fail closed with an error naming the fix.
         f = self._write(
             'schema_version = 1\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
             '[graph]\nenabled = true\n'
-            '[[graph.patterns]]\ntype = "code"\nregex = "ID-[0-9]+"\n'
-            '[[graph.patterns]]\ntype = "path"\nregex = "docs/.+\\\\.md"\n'
         )
-        cfg = config.load_config(f)
-        self.assertTrue(cfg.graph.enabled)
-        self.assertEqual(len(cfg.graph.patterns), 2)
-        self.assertEqual(cfg.graph.patterns[0].type, 'code')
-
-    def test_invalid_graph_ref_type_raises(self):
-        f = self._write(
-            'schema_version = 1\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-            '[[graph.patterns]]\ntype = "garbage"\nregex = "x"\n'
-        )
-        with self.assertRaises(config.ConfigError):
+        with self.assertRaises(config.ConfigError) as caught:
             config.load_config(f)
+        self.assertIn('retired configuration table', str(caught.exception))
+        self.assertIn('graph', str(caught.exception))
+        self.assertIn('delete the table', str(caught.exception))
 
     def test_default_fallback_when_no_user_config(self):
         # cwd has no daecore.toml AND no DAECORE_CONFIG env. Should fall back to package default.
@@ -231,7 +233,7 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(cfg.daemon.idle_timeout_sec, 3600)
         self.assertIsInstance(cfg.daemon.idle_timeout_sec, int)
 
-    def test_update_mcp_and_security_sections_parse(self):
+    def test_update_and_mcp_sections_parse(self):
         f = self._write(
             'schema_version = 1\n'
             '[update]\n'
@@ -239,23 +241,24 @@ class LoadConfigTests(unittest.TestCase):
             '[mcp]\n'
             'rate_limit_per_min = 7\n'
             'tool_timeout_sec = 12.5\n'
-            '[security]\n'
-            'encrypt_at_rest = true\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         cfg = config.load_config(f)
         self.assertIs(cfg.update.auto, True)
         self.assertEqual(cfg.mcp.rate_limit_per_min, 7)
         self.assertEqual(cfg.mcp.tool_timeout_sec, 12.5)
-        self.assertIs(cfg.security.encrypt_at_rest, True)
 
-    def test_security_encrypt_at_rest_defaults_on_for_loaded_config(self):
+    def test_retired_security_table_is_rejected(self):
+        # Encryption is mandatory; the [security] opt-in table is retired and
+        # must fail closed with guidance instead of silently parsing.
         f = self._write(
             'schema_version = 1\n'
+            '[security]\n'
+            'encrypt_at_rest = true\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
-        cfg = config.load_config(f)
-        self.assertIs(cfg.security.encrypt_at_rest, True)
+        with self.assertRaisesRegex(config.ConfigError, r'\[security\] is retired'):
+            config.load_config(f)
 
     def test_mcp_rate_limit_per_min_must_be_positive(self):
         f = self._write(
@@ -378,7 +381,6 @@ class IndexSignatureTests(unittest.TestCase):
             f'[fusion]\nmode = "{overrides.get("fusion_mode", "rrf")}"\n'
             f'[[sources]]\nname = "{overrides.get("source_name", "docs")}"\n'
             f'path = "{overrides.get("source_path", "docs")}"\n'
-            f'parser = "{overrides.get("parser", "auto")}"\n'
         )
         fd, fname = tempfile.mkstemp(suffix='.toml')
         os.close(fd)
@@ -406,14 +408,6 @@ class IndexSignatureTests(unittest.TestCase):
         a = self._build()
         b = self._build(source_path='different-docs')
         self.assertNotEqual(a.index_signature(), b.index_signature())
-
-    def test_signature_stable_when_toml_parser_value_differs(self):
-        # FLAGGED (Rule C/H): post-cutover the loader forces parser='auto' regardless
-        # of the TOML value; two configs with different TOML parser strings both
-        # resolve to 'auto' and therefore produce the same signature.
-        a = self._build()
-        b = self._build(parser='markdown_h1_h2')
-        self.assertEqual(a.index_signature(), b.index_signature())
 
     def test_signature_unchanged_when_reranker_changes(self):
         # Reranker is query-time only — swapping it doesn't invalidate the index.

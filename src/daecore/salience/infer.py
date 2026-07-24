@@ -182,14 +182,10 @@ class DaemonRetrievalBackend:
                 embedding = self._embed_provider(query)
             except Exception:  # noqa: BLE001 — degrade explicitly, never break firing
                 searcher, embedding = None, None
-        # record_activation=False: salience inference is retrieval, not
-        # delivery. A candidate that never clears the gate — or is diverted
-        # monitor-only — must leave recall counts, distinct-query proofs, and
-        # candidate→active promotion state untouched. Only a ruled adapter
-        # terminal boundary may ever emit an actual-delivery activation.
+        # Salience inference is consideration, not acknowledged delivery, so
+        # retrieval cannot mutate attention or the evidence ledger.
         result = retrieve_memory_context(
             self._get_store(), query, limit=limit,
-            record_activation=False,
             searcher=searcher, query_embedding=embedding,
         )
         self._memory_degraded = bool(result.get('degraded', True))

@@ -39,11 +39,6 @@ class MemoryStatsGlobalStoreTests(unittest.TestCase):
         )
         self.addCleanup(self._cleanup)
 
-        # ECS marker present -- encryption is required, exactly like the
-        # marker-present auto-routing tests in test_store_auto_routing.py.
-        from daecore.memory.store import ECS_MARKER_FILENAME
-        (self._home / ECS_MARKER_FILENAME).touch()
-
         # A provisioned project-scoped Archon store satisfies the broad
         # encrypted-artifact probe, but it is not the global memory authority.
         alpha_dir = self._home / 'projects' / 'alpha'

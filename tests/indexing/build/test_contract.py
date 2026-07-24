@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from daecore import storage
 from daecore.retrieval.build.contract import (
     ArtifactDigest,
     BuildSemanticContract,
@@ -14,7 +15,7 @@ from daecore.retrieval.build.contract import (
 def _semantic_contract() -> BuildSemanticContract:
     return BuildSemanticContract(
         build_state_version=2,
-        index_schema_version="13.1",
+        index_schema_version=str(storage.SCHEMA_VERSION),
         resolved_config_sha256="0" * 64,
         parser_contract_version=1,
         facet_contract_version=1,
@@ -45,7 +46,7 @@ def test_semantic_contract_digest_is_canonical_and_provider_independent() -> Non
 def test_each_semantic_field_changes_the_contract_digest() -> None:
     contract = _semantic_contract()
     changed = (
-        replace(contract, index_schema_version="13.2"),
+        replace(contract, index_schema_version=str(storage.SCHEMA_VERSION + 1)),
         replace(contract, parser_contract_version=2),
         replace(contract, resolved_config_sha256="6" * 64),
         replace(contract, facet_contract_version=2),

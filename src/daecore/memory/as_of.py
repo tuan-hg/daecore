@@ -138,22 +138,19 @@ def version_at(chain: list[MemoryRecord], at: datetime) -> MemoryRecord | None:
 def _substitute(item: dict, record: MemoryRecord) -> dict:
     """Overlay a resurrected predecessor onto a head's result slot.
 
-    Inherits the head's score/position/memory_class (the slot), swaps the
-    identity + content + now-state fields the formatters read. Works for both
-    the corpus/index result shape (``text``/``content``/``lifecycle_state``) and
-    the federated-memory shape (``tier``/``state``).
+    Inherits the head's score and position, then swaps the revision identity,
+    content, and current coordinate fields.
     """
     out = dict(item)
     out['memory_id'] = record.id
     out['text'] = record.content
     out['content'] = record.content
     out['chunk_id'] = None  # the predecessor is reaped — no live index chunk
-    if 'lifecycle_state' in out:
-        out['lifecycle_state'] = record.lifecycle_state
     if 'tier' in out:
-        out['tier'] = record.tier
-    if 'state' in out:
-        out['state'] = getattr(record.state, 'value', record.state)
+        out['tier'] = record.tier.value
+    if 'attention' in out:
+        out['attention'] = record.attention.value
+    out['current'] = record.is_current
     return out
 
 
@@ -181,7 +178,9 @@ def _to_head(store: Any, record: MemoryRecord) -> MemoryRecord:
 
 
 def apply_as_of(
-    items: list[dict], at: datetime, store: Any,
+    items: list[dict],
+    at: datetime,
+    store: Any,
 ) -> tuple[list[dict], int, int, int]:
     """Rewrite a recall result list to the versions current at ``at``.
 
@@ -225,6 +224,11 @@ def apply_as_of(
         # a historical (as_of) substitution — filter it from the co-valid set so a
         # flagged predecessor (or head) is dropped rather than resurrected into the
         # slot (see memory.policy.is_scanner_flagged).
+        #
+        # Attention deliberately does NOT filter here: it is a present-time
+        # working-set posture, while as_of reconstructs validity at ``at``. A
+        # revision that was current at ``at`` but has since decayed to dormant
+        # is still the honest answer to "what was believed then".
         versions = [
             v for v in versions
             if (getattr(v, 'metadata', None) or {}).get('scanner_flagged') is not True
@@ -258,11 +262,7 @@ def resolve_history(
     query's matching supersession-chain predecessors into the candidate set
     before resolving.
 
-    Only ``SUPERSEDED`` records are admitted — they are the SAC correction chain
-    (a superseded predecessor, or a retire-without-replacement). ``EXPIRED`` /
-    ``ARCHIVED`` / ``QUARANTINED`` are lifecycle-hidden, NOT corrections, so they
-    stay hidden in a historical read too — re-admitting a quarantined or archived
-    record would bypass the lifecycle gate. Admission is relevance-only (no
+    Only closed correction revisions are admitted. Admission is relevance-only (no
     content_types stamp gate): the memory channel is membership-monotone like
     the live recall path. ``apply_as_of`` dedupes by thread, so a predecessor
     whose head is already present collapses into it; one whose head is absent is
@@ -270,7 +270,7 @@ def resolve_history(
     expanded)``, sliced to ``limit``.
 
     The candidate scan is UNBOUNDED (``search_memory(limit=None)``): the
-    SUPERSEDED-state filter runs AFTER scoring, so a fetch pre-capped by ``limit``
+    closed-revision filter runs AFTER scoring, so a fetch pre-capped by ``limit``
     would let higher-ranked active records crowd out a weakly-matching superseded
     predecessor before it is ever filtered. The *admitted* predecessor count is
     bounded by ``limit`` instead — the cap that actually matters — so a deep field
@@ -279,17 +279,26 @@ def resolve_history(
     Historical store memory is installation-global, like the live channel.
     """
     from daecore.memory.index_projection import index_content_types
-    from daecore.memory.schema import MemoryState
     from daecore.memory.search import search_memory
 
     merged = list(items)
     seen = {it.get('memory_id') for it in merged if it.get('memory_id')}
     admitted = 0
+    # include_dormant=True: the scan hunts retired predecessors, and a
+    # predecessor's CURRENT attention must not censor the historical read —
+    # only non-current records are admitted below, so this never widens the
+    # live surface.
     for h in search_memory(
-        store, query, limit=None, include_terminal=True,
+        store,
+        query,
+        limit=None,
+        include_retired=True,
+        include_dormant=True,
     ):
         rec = h.record
-        if rec.state != MemoryState.SUPERSEDED or rec.id in seen:
+        if rec.is_current or rec.id in seen:
+            continue
+        if (rec.metadata or {}).get('_sac_pending_winner'):
             continue
         if (getattr(rec, 'metadata', None) or {}).get('scanner_flagged') is True:
             # Content-safety: a scanner-flagged predecessor stays withheld even in
@@ -304,7 +313,8 @@ def resolve_history(
             'text': rec.content,
             'content': rec.content,
             'tier': rec.tier.value if rec.tier else None,
-            'state': rec.state.value,
+            'attention': rec.attention.value,
+            'current': rec.is_current,
             'linked_memory_ids': list(rec.linked_memory_ids),
             'content_types': kinds,
             'score': h.score,

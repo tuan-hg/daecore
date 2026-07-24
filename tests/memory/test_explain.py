@@ -11,7 +11,7 @@ def test_explain_memory_record_returns_prov_payload(tmp_path):
     store = MemoryStore(config)
     record = store.remember(
         "Use idempotency keys for provider retries.",
-        source="codex",
+        producer_id="codex",
         workspace_id="ws-project-x",
         metadata={
             "session_id": "sess-1",
@@ -19,17 +19,20 @@ def test_explain_memory_record_returns_prov_payload(tmp_path):
             "pssf_outcome": "T3_pass",
         },
         evidence={"source_path": "docs/runbook.md"},
-        epistemic_class="agent_authored",
     )
 
     payload = explain_memory_record(store, record.id)
 
     assert payload["entity"] == record.id
-    assert payload["schema_version"] == "1.0"
+    assert payload["schema_version"] == "2.0"
     assert payload["generated_by_activity"] == "intent-1"
     assert payload["responsible_agent"] == "codex"
     assert payload["session_id"] == "sess-1"
     assert payload["workspace_id"] == "ws-project-x"
+    assert payload["origin"] == "authored"
+    assert payload["origin_subtype"] == "codex"
+    assert payload["standing"] == "provisional"
+    assert payload["governance"] == "owned"
     assert payload["pssf_outcome"] == "T3_pass"
     assert payload["used_entities"] == ["docs/runbook.md"]
 
@@ -40,9 +43,10 @@ def test_explain_memory_record_walks_supersession(tmp_path):
 
     config = SimpleNamespace(memory_root=tmp_path / "memory", repo_root=tmp_path)
     store = MemoryStore(config)
-    old = store.remember("Old guidance", source="operator")
-    new = store.remember("New guidance", source="operator")
+    old = store.remember("Old guidance", producer_id="operator")
+    new = store.remember("New guidance", producer_id="operator")
     old.superseded_by = new.id
+    old.superseded_at = new.created_at
     store.save_record(old)
 
     payload = explain_memory_record(store, old.id)

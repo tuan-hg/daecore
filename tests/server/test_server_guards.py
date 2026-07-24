@@ -169,6 +169,7 @@ class VerifySchemaFtsCheckTests(unittest.TestCase):
         import sqlite3
 
         from daecore import storage
+        from daecore.storage.schema import chunks_ddl
 
         with tempfile.NamedTemporaryFile(suffix='.db', delete=False) as f:
             db_path = f.name
@@ -184,7 +185,7 @@ class VerifySchemaFtsCheckTests(unittest.TestCase):
                     [('schema_version', str(storage.SCHEMA_VERSION)),
                      ('embedder_dim', str(storage.EMBED_DIM))],
                 )
-                cur.execute('CREATE TABLE chunks (id TEXT PRIMARY KEY, content TEXT)')
+                cur.execute(chunks_ddl())
                 cur.execute('CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB)')
                 conn.commit()
                 with self.assertRaises(storage.SchemaMismatchError) as ctx:

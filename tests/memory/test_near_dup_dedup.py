@@ -31,7 +31,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.memory import MemoryStore  # noqa: E402
-from daecore.memory.schema import MemoryState  # noqa: E402
+from daecore.memory.coordinates import Attention  # noqa: E402
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
@@ -42,7 +42,7 @@ def _remember_typed(store, content, types, **kw):
     if test_facet_confidence is not None:
         posteriors[types[0]] = test_facet_confidence
     return store.remember(
-        content, types=list(types), facet_posteriors=posteriors,
+        content, content_types=list(types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
     )
 
@@ -68,6 +68,7 @@ class _NearDupTestBase(unittest.TestCase):
         self._set_origin('ws-aaaa')
 
     def tearDown(self):
+        self.store.close()
         self._tmp.cleanup()
 
     def _set_origin(self, value):
@@ -124,7 +125,7 @@ class EnabledSuppressTests(_NearDupTestBase):
         first = _remember_typed(self.store, INSIGHT_A, ['trap'], confidence=0.80)
         self.assertEqual(first.corroboration_count, 1)
         base_conf = first.facet_confidence
-        base_strength = first.strength if first.strength is not None else 0.0
+        base_activation_count = first.activation_count
         before = len(self._active_records())
 
         # Arm with a probe that points the near-dup at the first record, above
@@ -136,11 +137,9 @@ class EnabledSuppressTests(_NearDupTestBase):
         # Suppressed: no new record; the matched record is returned.
         self.assertEqual(len(self._active_records()), before)
         self.assertEqual(returned.id, first.id)
-        # Reinforced: strength climbed via the RECALLED activation path.
-        self.assertGreater(
-            returned.strength if returned.strength is not None else 0.0,
-            base_strength,
-        )
+        # Reinforced through the RECALLED activation path. Strength is
+        # time-decayed, so the durable activation count is the stable proof.
+        self.assertGreater(returned.activation_count, base_activation_count)
         # New origin -> corroboration_count bumped.
         self.assertEqual(returned.corroboration_count, 2)
         # Incoming wording preserved verbatim as an alternate phrasing.
@@ -267,11 +266,11 @@ class UncertaintyInsertsTests(_NearDupTestBase):
         # drop the write -> the gate must INSERT instead.
         with self.store._locked():
             records = self.store._engine._b._read_records()
-            records[first.id].state = MemoryState.ARCHIVED
+            records[first.id].attention = Attention.DORMANT
             self.store._engine._b._write_records(records)
         self._arm(threshold=0.93, probe=self._stub_probe(first.id, 0.99))
         _remember_typed(self.store, INSIGHT_B, ['trap'])
-        # The archived record is excluded from the active list; the new write
+        # The dormant record is excluded from the active list; the new write
         # is the only active record.
         active = self._active_records()
         self.assertEqual(len(active), 1)

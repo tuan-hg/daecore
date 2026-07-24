@@ -23,6 +23,15 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+
+def _sha256_file(path: Path | str) -> str:
+    """Canonical file hash. Lazy: the discovery walker runs early and must
+    not pull the storage package in at module level (layering contract)."""
+    from daecore.storage.schema import sha256_file
+
+    return sha256_file(path)
+
+
 # Directories that should never be walked. Most are vendored deps or
 # build artifacts; `.git` is special. Names match exact basenames, not
 # globs — a project called `node-modules-tutorial` (with the hyphen) is
@@ -389,15 +398,6 @@ class DiscoveryContentSnapshotStore:
         self._original_paths.clear()
         if self._temporary_directory is not None:
             self._temporary_directory.cleanup()
-
-
-def _sha256_file(path: Path) -> str:
-    """Hash a candidate without loading an arbitrarily large file into RAM."""
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        while block := stream.read(1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def fingerprint_discovery_candidates(

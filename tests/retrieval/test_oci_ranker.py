@@ -2,9 +2,9 @@
 
 The three guarantees under test, in order of importance: membership
 monotonicity (always a permutation), the null-axis rule (no coordinates →
-incoming order untouched), and the provenance ladder (higher authority never
-below lower at equal everything-else, structurally enforced by sign
-constraints over ascending encodings).
+incoming order untouched), and provenance neutrality (origin/standing labels
+are attribution only — the ranker computes no provenance feature, so they can
+never become uncalibrated sort keys).
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 import pytest
 
 from daecore.retrieval.oci_ranker import (
+    FEATURE_NAMES,
     OPERATION_COEFFICIENTS,
     Coefficients,
     OciRankConfig,
@@ -28,8 +29,6 @@ def _row(rowid, **coords):
     base = {
         'id': f'chunk-{rowid}',
         'content': f'content {rowid}',
-        'authority': None,
-        'lifecycle_state': None,
         'facet_posteriors': None,
         'corpus_date': None,
         'zone': None,
@@ -59,24 +58,18 @@ class TestNullAxisRule:
         )
         assert features['zone_overlap'] is None
 
-    def test_unknown_authority_label_is_null_not_floor(self):
-        features = extract_features(
-            _row(0, authority='experimental-new-label'), position=0,
-            pool_size=2, context=QueryContext(), now=NOW,
-        )
-        assert features['authority'] is None
-
 
 class TestMembershipMonotonicity:
     def test_rank_returns_a_permutation(self):
         rows = [
-            _row(0, authority='generated'),
-            _row(1, authority='canonical'),
+            _row(0, facet_posteriors={'decision': 0.9}),
+            _row(1, zone='api'),
             _row(2),
-            _row(3, lifecycle_state='active'),
+            _row(3, corpus_date='2026-06-01'),
         ]
         config = OciRankConfig(mode='on')
-        ordered, _ = rank(rows, config=config, context=QueryContext(), now=NOW)
+        context = QueryContext(tool='recall_decisions', zone='api')
+        ordered, _ = rank(rows, config=config, context=context, now=NOW)
         assert sorted(_ids(ordered)) == sorted(_ids(rows))
         assert len(ordered) == len(rows)
 
@@ -87,70 +80,54 @@ class TestMembershipMonotonicity:
         assert layers is None
 
 
-class TestProvenanceLadder:
-    @pytest.mark.parametrize('lower,higher', [
-        ('generated', 'imported'),
-        ('generated_memory', 'imported'),
-        ('imported', 'local'),
-        ('local', 'canonical'),
-        ('generated', 'canonical'),
-    ])
-    def test_higher_authority_never_below_lower_at_equal_else(self, lower, higher):
-        # Equal everything-else: the fused anchor is silenced so authority is
-        # the ONLY differing axis, and the lower-authority row enters at the
-        # better incoming position. The ladder must still lift higher above
-        # lower — the structural guarantee, not an anchor artifact.
-        rows = [_row(0, authority=lower), _row(1, authority=higher)]
-        config = OciRankConfig(mode='on', default=Coefficients(fused=0.0))
-        ordered, _ = rank(rows, config=config, context=QueryContext(), now=NOW)
-        assert _ids(ordered).index('chunk-1') < _ids(ordered).index('chunk-0')
+class TestProvenanceNeutrality:
+    """Provenance is attribution only. The ranker computes no origin /
+    standing / governance feature, so a provenance label can never become an
+    uncalibrated sort key (the former authority ladder is removed)."""
 
-    def test_unstamped_corpus_row_outranks_stamped_memory_rows(self):
-        # Indexes built before write-time stamping carry NULL authority on
-        # every corpus row while memory rows are explicitly stamped at
-        # projection. Unstamped corpus is canonical by the epistemic bridge
-        # contract — it must not lose the ladder to imported/generated rows.
+    def test_feature_vector_carries_no_provenance_axis(self):
+        features = extract_features(
+            _row(0, origin='declared', standing='canonical', governance='mirrored'),
+            position=0, pool_size=2, context=QueryContext(), now=NOW,
+        )
+        assert set(features) == set(FEATURE_NAMES)
+
+    def test_provenance_labels_never_reorder_equal_rows(self):
+        # With the fused anchor silenced and no coordinate axes present, rows
+        # differing only in provenance labels score identically — the
+        # lower-trust row entering first STAYS first (attribution, not rank).
         rows = [
-            _row(0, authority='imported', memory_class='imported'),
-            _row(1, authority='generated', memory_class='written'),
-            _row(2),  # unstamped corpus: authority None, memory_class None
+            _row(0, origin='authored', standing='provisional'),
+            _row(1, origin='declared', standing='canonical'),
         ]
         config = OciRankConfig(mode='on', default=Coefficients(fused=0.0))
-        ordered, layers = rank(rows, config=config, context=QueryContext(), now=NOW)
-        assert _ids(ordered)[0] == 'chunk-2'
-        assert layers[0]['features']['authority'] == 1.0
-
-    def test_unstamped_memory_row_keeps_the_null_axis(self):
-        # The canonical normalization is corpus-only; a memory-class row
-        # missing its stamp stays neutral rather than inheriting trust.
-        features = extract_features(
-            _row(0, memory_class='written'), position=0, pool_size=2,
-            context=QueryContext(), now=NOW,
-        )
-        assert features['authority'] is None
-
-    def test_negative_coefficient_rejected(self):
-        with pytest.raises(ValueError, match='non-negative'):
-            Coefficients(authority=-0.1)
+        ordered, _ = rank(rows, config=config, context=QueryContext(), now=NOW)
+        assert _ids(ordered) == _ids(rows)
 
 
 class TestModes:
     def test_off_passes_through_without_computing(self):
-        rows = [_row(0, authority='generated'), _row(1, authority='canonical')]
+        rows = [
+            _row(0, facet_posteriors={'decision': 0.05}),
+            _row(1, facet_posteriors={'decision': 0.95}),
+        ]
         ordered, layers = rank(rows, config=OciRankConfig(mode='off'),
-                               context=QueryContext(), now=NOW)
+                               context=QueryContext(tool='recall_decisions'), now=NOW)
         assert _ids(ordered) == _ids(rows)
         assert layers is None
 
     def test_shadow_computes_layers_without_reordering(self):
         # Coordinates strongly favor row 1; shadow must report that in the
         # layers while leaving the order untouched.
-        rows = [_row(0, authority='generated'), _row(1, authority='canonical')]
+        rows = [
+            _row(0, facet_posteriors={'decision': 0.05}),
+            _row(1, facet_posteriors={'decision': 0.95}),
+        ]
         ordered, layers = rank(rows, config=OciRankConfig(mode='shadow'),
-                               context=QueryContext(), now=NOW)
+                               context=QueryContext(tool='recall_decisions'), now=NOW)
         assert _ids(ordered) == _ids(rows)
         assert layers is not None
-        assert layers[1]['features']['authority'] == 1.0
+        assert layers[1]['features']['facet_match'] == 0.95
 
     def test_bad_mode_rejected(self):
         with pytest.raises(ValueError, match='mode'):
@@ -242,12 +219,16 @@ class TestFeatures:
         assert [id(r) for r in on_zero] == [id(r) for r in off]
 
     def test_layers_align_to_returned_order(self):
-        rows = [_row(0, authority='generated'), _row(1, authority='canonical')]
-        config = OciRankConfig(mode='on', default=Coefficients(fused=0.0))
+        # Recency-driven reorder: the newer tail row climbs, and layers[i]
+        # describes ordered[i] — not the incoming position.
+        rows = [
+            _row(0, corpus_date='2024-06-01'),
+            _row(1, corpus_date='2026-06-01'),
+        ]
+        config = OciRankConfig(mode='on', default=Coefficients(fused=0.0, recency=1.0))
         ordered, layers = rank(rows, config=config, context=QueryContext(), now=NOW)
         assert _ids(ordered) == ['chunk-1', 'chunk-0']
-        assert layers[0]['features']['authority'] == 1.0
-        assert layers[1]['features']['authority'] == 0.0
+        assert layers[0]['features']['recency'] > layers[1]['features']['recency']
 
     def test_tool_without_affinity_nulls_the_facet_axis(self):
         features = extract_features(
@@ -292,28 +273,35 @@ class TestFeatures:
         # The maximum entry coordinate sum can never flip ranks 1-2.
         coeffs = Coefficients()
         max_coordinate_sum = (
-            coeffs.facet_match + coeffs.authority + coeffs.validation
-            + coeffs.lifecycle + coeffs.recency + coeffs.zone_overlap
+            coeffs.facet_match + coeffs.recency + coeffs.zone_overlap
         )
         assert gaps[0] > max_coordinate_sum
 
 
 class TestStabilityAndOverrides:
     def test_equal_scores_keep_incoming_order(self):
-        rows = [_row(i, authority='local') for i in range(4)]
-        # Kill the fused anchor so every row scores identically.
-        config = OciRankConfig(mode='on', default=Coefficients(fused=0.0))
-        ordered, _ = rank(rows, config=config, context=QueryContext(), now=NOW)
+        # All rows carry the SAME live coordinate (matching zone) and the fused
+        # anchor is killed, so every row scores identically — the sort must be
+        # stable on the incoming order.
+        rows = [_row(i, zone='api') for i in range(4)]
+        config = OciRankConfig(
+            mode='on', default=Coefficients(fused=0.0, zone_overlap=0.5),
+        )
+        ordered, _ = rank(rows, config=config, context=QueryContext(zone='api'), now=NOW)
         assert _ids(ordered) == _ids(rows)
+
+    def test_negative_coefficient_rejected(self):
+        with pytest.raises(ValueError, match='non-negative'):
+            Coefficients(facet_match=-0.1)
 
     def test_per_tool_coefficients_override_default(self):
         config = OciRankConfig(
             mode='on',
-            per_tool={'recall_constraints': Coefficients(authority=0.9)},
+            per_tool={'recall_constraints': Coefficients(facet_match=0.9)},
         )
-        assert config.coefficients_for('recall_constraints').authority == 0.9
-        assert config.coefficients_for('recall_mechanism').authority == Coefficients().authority
-        assert config.coefficients_for(None).authority == Coefficients().authority
+        assert config.coefficients_for('recall_constraints').facet_match == 0.9
+        assert config.coefficients_for('recall_mechanism').facet_match == Coefficients().facet_match
+        assert config.coefficients_for(None).facet_match == Coefficients().facet_match
 
 
 class TestOperationCoefficients:
@@ -377,7 +365,6 @@ class TestOperationCoefficients:
         head_gap = anchors[0] - anchors[1]  # 0.5
         for tool, coeffs in OPERATION_COEFFICIENTS.items():
             coordinate_sum = (
-                coeffs.facet_match + coeffs.authority + coeffs.validation
-                + coeffs.lifecycle + coeffs.recency + coeffs.zone_overlap
+                coeffs.facet_match + coeffs.recency + coeffs.zone_overlap
             )
             assert coordinate_sum < head_gap, tool

@@ -1,14 +1,13 @@
 """Contract + property tests for the storage module.
 
-Defect class 2 — IDEMPOTENT OPEN/MIGRATE (property):
-  Opening an existing DB twice, or running migrations twice, is a
-  no-op — no duplicate schema, no version bump, no error.
+Defect class 2 — IDEMPOTENT OPEN (property):
+  Opening an existing DB twice is a no-op — no duplicate schema, no
+  version bump, no error.
 
-Defect class 3 — SCHEMA/MIGRATION VERSION CONTRACT (contract):
+Defect class 3 — SCHEMA VERSION CONTRACT (contract):
   The SCHEMA_VERSION constant is an integer that identifies the current
   schema shape; verify_schema raises SchemaMismatchError when the stored
-  version does not match.  The migration runner (PRAGMA user_version) is
-  a *separate* tracking surface — this contract pins both.
+  version does not match.
 
 Defect class 4 — ROW-SHAPE PARITY (contract):
   The row dict shape returned by MetaStore read methods matches the key
@@ -51,12 +50,12 @@ _stub_sqlite_vec()
 
 
 # ---------------------------------------------------------------------------
-# Defect class 2 — IDEMPOTENT OPEN/MIGRATE (property)
+# Defect class 2 — IDEMPOTENT OPEN (property)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.property
-class IdempotentOpenMigrateTests(unittest.TestCase):
-    """Opening the same DB file twice and running migrations twice is a no-op."""
+class IdempotentOpenTests(unittest.TestCase):
+    """Opening the same database twice and reinitializing it are no-ops."""
 
     def setUp(self) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-idempotent-'))
@@ -67,16 +66,17 @@ class IdempotentOpenMigrateTests(unittest.TestCase):
     def test_open_db_twice_no_error(self) -> None:
         """open_db on an existing file succeeds without error on second open."""
         from daecore import storage
+        from tests._helpers.crypto import TEST_KEY
 
         db = self._tmp / 'twice.db'
-        conn1 = storage.open_db(db)
+        conn1 = storage.open_db(db, encryption_key=TEST_KEY)
         try:
             conn1.execute('CREATE TABLE IF NOT EXISTS t (x INTEGER)')
             conn1.commit()
         finally:
             conn1.close()
 
-        conn2 = storage.open_db(db)
+        conn2 = storage.open_db(db, encryption_key=TEST_KEY)
         try:
             # File-level schema is intact — table created in first open survives.
             rows = conn2.execute(
@@ -86,74 +86,13 @@ class IdempotentOpenMigrateTests(unittest.TestCase):
         finally:
             conn2.close()
 
-    def test_run_migrations_twice_is_noop(self) -> None:
-        """Applying the same migration list twice leaves user_version unchanged."""
-        import sqlite3
-
-        from daecore.storage.migrations import Migration, get_user_version, run_migrations
-
-        db = self._tmp / 'migrate.db'
-        conn = sqlite3.connect(str(db))
-        try:
-            migrations = [
-                Migration(
-                    from_version=0,
-                    to_version=1,
-                    statements=['CREATE TABLE IF NOT EXISTS log (msg TEXT)'],
-                    description='create log',
-                ),
-            ]
-            applied1 = run_migrations(conn, migrations)
-            self.assertEqual(len(applied1), 1)
-            v_after_first = get_user_version(conn)
-            self.assertEqual(v_after_first, 1)
-
-            # Second run: from_version=0 no longer matches current=1.
-            applied2 = run_migrations(conn, migrations)
-            self.assertEqual(applied2, [], 'second run must apply nothing')
-            self.assertEqual(get_user_version(conn), 1, 'version must not change')
-
-            # Schema is unchanged: no duplicate table, still exactly one row
-            # after one insert.
-            conn.execute("INSERT INTO log VALUES ('check')")
-            conn.commit()
-            n = conn.execute('SELECT COUNT(*) FROM log').fetchone()[0]
-            self.assertEqual(n, 1)
-        finally:
-            conn.close()
-
-    def test_user_version_persists_across_reopen(self) -> None:
-        """user_version set by run_migrations persists after connection close+reopen."""
-        import sqlite3
-
-        from daecore.storage.migrations import Migration, get_user_version, run_migrations
-
-        db = self._tmp / 'persist_ver.db'
-        conn = sqlite3.connect(str(db))
-        migrations = [
-            Migration(
-                from_version=0, to_version=3,
-                statements=['CREATE TABLE IF NOT EXISTS x (id INTEGER)'],
-                description='v3',
-            ),
-        ]
-        run_migrations(conn, migrations)
-        conn.close()
-
-        # Re-open a brand-new connection.
-        conn2 = sqlite3.connect(str(db))
-        try:
-            # user_version is a DB-level PRAGMA, not connection-level; it persists.
-            self.assertEqual(get_user_version(conn2), 3)
-        finally:
-            conn2.close()
-
     def test_init_schema_twice_no_duplicate_tables(self) -> None:
         """init_schema called twice must not duplicate any table or raise."""
         from daecore import storage
+        from tests._helpers.crypto import TEST_KEY
 
         db = self._tmp / 'schema2x.db'
-        conn = storage.open_db(db)
+        conn = storage.open_db(db, encryption_key=TEST_KEY)
         try:
             storage.init_schema(conn)
             # Count tables before second call.
@@ -177,9 +116,10 @@ class IdempotentOpenMigrateTests(unittest.TestCase):
     def test_schema_version_meta_stable_after_second_init(self) -> None:
         """schema_version meta written by init_schema reads back SCHEMA_VERSION after second call."""
         from daecore import storage
+        from tests._helpers.crypto import TEST_KEY
 
         db = self._tmp / 'ver_stable.db'
-        conn = storage.open_db(db)
+        conn = storage.open_db(db, encryption_key=TEST_KEY)
         try:
             storage.init_schema(conn)
             storage.init_schema(conn)
@@ -190,7 +130,7 @@ class IdempotentOpenMigrateTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Defect class 3 — SCHEMA/MIGRATION VERSION CONTRACT (contract)
+# Defect class 3 — SCHEMA VERSION CONTRACT (contract)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.contract
@@ -200,13 +140,11 @@ class SchemaVersionContractTests(unittest.TestCase):
     def test_schema_version_is_positive_number(self) -> None:
         """SCHEMA_VERSION must be a positive number (not None, str, or 0).
 
-        Convention: a major/structural change bumps the integer (12 -> 13); a
-        minor rename/relabel bumps the decimal (13 -> 13.1). So the constant is
-        an int or a float.
+        Schema versions are opaque positive integer equality tokens.
         """
         from daecore import storage
 
-        self.assertIsInstance(storage.SCHEMA_VERSION, (int, float))
+        self.assertIsInstance(storage.SCHEMA_VERSION, int)
         self.assertGreater(storage.SCHEMA_VERSION, 0)
 
     def test_verify_schema_raises_on_version_below_current(self) -> None:
@@ -293,16 +231,6 @@ class SchemaVersionContractTests(unittest.TestCase):
                 storage.verify_schema(conn)
         finally:
             conn.close()
-
-    def test_migration_to_version_lte_from_version_raises_at_construction(self) -> None:
-        """A Migration with to_version <= from_version must raise ValueError at build time."""
-        from daecore.storage.migrations import Migration
-
-        with self.assertRaises(ValueError):
-            Migration(from_version=5, to_version=5, description='no-op bad')
-
-        with self.assertRaises(ValueError):
-            Migration(from_version=5, to_version=3, description='regression bad')
 
     def test_encrypted_meta_schema_version_constant_is_positive_int(self) -> None:
         """ENCRYPTED_META_SCHEMA_VERSION must be a positive integer."""

@@ -331,13 +331,19 @@ class ToResultContractTests(unittest.TestCase):
             'chunk_id', 'text', 'content', 'source', 'source_path',
             'section_path', 'date', 'type', 'title', 'score',
             # Facet columns — nullable, surfaced for facet routing.
-            'content_type', 'content_types', 'lifecycle_state', 'authority',
-            'facet_confidence', 'action_vector', 'facet_posteriors',
-            # Provenance epistemic tier — resolved onto the row (memory: stored
-            # class; corpus: authority bridge); read by the evidence contract.
-            'epistemic_class',
-            # Memory provenance — nullable v12 additions.
-            'memory_class', 'memory_id', 'zone', 'valid_at', 'invalid_at',
+            'content_type', 'content_types', 'facet_confidence',
+            'facet_posteriors',
+            # Coordinate provenance — origin channel plus its derived
+            # standing/governance coordinates; read by the evidence contract.
+            'origin', 'origin_subtype', 'standing', 'governance',
+            'corpus_state', 'attention', 'overload',
+            # Identity columns — nullable, projected by the current schema.
+            'memory_id', 'qrel_target_id', 'source_uid',
+            'revision_occurrence_id', 'content_revision_id',
+            'content_blob_id', 'atom_identity', 'passage_content_hash',
+            'correction_revision_identity',
+            # Memory provenance — nullable additions.
+            'zone', 'valid_at', 'invalid_at',
             # Origin workspace for relevance-first scoped recall (nullable).
             'workspace_id',
             # Per-document temporal stamp — nullable, surfaced for timeline order.
@@ -347,18 +353,24 @@ class ToResultContractTests(unittest.TestCase):
 
     def test_facet_columns_default_none_and_pass_through(self) -> None:
         s = self._searcher()
-        # A minimal row (no facet keys) → facets None, not a KeyError.
+        # A minimal row (no facet keys) → facets None, not a KeyError; the
+        # provenance coordinates degrade to None the same way.
         bare = s._to_result(self._row(), score=0.5)
         self.assertIsNone(bare['content_type'])
-        self.assertIsNone(bare['action_vector'])
-        # When the row carries facets, they pass through.
+        self.assertIsNone(bare['origin'])
+        self.assertIsNone(bare['standing'])
+        self.assertIsNone(bare['governance'])
+        self.assertFalse(bare['overload'])
+        # When the row carries facets, they pass through (and standing /
+        # governance derive from the origin provenance).
         full = s._to_result(
-            self._row(content_type='decision', authority='local', action_vector='inform'),
+            self._row(content_type='decision', origin='declared', origin_subtype=None),
             score=0.5,
         )
         self.assertEqual(full['content_type'], 'decision')
-        self.assertEqual(full['authority'], 'local')
-        self.assertEqual(full['action_vector'], 'inform')
+        self.assertEqual(full['origin'], 'declared')
+        self.assertEqual(full['standing'], 'canonical')
+        self.assertEqual(full['governance'], 'mirrored')
 
     def test_text_aliases_content(self) -> None:
         s = self._searcher()

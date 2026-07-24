@@ -52,7 +52,6 @@ def test_default_help_hides_dev_only_commands() -> None:
     assert {'install', 'setup', 'doctor', 'runtime'} <= commands
     for hidden in (
         'serve',
-        'migrate-schema',
         'verify',
         'archon',
     ):
@@ -75,7 +74,6 @@ def test_show_dev_reveals_dev_only_commands() -> None:
     commands = _screen_commands(result.stdout)
     for visible in (
         'serve',
-        'migrate-schema',
         'verify',
         'archon',
     ):
@@ -121,8 +119,6 @@ def test_default_memory_help_hides_dev_only_subcommands() -> None:
     commands = _screen_commands(result.stdout)
     assert {'search', 'reclassify', 'budget', 'graph', 'compact'} <= commands
     for hidden in (
-        'conflicts',
-        'apply-resolution',
         'revert-correction',
         'maintain',
         'synthesize',
@@ -152,16 +148,6 @@ def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
         'export-training',
     ):
         assert visible in commands
-
-
-def test_store_encrypt_help_limits_virtualized_fs_override() -> None:
-    result = _run_cli('store', 'encrypt', '--help')
-
-    assert result.returncode == 0
-    assert 'name-based' in result.stdout
-    assert 'does not override network' in result.stdout.lower()
-    assert '--project' not in result.stdout
-    assert '--all' not in result.stdout
 
 
 def test_retired_store_attribute_is_not_registered() -> None:

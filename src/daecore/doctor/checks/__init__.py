@@ -52,11 +52,8 @@ from daecore.doctor.checks._common import (  # noqa: F401
     _path_mtime_utc,
 )
 from daecore.doctor.checks.encryption import (  # noqa: F401
-    _check_content_rekey_integrity,
-    _check_content_rekey_pending,
     _check_keychain_unreachable_at_startup,
     _check_machine_derived_tier_refused,
-    _check_migration_verify_fail,
     _check_page_checksum_mismatch,
     _check_plaintext_at_rest,
     _check_project_key_decrypt_fail,
@@ -94,9 +91,8 @@ from daecore.doctor.checks.memory_store import (  # noqa: F401
     _check_memory_store_from_stats,
     _counter_field,
     _format_count_map,
-    _jsonl_summary,
     _memory_stats,
-    _sqlcipher_memory_stats,
+    _populate_memory_stats,
     _virtual_table_summary,
 )
 from daecore.doctor.checks.models import (  # noqa: F401
@@ -163,8 +159,6 @@ for _n in (
     '_check_bi_temporal_skew',
     '_check_classifier_cache',
     '_check_config',
-    '_check_content_rekey_integrity',
-    '_check_content_rekey_pending',
     '_check_plaintext_at_rest',
     '_check_projection_outbox_lag',
     '_check_workspace_registry',
@@ -185,7 +179,6 @@ for _n in (
     '_check_mcp_json_template_hash',
     '_check_memory_store',
     '_check_memory_store_from_stats',
-    '_check_migration_verify_fail',
     '_check_overlapping_sources',
     '_check_page_checksum_mismatch',
     '_check_project_key_decrypt_fail',
@@ -216,13 +209,12 @@ for _n in (
     '_ecs_schema_version_probe',
     '_format_count_map',
     '_is_current_actionable_event',
-    '_jsonl_summary',
     '_memory_stats',
     '_model_cache_candidates',
     '_parse_event_datetime',
     '_path_mtime_utc',
     '_salience_relay_installed',
-    '_sqlcipher_memory_stats',
+    '_populate_memory_stats',
     '_virtual_table_summary',
 ):
     globals()[_n].__module__ = __name__
@@ -1629,15 +1621,12 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('page-checksum-mismatch', _check_page_checksum_mismatch, ARG_NONE),
     ('tpm-unavailable-after-opt-in', _check_tpm_unavailable_after_opt_in, ARG_NONE),
     ('machine-derived-tier-refused', _check_machine_derived_tier_refused, ARG_CONFIG),
-    ('migration-verify-fail', _check_migration_verify_fail, ARG_NONE),
     ('salience-fire-unverified', _check_salience_fire_unverified, ARG_CONFIG),
     # ACTIVATION-tier checks: surface applicable-but-inactive features loud.
     # Slotted before read-audit-rate so the registry order pin (read-audit-rate
     # stays last) keeps holding.
     ('salience-relay', _check_salience_relay, ARG_CONFIG_PROJECT_ROOT),
     ('reconciler-readback', _check_reconciler_readback, ARG_CONFIG),
-    ('content-rekey-pending', _check_content_rekey_pending, ARG_CONFIG),
-    ('content-rekey-integrity', _check_content_rekey_integrity, ARG_CONFIG),
     ('plaintext-at-rest', _check_plaintext_at_rest, ARG_CONFIG),
     ('projection-outbox-lag', _check_projection_outbox_lag, ARG_CONFIG),
     # Slotted before read-audit-rate so the registry order pin keeps holding.

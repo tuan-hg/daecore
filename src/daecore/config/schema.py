@@ -20,11 +20,37 @@ DEFAULT_FUSION_ALPHA = 0.6
 DEFAULT_RRF_K = 60
 
 VALID_FUSION_MODES = {"rrf", "tm2c2"}
-VALID_GRAPH_REF_TYPES = {"code", "path", "slug"}
 
 
 class ConfigError(ValueError):
     """Raised when daecore.toml is invalid or schema_version mismatches."""
+
+
+RETIRED_CONFIG_KEYS = frozenset({"graph", "overrides", "roots"})
+
+
+def validate_current_config_data(data: dict[str, Any]) -> None:
+    """Validate structural fields owned by the current configuration schema."""
+
+    retired = sorted(RETIRED_CONFIG_KEYS.intersection(data))
+    if retired:
+        raise ConfigError(
+            "daecore.toml: retired configuration table(s): "
+            + ", ".join(retired)
+            + " — these features were removed; delete the table(s) to proceed"
+        )
+    sources = data.get("sources", [])
+    if not isinstance(sources, list):
+        raise ConfigError("daecore.toml: [[sources]] must be an array of tables")
+    for index, source in enumerate(sources):
+        if not isinstance(source, dict):
+            raise ConfigError(f"daecore.toml: sources[{index}] must be a table")
+        if not str(source.get("name") or "").strip() or not str(
+            source.get("path") or source.get("path_glob") or ""
+        ).strip():
+            raise ConfigError(
+                f"daecore.toml: sources[{index}] requires name and path or path_glob"
+            )
 
 
 @dataclass(frozen=True)
@@ -55,7 +81,7 @@ class SourceConfig:
     # Whether this source's chunks are eligible for COMPREHENSION-CLASSIFIER
     # stamping of the content_types facet set. Default ON: the promoted
     # classifier is the portable, content-based facet authority. The
-    # DETERMINISTIC tiers (frontmatter `type:` / `[[overrides]]`) still win
+    # Deterministic frontmatter ``type`` still wins
     # when present and are UNGATED; this flag only governs the learned
     # generalization. Set False to opt a source OUT (e.g. synthetic/generated
     # data whose inferred facets would be noise). With no model bundle the
@@ -63,46 +89,27 @@ class SourceConfig:
     # workspace only a cheap availability check. Part of index_signature
     # (a change re-stamps facets).
     embedding_eligible: bool = True
+    sealed: bool = False
+    sealed_globs: tuple[str, ...] = ()
+    # Resolved admission provenance. These fields are internal build facts,
+    # not user-authored TOML knobs: an explicit ``[[sources]]`` entry is
+    # declared, while the two discovery paths stamp cascade or convention.
+    origin: str = "declared"
+    origin_subtype: str | None = None
 
-
-@dataclass(frozen=True)
-class OverrideConfig:
-    """Deterministic facet pin for sections whose source path matches `path_glob`.
-
-    The determinism hatch: an operator pins `content_type` / `authority`
-    / `lifecycle` on a critical path so its facets never depend on the embedding
-    classifier. A pinned facet wins over frontmatter and the classifier; any
-    facet left unset falls through to the next resolution tier. Values are
-    validated against the real enums at load time (`_parse_override`).
-    """
-    path_glob: str
-    content_type: str | None = None
-    authority: str | None = None
-    lifecycle: str | None = None
-
-
-@dataclass(frozen=True)
-class RootConfig:
-    """An ingestion root's authority label. Stamps `authority` on
-    every chunk whose source path falls under `path` (longest match wins);
-    bridges to epistemic_class at fire/rank time. Parallel to `[[sources]]`
-    during cutover — `[[sources]]` still drives file discovery until a later cutover folds
-    the two. `authority ∈ {canonical, local, imported}`, validated at load.
-    """
-    path: str
-    authority: str = "canonical"
-
-
-@dataclass(frozen=True)
-class GraphPattern:
-    type: str
-    regex: str
-
-
-@dataclass(frozen=True)
-class GraphConfig:
-    enabled: bool = False
-    patterns: tuple[GraphPattern, ...] = ()
+    def __post_init__(self) -> None:
+        valid = {
+            ("declared", None),
+            ("discovered", "cascade"),
+            ("discovered", "convention"),
+        }
+        if (self.origin, self.origin_subtype) not in valid:
+            raise ValueError(
+                "source admission provenance must be declared, "
+                "discovered.cascade, or discovered.convention"
+            )
+        if any(not str(pattern).strip() for pattern in self.sealed_globs):
+            raise ValueError("sealed_globs entries must not be empty")
 
 
 @dataclass(frozen=True)
@@ -193,12 +200,6 @@ class McpConfig:
     # can queue behind a warmup or a stacked retrieval, and a too-tight cap turns
     # that into a spurious relay timeout (read as "unreachable").
     tool_timeout_sec: float = 30.0
-
-
-@dataclass(frozen=True)
-class SecurityConfig:
-    """`[security]` table — security-sensitive opt-ins."""
-    encrypt_at_rest: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -464,7 +465,6 @@ class Config:
     reranker_model: str
     fusion: FusionConfig
     sources: tuple[SourceConfig, ...]
-    graph: GraphConfig
     # `[discovery]` table -- two-lane hybrid admission kill switch. Defaulted
     # so existing callers that construct `Config(...)` without it (tests,
     # hand-built sub-configs) keep working unchanged.
@@ -474,20 +474,11 @@ class Config:
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     update: UpdateConfig = field(default_factory=UpdateConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
-    security: SecurityConfig = field(default_factory=SecurityConfig)
     spatial_bias: SpatialBiasConfig = field(default_factory=SpatialBiasConfig)
     salience: SalienceConfig = field(default_factory=SalienceConfig)
     cross_workspace: CrossWorkspaceConfig = field(default_factory=CrossWorkspaceConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
-    # Deterministic facet pins (determinism hatch). Parsed from `[[overrides]]`;
-    # consumed by the ingest-time facet resolver. Hashed into
-    # `index_signature` because a pin change re-stamps chunk facets.
-    overrides: tuple[OverrideConfig, ...] = ()
-    # Ingestion-root authority labels. Parsed from `[[roots]]`; stamp
-    # the `authority` facet by longest-path match. Hashed into `index_signature`
-    # (an authority change re-stamps + re-bridges epistemic_class).
-    roots: tuple[RootConfig, ...] = ()
     # Generated memory is installation-global, so the store lives under the
     # user home rather than `<repo_root>/.daecore/memory/`. None
     # falls back to the per-repo path inside `MemoryStore` (preserves
@@ -640,25 +631,13 @@ class Config:
                     'parser_options': s.parser_options,
                     'exclude_globs': list(s.exclude_globs),
                     'embedding_eligible': s.embedding_eligible,
+                    'sealed': s.sealed,
+                    'sealed_globs': list(s.sealed_globs),
+                    'origin': s.origin,
+                    'origin_subtype': s.origin_subtype,
                 }
                 for s in self.sources
             ],
-            'overrides': [
-                {
-                    'path_glob': o.path_glob,
-                    'content_type': o.content_type,
-                    'authority': o.authority,
-                    'lifecycle': o.lifecycle,
-                }
-                for o in self.overrides
-            ],
-            'roots': [
-                {'path': r.path, 'authority': r.authority} for r in self.roots
-            ],
-            'graph': {
-                'enabled': self.graph.enabled,
-                'patterns': [{'type': p.type, 'regex': p.regex} for p in self.graph.patterns],
-            },
             'induce': {
                 'enabled': self.induce.enabled,
                 'confidence_threshold': self.induce.confidence_threshold,

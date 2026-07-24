@@ -22,12 +22,15 @@ from daecore import storage
 from daecore.memory.coordinates import (
     ROUTING_FACETS,
     ROUTING_FOLD_ALIASES,
-    memory_class_for_epistemic,
+    Attention,
     primary_content_type,
 )
-from daecore.memory.policy import TERMINAL_STATES
 from daecore.memory.schema import MemoryRecord
-from daecore.time_utils import format_time
+from daecore.storage.schema import (
+    PROJECTION_VERSION,
+    memory_projection_identity,
+)
+from daecore.time_utils import format_time, utc_now
 
 # Increment when canonical memory records project to materially different
 # retrieval rows under otherwise identical record and model artifacts.
@@ -38,16 +41,6 @@ PROJECTION_CONTRACT_VERSION = 1
 # reachable through the current facet tools. Shared with the validator
 # (single source) so both agree on the acceptable inputs.
 _TYPE_FOLD = ROUTING_FOLD_ALIASES
-
-def memory_class_for_record(record: MemoryRecord) -> str:
-    """Governance class of a record: imported / derived / written.
-
-    Delegates the epistemic -> governance split to the single source of truth
-    (`coordinates.memory_class_for_epistemic`), so the rule lives in one place
-    rather than being re-derived here.
-    """
-    return memory_class_for_epistemic(record.epistemic_class or '').value
-
 
 def index_content_types(record: MemoryRecord) -> list[str]:
     """The record's types normalized for the index routing column: folded,
@@ -65,21 +58,34 @@ def index_content_types(record: MemoryRecord) -> list[str]:
     return out or ['observation']
 
 
-def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
-    """Build the chunks-table dict for one memory record.
+def record_to_chunk(
+    record: MemoryRecord,
+    *,
+    served_from: str | None = None,
+) -> dict[str, Any]:
+    """Build one current-schema retrieval row for a memory revision."""
 
-    Authority is set explicitly ('imported' for the imported class,
-    'generated' otherwise) — NEVER left NULL, because the corpus epistemic
-    bridge treats a NULL authority as canonical and a memory record must not
-    inherit canonical rank by omission.
-    """
-    klass = memory_class_for_record(record)
     kinds = index_content_types(record)
     posteriors = record.facet_posteriors or None
     primary = primary_content_type(kinds)
     observed = record.observed_at or record.created_at
+    served = served_from or format_time(utc_now())
+    identity = memory_projection_identity(
+        memory_id=record.id,
+        correction_revision_identity=str(record.correction_revision_identity),
+        content=record.content,
+    )
     return {
+        'qrel_target_id': identity.qrel_target_id,
+        'source_uid': identity.source_uid,
+        'revision_occurrence_id': identity.revision_occurrence_id,
+        'content_revision_id': identity.content_revision_id,
+        'content_blob_id': identity.content_blob_id,
+        'atom_identity': identity.atom_identity,
+        'passage_content_hash': identity.passage_content_hash,
+        'projection_version': PROJECTION_VERSION,
         'memory_id': record.id,
+        'correction_revision_identity': record.correction_revision_identity,
         'content': record.content,
         'source': 'memory',
         'source_path': f'memory://{record.id}',
@@ -88,31 +94,38 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
         'type': 'memory',
         'metadata': {
             'tier': record.tier.value,
-            'state': record.state.value,
             'tags': list(record.tags or []),
-            'source': record.source,
-            'epistemic_class': record.epistemic_class,
-            'validation_status': record.validation_status,
         },
         'content_type': primary,
         'content_types': kinds,
-        'lifecycle_state': record.lifecycle_state,
-        'authority': 'imported' if klass == 'imported' else 'generated',
         'facet_confidence': record.facet_confidence,
-        'action_vector': record.action_vector,
         'facet_posteriors': posteriors,
         'classifier_version': record.classifier_version,
         'tau_version': record.tau_version,
-        'memory_class': klass,
-        # Origin-workspace tag. Carried onto the chunk row so a record stays
-        # identifiable by workspace; the corpus workspace filter exempts memory
-        # by `memory_class` (not by NULL workspace_id), so this never narrows
-        # cross-workspace memory recall.
         'workspace_id': record.workspace_id,
+        'origin': record.origin.value,
+        'origin_subtype': record.origin_subtype,
+        'corpus_state': None,
+        'corpus_state_reason': None,
+        'attention': record.attention.value,
         'zone': record.zone if record.zone and record.zone != 'unanchored' else None,
         'valid_at': format_time(record.valid_at) if record.valid_at else None,
         'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
         'corpus_date': format_time(observed)[:10] if observed else None,
+        'source_authored_at': format_time(record.valid_at) if record.valid_at else None,
+        'observed_at': format_time(observed),
+        'served_from': served,
+        'served_to': None,
+        'edit_episode_id': None,
+        'edit_episode_policy_id': None,
+        'edit_episode_last_change_at': None,
+        'edit_episode_closed_at': None,
+        'edit_episode_close_reason': None,
+        'edit_episode_successor_id': None,
+        'coverage_state': None,
+        'coverage_gap_evidence': None,
+        'clock_confidence': None,
+        'provisional': 0,
     }
 
 
@@ -124,7 +137,11 @@ def project_record(conn, record: MemoryRecord, embedding: list[float]) -> int:
     or an index-backed recall channel could surface it. Clearing the flag and
     reprojecting restores the record. Returns 0 when the record is skipped.
     """
-    if (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True:
+    if (
+        not record.is_current
+        or (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True
+    ):
+        remove_record(conn, record.id)
         return 0
     return storage.upsert_memory_chunk(
         conn,
@@ -164,9 +181,10 @@ def project_all_records(
     The cache is the caller's to invalidate on an embedder-model change (it
     passes an empty map then), mirroring the corpus embedding cache.
     """
+    served_from = format_time(utc_now())
     live = [
         r for r in records
-        if r.state not in TERMINAL_STATES
+        if r.is_current
         and (getattr(r, 'metadata', None) or {}).get('scanner_flagged') is not True
     ]
     if not live:
@@ -187,7 +205,7 @@ def project_all_records(
         if vec is None:
             vec = miss_map[record.content]
         storage.upsert_memory_chunk(
-            conn, chunk=record_to_chunk(record), embedding=vec,
+            conn, chunk=record_to_chunk(record, served_from=served_from), embedding=vec,
             now_epoch=now_epoch,
         )
         count += 1
@@ -202,6 +220,7 @@ def hybrid_memory_hits(
     *,
     limit: int,
     oci_config=None,
+    include_dormant: bool = False,
 ):
     """Retrieve memory records through the hybrid index.
 
@@ -225,9 +244,7 @@ def hybrid_memory_hits(
     """
     from daecore.memory.search import MemorySearchHit
 
-    rowids = searcher._rowids_for_facets(
-        None, memory_classes=['written', 'imported'],
-    )
+    rowids = searcher._rowids_for_memory(include_dormant=include_dormant)
     if not rowids:
         return None
     raw = searcher.hybrid_search(
@@ -249,8 +266,7 @@ def hybrid_memory_hits(
         record = store.get(memory_id)
         if record is None:
             # This index row references an id absent from the live store: the
-            # served generation lags the store (e.g. a content-rekey landed but
-            # this generation predates it). Note it so the stranded records are
+            # served generation lags the store. Note it so the stranded records are
             # recovered from the store below instead of silently vanishing.
             missed = True
             continue
@@ -287,7 +303,6 @@ def hybrid_memory_hits(
 __all__ = [
     'hybrid_memory_hits',
     'index_content_types',
-    'memory_class_for_record',
     'project_all_records',
     'project_record',
     'record_to_chunk',

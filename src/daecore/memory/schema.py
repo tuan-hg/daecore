@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import logging
 import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -11,24 +10,66 @@ from typing import Any, ClassVar
 
 from daecore.memory.coordinates import (
     CLASSIFIER_FACETS,
-    DEFAULT_ACTION_VECTOR,
-    DEFAULT_MEMORY_KIND,
-    ActionVector,
+    ROUTING_FACETS,
+    Attention,
     ContentType,
-    EpistemicClass,
-    LifecycleState,
-    ValidationStatus,
+    Origin,
+    normalize_origin_subtype,
     primary_content_type,
 )
+from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.time_utils import format_time, utc_now
 
-# Schema-version constant for the memory-record JSONL format.
-# See docs/schema-versioning.md for the three-version coordination rules.
-# v3: classifier stamp provenance (facet_posteriors + classifier/tau versions
-# + declared_types). Additive — v2 records read in with all four as None.
-# v4: replaces the overloaded confidence value with optional
-# facet_confidence, derived exclusively from a complete classifier stamp.
-MEMORY_SCHEMA_VERSION = 4
+
+def _require_current_payload_schema(
+    data: dict[str, Any],
+    *,
+    kind: str,
+) -> int:
+    """Return the exact current payload version or refuse the payload."""
+
+    if 'schema_version' not in data:
+        raise ValueError(f"memory {kind} payload is missing schema_version")
+    return _require_current_schema_value(data['schema_version'], kind=kind)
+
+
+def _require_current_schema_value(schema_version: Any, *, kind: str) -> int:
+    """Validate one in-memory schema token against the sole writer schema."""
+
+    if type(schema_version) is not int:
+        raise ValueError(
+            f"memory {kind} schema_version must be an integer, "
+            f"got {type(schema_version).__name__}"
+        )
+    if schema_version != MEMORY_SCHEMA_VERSION:
+        raise ValueError(
+            f"memory {kind} schema_version {schema_version} is not current "
+            f"({MEMORY_SCHEMA_VERSION}); this runtime reads only the current "
+            "payload schema"
+        )
+    return schema_version
+
+
+def validate_content_types(raw: object) -> list[str]:
+    """Return one exact current-schema routing-facet list or refuse it."""
+
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("memory record content_types must be a non-empty list")
+    if any(type(value) is not str or value not in ROUTING_FACETS for value in raw):
+        raise ValueError(
+            "memory record content_types must contain current routing facets only"
+        )
+    if len(set(raw)) != len(raw):
+        raise ValueError("memory record content_types must not contain duplicates")
+    return list(raw)
+
+
+def _require_content_types(data: dict[str, Any]) -> list[str]:
+    """Read the required, closed current-schema facet set."""
+
+    if 'content_types' not in data:
+        raise ValueError("memory record payload is missing content_types")
+    return validate_content_types(data['content_types'])
 
 
 def _normalize_facet_posteriors(
@@ -51,7 +92,7 @@ def _normalize_facet_posteriors(
 
 
 def has_complete_facet_stamp(
-    types: list[str] | tuple[str, ...] | set[str] | None,
+    content_types: list[str] | tuple[str, ...] | set[str] | None,
     facet_posteriors: dict[str, float] | None,
     classifier_version: str | None,
     tau_version: str | None,
@@ -64,7 +105,7 @@ def has_complete_facet_stamp(
     """
     if not facet_posteriors or not classifier_version or not tau_version:
         return False
-    primary = primary_content_type(types)
+    primary = primary_content_type(content_types)
     if primary is None:
         return False
     if primary == ContentType.OBSERVATION.value:
@@ -73,7 +114,7 @@ def has_complete_facet_stamp(
 
 
 def derive_facet_confidence(
-    types: list[str] | tuple[str, ...] | set[str] | None,
+    content_types: list[str] | tuple[str, ...] | set[str] | None,
     facet_posteriors: dict[str, float] | None,
     classifier_version: str | None,
     tau_version: str | None,
@@ -84,31 +125,18 @@ def derive_facet_confidence(
     Incomplete stamps produce ``None`` so reclassification can repair the
     row.  A complete ``observation`` residual stamp also produces ``None``
     because observation is not a classifier facet and has no posterior of its
-    own.  The legacy ``confidence`` value is never used as a fallback.
+    own. No alternate score is used as a fallback.
     """
     normalized = _normalize_facet_posteriors(facet_posteriors)
     if not has_complete_facet_stamp(
-        types, normalized, classifier_version, tau_version,
+        content_types, normalized, classifier_version, tau_version,
     ):
         return None
-    primary = primary_content_type(types)
+    primary = primary_content_type(content_types)
     if primary == ContentType.OBSERVATION.value:
         return None
     return normalized[primary]
 
-
-def _coerce_persisted_facet_posteriors(
-    raw_value: Any,
-) -> tuple[dict[str, float] | None, bool]:
-    """Fail soft on one malformed persisted stamp at the read boundary."""
-    if raw_value is None:
-        return None, False
-    if not isinstance(raw_value, dict):
-        return None, True
-    try:
-        return _normalize_facet_posteriors(raw_value), False
-    except (TypeError, ValueError, OverflowError):
-        return None, True
 
 def origin_workspaces(record) -> frozenset:
     """Every workspace ``record``'s content is attributed to.
@@ -142,18 +170,9 @@ class MemoryTier(str, Enum):
     LONG = 'long'
 
 
-class MemoryState(str, Enum):
-    ACTIVE = 'active'
-    CANDIDATE = 'candidate'
-    DECAYED = 'decayed'
-    EXPIRED = 'expired'
-    ARCHIVED = 'archived'
-    SUPERSEDED = 'superseded'
-    QUARANTINED = 'quarantined'
-
-
 class MemoryEventType(str, Enum):
     CREATED = 'created'
+    REINFORCED = 'reinforced'
     RECALLED = 'recalled'
     BRIEF = 'brief'
     USED = 'used'
@@ -168,23 +187,19 @@ class MemoryEventType(str, Enum):
     # `annotate_memory` (class `conflicts_with`). No code emits this anymore;
     # the member stays so `from_dict` can still read historical events.
     CONFLICT_WITH_CANONICAL = 'conflict_with_canonical'
-    # `CONFLICT_RESOLVED` — likewise retained for back-compat reading. Emitted by
+    # `CONFLICT_RESOLVED` — likewise retained for historical event audit. Emitted by
     # the former `resolve_conflict` confidence-nudge tool, removed in the SAC
     # soft-tier kill (a wrong memory is now corrected with `supersede_memory`,
     # not nudged). No code emits this anymore.
     CONFLICT_RESOLVED = 'conflict_resolved'
     SYNTHESIZED = 'synthesized'
-    DECAYED = 'decayed'
-    EXPIRED = 'expired'
-    ARCHIVED = 'archived'
+    STRENGTH_DECAYED = 'strength_decayed'
+    DORMANCY = 'dormancy'
+    REVIVED = 'revived'
     RESOLVED = 'resolved'
     BLOCKED = 'blocked'
-    # Migration-specific event types — emitted by the
-    # ``migrate-to-encrypted`` verb on verify-pass and verify-fail.
-    # These carry a first-class enum member so the Archon reconciler
-    # can match on ``event_type`` without inspecting ``metadata``.
-    # The synthetic ``record_id='__migration_to_encrypted__'`` is
-    # intentional — migration events are not tied to a memory record.
+    # Historical store-upgrade audit events. These remain valid ledger values
+    # even though the one-time commands that produced them are retired.
     MIGRATION_TO_ENCRYPTED_SUCCEEDED = 'migration_to_encrypted_succeeded'
     MIGRATION_TO_ENCRYPTED_FAILED = 'migration_to_encrypted_failed'
     # Emitted by the one-shot epistemic backfill migration when a mislabeled
@@ -197,7 +212,7 @@ class MemoryEventType(str, Enum):
     WORKSPACE_ATTRIBUTED = 'workspace_attributed'
     # Emitted by the content migration when an original record is replaced
     # by its rewritten successor(s) — the original survives with
-    # lifecycle_state='superseded' and a parent link; never deleted.
+    # a closed validity interval and a parent link; never deleted.
     SUPERSEDED = 'superseded'
     # Emitted when a record's routing facets are re-derived from its
     # existing content (classifier re-stamp); declared types are preserved
@@ -215,6 +230,10 @@ class MemoryEventType(str, Enum):
     # signal is denormalised onto the record's metadata for O(1) recall surfacing
     # and audited here. Replaces flag_conflict's CONFLICT_WITH_CANONICAL sidecar.
     ANNOTATED = 'annotated'
+    SOURCE_WITHDRAWN = 'source_withdrawn'
+    HOLD_CREATED = 'hold_created'
+    HOLD_RELEASED = 'hold_released'
+    HOLD_REVALIDATION_FAILED = 'hold_revalidation_failed'
 
 
 class MemoryEdgeType(str, Enum):
@@ -228,7 +247,7 @@ TIER_DEFAULT_STRENGTH = {
 
 TIER_DEFAULT_HALF_LIFE_HOURS = {
     # Gentle rank-decay favoring recency; decay never auto-deletes (records
-    # demote to DECAYED, still retrievable, and only `forget` removes them).
+    # move to dormant attention, remain recoverable, and only `forget` removes them).
     # SHORT covers a multi-week follow-up, LONG stays high-ranked across
     # release cycles. APT tunes within the ceiling.
     MemoryTier.SHORT: 1080.0,
@@ -236,8 +255,8 @@ TIER_DEFAULT_HALF_LIFE_HOURS = {
 }
 
 
-# Type → tier auto-routing default. Types not in this mapping fall back to
-# SHORT so unknown / agent-coined types decay at the same
+# Content type → tier auto-routing default. Values not in this mapping fall back to
+# SHORT so unknown / agent-coined values decay at the same
 # rate as observations. Multi-type records take the max tier across mapped
 # types — durability is union-like (if any type warrants long-term storage,
 # the whole record does). Caller-passed `tier=` always wins.
@@ -254,44 +273,16 @@ TYPE_TO_TIER_DEFAULT: dict[str, MemoryTier] = {
 # = more durable. SHORT < LONG.
 _TIER_RANK = {MemoryTier.SHORT: 0, MemoryTier.LONG: 1}
 
-_LOG = logging.getLogger('daecore.memory.schema')
-_READ_COERCION_LOGGED: set[str] = set()
+def tier_for_content_types(content_types: list[str]) -> MemoryTier:
+    """Resolve the auto-routed tier for a multi-valued content-type list.
 
-
-def _emit_read_coercion(record_id: str, coerced: list[str]) -> None:
-    """Surface a read-time repair of a legacy record (a retired enum value or a
-    malformed ``invalid_at < valid_at`` interval, or an invalid persisted
-    posterior map that `validate_record` would otherwise reject). De-duplicated
-    per distinct coerced-field-set per process:
-    a full-store read of thousands of legacy rows logs ONCE per KIND of repair,
-    not per row — enough signal that stored fields were auto-migrated (and, on
-    the JSONL backend, will persist on the next write) without flooding output.
-    Telemetry only; never raises."""
-    try:
-        key = ','.join(sorted(coerced))
-        if key in _READ_COERCION_LOGGED:
-            return
-        _READ_COERCION_LOGGED.add(key)
-        _LOG.warning(
-            'read-coercion: repaired legacy field(s) [%s] on stored record %s '
-            '(and others like it); run `daecore memory reclassify --all` to re-stamp. '
-            'Same-kind repairs are not re-logged this process.',
-            key, record_id,
-        )
-    except Exception:  # noqa: BLE001 — telemetry must never break a read
-        pass
-
-
-def tier_for_types(types: list[str]) -> MemoryTier:
-    """Resolve the auto-routed tier for a (possibly multi-valued) types list.
-
-    Unknown / unmapped types fall back to SHORT — the floor of the 2-tier
-    decay spine. Across multiple types, take the highest-rank tier so
+    Unknown / unmapped values fall back to SHORT — the floor of the 2-tier
+    decay spine. Across multiple values, take the highest-rank tier so
     durability is union-like (any LONG-warranting type lifts the record).
     """
     best = MemoryTier.SHORT
-    for t in types:
-        candidate = TYPE_TO_TIER_DEFAULT.get(t, MemoryTier.SHORT)
+    for value in content_types:
+        candidate = TYPE_TO_TIER_DEFAULT.get(value, MemoryTier.SHORT)
         if _TIER_RANK[candidate] > _TIER_RANK[best]:
             best = candidate
     return best
@@ -341,6 +332,18 @@ def memory_id(content: str) -> str:
     return 'mem_' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:20]
 
 
+def correction_revision_identity(record_id: str, content: str) -> str:
+    """Stable identity for one logical memory body's correction revision."""
+
+    payload = (
+        'correction_revision.v1\n'
+        + str(record_id)
+        + '\n'
+        + normalize_content(content)
+    )
+    return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+
 def memory_edge_id(source_id: str, target_id: str, edge_type: MemoryEdgeType | str = MemoryEdgeType.COACTIVATED) -> str:
     edge_type = MemoryEdgeType(edge_type)
     if edge_type in MemoryEdge.SYMMETRIC_TYPES:
@@ -355,9 +358,9 @@ def memory_edge_id(source_id: str, target_id: str, edge_type: MemoryEdgeType | s
 class ProjectionObligation:
     """One pending write→retrieval-index projection unit of work.
 
-    Emitted by both memory backends (durable ``projection_outbox`` table on
-    the encrypted store, in-memory queue on the JSONL store) and consumed by
-    the projection drainer, which is deliberately duck-typed over this shape.
+    Emitted from the encrypted store's durable ``projection_outbox`` table and
+    consumed by the projection drainer, which is deliberately duck-typed over
+    this shape.
     """
 
     seq: int
@@ -385,6 +388,10 @@ class MemoryEdge:
     schema_version: int = MEMORY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        self.schema_version = _require_current_schema_value(
+            self.schema_version,
+            kind='edge',
+        )
         self.edge_type = MemoryEdgeType(self.edge_type)
         if self.edge_type in self.SYMMETRIC_TYPES and self.source_id > self.target_id:
             self.source_id, self.target_id = self.target_id, self.source_id
@@ -408,12 +415,7 @@ class MemoryEdge:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MemoryEdge:
-        schema_version = int(data.get('schema_version', MEMORY_SCHEMA_VERSION))
-        if schema_version > MEMORY_SCHEMA_VERSION:
-            raise ValueError(
-                f"Unsupported memory edge schema_version {schema_version}; "
-                f"this runtime supports <= {MEMORY_SCHEMA_VERSION}"
-            )
+        schema_version = _require_current_payload_schema(data, kind='edge')
         return cls(
             id=data['id'],
             source_id=data['source_id'],
@@ -434,26 +436,10 @@ class MemoryRecord:
     id: str
     content: str
     tier: MemoryTier
-    state: MemoryState = MemoryState.ACTIVE
-    source: str = 'agent'
-    # `source_origin` records the trust state of `source`:
-    # 'stamped'  — server stamped from MCP clientInfo.name (trustworthy)
-    # 'override' — agent passed source explicitly (captured, not trusted as
-    #              cross-agent attribution)
-    # 'unknown'  — clientInfo absent and no override (default)
-    # This trust label distinguishes server stamps from caller overrides.
-    source_origin: str = 'unknown'
-    # `types` is multi-valued because the routing facets (TRAP / DECISION /
-    # CONSTRAINT / MECHANISM / PROCEDURE) are not
-    # mutually exclusive — a single record can be both a trap and a decision.
-    # `record.type` (single-value read alias) returns `types[0]` for
-    # backward-compat with single-value readers (resolver, training exporter).
-    # The primary read alias preserves single-value reader compatibility.
-    types: list[str] = field(default_factory=lambda: ['observation'])
-    # Classifier posterior for the primary stamped facet.  This is recomputed
-    # in ``__post_init__`` from the complete stamp below, so callers cannot use
-    # this field as a trust override. Missing/incomplete stamps and complete
-    # observation-residual stamps yield None.
+    attention: Attention = Attention.CANDIDATE
+    origin: Origin = Origin.AUTHORED
+    origin_subtype: str | None = 'agent'
+    content_types: list[str] = field(default_factory=lambda: ['observation'])
     facet_confidence: float | None = None
     strength: float | None = None
     base_half_life_hours: float | None = None
@@ -467,35 +453,27 @@ class MemoryRecord:
     activation_count: int = 0
     linked_memory_ids: list[str] = field(default_factory=list)
     # Distinct (normalised) recall queries this record has surfaced under.
-    # Drives the candidate→active promotion gate. Capped FIFO in
+    # Retained for future receipt-backed candidate establishment. Capped FIFO in
     # `MemoryStore.activate()` so a re-recall loop
-    # cannot bloat the record. Empty list = legacy record / never recalled
-    # with a query.
+    # cannot bloat the record. An empty list means no query-backed recall yet.
     distinct_recall_queries: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     evidence: dict[str, Any] = field(default_factory=dict)
     superseded_by: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
-    # Multi-axis coordinate fields for the persisted record schema.
-    # Stored as enum-value strings so JSONL round-trip stays native.
     content_type: str | None = None
-    epistemic_class: str | None = None
-    lifecycle_state: str = 'active'
-    validation_status: str = 'unverified'
-    action_vector: str | None = None
-    memory_kind: str | None = None
     zone: str = 'unanchored'
     code_anchors: list[dict[str, Any]] = field(default_factory=list)
     valid_at: datetime | None = None
     invalid_at: datetime | None = None
     observed_at: datetime | None = None
     superseded_at: datetime | None = None
-    # Classifier stamp provenance (None on records whose types were declared
-    # by a caller rather than inferred). facet_posteriors carries the FULL
-    # per-facet probability map so re-thresholding is a metadata operation;
-    # classifier_version/tau_version pin which artifact and threshold table
-    # produced the stamp. declared_types preserves the caller/legacy-declared
-    # type list as provenance once a re-stamp replaces it for routing.
+    # Classifier stamp provenance. facet_posteriors is None only when
+    # classification was unavailable and the record degraded to observation;
+    # otherwise it carries the full per-facet probability map so re-thresholding
+    # is a metadata operation. classifier_version/tau_version pin the producing
+    # artifact and threshold table. declared_types preserves source/caller labels
+    # as provenance only; those labels never gain routing authority.
     facet_posteriors: dict[str, float] | None = None
     classifier_version: str | None = None
     tau_version: str | None = None
@@ -507,55 +485,57 @@ class MemoryRecord:
     # workspace membership filter, local boost, and foreign relevance floor.
     # The corpus posture therefore cannot change memory candidates or ordering.
     workspace_id: str | None = None
-    # Number of DISTINCT origin workspaces (distinct workspace_id) that
-    # independently wrote this exact content. With
-    # the content-only `memory_id`, the same insight from two repos collapses
-    # onto one record; this counts how many such origins corroborated it. It is
-    # an OBSERVED signal only — it does NOT feed facet confidence and nothing
-    # reads it for ranking yet; it is
-    # available for future ranking. Min 1 (the record's own first write). The
-    # set of seen origins is tracked in `metadata['corroboration_origins']`
-    # (capped) so the live reinforce path increments only on a genuinely new
-    # origin.
     corroboration_count: int = 1
+    correction_revision_identity: str | None = None
     schema_version: int = MEMORY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        self.schema_version = _require_current_schema_value(
+            self.schema_version,
+            kind='record',
+        )
+        self.tier = MemoryTier(self.tier)
+        self.attention = Attention(self.attention)
+        self.origin = Origin(self.origin)
+        self.origin_subtype = normalize_origin_subtype(
+            self.origin,
+            self.origin_subtype,
+            allow_reserved=(self.origin is Origin.AUTHORED),
+        )
         if self.strength is None:
             self.strength = TIER_DEFAULT_STRENGTH[self.tier]
         if self.base_half_life_hours is None:
             self.base_half_life_hours = TIER_DEFAULT_HALF_LIFE_HOURS[self.tier]
         self.strength = max(0.0, min(1.0, float(self.strength)))
         self.base_half_life_hours = max(1.0, float(self.base_half_life_hours))
-        # Empty types list collapses to ['observation'] so downstream
-        # `record.types[0]` and tier_for_types() always have a value.
-        if not self.types:
-            self.types = ['observation']
+        self.content_types = validate_content_types(self.content_types)
+        self.content_type = primary_content_type(self.content_types)
         self.facet_posteriors = _normalize_facet_posteriors(
             self.facet_posteriors
         )
         self.facet_confidence = derive_facet_confidence(
-            self.types,
+            self.content_types,
             self.facet_posteriors,
             self.classifier_version,
             self.tau_version,
         )
+        self.valid_at = self.valid_at or self.created_at
+        self.observed_at = self.observed_at or self.created_at
+        self.corroboration_count = max(1, int(self.corroboration_count))
+        if self.correction_revision_identity is None:
+            self.correction_revision_identity = correction_revision_identity(
+                self.id,
+                self.content,
+            )
+        if self.superseded_by is not None:
+            self.superseded_at = self.superseded_at or self.invalid_at or self.updated_at
+            self.invalid_at = self.invalid_at or self.superseded_at
+        elif self.superseded_at is not None:
+            raise ValueError('superseded_at requires superseded_by')
 
     @property
-    def type(self) -> str:
-        """Primary (single-value) type — back-compat read alias for `types[0]`.
-
-        Multi-type records expose all types via `record.types`. Code that
-        only knows about single-value type (legacy readers, training data
-        exporter, resolver) can keep using `record.type` without change.
-        """
-        return self.types[0]
-
-    @type.setter
-    def type(self, value: str) -> None:
-        # Setter preserves single-value semantics for the small number of
-        # internal write sites that still treat type as scalar.
-        self.types = [value]
+    def is_current(self) -> bool:
+        return self.invalid_at is None and self.superseded_by is None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -563,10 +543,10 @@ class MemoryRecord:
             'id': self.id,
             'content': self.content,
             'tier': self.tier.value,
-            'state': self.state.value,
-            'source': self.source,
-            'source_origin': self.source_origin,
-            'types': list(self.types),
+            'attention': self.attention.value,
+            'origin': self.origin.value,
+            'origin_subtype': self.origin_subtype,
+            'content_types': list(self.content_types),
             'facet_confidence': self.facet_confidence,
             'strength': self.strength,
             'base_half_life_hours': self.base_half_life_hours,
@@ -585,11 +565,6 @@ class MemoryRecord:
             'superseded_by': self.superseded_by,
             'metadata': dict(self.metadata),
             'content_type': self.content_type,
-            'epistemic_class': self.epistemic_class,
-            'lifecycle_state': self.lifecycle_state,
-            'validation_status': self.validation_status,
-            'action_vector': self.action_vector,
-            'memory_kind': self.memory_kind,
             'zone': self.zone,
             'code_anchors': list(self.code_anchors),
             'valid_at': format_time(self.valid_at) if self.valid_at else None,
@@ -602,129 +577,21 @@ class MemoryRecord:
             'declared_types': list(self.declared_types) if self.declared_types else None,
             'workspace_id': self.workspace_id,
             'corroboration_count': self.corroboration_count,
+            'correction_revision_identity': self.correction_revision_identity,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MemoryRecord:
-        schema_version = int(data.get('schema_version', MEMORY_SCHEMA_VERSION))
-        if schema_version > MEMORY_SCHEMA_VERSION:
-            raise ValueError(
-                f"Unsupported memory record schema_version {schema_version}; "
-                f"this runtime supports <= {MEMORY_SCHEMA_VERSION}"
-            )
-        # Triple-key read for the type taxonomy:
-        #   `'types'` (current; list[str]) wins.
-        #   `'type'`  (one-rev-back legacy; single string) lifts to [type].
-        #   `'kind'`  (two-rev-back legacy; pre-2026-05-09 rename) → [kind].
-        # Writers emit `'types'` only; this reader covers records written
-        # before the rename and the multi-type extension.
-        if 'types' in data and isinstance(data['types'], list):
-            record_types = list(data['types']) or ['observation']
-        else:
-            single = data.get('type', data.get('kind', 'observation'))
-            record_types = [single]
-        facet_posteriors, posteriors_coerced = _coerce_persisted_facet_posteriors(
-            data.get('facet_posteriors')
-        )
-
-        # Backfill cascade for v1 records reading into the v2 schema.
-        # Provenance string → EpistemicClass derivation table.
-        provenance = (data.get('metadata') or {}).get('_daecore_provenance', '')
-        legacy_epistemic_class = data.get('epistemic_class')
-        legacy_schema = schema_version < MEMORY_SCHEMA_VERSION
-        legacy_refuted = False
-        if legacy_schema and (provenance == 'refuted' or legacy_epistemic_class == 'refuted'):
-            # Legacy epistemic_class=refuted moves to lifecycle_state=refuted + fallback class.
-            legacy_refuted = True
-            epistemic_default = EpistemicClass.IMPORTED.value
-        elif provenance in {member.value for member in EpistemicClass}:
-            epistemic_default = provenance
-        elif provenance.startswith('imported:'):
-            epistemic_default = EpistemicClass.IMPORTED.value
-        elif provenance == 'manual-source':
-            epistemic_default = EpistemicClass.CONFIRMED.value
-        elif provenance == 'user_confirmed':
-            # Legacy provenance literal (the pre-rename epistemic value). A record
-            # that derived its class from provenance (no explicit epistemic_class
-            # field) must map to the renamed class, not fall through to the
-            # fail-closed catch-all and silently drop out of the Salience floor.
-            epistemic_default = EpistemicClass.CONFIRMED.value
-        elif provenance == 'auto-detected':
-            epistemic_default = EpistemicClass.OBSERVED_RUNTIME.value
-        elif provenance.startswith('daecore_remember:'):
-            epistemic_default = EpistemicClass.AGENT_AUTHORED.value
-        elif provenance == 'derived_synthesis':
-            epistemic_default = EpistemicClass.DERIVED_SYNTHESIS.value
-        elif provenance == 'generated_synth':
-            epistemic_default = EpistemicClass.GENERATED_SYNTH.value
-        elif provenance == 'advisory_synth':
-            epistemic_default = EpistemicClass.ADVISORY_SYNTH.value
-        else:
-            # Fail-closed: unrecognized provenance gets the lowest-trust class,
-            # so unknown-origin records never inherit unearned trust. Normal
-            # agent writes carry an explicit epistemic_class and skip this path.
-            epistemic_default = EpistemicClass.DERIVED_SYNTHESIS.value
-
-        explicit_content_type = data.get('content_type')
-        content_type_str = explicit_content_type or record_types[0]
-        try:
-            ct_enum = ContentType(content_type_str)
-        except ValueError:
-            # A persisted record can carry a content_type retired by a later
-            # schema (the pre-5-facet 'design' is the known case). from_dict is
-            # a READ boundary — it already coerces legacy `type`/`kind` and a
-            # whole legacy epistemic-class cascade above — so a single retired
-            # value must never make the store unreadable: read_records()
-            # deserializes EVERY row, so one bad record would poison the entire
-            # store (recall, reclassify, list — all crash). Coerce to the
-            # OBSERVATION residual; `reclassify --all` re-stamps it to a live
-            # facet. Fresh writes never reach here (the classifier emits a valid
-            # ContentType, and validate_record still enforces the enum on the
-            # write path — see tests/memory/test_validation.py).
-            ct_enum = ContentType.OBSERVATION
-            content_type_str = ContentType.OBSERVATION.value
-
-        action_vector_default = DEFAULT_ACTION_VECTOR.get(
-            ct_enum, ActionVector.INFORM).value
-        memory_kind_default = DEFAULT_MEMORY_KIND.get(ct_enum, None)
-        memory_kind_default_value = (
-            memory_kind_default.value if memory_kind_default else None
-        )
-
-        epistemic_class = epistemic_default if legacy_refuted else (
-            data.get('epistemic_class') or epistemic_default
-        )
-        # Rename migration: the pre-rename 'user_confirmed' literal is no longer a
-        # valid EpistemicClass value. Remap on read so stores written before the
-        # rename stay readable (validate_record below would otherwise reject them);
-        # records re-persist as 'confirmed' on next write.
-        if epistemic_class == 'user_confirmed':
-            epistemic_class = EpistemicClass.CONFIRMED.value
-        if epistemic_class in {
-            EpistemicClass.CANONICAL.value,
-            EpistemicClass.CONFIRMED.value,
-            EpistemicClass.OBSERVED_RUNTIME.value,
-            EpistemicClass.EXPERTISE_CANONICAL.value,
-        }:
-            validation_default = ValidationStatus.EMPIRICALLY_VALIDATED.value
-        else:
-            validation_default = ValidationStatus.UNVERIFIED.value
-
-        lifecycle = data.get('lifecycle_state')
-        if lifecycle is None:
-            lifecycle = LifecycleState.REFUTED.value if legacy_refuted else LifecycleState.ACTIVE.value
-
+        schema_version = _require_current_payload_schema(data, kind='record')
+        content_types = _require_content_types(data)
         record = cls(
             id=data['id'],
             content=data['content'],
             tier=MemoryTier(data['tier']),
-            state=MemoryState(data.get('state', 'active')),
-            source=data.get('source', 'agent'),
-            source_origin=data.get('source_origin', 'unknown'),
-            types=record_types,
-            # Do not read the legacy ``confidence`` key here.  The value mixed
-            # classifier evidence with trust mutations and is not migration
-            # authority; __post_init__ recomputes from the complete stamp.
+            attention=Attention(data['attention']),
+            origin=Origin(data['origin']),
+            origin_subtype=data.get('origin_subtype'),
+            content_types=content_types,
             facet_confidence=(
                 float(data['facet_confidence'])
                 if data.get('facet_confidence') is not None else None
@@ -749,19 +616,18 @@ class MemoryRecord:
             evidence=dict(data.get('evidence') or {}),
             superseded_by=data.get('superseded_by'),
             metadata=dict(data.get('metadata') or {}),
-            content_type=content_type_str,
-            epistemic_class=epistemic_class,
-            lifecycle_state=lifecycle,
-            validation_status=data.get('validation_status') or validation_default,
-            action_vector=data.get('action_vector') or action_vector_default,
-            memory_kind=data.get('memory_kind') or memory_kind_default_value,
+            content_type=data.get('content_type'),
             zone=data.get('zone') or 'unanchored',
             code_anchors=list(data.get('code_anchors') or []),
             valid_at=parse_time(data.get('valid_at')) if data.get('valid_at') else None,
             invalid_at=parse_time(data.get('invalid_at')) if data.get('invalid_at') else None,
             observed_at=parse_time(data.get('observed_at')) if data.get('observed_at') else parse_time(data.get('created_at')),
             superseded_at=parse_time(data.get('superseded_at')) if data.get('superseded_at') else None,
-            facet_posteriors=facet_posteriors,
+            facet_posteriors=(
+                dict(data['facet_posteriors'])
+                if isinstance(data.get('facet_posteriors'), dict)
+                else None
+            ),
             classifier_version=data.get('classifier_version'),
             tau_version=data.get('tau_version'),
             declared_types=(
@@ -770,22 +636,11 @@ class MemoryRecord:
             ),
             workspace_id=data.get('workspace_id'),
             corroboration_count=max(1, int(data.get('corroboration_count', 1))),
+            correction_revision_identity=data.get('correction_revision_identity'),
+            schema_version=schema_version,
         )
-        from daecore.memory.validation import (
-            coerce_record_for_read,
-            validate_record,
-        )
-        # Read boundary: repair anything the strict validator would reject on a
-        # row persisted under an older schema — a retired enum value (content_type
-        # 'design' / epistemic_class 'refuted') OR a malformed temporal interval
-        # (invalid_at < valid_at) — BEFORE validating, so one legacy row can't
-        # make the whole store unreadable. `reclassify --all` re-stamps coerced
-        # facets; the write path stays strict. `coerced` is surfaced for
-        # telemetry (a silent, durably-persisted rewrite of stored fields).
-        coerced = ['facet_posteriors'] if posteriors_coerced else []
-        coerced.extend(coerce_record_for_read(record))
-        if coerced:
-            _emit_read_coercion(record.id, coerced)
+        from daecore.memory.validation import validate_record
+
         validate_record(record)
         return record
 
@@ -802,6 +657,13 @@ class MemoryEvent:
     metadata: dict[str, Any] = field(default_factory=dict)
     schema_version: int = MEMORY_SCHEMA_VERSION
 
+    def __post_init__(self) -> None:
+        self.schema_version = _require_current_schema_value(
+            self.schema_version,
+            kind='event',
+        )
+        self.event_type = MemoryEventType(self.event_type)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             'schema_version': self.schema_version,
@@ -817,12 +679,7 @@ class MemoryEvent:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MemoryEvent:
-        schema_version = int(data.get('schema_version', MEMORY_SCHEMA_VERSION))
-        if schema_version > MEMORY_SCHEMA_VERSION:
-            raise ValueError(
-                f"Unsupported memory event schema_version {schema_version}; "
-                f"this runtime supports <= {MEMORY_SCHEMA_VERSION}"
-            )
+        schema_version = _require_current_payload_schema(data, kind='event')
         return cls(
             record_id=data['record_id'],
             event_type=MemoryEventType(data['event_type']),

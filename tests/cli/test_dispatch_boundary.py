@@ -8,22 +8,33 @@ usage errors keep exit 2.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from contextlib import ExitStack
-from pathlib import Path
 from unittest import mock
 
 import pytest
 
 from daecore.cli import parser as _parser
 
-_MATRIX_PATH = Path(__file__).parent / "fixtures" / "cli_state_matrix.json"
 
+def _live_leaf_names() -> tuple[str, ...]:
+    leaves: list[str] = []
 
-def _matrix_leaf_names() -> tuple[str, ...]:
-    payload = json.loads(_MATRIX_PATH.read_text(encoding="utf-8"))
-    return tuple(sorted(payload["commands"]))
+    def walk(parser: argparse.ArgumentParser, path: tuple[str, ...] = ()) -> None:
+        actions = [
+            action
+            for action in parser._actions
+            if isinstance(action, argparse._SubParsersAction)
+        ]
+        if not actions:
+            leaves.append(' '.join(path))
+            return
+        for action in actions:
+            for name, child in action.choices.items():
+                walk(child, (*path, name))
+
+    walk(_parser.build_parser())
+    return tuple(sorted(leaves))
 
 
 def _leaf_id(command: str) -> str:
@@ -287,7 +298,7 @@ def test_keyboard_interrupt_exits_130_with_aborted_line(
     assert 'Traceback' not in err
 
 
-@pytest.mark.parametrize("command", _matrix_leaf_names(), ids=_leaf_id)
+@pytest.mark.parametrize("command", _live_leaf_names(), ids=_leaf_id)
 def test_each_parser_leaf_keyboard_interrupt_exits_130(
     command,
     crash_home,

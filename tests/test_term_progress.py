@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import io
+import logging
 import os
 import time
 import unittest
 from unittest import mock
 
+from daecore import term
 from daecore.term import _ANSI_RE, _SPIN_UNICODE, Progress, _bar, _fmt_eta_coarse
 
 
@@ -199,6 +201,113 @@ class TtyTests(unittest.TestCase):
         self.assertIn('62%', clean)
         self.assertNotIn('62/100', clean)   # no raw count
         self.assertNotIn('/s', clean)       # no rate
+
+
+class LiveLogBridgeTests(unittest.TestCase):
+    """Stray log records must scroll above an active live region, never land
+    raw on the animated row (raw writes leave a stale bar copy per repaint)."""
+
+    def setUp(self):
+        self._root = logging.getLogger()
+        self._saved_handlers = self._root.handlers[:]
+        self._root.handlers[:] = []  # simulate the CLI: nothing configured
+        term._LIVE_STREAMS.clear()
+        term._LIVE_CONSOLES.clear()
+        term._detach_log_bridge()
+
+    def tearDown(self):
+        term._detach_log_bridge()
+        term._LIVE_STREAMS.clear()
+        term._LIVE_CONSOLES.clear()
+        self._root.handlers[:] = self._saved_handlers
+
+    def test_bridge_attaches_on_first_live_region_and_detaches_on_last(self):
+        a, b = _Utf8Tty(), _Utf8Tty()
+        self.assertTrue(term._acquire_live(a))
+        self.assertIsNotNone(term._LOG_BRIDGE)
+        self.assertIn(term._LOG_BRIDGE, self._root.handlers)
+        self.assertTrue(term._acquire_live(b))
+        term._release_live(a)
+        self.assertIsNotNone(term._LOG_BRIDGE)  # b's region is still live
+        term._release_live(b)
+        self.assertIsNone(term._LOG_BRIDGE)
+        self.assertEqual(self._root.handlers, [])
+
+    def test_configured_logging_stack_keeps_ownership(self):
+        sentinel = logging.NullHandler()
+        self._root.addHandler(sentinel)
+        stream = _Utf8Tty()
+        try:
+            term._acquire_live(stream)
+            self.assertIsNone(term._LOG_BRIDGE)
+        finally:
+            term._release_live(stream)
+            self._root.removeHandler(sentinel)
+
+    def test_warning_prints_through_the_live_console_not_raw_stderr(self):
+        captured = _Stream(tty=True)
+        printed: list[str] = []
+
+        class _FakeConsole:
+            def print(self, message):
+                printed.append(message)
+
+        with mock.patch('sys.stderr', captured):
+            term._acquire_live(captured)
+            term._LIVE_CONSOLES[id(captured)] = _FakeConsole()
+            try:
+                logging.getLogger('daecore.parsers.auto').warning(
+                    'shape-detection ABSTAIN for %s', 'x.md')
+            finally:
+                term._release_live(captured)
+        self.assertEqual(printed, ['shape-detection ABSTAIN for x.md'])
+        self.assertEqual(captured.getvalue(), '')  # nothing hit the raw stream
+
+    def test_fallback_matches_lastresort_when_no_console_is_live(self):
+        captured = _Stream(tty=True)
+        with mock.patch('sys.stderr', captured):
+            term._acquire_live(captured)  # live slot held, console unavailable
+            try:
+                logging.getLogger('daecore.parsers.auto').warning('plain warning')
+            finally:
+                term._release_live(captured)
+        self.assertEqual(captured.getvalue(), 'plain warning\n')
+
+    def test_info_records_stay_dropped_like_lastresort(self):
+        captured = _Stream(tty=True)
+        lg = logging.getLogger('daecore.tests.bridge_info')
+        lg.setLevel(logging.INFO)
+        try:
+            with mock.patch('sys.stderr', captured):
+                term._acquire_live(captured)
+                try:
+                    lg.info('below the warning gate')
+                finally:
+                    term._release_live(captured)
+        finally:
+            lg.setLevel(logging.NOTSET)
+        self.assertEqual(captured.getvalue(), '')
+
+    def test_warning_during_live_bar_routes_through_the_bar_console(self):
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
+            os.environ.pop('NO_COLOR', None)
+            out = _Utf8Tty()
+            with mock.patch('sys.stderr', out):
+                p = Progress('embedding', 100, stream=out, min_interval=0.0)
+                try:
+                    p.update(20)
+                    self.assertIsNotNone(p._rich)
+                    # The mechanism guarantee: the registered console IS the
+                    # one hosting the live bar, so Rich scrolls the message
+                    # above the row instead of a raw write landing on it.
+                    self.assertIs(
+                        term._LIVE_CONSOLES.get(id(out)), p._rich[0].console)
+                    logging.getLogger('daecore.parsers.auto').warning(
+                        'shape-detection ABSTAIN for r.md')
+                finally:
+                    p.close()
+        self.assertIn('shape-detection ABSTAIN for r.md', out.getvalue())
+        self.assertIsNone(term._LOG_BRIDGE)  # released with the region
 
 
 class EtaCoarseTests(unittest.TestCase):

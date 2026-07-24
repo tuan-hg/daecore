@@ -3,11 +3,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from daecore.memory.coordinates import EpistemicClass
-from daecore.memory.schema import MemoryEdgeType, MemoryEventType, MemoryState, MemoryTier
+from daecore.memory.coordinates import Origin
+from daecore.memory.policy import is_activatable
+from daecore.memory.schema import MemoryEdgeType, MemoryEventType, MemoryTier
 from daecore.time_utils import utc_now
-
-SYNTHESIS_ALLOWED_STATES = {MemoryState.ACTIVE, MemoryState.CANDIDATE}
 
 
 def synthesize_coactivations(
@@ -23,7 +22,9 @@ def synthesize_coactivations(
     existing_links = {
         tuple(sorted(r.linked_memory_ids))
         for r in store.list_records(include_inactive=True)
-        if r.source == 'coactivation' and r.linked_memory_ids
+        if r.origin is Origin.DERIVED
+        and r.origin_subtype == 'coactivation'
+        and r.linked_memory_ids
     }
     for group, graph in groups.items():
         if group in existing_links:
@@ -31,7 +32,7 @@ def synthesize_coactivations(
         records = [store.get(record_id) for record_id in group]
         records = [
             r for r in records
-            if r is not None and r.state in SYNTHESIS_ALLOWED_STATES
+            if r is not None and is_activatable(r)
         ]
         if len(records) < 2:
             continue
@@ -45,9 +46,8 @@ def synthesize_coactivations(
             synthesized = store.remember(
                 content,
                 tier=MemoryTier.LONG,
-                state=MemoryState.CANDIDATE,
-                source='coactivation',
-                epistemic_class=EpistemicClass.DERIVED_SYNTHESIS.value,
+                producer_kind='coactivation',
+                producer_id='coactivation',
                 linked_memory_ids=list(group),
                 tags=['coactivation', 'synthesis'],
                 now=now,
@@ -85,8 +85,8 @@ def _edge_groups(store, threshold: int) -> dict[tuple[str, ...], dict]:
         if (
             left is None
             or right is None
-            or left.state not in SYNTHESIS_ALLOWED_STATES
-            or right.state not in SYNTHESIS_ALLOWED_STATES
+            or not is_activatable(left)
+            or not is_activatable(right)
         ):
             continue
         adjacency.setdefault(edge.source_id, set()).add(edge.target_id)

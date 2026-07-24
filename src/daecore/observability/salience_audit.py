@@ -19,7 +19,7 @@ Schema:
       "token_cost": <int>,      // tokens charged (0 on skip)
       "fired":      <int>,      // count of surfaced inferred memories (fire only)
       "fired_facets":  ["trap", "observation", ...],   // content_type per surfaced record (fire only)
-      "fired_classes": ["agent_authored", ...],        // epistemic_class per surfaced record (fire only)
+      "fired_standings": ["provisional", ...],         // derived standing per surfaced record (fire only)
       "fired_record_ids": ["m1", ...],   // record ids of surfaced memories (fire only)
       "duration_ms": <int?>,   // wall time of the engine.evaluate() call, when measured
       "reasons":    ["below_relevance", ...],   // drop/skip reasons
@@ -37,13 +37,13 @@ Schema:
           "score": 0.83,                     // activated — recorded with their score identity
           "score_kind": "hybrid_fused",      // so the future relevance calibration reads
           "content_type": "decision",        // real-traffic distributions without any
-          "epistemic_class": "agent_authored"  // delivery side effect.
+          "standing": "provisional"            // attribution only.
         }
       ]
     }
 
-``fired_facets`` / ``fired_classes`` make the observation-vs-actionable fire mix and
-the pedigree-class mix measurable from the log (otherwise only the COUNT is known).
+``fired_facets`` / ``fired_standings`` make the observation-vs-actionable fire mix
+and attribution standing measurable from the log (otherwise only the count is known).
 
 Best-effort: any IO error is swallowed (an audit-write failure must never break a
 firing decision); errors surface on stderr so real misconfiguration is visible.
@@ -84,7 +84,7 @@ def append_decision(
     token_cost: int = 0,
     fired: int = 0,
     fired_facets: tuple[str | None, ...] | list[str | None] = (),
-    fired_classes: tuple[str | None, ...] | list[str | None] = (),
+    fired_standings: tuple[str | None, ...] | list[str | None] = (),
     fired_record_ids: tuple[str, ...] | list[str] = (),
     duration_ms: int | None = None,
     reasons: tuple[str, ...] | list[str] = (),
@@ -117,8 +117,8 @@ def append_decision(
         }
         if fired_facets:
             entry['fired_facets'] = list(fired_facets)
-        if fired_classes:
-            entry['fired_classes'] = list(fired_classes)
+        if fired_standings:
+            entry['fired_standings'] = list(fired_standings)
         if fired_record_ids:
             entry['fired_record_ids'] = list(fired_record_ids)
         if duration_ms is not None:

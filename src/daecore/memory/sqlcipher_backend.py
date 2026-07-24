@@ -1,11 +1,11 @@
-"""SQLCipher peer to JsonlBackend.
+"""Encrypted canonical generated-memory backend.
 
 Public API matches the public surface used by :class:`MemoryStore` and
 the forget protocol:
 
   - ``read_records()``  / ``write_records(records)``
   - ``read_events()``   / ``write_events(events)``  (replaces full chain)
-  - ``read_edges()``    / ``write_edges(edges)``
+  - ``read_edges()``    / ``write_edges(edges)`` (coactivation topology)
   - ``read_bindings()`` / ``write_bindings(bindings)``  (Memory Anchors)
   - ``read_conversations()`` / ``write_conversations(conversations)``
   - ``append_event(event)``  (chain-append used by the engine)
@@ -13,12 +13,10 @@ the forget protocol:
   - ``_append_event_unlocked(event)`` (forget protocol calls this inside
     its own ``MemoryStore._locked`` context)
 
-The backend serializes every record / event / edge as the same
-``to_dict()`` JSON form the JSONL backend emits, with explicit columns
-mirroring the multi-axis schema-v2 fields so SQL queries can filter
-without parsing the payload. ``from_dict`` rehydrates the dataclass from
-the ``payload`` column on read, guaranteeing round-trip equivalence with
-the JSONL backend even for fields the explicit columns do not capture.
+The backend serializes every record, event, and edge as its canonical
+``to_dict()`` JSON form. Explicit current-schema columns support indexed
+queries without parsing the payload; ``from_dict`` remains the single
+rehydration boundary.
 
 Lock semantics: the SQLCipher database has its own SQLite WAL coordinator,
 but the operator-facing ``MemoryStoreLockTimeout`` / ``MemoryStoreWriteError``
@@ -30,13 +28,15 @@ serialization.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import threading
+import uuid
 from functools import wraps
 from pathlib import Path
 from typing import Any
 
-from daecore.memory.jsonl_backend import (
+from daecore.memory.backend_errors import (
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
@@ -47,6 +47,7 @@ from daecore.memory.schema import (
     MemoryRecord,
     ProjectionObligation,
     format_time,
+    parse_time,
     utc_now,
 )
 from daecore.operations.context import require_operation_authority
@@ -57,9 +58,17 @@ from daecore.storage.encrypted import (
     open_encrypted_db,
 )
 from daecore.storage.encrypted_schema import (
-    EncryptedSchemaMismatchError,
+    RECORD_COLUMNS,
     init_encrypted_schema,
     validate_encrypted_schema,
+)
+
+_RECORD_INSERT_SQL = (
+    "INSERT OR REPLACE INTO records ("
+    + ", ".join(RECORD_COLUMNS)
+    + ") VALUES ("
+    + ", ".join("?" for _ in RECORD_COLUMNS)
+    + ")"
 )
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
@@ -91,27 +100,27 @@ STORE_FILENAME = 'store.enc'
 
 
 class SqlcipherBackend:
-    """Encrypted peer to :class:`JsonlBackend`.
+    """The canonical generated-memory backend.
 
-    Constructor mirrors the JSONL signature loosely — the high-level
-    :class:`MemoryStore` knows whether to pass a ``config_or_root`` or a
-    ``(memory_dir, key)`` pair and routes accordingly. Both code paths
-    end up with a populated ``self.memory_dir``; the SQLCipher connection
-    opens lazily on first use after the active-filesystem guard runs.
+    The high-level :class:`MemoryStore` resolves the canonical directory and
+    key before construction. The SQLCipher connection opens lazily on first
+    use after the active-filesystem guard runs.
 
     The ``archon_per_project`` table reserves a per-project audit surface;
     v1 exposes only explicit append/read helpers for tests and diagnostics.
     """
 
-    def __init__(self, memory_dir: Path | str, key: bytes, *, mode: str = 'active'):
+    def __init__(
+        self,
+        memory_dir: Path | str,
+        key: bytes,
+        *,
+        mode: str = 'active',
+        repo_root: Path | str | None = None,
+    ):
         self.memory_dir = Path(memory_dir)
+        self.repo_root = Path(repo_root) if repo_root is not None else None
         self.store_path = self.memory_dir / STORE_FILENAME
-        # Path stubs to keep tests + diagnostics legible — none of these
-        # are written for the sqlcipher backend; the forget protocol uses
-        # them only to populate forensic manifest metadata.
-        self.records_path = self.memory_dir / 'records.jsonl'
-        self.events_path = self.memory_dir / 'events.jsonl'
-        self.edges_path = self.memory_dir / 'edges.jsonl'
         self.lock_path = self.memory_dir / '.store.lock'
         self._key = bytes(key)
         # 'active' is the writable canonical-store posture. 'recovery-ro'
@@ -171,26 +180,164 @@ class SqlcipherBackend:
             elif self._mode == 'recovery-ro':
                 validate_encrypted_schema(conn)
             else:
-                try:
-                    validate_encrypted_schema(conn)
-                except EncryptedSchemaMismatchError:
-                    # Interrupted first provisioning or an older additive
-                    # schema: the DDL is idempotent (contract in
-                    # encrypted_schema.py), so heal in place and fail closed
-                    # only on divergence the DDL cannot reconcile.
-                    from daecore.operations.runtime import domain_authority_scope
+                validate_encrypted_schema(conn)
+            from daecore.sqlite_identity import require_database_integrity
 
-                    with domain_authority_scope(
-                        internal_operation_type=_DIRECT_STORE_MUTATION,
-                        authority=Authority.CANONICAL_STORE,
-                        effect=Effect.MUTATE,
-                    ):
-                        init_encrypted_schema(conn)
-                    validate_encrypted_schema(conn)
+            require_database_integrity(conn)
+            if store_existed and self._mode != 'recovery-ro':
+                self._revalidate_stale_holds(conn)
         except Exception:
             conn.close()
             raise
         return conn
+
+    def _revalidate_stale_holds(self, conn: Any) -> None:
+        """Release only exact held bytes that pass the current validator and scanner."""
+
+        from daecore.memory.record_holds import (
+            decode_record,
+            payload_sha256,
+            record_revalidation_failure,
+            release_hold,
+            runtime_identity,
+            stale_holds,
+        )
+        from daecore.operations.runtime import domain_authority_scope
+
+        current_runtime = runtime_identity()
+        rows = stale_holds(conn, current_runtime_identity=current_runtime)
+        if not rows:
+            return
+        with domain_authority_scope(
+            internal_operation_type=_DIRECT_STORE_MUTATION,
+            authority=Authority.CANONICAL_STORE,
+            effect=Effect.MUTATE,
+        ):
+            try:
+                conn.execute('BEGIN IMMEDIATE')
+            except Exception as exc:  # noqa: BLE001 - opportunistic maintenance
+                # Revalidation is opportunistic: a concurrent writer holding
+                # the database lock must not fail this open. The holds stay
+                # held (their records remain withheld — fail-safe) and the
+                # next open retries.
+                if 'locked' in str(exc).lower() or 'busy' in str(exc).lower():
+                    return
+                raise
+            try:
+                # Re-read under the write transaction so a concurrent recovery
+                # cannot replace bytes between proof and release.
+                rows = stale_holds(conn, current_runtime_identity=current_runtime)
+                for held in rows:
+                    record_id = str(held['record_id'])
+                    raw_payload = held['payload']
+                    if raw_payload is None:
+                        record_revalidation_failure(
+                            conn,
+                            record_id=record_id,
+                            reason_code='held_record_missing',
+                            current_runtime_identity=current_runtime,
+                            record_schema_version=held['record_schema_version'],
+                        )
+                        continue
+                    raw_hash = payload_sha256(raw_payload)
+                    if not hmac.compare_digest(raw_hash, str(held['payload_sha256'])):
+                        record_revalidation_failure(
+                            conn,
+                            record_id=record_id,
+                            reason_code='held_payload_hash_changed',
+                            current_runtime_identity=current_runtime,
+                            record_schema_version=held['record_schema_version'],
+                        )
+                        continue
+                    record, failure = decode_record(record_id, raw_payload)
+                    if failure is not None or record is None:
+                        record_revalidation_failure(
+                            conn,
+                            record_id=record_id,
+                            reason_code=(
+                                failure.reason_code
+                                if failure is not None
+                                else 'payload_schema_invalid'
+                            ),
+                            current_runtime_identity=current_runtime,
+                            record_schema_version=(
+                                failure.record_schema_version
+                                if failure is not None
+                                else held['record_schema_version']
+                            ),
+                        )
+                        continue
+                    try:
+                        from daecore.security.scanner import scan_content
+
+                        scan = scan_content(record.content)
+                    except Exception:  # noqa: BLE001 - unavailable scanner retains hold
+                        record_revalidation_failure(
+                            conn,
+                            record_id=record_id,
+                            reason_code='hold_scanner_unavailable',
+                            current_runtime_identity=current_runtime,
+                            record_schema_version=record.schema_version,
+                            retry_on_next_open=True,
+                        )
+                        continue
+                    if scan.flagged:
+                        record.metadata = dict(record.metadata)
+                        record.metadata['scanner_flagged'] = True
+                        record.metadata.pop('scanner_unavailable', None)
+                        record.updated_at = utc_now()
+                        conn.execute(_RECORD_INSERT_SQL, _record_row(record))
+                    release_hold(
+                        conn,
+                        record_id=record_id,
+                        raw_hash=raw_hash,
+                        current_runtime_identity=current_runtime,
+                        scanner_flagged=bool(scan.flagged),
+                    )
+                    projectable = record.is_current and not scan.flagged
+                    self._enqueue_projection_core(
+                        conn, record_id, 'upsert' if projectable else 'delete'
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    def _decode_or_hold(self, row: Any) -> MemoryRecord | None:
+        """Decode one row or atomically isolate its exact malformed payload."""
+
+        from daecore.memory.record_holds import (
+            create_hold,
+            decode_record,
+            runtime_identity,
+        )
+        from daecore.operations.runtime import domain_authority_scope
+
+        record_id = str(row['id'])
+        record, failure = decode_record(record_id, row['payload'])
+        if failure is None:
+            return record
+        with domain_authority_scope(
+            internal_operation_type=_DIRECT_STORE_MUTATION,
+            authority=Authority.CANONICAL_STORE,
+            effect=Effect.MUTATE,
+        ):
+            conn = self._connection()
+            try:
+                conn.execute('BEGIN IMMEDIATE')
+                if create_hold(
+                    conn,
+                    record_id=record_id,
+                    raw_payload=row['payload'],
+                    failure=failure,
+                    current_runtime_identity=runtime_identity(),
+                ):
+                    self._enqueue_projection_core(conn, record_id, 'delete')
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return None
 
     def close(self) -> None:
         with self._conn_lock:
@@ -239,8 +386,11 @@ class SqlcipherBackend:
         The canonical store and background projector must never share one
         SQLite connection: a worker-side commit could otherwise commit or
         roll back a request transaction in another thread. The key remains
-        encapsulated inside this backend boundary.
+        encapsulated inside this backend boundary. Provision the canonical
+        connection first so a fresh store's schema cannot be observed halfway
+        through creation by the worker's independent connection.
         """
+        self._connection()
         return type(self)(self.memory_dir, self._key, mode=self._mode)
 
     def snapshot_backend(
@@ -261,6 +411,17 @@ class SqlcipherBackend:
         peer._recovery_artifact_peer = True
         return peer
 
+    def backup_to(self, destination: Path | str) -> Path:
+        """Create a consistent same-key encrypted snapshot."""
+
+        from daecore.backup.core import backup_encrypted_store
+
+        return backup_encrypted_store(
+            self.store_path,
+            Path(destination),
+            self._key,
+        )
+
     # ------------------------------------------------------------------
     # Public API — records
     # ------------------------------------------------------------------
@@ -270,11 +431,12 @@ class SqlcipherBackend:
         conn = self._connection()
         out: dict[str, MemoryRecord] = {}
         for row in conn.execute(
-            'SELECT id, payload FROM records'
+            'SELECT id, payload FROM records '
+            'WHERE id NOT IN (SELECT record_id FROM record_holds)'
         ).fetchall():
-            payload = json.loads(row['payload'])
-            record = MemoryRecord.from_dict(payload)
-            out[record.id] = record
+            record = self._decode_or_hold(row)
+            if record is not None:
+                out[record.id] = record
         return out
 
     def iter_record_batches(self, *, batch_size: int = 256):
@@ -285,21 +447,23 @@ class SqlcipherBackend:
         while True:
             if last_id is None:
                 rows = self._connection().execute(
-                    "SELECT id, payload FROM records ORDER BY id LIMIT ?",
+                    "SELECT id, payload FROM records "
+                    "WHERE id NOT IN (SELECT record_id FROM record_holds) "
+                    "ORDER BY id LIMIT ?",
                     (batch_size,),
                 ).fetchall()
             else:
                 rows = self._connection().execute(
                     "SELECT id, payload FROM records WHERE id > ? "
+                    "AND id NOT IN (SELECT record_id FROM record_holds) "
                     "ORDER BY id LIMIT ?",
                     (last_id, batch_size),
                 ).fetchall()
             if not rows:
                 break
             last_id = str(rows[-1]["id"])
-            yield [
-                MemoryRecord.from_dict(json.loads(row["payload"])) for row in rows
-            ]
+            decoded = [self._decode_or_hold(row) for row in rows]
+            yield [record for record in decoded if record is not None]
 
     def get_record(self, record_id: str) -> MemoryRecord | None:
         """O(1) single-record read by primary key — NOT a full-store scan.
@@ -313,11 +477,13 @@ class SqlcipherBackend:
         """
         conn = self._connection()
         row = conn.execute(
-            'SELECT payload FROM records WHERE id = ?', (record_id,)
+            'SELECT id, payload FROM records WHERE id = ? '
+            'AND id NOT IN (SELECT record_id FROM record_holds)',
+            (record_id,),
         ).fetchone()
         if row is None:
             return None
-        return MemoryRecord.from_dict(json.loads(row['payload']))
+        return self._decode_or_hold(row)
 
     def predecessors_of(self, record_id: str) -> list[MemoryRecord]:
         """Records whose ``superseded_by`` points at ``record_id`` — the reverse
@@ -331,18 +497,19 @@ class SqlcipherBackend:
         """
         conn = self._connection()
         rows = conn.execute(
-            'SELECT payload FROM records WHERE superseded_by = ?', (record_id,)
+            'SELECT id, payload FROM records WHERE superseded_by = ? '
+            'AND id NOT IN (SELECT record_id FROM record_holds)',
+            (record_id,),
         ).fetchall()
-        return [MemoryRecord.from_dict(json.loads(r['payload'])) for r in rows]
+        decoded = [self._decode_or_hold(row) for row in rows]
+        return [record for record in decoded if record is not None]
 
     @_requires_store_effect(Effect.MUTATE)
     def write_records(self, records: dict[str, MemoryRecord]) -> None:
         """Replace the stored records with the supplied mapping.
 
-        Full-replace semantics match :meth:`JsonlBackend._write_records`
-        — the JSONL backend atomically rewrites the file; the SQLCipher
-        backend uses DELETE+INSERT inside a single transaction so the
-        end state is identical from the caller's point of view.
+        DELETE+INSERT runs inside one transaction so readers observe either
+        the old complete mapping or the new complete mapping.
         """
         conn = self._connection()
         try:
@@ -373,42 +540,26 @@ class SqlcipherBackend:
     ) -> None:
         """DELETE+INSERT all records on an ALREADY-OPEN transaction.
 
-        Transaction-less core so a multi-table migration (``commit_rekey``)
-        can span records+events+edges+bindings in ONE ``BEGIN IMMEDIATE`` --
-        SQLCipher errors on a nested ``BEGIN`` (the connection runs in legacy
-        implicit-transaction mode), so the spanning caller owns the BEGIN/commit
-        and calls the core directly.
+        Multi-table atomic operations own the surrounding ``BEGIN IMMEDIATE``;
+        this helper deliberately does not open or commit a nested transaction.
         """
         ordered = sorted(records.values(), key=lambda r: (r.created_at, r.id))
-        conn.execute('DELETE FROM records')
+        conn.execute(
+            'DELETE FROM records '
+            'WHERE id NOT IN (SELECT record_id FROM record_holds)'
+        )
         conn.executemany(
-            'INSERT INTO records ('
-            'id, content, tier, state, source, source_origin, '
-            'confidence, strength, base_half_life_hours, created_at, '
-            'updated_at, last_activated_at, recall_count, '
-            'successful_use_count, validated_use_count, conflict_count, '
-            'activation_count, superseded_by, content_type, '
-            'epistemic_class, lifecycle_state, validation_status, '
-            'action_vector, memory_kind, zone, valid_at, invalid_at, '
-            'observed_at, superseded_at, schema_version, payload'
-            ') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            _RECORD_INSERT_SQL,
             [_record_row(record) for record in ordered],
         )
 
     def _upsert_record_core(self, conn: Any, record: MemoryRecord) -> None:
-        conn.execute(
-            'INSERT OR REPLACE INTO records ('
-            'id, content, tier, state, source, source_origin, '
-            'confidence, strength, base_half_life_hours, created_at, '
-            'updated_at, last_activated_at, recall_count, '
-            'successful_use_count, validated_use_count, conflict_count, '
-            'activation_count, superseded_by, content_type, '
-            'epistemic_class, lifecycle_state, validation_status, '
-            'action_vector, memory_kind, zone, valid_at, invalid_at, '
-            'observed_at, superseded_at, schema_version, payload'
-            ') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            _record_row(record),
-        )
+        held = conn.execute(
+            'SELECT 1 FROM record_holds WHERE record_id = ?', (record.id,)
+        ).fetchone()
+        if held is not None:
+            raise ValueError(f'record {record.id!r} is held and cannot be mutated')
+        conn.execute(_RECORD_INSERT_SQL, _record_row(record))
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_remember(
@@ -447,21 +598,242 @@ class SqlcipherBackend:
         edges: dict[str, MemoryEdge] | None = None,
     ) -> None:
         """Atomically persist activation state, event, edges, and projection."""
+        self._commit_record_events([record], [event], edges=edges)
+
+    def _commit_record_events(
+        self,
+        records: list[MemoryRecord],
+        events: list[MemoryEvent],
+        *,
+        edges: dict[str, MemoryEdge] | None = None,
+    ) -> None:
+        """Commit record changes and their general/attention evidence together."""
+
+        by_id = {record.id: record for record in records}
+        if len(by_id) != len(records):
+            raise ValueError('record event commit contains duplicate record ids')
+        missing = sorted({event.record_id for event in events} - set(by_id))
+        if missing:
+            raise ValueError(
+                'record event commit lacks changed record(s): ' + ', '.join(missing)
+            )
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            self._upsert_record_core(conn, record)
-            conn.execute(
+            for record in records:
+                self._upsert_record_core(conn, record)
+            if events:
+                conn.executemany(
+                    'INSERT INTO events ('
+                    'record_id, event_type, created_at, reason, delta_strength, '
+                    'half_life_multiplier, schema_version, payload'
+                    ') VALUES (?,?,?,?,?,?,?,?)',
+                    [_event_row(event) for event in events],
+                )
+                attention_rows = [
+                    row
+                    for event in events
+                    if (row := _attention_event_row(event)) is not None
+                ]
+                if attention_rows:
+                    conn.executemany(
+                        'INSERT INTO attention_events ('
+                        'event_id, record_id, event_type, created_at, receipt_id, '
+                        'promotion_eligible, no_credit_reason, payload'
+                        ') VALUES (?, ?, ?, ?, NULL, ?, ?, ?)',
+                        attention_rows,
+                    )
+            if edges is not None:
+                self._write_edges_core(conn, edges)
+            for record in records:
+                self._enqueue_projection_core(conn, record.id, 'upsert')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    @_requires_store_effect(Effect.MUTATE)
+    def commit_record_events(
+        self,
+        records: list[MemoryRecord],
+        events: list[MemoryEvent],
+    ) -> None:
+        self._commit_record_events(records, events)
+
+    @_requires_store_effect(Effect.MUTATE)
+    def commit_correction(
+        self,
+        records: list[MemoryRecord],
+        events: list[MemoryEvent],
+    ) -> None:
+        """Atomically persist one correction transaction and its projections."""
+
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            for record in records:
+                self._upsert_record_core(conn, record)
+            conn.executemany(
                 'INSERT INTO events ('
                 'record_id, event_type, created_at, reason, delta_strength, '
                 'half_life_multiplier, schema_version, payload'
                 ') VALUES (?,?,?,?,?,?,?,?)',
-                _event_row(event),
+                [_event_row(event) for event in events],
             )
-            if edges is not None:
-                self._write_edges_core(conn, edges)
-            self._enqueue_projection_core(conn, record.id, 'upsert')
+            for record in records:
+                self._enqueue_projection_core(conn, record.id, 'upsert')
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    def read_mirror_presence_states(self) -> dict[str, Any]:
+        """Read durable native-mirror absence evidence."""
+
+        from daecore.memory.mirror_reconcile import MirrorPresenceState
+
+        out: dict[str, MirrorPresenceState] = {}
+        for row in self._connection().execute(
+            'SELECT record_id, missing_readable_epochs, last_missing_epoch_id, '
+            'last_missing_at, transient_unavailable FROM mirror_reconcile_state'
+        ).fetchall():
+            out[str(row['record_id'])] = MirrorPresenceState(
+                disposition='persisted',
+                missing_readable_epochs=int(row['missing_readable_epochs']),
+                last_missing_epoch_id=(
+                    None
+                    if row['last_missing_epoch_id'] is None
+                    else str(row['last_missing_epoch_id'])
+                ),
+                last_missing_at=(
+                    None
+                    if row['last_missing_at'] is None
+                    else parse_time(str(row['last_missing_at']))
+                ),
+                transient_unavailable=bool(row['transient_unavailable']),
+            )
+        return out
+
+    @_requires_store_effect(Effect.MUTATE)
+    def commit_mirror_reconciliation(
+        self,
+        *,
+        records: list[MemoryRecord],
+        events: list[MemoryEvent],
+        states: dict[str, Any | None],
+    ) -> None:
+        """Atomically persist mirror evidence, withdrawals, and projections."""
+
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            for record in records:
+                self._upsert_record_core(conn, record)
+            if events:
+                conn.executemany(
+                    'INSERT INTO events ('
+                    'record_id, event_type, created_at, reason, delta_strength, '
+                    'half_life_multiplier, schema_version, payload'
+                    ') VALUES (?,?,?,?,?,?,?,?)',
+                    [_event_row(event) for event in events],
+                )
+            for record_id, state in states.items():
+                if state is None:
+                    conn.execute(
+                        'DELETE FROM mirror_reconcile_state WHERE record_id = ?',
+                        (record_id,),
+                    )
+                    continue
+                conn.execute(
+                    'INSERT INTO mirror_reconcile_state ('
+                    'record_id, missing_readable_epochs, last_missing_epoch_id, '
+                    'last_missing_at, transient_unavailable'
+                    ') VALUES (?, ?, ?, ?, ?) '
+                    'ON CONFLICT(record_id) DO UPDATE SET '
+                    'missing_readable_epochs=excluded.missing_readable_epochs, '
+                    'last_missing_epoch_id=excluded.last_missing_epoch_id, '
+                    'last_missing_at=excluded.last_missing_at, '
+                    'transient_unavailable=excluded.transient_unavailable',
+                    (
+                        record_id,
+                        int(state.missing_readable_epochs),
+                        state.last_missing_epoch_id,
+                        (
+                            format_time(state.last_missing_at)
+                            if state.last_missing_at is not None
+                            else None
+                        ),
+                        int(bool(state.transient_unavailable)),
+                    ),
+                )
+            for record in records:
+                self._enqueue_projection_core(conn, record.id, 'upsert')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    @_requires_store_effect(Effect.MUTATE)
+    def commit_import_detach(self, record_ids: set[str]) -> int:
+        """Atomically remove one detached native-import family."""
+
+        if not record_ids:
+            return 0
+        conn = self._connection()
+        ordered = sorted(record_ids)
+        placeholders = ','.join('?' for _ in ordered)
+        endpoint_ids = [f'memory:{record_id}' for record_id in ordered]
+        endpoint_placeholders = ','.join('?' for _ in endpoint_ids)
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            existing = {
+                str(row['id'])
+                for row in conn.execute(
+                    f'SELECT id FROM records WHERE id IN ({placeholders})',
+                    ordered,
+                ).fetchall()
+            }
+            if existing != record_ids:
+                raise ValueError(
+                    'native import family changed after detach planning; re-run the plan'
+                )
+            conn.execute(
+                f'DELETE FROM relations WHERE source_endpoint_id IN '
+                f'({endpoint_placeholders}) OR target_endpoint_id IN '
+                f'({endpoint_placeholders})',
+                (*endpoint_ids, *endpoint_ids),
+            )
+            conn.execute(
+                f'DELETE FROM relation_endpoints WHERE endpoint_id IN '
+                f'({endpoint_placeholders})',
+                endpoint_ids,
+            )
+            for table in (
+                'attention_events',
+                'attention_query_representatives',
+                'events',
+                'memory_source_bindings',
+                'mirror_reconcile_state',
+                'record_holds',
+                'stamp_ledger',
+            ):
+                conn.execute(
+                    f'DELETE FROM "{table}" WHERE record_id IN ({placeholders})',
+                    ordered,
+                )
+            conn.execute(
+                f'DELETE FROM coactivation_edges WHERE source_id IN ({placeholders}) '
+                f'OR target_id IN ({placeholders})',
+                (*ordered, *ordered),
+            )
+            conn.execute(
+                f'DELETE FROM records WHERE id IN ({placeholders})',
+                ordered,
+            )
+            for record_id in ordered:
+                self._enqueue_projection_core(conn, record_id, 'delete')
+            conn.commit()
+            return len(ordered)
         except Exception:
             conn.rollback()
             raise
@@ -594,8 +966,8 @@ class SqlcipherBackend:
     def last_observed_at(self):
         """Return max observed_at across stored records (engine monotonic gate).
 
-        Matches JsonlBackend.last_observed_at()'s contract — returns None
-        when the store is empty or no record carries an observed_at value.
+        Returns ``None`` when the store is empty or no record carries an
+        ``observed_at`` value.
         """
         records = self.read_records()
         candidates = [r.observed_at for r in records.values() if r.observed_at is not None]
@@ -623,8 +995,8 @@ class SqlcipherBackend:
     def write_events(self, events: list[MemoryEvent]) -> None:
         """Replace stored events with the supplied list.
 
-        The events table is append-only in normal operation; this method
-        is intended for migration helpers + forget-protocol recovery.
+        The events table is append-only in normal operation; this replacement
+        surface is reserved for explicit recovery/import transactions.
         """
         conn = self._connection()
         try:
@@ -650,27 +1022,20 @@ class SqlcipherBackend:
     def _recent_events(self, *, max_bytes: int | None = None) -> list[MemoryEvent]:
         """Return recent events for the engine's intake-pressure check.
 
-        Mirrors :meth:`JsonlBackend._recent_events` semantics — the JSONL
-        peer reads only the tail of events.jsonl by seeking to ``-max_bytes``
-        from end-of-file. The SQLCipher peer approximates the same intake-
-        pressure heuristic by walking rows newest-first and accumulating
-        ``LENGTH(payload)`` bytes, stopping once the threshold is crossed
-        (the row that crosses the threshold is included, matching JSONL's
-        partial-line-after-seek behaviour).  When ``max_bytes`` is None the
-        implementation falls back to the previous row-count cap.
+        The intake-pressure heuristic walks newest-first and accumulates
+        ``LENGTH(payload)`` bytes, including the row that crosses the budget.
+        With no byte budget it uses the established bounded row cap.
         """
         conn = self._connection()
         if max_bytes is None:
-            # No byte budget — use the row-count cap that approximates the
-            # JSONL default ~2 MB tail (roughly 5 000 events).
+            # No byte budget: use the established bounded row cap.
             rows = conn.execute(
                 'SELECT payload FROM events ORDER BY rowid DESC LIMIT 5000'
             ).fetchall()
         else:
             # Walk newest-first; accumulate payload byte sizes; stop once
             # the byte budget is exhausted.  Include the row that first
-            # crosses the threshold so the behaviour mirrors JSONL's seek
-            # which may include a partially-scanned first line.
+            # crosses the threshold so boundary behavior stays conservative.
             rows = conn.execute(
                 'SELECT payload, LENGTH(payload) AS payload_len '
                 'FROM events ORDER BY rowid DESC'
@@ -690,8 +1055,7 @@ class SqlcipherBackend:
                 out.append(MemoryEvent.from_dict(json.loads(row['payload'])))
             except (json.JSONDecodeError, ValueError):
                 continue
-        # Restore chronological order for parity with JsonlBackend
-        # (which returns them in append order).
+        # Restore append order after the newest-first bounded scan.
         out.reverse()
         return out
 
@@ -699,8 +1063,8 @@ class SqlcipherBackend:
     def _append_event_unlocked(self, event: MemoryEvent) -> None:
         """Append a single event without acquiring the store-level lock.
 
-        Matches the JsonlBackend method name so forget.py and the engine
-        can call it inside a ``MemoryStore._locked`` context.
+        The forget protocol and engine call this inside a
+        ``MemoryStore._locked`` context.
         """
         conn = self._connection()
         conn.execute(
@@ -746,7 +1110,7 @@ class SqlcipherBackend:
         conn = self._connection()
         out: dict[str, MemoryEdge] = {}
         for row in conn.execute(
-            'SELECT payload FROM edges'
+            'SELECT payload FROM coactivation_edges'
         ).fetchall():
             edge = MemoryEdge.from_dict(json.loads(row['payload']))
             out[edge.id] = edge
@@ -764,12 +1128,12 @@ class SqlcipherBackend:
             raise
 
     def _write_edges_core(self, conn: Any, edges: dict[str, MemoryEdge]) -> None:
-        """DELETE+INSERT all edges on an ALREADY-OPEN transaction (see
+        """Replace the coactivation topology on an already-open transaction (see
         :meth:`_write_records_core` for the spanning-transaction rationale)."""
         ordered = sorted(edges.values(), key=lambda e: (e.created_at, e.id))
-        conn.execute('DELETE FROM edges')
+        conn.execute('DELETE FROM coactivation_edges')
         conn.executemany(
-            'INSERT INTO edges ('
+            'INSERT INTO coactivation_edges ('
             'edge_id, source_id, target_id, edge_type, weight, '
             'activation_count, created_at, updated_at, last_activated_at, '
             'schema_version, payload'
@@ -1030,9 +1394,7 @@ class SqlcipherBackend:
         ]
 
     # ------------------------------------------------------------------
-    # Compatibility shims — match JsonlBackend's underscore API so
-    # forget.py / engine code that hits ``_read_records`` /
-    # ``_write_records`` continues to work without rewrite.
+    # Internal whole-store operations used by the lifecycle engine.
     # ------------------------------------------------------------------
 
     def _read_records(self) -> dict[str, MemoryRecord]:
@@ -1048,11 +1410,11 @@ class SqlcipherBackend:
         self.memory_dir.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------
-    # Atomic multi-table migration commit (content-rekey crash-safety)
+    # Atomic snapshot seeding and recovery
     # ------------------------------------------------------------------
 
     @_requires_store_effect(Effect.REPLACE)
-    def commit_rekey(
+    def replace_snapshot_contents(
         self,
         *,
         records: dict[str, MemoryRecord],
@@ -1060,15 +1422,10 @@ class SqlcipherBackend:
         edges: dict[str, MemoryEdge],
         bindings: list[dict[str, Any]] | None,
     ) -> None:
-        """Persist a content-rekey's records+events+edges(+bindings) ATOMICALLY.
+        """Replace snapshot-owned tables as one crash-atomic transaction.
 
-        The whole remap lands in ONE ``BEGIN IMMEDIATE`` transaction so a crash
-        mid-migration rolls the store back to its pre-rekey state -- records keep
-        their OLD ids, so a rerun re-censuses from scratch and reapplies. There
-        is no half-migrated window where records are content-keyed but the
-        events/edges/bindings still point at vanished old ids. ``bindings=None``
-        means the caller has no binding plan to write (leave the table as-is).
-
+        ``bindings=None`` leaves the existing binding table untouched.
+        Projection obligations are rebuilt from the resulting record set.
         """
         conn = self._connection()
         try:
@@ -1103,10 +1460,9 @@ class SqlcipherBackend:
     ) -> None:
         """Persist a snapshot restore's records+events+edges ATOMICALLY.
 
-        Shares ``commit_rekey``'s single ``BEGIN IMMEDIATE`` (a crash rolls
-        the whole restore back) but NOT its projection-outbox reset. A rekey
-        rewrites every id, so rebuilding the outbox from scratch is correct
-        there; a restore is additive, and clearing the outbox would discard
+        Uses one ``BEGIN IMMEDIATE`` (a crash rolls the whole restore back) but
+        does not reset the projection outbox. A restore is additive, and
+        clearing the outbox would discard
         pending obligations for records this restore never touched — a
         `delete` queued by an earlier forget would be silently dropped and
         the forgotten content would keep being served from the index. Only
@@ -1131,24 +1487,6 @@ class SqlcipherBackend:
             conn.rollback()
             raise
 
-    @_requires_store_effect(Effect.REPLACE)
-    def recover_pending_rekey(self, *, clear_journal: bool = True) -> bool:
-        """No-op on the encrypted backend: the atomic transaction in
-        :meth:`commit_rekey` is self-healing (a crash rolls back), so there is
-        never a leftover partial state to replay. Returns False (nothing
-        recovered) to match :meth:`JsonlBackend.recover_pending_rekey`'s
-        signature, which DOES replay a staged journal."""
-        return False
-
-    def pending_rekey_journal_bytes(self) -> None:
-        """Interface parity with the JSONL backend: the encrypted backend
-        never stages a journal, so there is never pending evidence."""
-        return None
-
-    def discard_pending_rekey(self) -> bool:
-        """Interface parity with the JSONL backend: nothing to discard."""
-        return False
-
     # ------------------------------------------------------------------
     # Store-wide meta k/v (inside store.enc)
     # ------------------------------------------------------------------
@@ -1157,8 +1495,7 @@ class SqlcipherBackend:
         """Read one row from the encrypted ``daecore_meta`` k/v table, or
         ``None`` when absent. The table is created by ``init_encrypted_schema``
         on every connection open, so this is safe on a fresh store. Backend
-        peer to the JSONL backend's plaintext ``meta.json`` sidecar — here the
-        value lives inside ``store.enc`` (no plaintext residue)."""
+        value lives inside ``store.enc``."""
         conn = self._connection()
         row = conn.execute(
             'SELECT value FROM daecore_meta WHERE key = ?', (key,)
@@ -1173,10 +1510,8 @@ class SqlcipherBackend:
         monotonic-integer guard ``init_encrypted_schema`` uses for
         ``encrypted_schema_version`` (a classifier-bundle tag is a string, so
         ``CAST(... AS INTEGER)`` would collapse it to 0 and the guard would
-        drop every write). ``daecore_meta`` is a table apart from the rekey set
-        (records/events/edges/bindings), so this write neither participates in
-        nor is clobbered by :meth:`commit_rekey`; BEGIN IMMEDIATE serializes it
-        against any concurrent writer exactly as the record writers do."""
+        drop every write). ``daecore_meta`` is separate from snapshot-owned
+        tables; ``BEGIN IMMEDIATE`` serializes it against concurrent writers."""
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
@@ -1209,16 +1544,9 @@ def _record_row(record: MemoryRecord) -> tuple:
         d['id'],
         d['content'],
         d['tier'],
-        d['state'],
-        d.get('source'),
-        d.get('source_origin'),
-        # The physical column keeps its pre-cutover name until the coordinated
-        # store-schema migration.  The canonical payload/model already carries
-        # only classifier-derived facet_confidence; no legacy value is read.
-        (
-            float(d['facet_confidence'])
-            if d.get('facet_confidence') is not None else None
-        ),
+        d['attention'],
+        d['origin'],
+        d.get('origin_subtype'),
         float(d.get('strength', 0.0)),
         float(d.get('base_half_life_hours', 1.0)),
         d['created_at'],
@@ -1230,18 +1558,19 @@ def _record_row(record: MemoryRecord) -> tuple:
         int(d.get('conflict_count', 0)),
         int(d.get('activation_count', 0)),
         d.get('superseded_by'),
+        d['correction_revision_identity'],
         d.get('content_type'),
-        d.get('epistemic_class'),
-        d.get('lifecycle_state'),
-        d.get('validation_status'),
-        d.get('action_vector'),
-        d.get('memory_kind'),
+        json.dumps(d['content_types'], sort_keys=True),
+        (
+            float(d['facet_confidence'])
+            if d.get('facet_confidence') is not None else None
+        ),
         d.get('zone'),
         d.get('valid_at'),
         d.get('invalid_at'),
         d.get('observed_at'),
         d.get('superseded_at'),
-        int(d.get('schema_version', 2)),
+        int(d['schema_version']),
         json.dumps(d, sort_keys=True),
     )
 
@@ -1255,8 +1584,43 @@ def _event_row(event: MemoryEvent) -> tuple:
         d.get('reason'),
         float(d.get('delta_strength', 0.0)),
         float(d.get('half_life_multiplier', 1.0)),
-        int(d.get('schema_version', 2)),
+        int(d['schema_version']),
         json.dumps(d, sort_keys=True),
+    )
+
+
+_ATTENTION_EVENT_TYPES_BY_MEMORY_EVENT = {
+    MemoryEventType.DORMANCY: ('dormancy', None),
+    MemoryEventType.REVIVED: ('operator_revival', None),
+    MemoryEventType.USED: (
+        'operator_used',
+        'operator_assertion_not_attention_promotion',
+    ),
+    MemoryEventType.VALIDATED: (
+        'operator_validated',
+        'operator_assertion_not_attention_promotion',
+    ),
+}
+
+
+def _attention_event_row(event: MemoryEvent) -> tuple | None:
+    mapped = _ATTENTION_EVENT_TYPES_BY_MEMORY_EVENT.get(event.event_type)
+    if mapped is None:
+        return None
+    event_type, no_credit_reason = mapped
+    payload = {
+        'memory_event_type': event.event_type.value,
+        'reason': event.reason,
+        'metadata': dict(event.metadata),
+    }
+    return (
+        'tevt_' + uuid.uuid4().hex[:24],
+        event.record_id,
+        event_type,
+        format_time(event.created_at),
+        0,
+        no_credit_reason,
+        json.dumps(payload, sort_keys=True),
     )
 
 
@@ -1272,7 +1636,7 @@ def _edge_row(edge: MemoryEdge) -> tuple:
         d['created_at'],
         d['updated_at'],
         d.get('last_activated_at'),
-        int(d.get('schema_version', 2)),
+        int(d['schema_version']),
         json.dumps(d, sort_keys=True),
     )
 

@@ -86,16 +86,26 @@ class EncryptedVocabPreflightTests(unittest.TestCase):
             storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
             storage.set_meta(conn, "indexed_at", str(int(time.time())))
             now = int(time.time())
-            for seed in range(1, 4):
+            from tests._helpers.chunks import make_chunk, project_chunks
+
+            # Projection stamps one source path at a time.
+            chunks = [
+                project_chunks([
+                    make_chunk(
+                        f"chunk number {seed} content for testing recall",
+                        source="test_source",
+                        source_path=f"docs/chunk_{seed}.md",
+                        section_path=f"## Chunk {seed}",
+                        type=None,
+                        title=f"Chunk {seed}",
+                    )
+                ], source_name="test_source")[0]
+                for seed in range(1, 4)
+            ]
+            for seed, chunk in zip(range(1, 4), chunks, strict=True):
                 storage.insert_chunk(
                     conn,
-                    chunk={
-                        "source": "test_source",
-                        "source_path": f"docs/chunk_{seed}.md",
-                        "section_path": f"## Chunk {seed}",
-                        "content": f"chunk number {seed} content for testing recall",
-                        "date": None, "type": None, "title": f"Chunk {seed}",
-                    },
+                    chunk=chunk,
                     embedding=_unit_vec(seed),
                     now_epoch=now,
                 )
@@ -119,8 +129,7 @@ class EncryptedVocabPreflightTests(unittest.TestCase):
         )
 
     def test_sqlcipher_operationalerror_is_not_a_stdlib_sqlite3_error(self):
-        # The exact reason DB_ERRORS / DB_OPERATIONAL_ERRORS must union both
-        # drivers: a bare `except sqlite3.Error` cannot catch sqlcipher3's error.
+        # The SQLCipher error boundary cannot rely on stdlib sqlite3.Error.
         self.assertFalse(issubclass(_sqlcipher.OperationalError, sqlite3.Error))
         self.assertFalse(issubclass(_sqlcipher.Error, sqlite3.Error))
 

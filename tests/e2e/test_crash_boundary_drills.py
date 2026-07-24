@@ -82,16 +82,18 @@ _KILL_LOOP_ITERATIONS = 10
 # so the only variable between runs is which crashpoint is armed.
 _PUBLISH_ONE_GENERATION = textwrap.dedent(
     """
-    import dataclasses
     import sys
     from pathlib import Path
 
     import numpy as np
 
-    from daecore.config import SecurityConfig, load_config
+    from daecore.config import load_config
     from daecore.inference.accelerator import MemorySnapshot
     from daecore.operations.contract import Initiator
-    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.registry import (
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES,
+        INTERNAL_OPERATION_TYPES,
+    )
     from daecore.operations.runtime import operation_scope
     from daecore.retrieval import indexer
     from daecore.retrieval.build import pipeline
@@ -132,10 +134,18 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
         sources_origin='toml',
         added_at='2026-01-01T00:00:00Z',
     ))
-    config = dataclasses.replace(
-        load_config(repo / 'daecore.toml', repo_root=repo),
-        security=SecurityConfig(encrypt_at_rest=False),
-    )
+    config = load_config(repo / 'daecore.toml', repo_root=repo)
+
+    # Provision the home's key material BEFORE anything opens a database,
+    # mirroring the production install flow. Without this, a mid-build store
+    # bootstrap can mint a sealed key AFTER the index key was resolved through
+    # a weaker tier, leaving one home encrypted under two different keys.
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES['key-material-provision'],
+        initiator=Initiator.INTERNAL,
+    ):
+        from daecore.security import sqlcipher_keystore
+        sqlcipher_keystore.resolve_key(encryption_required=True)
 
     with operation_scope(
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES['projection-outbox'],
@@ -198,6 +208,10 @@ def _run_build(
     env['PYTHONPATH'] = os.pathsep.join(
         value for value in (_SRC, env.get('PYTHONPATH')) if value
     )
+    # Encryption is mandatory; the drill deliberately authorizes the
+    # machine-derived key tier so the child never depends on a host TPM or
+    # OS keychain (the deterministic analog of the retired plaintext opt-out).
+    env['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
     env['DAECORE_HOME'] = str(home)
     env['DAECORE_MEMORY_HOME'] = str(home / 'memory')
     env['DAECORE_MODELS_HOME'] = str(session.models_home)
@@ -290,7 +304,7 @@ def _query_served_index(base: Path) -> int:
     conn = storage.open_db(base)
     try:
         return conn.execute(
-            "SELECT COUNT(*) FROM chunks WHERE memory_class = 'corpus'"
+            "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
         ).fetchone()[0]
     finally:
         conn.close()
@@ -383,7 +397,7 @@ def unbuilt_home(
         'build-pre-manifest',
         'build-row-window-committed',
         'build-embed-batch-committed',
-        'build-graph-complete',
+        'build-corpus-complete',
         'build-memory-projection-committed',
         'build-finalized',
         'generation-verified-pre-marker',

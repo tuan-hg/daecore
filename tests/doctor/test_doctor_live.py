@@ -20,7 +20,6 @@ _stub_sqlite_vec()
 from daecore.config import (  # noqa: E402
     Config,
     FusionConfig,
-    GraphConfig,
     LiveReindexConfig,
     SourceConfig,
 )
@@ -41,7 +40,6 @@ def _cfg(repo: Path, sources: tuple, *, live_enabled: bool = True) -> Config:
         reranker_model='jinaai/jina-reranker-v1-turbo-en',
         fusion=FusionConfig(),
         sources=sources,
-        graph=GraphConfig(),
         live_reindex=LiveReindexConfig(enabled=live_enabled),
     )
 

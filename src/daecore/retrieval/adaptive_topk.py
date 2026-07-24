@@ -87,7 +87,7 @@ class AdaptiveTopKPolicy:
         if isinstance(top_score, int | float) and top_score < self.low_confidence_threshold:
             triggers.append("low_confidence")
         # `low_diversity` and `hypothesis_dominance` were removed: they read
-        # `zone`/`epistemic_class`/`validation_status`, which corpus result
+        # `zone`/`origin`/`standing`, which corpus result
         # rows never carry, so they were structurally dead on the only path
         # that evaluates this policy. They may re-enter once result rows
         # actually carry those coordinate columns — as new triggers with

@@ -73,24 +73,25 @@ from daecore.cli.memory_commands import (
     cmd_maintain,
     cmd_memory,
     cmd_memory_activate,
-    cmd_memory_apply_resolution,
     cmd_memory_baseline,
     cmd_memory_bootstrap_golden,
     cmd_memory_budget,
     cmd_memory_capture_context,
     cmd_memory_compact,
-    cmd_memory_conflicts,
     cmd_memory_decay,
     cmd_memory_eval,
     cmd_memory_eval_context,
     cmd_memory_export_training,
     cmd_memory_graph,
-    cmd_memory_resolve,
     cmd_memory_search,
     cmd_memory_sync_native,
     cmd_memory_synthesize,
     cmd_reclassify,
     cmd_remember,
+)
+from daecore.cli.native_import_commands import (
+    cmd_store_import_detach,
+    cmd_store_import_list,
 )
 from daecore.cli.parser import main
 from daecore.cli.portable_commands import cmd_export, cmd_import

@@ -15,6 +15,7 @@ from daecore.memory.action_preflight import (
     PreparedMemoryAction,
     prepare_memory_action,
 )
+from daecore.memory.coordinates import Attention
 from daecore.memory.correction import (
     CorrectionError,
     annotate_record,
@@ -23,7 +24,6 @@ from daecore.memory.correction import (
     supersede_record,
 )
 from daecore.memory.engine import RememberDisposition, RememberWriteResult
-from daecore.memory.schema import MemoryState
 
 
 def _prepared(result: PreparedMemoryAction | MemoryActionRefusal) -> PreparedMemoryAction:
@@ -113,13 +113,13 @@ def test_near_duplicate_probe_failure_is_fail_soft_and_visible(tmp_path: Path) -
     assert result.degradation_codes == ("near_duplicate_probe_unavailable",)
 
 
-def test_annotate_allows_candidate_and_decayed_targets_and_requires_evidence(
+def test_annotate_allows_candidate_and_dormant_targets_and_requires_evidence(
     tmp_path: Path,
 ) -> None:
     store = MemoryStore(tmp_path)
     target = store.remember(
         "the worker polls every ten seconds",
-        state=MemoryState.CANDIDATE,
+        attention=Attention.CANDIDATE,
     )
     evidence = store.remember("the deployed worker config confirms ten seconds")
 
@@ -145,16 +145,16 @@ def test_annotate_allows_candidate_and_decayed_targets_and_requires_evidence(
     )
     assert missing.code == "action_preflight.evidence_unavailable"
 
-    target.state = MemoryState.DECAYED
+    target.attention = Attention.DORMANT
     store.save_record(target)
-    decayed = prepare_memory_action(
+    dormant = prepare_memory_action(
         MemoryActionIntent.ANNOTATE,
         store=store,
         target_memory_ids=[target.id],
         annotation_class="grounded",
         content="used during recovery",
     )
-    assert isinstance(decayed, PreparedMemoryAction)
+    assert isinstance(dormant, PreparedMemoryAction)
 
 
 def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
@@ -195,7 +195,8 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
 
     after = store.get(target.id)
     assert after is not None
-    assert after.state is MemoryState.SUPERSEDED
+    assert not after.is_current
+    assert after.attention is Attention.CANDIDATE
     assert annotations_for(after)[0]["class"] == "corrected"
 
 
@@ -282,8 +283,8 @@ def test_merge_refuses_cross_workspace_targets_before_winner_mint(tmp_path: Path
     )
 
     assert result.code == "action_preflight.workspace_mismatch"
-    assert store.get(first.id).state is MemoryState.ACTIVE
-    assert store.get(second.id).state is MemoryState.ACTIVE
+    assert store.get(first.id).attention is Attention.CANDIDATE
+    assert store.get(second.id).attention is Attention.CANDIDATE
 
 
 def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path) -> None:

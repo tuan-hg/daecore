@@ -4,8 +4,9 @@ import numpy as np
 import pytest
 
 from daecore import storage
+from daecore.memory.coordinates import Attention
 from daecore.memory.index_projection import record_to_chunk
-from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier, memory_id
+from daecore.memory.schema import MemoryRecord, MemoryTier, memory_id
 from daecore.retrieval.build import memory as build_memory
 from daecore.retrieval.build.memory import project_memory_records
 
@@ -17,8 +18,8 @@ def _record(content: str) -> MemoryRecord:
         id=memory_id(content),
         content=content,
         tier=MemoryTier.SHORT,
-        state=MemoryState.ACTIVE,
-        types=["observation"],
+        attention=Attention.ESTABLISHED,
+        content_types=["observation"],
     )
 
 

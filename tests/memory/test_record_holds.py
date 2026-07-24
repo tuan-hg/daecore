@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from unittest.mock import patch
+
+from daecore.memory.coordinates import Attention, Origin
+from daecore.memory.record_holds import (
+    PayloadFailure,
+    create_hold,
+    payload_sha256,
+    release_hold,
+)
+from daecore.memory.schema import MemoryRecord, MemoryTier
+from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.operations.contract import Initiator
+from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+from daecore.operations.runtime import operation_scope
+
+
+def _record(record_id: str = "mem_hold_test") -> MemoryRecord:
+    return MemoryRecord(
+        id=record_id,
+        content="Use a transaction when updating the ledger.",
+        tier=MemoryTier.LONG,
+        attention=Attention.ESTABLISHED,
+        origin=Origin.AUTHORED,
+        origin_subtype="pytest",
+        content_types=["constraint"],
+        facet_posteriors={"constraint": 0.91},
+        classifier_version="test-classifier",
+        tau_version="test-thresholds",
+    )
+
+
+def _scope():
+    return operation_scope(
+        INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
+        initiator=Initiator.INTERNAL,
+    )
+
+
+def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path) -> None:
+    key = hashlib.sha256(b"record-hold-test-key").digest()
+    backend = SqlcipherBackend(tmp_path, key)
+    record = _record()
+    with _scope():
+        backend.write_records({record.id: record})
+        conn = backend._connection()
+        raw = json.loads(
+            conn.execute("SELECT payload FROM records WHERE id=?", (record.id,)).fetchone()[0]
+        )
+        raw["facet_posteriors"]["constraint"] = 2.0
+        malformed = json.dumps(raw, sort_keys=True)
+        conn.execute("UPDATE records SET payload=? WHERE id=?", (malformed, record.id))
+        conn.commit()
+
+        assert backend.read_records() == {}
+
+        hold = conn.execute(
+            "SELECT payload_sha256, reason_code FROM record_holds WHERE record_id=?",
+            (record.id,),
+        ).fetchone()
+        assert tuple(hold) == (payload_sha256(malformed), "payload_schema_invalid")
+        obligation = conn.execute(
+            "SELECT op FROM projection_outbox WHERE record_id=?", (record.id,)
+        ).fetchone()
+        assert obligation[0] == "delete"
+        assert any(
+            event.event_type.value == "hold_created"
+            and event.record_id == record.id
+            for event in backend.list_events()
+        )
+
+
+def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> None:
+    key = hashlib.sha256(b"record-hold-release-key").digest()
+    record = _record("mem_release_test")
+    backend = SqlcipherBackend(tmp_path, key)
+    with _scope():
+        backend.write_records({record.id: record})
+        conn = backend._connection()
+        raw_payload = conn.execute(
+            "SELECT payload FROM records WHERE id=?", (record.id,)
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO record_holds (record_id, payload_sha256, hold_type, "
+            "reason_code, validator_identity, runtime_identity, "
+            "record_schema_version, created_at, last_checked_at) "
+            "VALUES (?, ?, 'quarantined', 'prior_validator', 'memory-record-v4', "
+            "'prior-runtime', 5, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            (record.id, payload_sha256(raw_payload)),
+        )
+        conn.commit()
+        backend.close()
+
+        reopened = SqlcipherBackend(tmp_path, key)
+        try:
+            restored = reopened.get_record(record.id)
+            assert restored is not None
+            assert restored.content == record.content
+            conn = reopened._connection()
+            assert conn.execute(
+                "SELECT 1 FROM record_holds WHERE record_id=?", (record.id,)
+            ).fetchone() is None
+            assert conn.execute(
+                "SELECT op FROM projection_outbox WHERE record_id=?", (record.id,)
+            ).fetchone()[0] == "upsert"
+            assert any(
+                event.event_type.value == "hold_released"
+                and event.record_id == record.id
+                for event in reopened.list_events()
+            )
+        finally:
+            reopened.close()
+
+
+def test_repeat_hold_episode_in_one_clock_tick_has_unique_audit_ids(tmp_path) -> None:
+    """Windows clock granularity must not collapse distinct hold episodes."""
+
+    key = hashlib.sha256(b"record-hold-repeat-key").digest()
+    backend = SqlcipherBackend(tmp_path, key)
+    conn = backend._connection()
+    at = datetime(2026, 7, 24, 12, 0, tzinfo=UTC)
+    record_id = "mem_repeat_hold"
+    raw_payload = '{"id":"mem_repeat_hold"}'
+    failure = PayloadFailure("payload_schema_invalid", 5)
+
+    try:
+        with patch("daecore.memory.record_holds.utc_now", return_value=at):
+            assert create_hold(
+                conn,
+                record_id=record_id,
+                raw_payload=raw_payload,
+                failure=failure,
+                current_runtime_identity="runtime-a",
+            )
+            release_hold(
+                conn,
+                record_id=record_id,
+                raw_hash=payload_sha256(raw_payload),
+                current_runtime_identity="runtime-a",
+                scanner_flagged=False,
+            )
+            assert create_hold(
+                conn,
+                record_id=record_id,
+                raw_payload=raw_payload,
+                failure=failure,
+                current_runtime_identity="runtime-a",
+            )
+
+        rows = conn.execute(
+            "SELECT event_id, event_type FROM attention_events "
+            "WHERE record_id=? ORDER BY rowid",
+            (record_id,),
+        ).fetchall()
+        assert [row["event_type"] for row in rows] == [
+            "hold_created",
+            "hold_released",
+            "hold_created",
+        ]
+        assert len({row["event_id"] for row in rows}) == 3
+    finally:
+        backend.close()

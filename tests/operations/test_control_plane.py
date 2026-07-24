@@ -276,20 +276,20 @@ def test_low_level_canonical_store_write_requires_runtime_authority(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.memory.jsonl_backend import JsonlBackend
+    from daecore.memory import MemoryStore
 
-    backend = JsonlBackend(SimpleNamespace(
-        memory_root=tmp_path / "memory",
-        repo_root=tmp_path,
-    ))
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        backend._write_records({})
+    store = MemoryStore(tmp_path / "memory", encryption_key=b"k" * 32)
+    try:
+        with pytest.raises(OperationAuthorityError, match="admitted operation context"):
+            store.backend._write_records({})
 
-    with operation_scope(
-        INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
-        initiator=Initiator.INTERNAL,
-    ):
-        backend._write_records({})
+        with operation_scope(
+            INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
+            initiator=Initiator.INTERNAL,
+        ):
+            store.backend._write_records({})
+    finally:
+        store.close()
 
 
 def test_generation_publication_rejects_missing_operation_context(
@@ -433,15 +433,11 @@ def test_fresh_encrypted_store_provisions_key_in_a_nested_operation(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from daecore.memory.store import (
-        ECS_MARKER_FILENAME,
-        _load_ecs_marker_and_resolve_key,
-    )
+    from daecore.memory.store import _resolve_memory_store_key
     from daecore.security import sqlcipher_keystore as keystore
 
     home = tmp_path / "encrypted-home"
     home.mkdir()
-    (home / ECS_MARKER_FILENAME).write_text("enabled\n", encoding="utf-8")
     config = SimpleNamespace(memory_root=home / "memory")
     observed: list[str] = []
 
@@ -456,7 +452,7 @@ def test_fresh_encrypted_store_provisions_key_in_a_nested_operation(
 
     monkeypatch.setattr(keystore, "resolve_key", resolve_key)
     with operation_scope("daecore.cli.absorb", initiator=Initiator.CLI):
-        resolved = _load_ecs_marker_and_resolve_key(config)
+        resolved = _resolve_memory_store_key(config)
 
     assert resolved is not None
     assert observed == [INTERNAL_OPERATION_TYPES["key-material-provision"]]
@@ -720,14 +716,14 @@ def test_migration_backup_requires_recovery_artifact_authority(
     tmp_path: Path,
 ) -> None:
     from daecore.memory import MemoryStore
-    from daecore.memory.migrations.content_migration import backup_store
+    from daecore.memory.facet_restamp import backup_store
 
-    store = MemoryStore(tmp_path / "source", backend="jsonl")
-    store.memory_dir.mkdir(parents=True, exist_ok=True)
-    store.records_path.write_text("", encoding="utf-8")
-
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        backup_store(store, tmp_path / "backup")
+    store = MemoryStore(tmp_path / "source", encryption_key=b"k" * 32)
+    try:
+        with pytest.raises(OperationAuthorityError, match="admitted operation context"):
+            backup_store(store, tmp_path / "backup")
+    finally:
+        store.close()
 
 
 def test_background_unit_uses_its_registered_operation_context(

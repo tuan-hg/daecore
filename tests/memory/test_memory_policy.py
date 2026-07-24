@@ -1,557 +1,168 @@
-"""Adaptive three-layer memory lifecycle tests."""
+"""Current generated-memory origin, attention, tier, and scope policy."""
 from __future__ import annotations
 
-import tempfile
 import types
-import unittest
-from pathlib import Path
 
-from daecore.memory import (
-    MemoryEventType,
-    MemoryState,
-    MemoryStore,
-    MemoryTier,
-)
+import pytest
 
-_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
+from daecore.memory import MemoryEventType, MemoryStore, MemoryTier, search_memory
+from daecore.memory.coordinates import Attention, Origin
+from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS, tier_for_content_types
 
-def _remember_typed(store, content, types, **kw):
-    """Write a record with EXACTLY `types` as its facet set, deterministically."""
-    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+
+def _stamped(store: MemoryStore, content: str, content_types: list[str], **kwargs):
+    posteriors = {
+        facet: (0.95 if facet in content_types else 0.01)
+        for facet in ("trap", "decision", "constraint", "mechanism", "procedure")
+    }
     return store.remember(
-        content, types=list(types), facet_posteriors=posteriors,
-        classifier_version='test-clf', tau_version='test-tau', **kw,
+        content,
+        content_types=content_types,
+        facet_posteriors=posteriors,
+        classifier_version="test-classifier",
+        tau_version="test-thresholds",
+        **kwargs,
     )
 
 
-def _config(root: Path):
-    return types.SimpleNamespace(repo_root=root)
+@pytest.mark.parametrize(
+    ("producer_kind", "producer_id", "origin", "subtype"),
+    [
+        ("agent_write", "Codex CLI", Origin.AUTHORED, "codex-cli"),
+        ("native_import", "Claude Code", Origin.IMPORTED, "claude-code"),
+        ("coactivation", "ignored", Origin.DERIVED, "coactivation"),
+    ],
+)
+def test_remember_stamps_trusted_entry_channel(
+    tmp_path,
+    producer_kind: str,
+    producer_id: str,
+    origin: Origin,
+    subtype: str,
+) -> None:
+    store = MemoryStore(tmp_path)
+    record = store.remember(
+        f"origin policy for {producer_kind}",
+        producer_kind=producer_kind,
+        producer_id=producer_id,
+    )
+    assert (record.origin, record.origin_subtype) == (origin, subtype)
 
-class AttributionTests(unittest.TestCase):
-    """Producer attribution trust state and the `kind` → `type` rename.
 
-    The initial policy ships the *shape* (fields, parameter, default behaviour); the
-    cross-IDE telemetry hookup at the MCP edge is exercised in tests under
-    `test_server.py` (the `_extract_agent_attribution` helper).
-    """
+def test_unknown_producer_kind_fails_closed(tmp_path) -> None:
+    with pytest.raises(ValueError, match="producer kind"):
+        MemoryStore(tmp_path).remember("unknown origin", producer_kind="other")
 
-    def test_remember_default_marks_source_origin_unknown(self):
-        # No `source` override + no `_stamped_source` → 'unknown'. The legacy
-        # `'agent'` default is preserved on the source value itself for
-        # back-compat with existing readers.
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            r = store.remember("plain memory", tier=MemoryTier.SHORT)
-            self.assertEqual(r.source, 'agent')
-            self.assertEqual(r.source_origin, 'unknown')
 
-    def test_remember_with_explicit_source_marks_origin_override(self):
-        # Caller-passed `source=` is captured but flagged as override —
-        # telemetry must be able to distinguish stamped vs. self-tagged.
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            r = store.remember("ad-hoc", tier=MemoryTier.SHORT, source='user-cli')
-            self.assertEqual(r.source, 'user-cli')
-            self.assertEqual(r.source_origin, 'override')
+def test_exact_duplicate_preserves_first_origin_and_audits_later_producer(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    first = store.remember(
+        "One durable fact.",
+        producer_kind="agent_write",
+        producer_id="codex",
+    )
+    duplicate = store.remember(
+        "One durable fact.",
+        producer_kind="native_import",
+        producer_id="claude",
+    )
+    assert duplicate.id == first.id
+    assert duplicate.origin is Origin.AUTHORED
+    assert duplicate.origin_subtype == "codex"
+    assert duplicate.metadata["producer_history"][-1]["origin"] == "imported"
 
-    def test_remember_with_stamped_source_marks_origin_stamped(self):
-        # `_stamped_source` is the internal channel the MCP-side helper uses
-        # to ferry `clientInfo.name` through to the store. It MUST result in
-        # `source_origin='stamped'` so cross-IDE telemetry filters can trust
-        # the attribution.
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            r = store.remember(
-                "agent-stamped memory",
-                tier=MemoryTier.SHORT,
-                _stamped_source='claude-code',
-            )
-            self.assertEqual(r.source, 'claude-code')
-            self.assertEqual(r.source_origin, 'stamped')
 
-    def test_remember_kind_kwarg_emits_deprecation_warning_and_sets_type(self):
-        # `kind=` was a soft-deprecated alias but has now been removed entirely.
-        # Migrated: verify that remember() with types=['trap'] still pins r.type.
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            r = _remember_typed(store, "legacy caller", ['trap'], tier=MemoryTier.SHORT)
-            self.assertEqual(r.type, 'trap')
-
-    def test_schema_from_dict_reads_legacy_kind_key(self):
-        # Existing on-disk records were written with `"kind"`. Readers must
-        # accept both `"kind"` (legacy) and `"type"` (current) for one release.
-        from daecore.memory import MemoryRecord
-        legacy = {
-            'id': 'm-legacy',
-            'content': 'old payload',
-            'tier': 'short',
-            'kind': 'pattern',
-        }
-        r = MemoryRecord.from_dict(legacy)
-        self.assertEqual(r.type, 'pattern')
-
-    def test_schema_to_dict_emits_types_not_kind(self):
-        # New writers MUST NOT emit `"kind"`; old readers that still key on
-        # `"kind"` are out-of-scope. This pins forward-only-write semantics.
-        # Also verifies the post-2026-05-09 multi-type rename — `to_dict`
-        # now emits `'types'` (list); single-string `'type'` is no longer
-        # written.
-        from daecore.memory import MemoryRecord
-        r = MemoryRecord(
-            id='m-new', content='x', tier=MemoryTier.SHORT,
-            types=['constraint'], source='cursor', source_origin='stamped',
+def test_delivery_records_query_but_never_establishes_candidate(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    record = store.remember("A candidate fact.")
+    for query in ("FIRST query", "second query"):
+        record = store.activate(
+            record.id,
+            MemoryEventType.RECALLED,
+            query=query,
         )
-        d = r.to_dict()
-        self.assertEqual(d['types'], ['constraint'])
-        self.assertNotIn('kind', d)
-        self.assertNotIn('type', d)  # rename: forward emit is `types` only
-        self.assertEqual(d['source_origin'], 'stamped')
-
-    def test_remember_collision_preserves_attribution_via_producer_history(self):
-        # Same content from a second
-        # producer must NOT silently degrade attribution. `source` stays
-        # first-write-wins (trust state stable); subsequent producers
-        # land in `metadata['producer_history']` so cross-agent provenance
-        # is recoverable.
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            first = store.remember(
-                "shared insight",
-                tier=MemoryTier.SHORT,
-                _stamped_source='codex-cli',
-            )
-            self.assertEqual(first.source, 'codex-cli')
-            self.assertEqual(first.source_origin, 'stamped')
-            self.assertNotIn('producer_history', first.metadata)
-
-            second = store.remember(
-                "shared insight",
-                tier=MemoryTier.SHORT,
-                _stamped_source='claude-code',
-            )
-            # `source` is still the first writer's attribution.
-            self.assertEqual(second.source, 'codex-cli')
-            self.assertEqual(second.source_origin, 'stamped')
-            # The second producer is captured in producer_history.
-            history = second.metadata.get('producer_history')
-            self.assertIsInstance(history, list)
-            self.assertEqual(len(history), 1)
-            entry = history[0]
-            self.assertEqual(entry['source'], 'claude-code')
-            self.assertEqual(entry['source_origin'], 'stamped')
-            self.assertIn('ts', entry)
-
-            # A third producer appends, doesn't overwrite.
-            third = store.remember(
-                "shared insight",
-                tier=MemoryTier.SHORT,
-                source='user-cli',  # override path
-            )
-            history3 = third.metadata.get('producer_history', [])
-            self.assertEqual(len(history3), 2)
-            self.assertEqual(history3[1]['source'], 'user-cli')
-            self.assertEqual(history3[1]['source_origin'], 'override')
+    assert record.attention is Attention.CANDIDATE
+    assert record.distinct_recall_queries == ["first query", "second query"]
+    assert store.get(record.id).distinct_recall_queries == record.distinct_recall_queries
 
 
-class PromotionGateTests(unittest.TestCase):
-    """The `candidate → active` gate counts distinct queries per
-    record after `normalize_query` (lowercase + whitespace-collapse).
-    Lifecycle gating lives in `MemoryStore.activate()` itself; the
-    recall-side wiring calls `activate(query=...)` after surfacing a record.
-    """
+def test_operator_validation_is_the_establishment_path(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    record = store.remember("A verified durable fact.")
+    with pytest.raises(ValueError, match="operator attribution"):
+        store.activate(record.id, MemoryEventType.VALIDATED)
+    established = store.activate(
+        record.id,
+        MemoryEventType.VALIDATED,
+        operator_attributed=True,
+    )
+    assert established.attention is Attention.ESTABLISHED
+    assert established.validated_use_count == 1
 
-    def _candidate_record(self, store: MemoryStore) -> str:
-        # Helper: write a record directly in CANDIDATE state so the gate
-        # has something to promote. Default `remember()` writes ACTIVE
-        # today; tiered-trust write paths wire in
-        # a separate MCP write path.
-        r = store.remember(
-            "candidate content",
-            tier=MemoryTier.SHORT,
-            state=MemoryState.CANDIDATE,
+
+def test_query_history_is_bounded_fifo(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    record = store.remember("Bounded query history.")
+    for index in range(40):
+        record = store.activate(
+            record.id,
+            MemoryEventType.RECALLED,
+            query=f"query {index}",
         )
-        return r.id
-
-    def test_normalize_query_collapses_whitespace_and_lowercases(self):
-        from daecore.memory.schema import normalize_query
-        self.assertEqual(normalize_query('Foo Bar'), 'foo bar')
-        self.assertEqual(normalize_query('  FOO\tBAR\n'), 'foo bar')
-        self.assertEqual(normalize_query('foo  bar'), 'foo bar')
-        # Empty / whitespace-only collapses to ''. Callers must guard
-        # this before mutating distinct_recall_queries.
-        self.assertEqual(normalize_query(''), '')
-        self.assertEqual(normalize_query('   '), '')
-        self.assertEqual(normalize_query(None), '')
-
-    def test_activate_with_two_distinct_queries_promotes_candidate(self):
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            rid = self._candidate_record(store)
-
-            # First recall: gate not yet satisfied.
-            r1 = store.activate(rid, MemoryEventType.RECALLED, query='circuit breaker timeout')
-            self.assertEqual(r1.state, MemoryState.CANDIDATE)
-            self.assertEqual(r1.distinct_recall_queries, ['circuit breaker timeout'])
-
-            # Second recall, distinct query: gate fires, state flips.
-            r2 = store.activate(rid, MemoryEventType.RECALLED, query='retry policy stripe')
-            self.assertEqual(r2.state, MemoryState.ACTIVE)
-            self.assertEqual(len(r2.distinct_recall_queries), 2)
-
-    def test_same_normalised_query_does_not_count_twice(self):
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            rid = self._candidate_record(store)
-
-            # Two surface-different but normalised-identical queries.
-            store.activate(rid, MemoryEventType.RECALLED, query='Circuit Breaker')
-            r = store.activate(rid, MemoryEventType.RECALLED, query='circuit  breaker')
-            self.assertEqual(r.state, MemoryState.CANDIDATE, "no promotion: same normalised query")
-            self.assertEqual(len(r.distinct_recall_queries), 1)
-
-    def test_activate_without_query_does_not_advance_gate(self):
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            rid = self._candidate_record(store)
-
-            # Two activations without query: recall_count bumps, gate stays.
-            store.activate(rid, MemoryEventType.RECALLED)
-            r = store.activate(rid, MemoryEventType.RECALLED)
-            self.assertEqual(r.state, MemoryState.CANDIDATE)
-            self.assertEqual(r.distinct_recall_queries, [])
-            self.assertEqual(r.recall_count, 2)
-
-    def test_active_record_unchanged_by_promotion_check(self):
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            r0 = store.remember("active by default", tier=MemoryTier.SHORT)
-            self.assertEqual(r0.state, MemoryState.ACTIVE)
-
-            store.activate(r0.id, MemoryEventType.RECALLED, query='q1')
-            r2 = store.activate(r0.id, MemoryEventType.RECALLED, query='q2')
-            self.assertEqual(r2.state, MemoryState.ACTIVE)
-            # Distinct queries are still tracked (free signal for telemetry)
-            # even though the record was already active. The gate is a
-            # no-op for non-CANDIDATE states.
-            self.assertEqual(len(r2.distinct_recall_queries), 2)
-
-    def test_distinct_recall_queries_capped_fifo(self):
-        from daecore.memory.store import _DISTINCT_QUERIES_CAP
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            r0 = store.remember("active by default", tier=MemoryTier.SHORT)
-            # Drive _DISTINCT_QUERIES_CAP + 5 distinct queries through.
-            for i in range(_DISTINCT_QUERIES_CAP + 5):
-                store.activate(r0.id, MemoryEventType.RECALLED, query=f'query number {i}')
-            r = store.get(r0.id)
-            self.assertEqual(len(r.distinct_recall_queries), _DISTINCT_QUERIES_CAP)
-            # Oldest queries dropped — first surviving entry is query #5.
-            self.assertEqual(r.distinct_recall_queries[0], 'query number 5')
-            self.assertEqual(
-                r.distinct_recall_queries[-1],
-                f'query number {_DISTINCT_QUERIES_CAP + 4}',
-            )
-
-    def test_producer_history_capped_fifo(self):
-        from daecore.memory.store import _PRODUCER_HISTORY_CAP
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            # First write seeds the record; subsequent writes hit dedup.
-            store.remember(
-                "shared insight",
-                tier=MemoryTier.SHORT,
-                _stamped_source='codex-cli',
-            )
-            final = None
-            for i in range(_PRODUCER_HISTORY_CAP + 5):
-                final = store.remember(
-                    "shared insight",
-                    tier=MemoryTier.SHORT,
-                    _stamped_source=f'agent-{i}',
-                )
-            history = final.metadata.get('producer_history', [])
-            self.assertEqual(len(history), _PRODUCER_HISTORY_CAP)
-            # Oldest entries dropped; the final entry is the last writer.
-            self.assertEqual(
-                history[-1]['source'], f'agent-{_PRODUCER_HISTORY_CAP + 4}'
-            )
-            # `source` itself unchanged — first-write-wins.
-            self.assertEqual(final.source, 'codex-cli')
-
-    def test_promotion_event_carries_state_transition_metadata(self):
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            rid = self._candidate_record(store)
-            store.activate(rid, MemoryEventType.RECALLED, query='q1')
-            store.activate(rid, MemoryEventType.RECALLED, query='q2')
-            events = [e for e in store.list_events() if e.record_id == rid]
-            promotion_events = [
-                e for e in events
-                if e.metadata.get('state_transition') == 'candidate->active'
-            ]
-            self.assertEqual(len(promotion_events), 1)
-            self.assertEqual(promotion_events[0].metadata.get('gate'), 'distinct_queries')
-            self.assertEqual(promotion_events[0].metadata.get('distinct_query_count'), 2)
-
-    def test_non_recall_event_on_candidate_with_existing_queries_does_not_promote(self):
-        # Edge case: if a CANDIDATE record has 2+
-        # distinct_recall_queries from prior recalls, a non-recall event
-        # (CONTRADICTED, DECAYED) arriving must NOT flip state to ACTIVE —
-        # the ADR frames promotion as recall-bearing. Path is unreachable
-        # via current code (no demotion path returns CANDIDATE → CANDIDATE
-        # with distinct_queries preserved) but is cheap to pin and prevents
-        # semantic drift if a future demotion lands.
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            rid = self._candidate_record(store)
-            # Seed two distinct queries via recall events, but force-revert
-            # the state to CANDIDATE before the non-recall event fires.
-            # (Simulates a hypothetical future demotion path.)
-            store.activate(rid, MemoryEventType.RECALLED, query='q1')
-            r2 = store.activate(rid, MemoryEventType.RECALLED, query='q2')
-            self.assertEqual(r2.state, MemoryState.ACTIVE)  # promoted
-            # Manually rewind state to CANDIDATE; queries stay.
-            r2.state = MemoryState.CANDIDATE
-            store.save_record(r2)
-            # CONTRADICTED bumps conflict_count but is NOT recall-bearing.
-            r3 = store.activate(rid, MemoryEventType.CONTRADICTED)
-            self.assertEqual(
-                r3.state, MemoryState.CANDIDATE,
-                "non-recall event must not trigger distinct-query promotion",
-            )
-
-    def test_distinct_recall_queries_round_trip_through_disk(self):
-        # Field must serialise / deserialise correctly so the gate state
-        # survives across process restarts.
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            r0 = store.remember("durable", tier=MemoryTier.SHORT)
-            store.activate(r0.id, MemoryEventType.RECALLED, query='alpha')
-            store.activate(r0.id, MemoryEventType.RECALLED, query='beta')
-            # Re-instantiate — forces a fresh JSONL read.
-            store2 = MemoryStore(_config(Path(td)))
-            reread = store2.get(r0.id)
-            self.assertEqual(reread.distinct_recall_queries, ['alpha', 'beta'])
+    assert len(record.distinct_recall_queries) == 32
+    assert record.distinct_recall_queries[0] == "query 8"
 
 
-class MultiTypeAndAutoTierTests(unittest.TestCase):
-    """Multi-type schema: `MemoryRecord.type` becomes `types: list[str]` (multi-
-    value); type → tier auto-routing via `schema.tier_for_types`.
-    """
-
-    def test_tier_for_types_single_type_mapping(self):
-        from daecore.memory.schema import tier_for_types
-        self.assertEqual(tier_for_types(['trap']), MemoryTier.LONG)
-        self.assertEqual(tier_for_types(['mechanism']), MemoryTier.LONG)
-        self.assertEqual(tier_for_types(['procedure']), MemoryTier.LONG)
-        self.assertEqual(tier_for_types(['decision']), MemoryTier.LONG)
-        self.assertEqual(tier_for_types(['constraint']), MemoryTier.LONG)
-        self.assertEqual(tier_for_types(['observation']), MemoryTier.SHORT)
-        # 'state' lost its dedicated tier when WORKING was removed; an
-        # unmapped type now floors to SHORT.
-        self.assertEqual(tier_for_types(['state']), MemoryTier.SHORT)
-
-    def test_tier_for_types_multi_takes_max_tier(self):
-        # ['trap', 'observation'] should resolve to LONG — the LONG-tier
-        # type wins because durability is union-like.
-        from daecore.memory.schema import tier_for_types
-        self.assertEqual(tier_for_types(['trap', 'observation']), MemoryTier.LONG)
-        self.assertEqual(tier_for_types(['observation', 'state']), MemoryTier.SHORT)
-        # Order of input does not affect the resolution.
-        self.assertEqual(tier_for_types(['observation', 'trap']), MemoryTier.LONG)
-
-    def test_tier_for_types_unknown_falls_back_to_short(self):
-        from daecore.memory.schema import tier_for_types
-        self.assertEqual(tier_for_types(['agent-coined-type']), MemoryTier.SHORT)
-        self.assertEqual(tier_for_types([]), MemoryTier.SHORT)
-
-    def test_tier_default_half_lives_match_retention_policy(self):
-        from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS
-        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT], 1080.0)
-        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG], 8760.0)
-
-    def test_remember_accepts_multi_value_types(self):
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            r = _remember_typed(
-                store, "trap and pattern in one", ['trap', 'pattern'],
-            )
-            self.assertEqual(r.types, ['trap', 'pattern'])
-            self.assertEqual(r.type, 'trap')  # primary alias = types[0]
-
-    def test_remember_single_type_alias_lifts_to_list(self):
-        # `type=` (singular alias) has been removed; migrated to _remember_typed.
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            r = _remember_typed(store, "legacy single", ['mechanism'])
-            self.assertEqual(r.types, ['mechanism'])
-
-    def test_remember_rejects_multi_input_ambiguity(self):
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            with self.assertRaises(TypeError):
-                store.remember("ambiguous", types=['trap'], type='pattern')
-
-    def test_remember_auto_tier_from_types(self):
-        # Caller doesn't pass tier; library derives via tier_for_types.
-        # types=['trap'] → LONG (150d half-life, strength baseline 0.82).
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            r = _remember_typed(store, "auto-routed", ['trap'])
-            self.assertEqual(r.tier, MemoryTier.LONG)
-
-    def test_remember_explicit_tier_overrides_auto_routing(self):
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            r = _remember_typed(
-                store, "force-short", ['trap'], tier=MemoryTier.SHORT,
-            )
-            self.assertEqual(r.tier, MemoryTier.SHORT)
-
-    def test_remember_dedup_preserves_original_classifier_stamp(self):
-        # Same content hashes to the same (content-only) record_id. A later
-        # duplicate reinforces the record but cannot merge caller-controlled
-        # types into the original classifier stamp.
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            _remember_typed(
-                store, "shared insight", ['trap'],
-                tier=MemoryTier.SHORT,
-            )
-            second = _remember_typed(
-                store, "shared insight", ['pattern'],
-                tier=MemoryTier.SHORT,
-            )
-            self.assertEqual(second.types, ['trap'])
-            # Re-asserting an already-known type should be idempotent.
-            third = _remember_typed(
-                store, "shared insight", ['trap'],
-                tier=MemoryTier.SHORT,
-            )
-            self.assertEqual(third.types, ['trap'])
+@pytest.mark.parametrize(
+    ("content_types", "expected"),
+    [
+        (["observation"], MemoryTier.SHORT),
+        (["constraint"], MemoryTier.LONG),
+        (["observation", "procedure"], MemoryTier.LONG),
+        (["unknown"], MemoryTier.SHORT),
+    ],
+)
+def test_tier_policy_is_single_sourced(
+    content_types: list[str],
+    expected: MemoryTier,
+) -> None:
+    assert tier_for_content_types(content_types) is expected
 
 
-
-class StoreRelocationTests(unittest.TestCase):
-    """Memory store moves to a portable user-home location; per-repo paths
-    survive only as a back-compat fallback. Migration helper merges any
-    existing per-repo store into the home store on first server start.
-    """
-
-    def test_memory_store_uses_memory_root_when_provided(self):
-        with tempfile.TemporaryDirectory() as td:
-            home = Path(td) / 'home_memory'
-            cfg = types.SimpleNamespace(repo_root=Path(td), memory_root=home)
-            store = MemoryStore(cfg)
-            self.assertEqual(store.memory_dir, home)
-
-    def test_memory_store_falls_back_to_per_repo_when_memory_root_absent(self):
-        # Tests + scripts pass `_config(td)` without `memory_root`;
-        # back-compat must keep them isolated under the tempdir.
-        with tempfile.TemporaryDirectory() as td:
-            cfg = types.SimpleNamespace(repo_root=Path(td))
-            store = MemoryStore(cfg)
-            self.assertEqual(store.memory_dir, Path(td) / '.daecore' / 'memory')
-
-    def test_load_config_picks_up_daecore_memory_home_env(self):
-        import os
-
-        from daecore.config import load_config
-        with tempfile.TemporaryDirectory() as td:
-            cfg_path = Path(td) / 'daecore.toml'
-            cfg_path.write_text(
-                '[daecore]\nrepo_root = "."\n'
-                '[[sources]]\nname = "docs"\npath_glob = "docs/*.md"\n',
-                encoding='utf-8',
-            )
-            override = Path(td) / 'override_home'
-            prior = os.environ.get('DAECORE_MEMORY_HOME')
-            os.environ['DAECORE_MEMORY_HOME'] = str(override)
-            try:
-                config = load_config(str(cfg_path))
-                self.assertEqual(config.memory_root, override)
-            finally:
-                if prior is None:
-                    os.environ.pop('DAECORE_MEMORY_HOME', None)
-                else:
-                    os.environ['DAECORE_MEMORY_HOME'] = prior
+def test_stamped_multi_type_record_auto_routes_to_long_tier(tmp_path) -> None:
+    record = _stamped(
+        MemoryStore(tmp_path),
+        "A constraint with a procedural implementation.",
+        ["constraint", "procedure"],
+    )
+    assert record.content_types == ["constraint", "procedure"]
+    assert record.tier is MemoryTier.LONG
+    assert (
+        TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT]
+        < record.base_half_life_hours
+        <= TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG]
+    )
 
 
-class InstallationGlobalMemorySearchTests(unittest.TestCase):
-    """Memory attribution never narrows the generated-memory search pool."""
-
-    def test_search_memory_spans_attributed_workspaces(self):
-        from daecore.memory.search import search_memory
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            store.remember(
-                "memory in repo A about decimal precision",
-                tier=MemoryTier.SHORT, workspace_id='ws-aaaa',
-            )
-            store.remember(
-                "memory in repo B about decimal precision",
-                tier=MemoryTier.SHORT, workspace_id='ws-bbbb',
-            )
-            hits = search_memory(store, 'decimal precision', limit=10)
-            self.assertEqual(len(hits), 2)
-            self.assertEqual(
-                {hit.record.workspace_id for hit in hits},
-                {'ws-aaaa', 'ws-bbbb'},
-            )
-
-    def test_search_memory_no_workspace_filter_spans_all(self):
-        from daecore.memory.search import search_memory
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            store.remember(
-                "decimal precision in repo A",
-                tier=MemoryTier.SHORT, workspace_id='ws-aaaa',
-            )
-            store.remember(
-                "decimal precision in repo B",
-                tier=MemoryTier.SHORT, workspace_id='ws-bbbb',
-            )
-            hits = search_memory(store, 'decimal precision', limit=10)
-            self.assertEqual(len(hits), 2)
-
-    def test_search_memory_has_no_workspace_selector(self):
-        from daecore.memory.search import search_memory
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            store.remember(
-                "unattributed decimal precision note",
-                tier=MemoryTier.SHORT, workspace_id=None,
-            )
-            with self.assertRaises(TypeError):
-                search_memory(  # type: ignore[call-arg]
-                    store, 'decimal precision', limit=10,
-                    workspace_id='ws-aaaa',
-                )
+def test_explicit_tier_is_respected(tmp_path) -> None:
+    record = _stamped(
+        MemoryStore(tmp_path),
+        "Short-lived procedural note.",
+        ["procedure"],
+        tier=MemoryTier.SHORT,
+    )
+    assert record.tier is MemoryTier.SHORT
 
 
-class LegacySchemaReadTests(unittest.TestCase):
-    """Read-boundary coercions for records persisted under older schemas."""
+def test_store_location_uses_one_installation_global_default(tmp_path) -> None:
+    config = types.SimpleNamespace(memory_root=tmp_path / "memory", repo_root=tmp_path / "repo")
+    store = MemoryStore(config)
+    assert store.memory_dir == tmp_path / "projects" / "default"
 
-    def test_schema_from_dict_reads_legacy_single_type(self):
-        # One-rev-back legacy: records written with `'type': 'X'` (single
-        # string) must lift to `types=['X']` on read.
-        from daecore.memory import MemoryRecord
-        legacy = {
-            'id': 'm-legacy-1',
-            'content': 'old single-type payload',
-            'tier': 'short',
-            'type': 'pattern',
-        }
-        r = MemoryRecord.from_dict(legacy)
-        self.assertEqual(r.types, ['pattern'])
 
-    def test_schema_from_dict_reads_current_types_list(self):
-        from daecore.memory import MemoryRecord
-        current = {
-            'id': 'm-current',
-            'content': 'multi-type record',
-            'tier': 'long',
-            'types': ['trap', 'pattern'],
-        }
-        r = MemoryRecord.from_dict(current)
-        self.assertEqual(r.types, ['trap', 'pattern'])
+def test_memory_search_is_global_across_workspace_attribution(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    first = store.remember("shared ledger constraint alpha", workspace_id="ws-a")
+    second = store.remember("shared ledger constraint beta", workspace_id="ws-b")
+    hits = search_memory(store, "shared ledger constraint")
+    assert {hit.record.id for hit in hits} == {first.id, second.id}

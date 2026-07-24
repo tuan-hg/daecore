@@ -441,25 +441,9 @@ def adjudicate_maintenance_recovery(
     # version just to abort nothing would re-create the stranding this gate
     # placement exists to avoid.
     _validate_policy_binding(manifest)
-    # A sealed, replayable backend journal outranks an identity match: the
-    # installation identity hashes only the parsed store surfaces, so a
-    # store crashed between its journal fsync and the first file replace
-    # still hashes as the frozen state. Reopening on that match alone would
-    # orphan the journal inside a serving store, and the operation's own
-    # rerun (which replays pending journals first) would later clobber
-    # everything written since with the stale target. Route to the owning
-    # journal adapter instead — it replays under the fence and discards the
-    # journal before reopen.
-    from daecore.daemon.maintenance.continuation import (
-        pending_replay_journal_exists,
-    )
-
-    replay_pending = pending_replay_journal_exists(
-        config, manifest.operation_journal_kind,
-    )
     current = capture_installation_identity(config)
     current_sha256 = installation_identity_sha256(current)
-    if not replay_pending and manifest.selected_identity is not None:
+    if manifest.selected_identity is not None:
         selected_sha256 = installation_identity_sha256(manifest.selected_identity)
         if current_sha256 == selected_sha256:
             return _identity_decision(
@@ -471,7 +455,7 @@ def adjudicate_maintenance_recovery(
             )
 
     frozen_sha256 = installation_identity_sha256(manifest.frozen_identity)
-    if not replay_pending and current_sha256 == frozen_sha256:
+    if current_sha256 == frozen_sha256:
         return _identity_decision(
             intent=intent,
             manifest=manifest,

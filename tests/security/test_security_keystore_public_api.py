@@ -4,8 +4,7 @@ DAEMON_STATIC_PEPPER is an internal domain-separation constant used by the
 machine-derived keystore backend. It must NOT appear in __all__: exporting
 it would make a future rotation a breaking change for any downstream
 consumer that `from sqlcipher_keystore import *`-ed it. The public surface
-is the resolve_key() / KeystoreBackend / KeystoreVerdict trio plus the
-encryption_enabled() probe.
+is the resolve_key() / KeystoreBackend / KeystoreVerdict trio.
 
 Module-level access (`sqlcipher_keystore.DAEMON_STATIC_PEPPER`) is still
 available for internal callers — this test only enforces that the symbol
@@ -37,7 +36,6 @@ class SqlcipherKeystorePublicApiTests(unittest.TestCase):
             'KeystoreBackend',
             'KeystoreUnavailableError',
             'KeystoreVerdict',
-            'encryption_enabled',
             'require_key',
             'resolve_key',
         }

@@ -54,7 +54,7 @@ def _captured() -> CapturedOrientation:
                 evidence_ref="memory:m1",
                 revision="2026-07-21T11:00:00Z",
                 lane="generated_memory",
-                authority="generated-memory",
+                standing="provisional",
                 title="memory:m1",
                 body="bounded evidence",
                 last_modified="2026-07-21T11:00:00Z",

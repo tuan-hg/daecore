@@ -1,17 +1,8 @@
-"""Portable generated-memory export/import CLI commands.
+"""Portable export/import for the encrypted canonical memory store.
 
-Two code paths share this entry point:
-
-  * Plaintext path (unchanged) — ``daecore store export --format portable`` when
-    encryption-at-rest is disabled. Single ``records.jsonl`` archive
-    via :func:`daecore.memory.portable.export_portable_archive`. All
-    pre-existing tests continue to drive this branch.
-  * Encrypted path — when
-    :func:`daecore.security.sqlcipher_keystore.encryption_enabled`
-    returns True for the active config. Decrypts the per-project
-    ``store.enc`` databases, packs an inspectable tar.gz at the
-    requested archive path, with TTY + keychain re-auth +
-    confirmation-sentence sovereignty gating.
+Export decrypts ``store.enc`` into an inspectable JSONL tar archive only after
+TTY, keychain re-authentication, and explicit confirmation. Import validates
+that archive and re-encrypts its content under the destination key.
 
 The encrypted path is operator-explicit-only; the daemon's cached RSS
 master key is not used. Each invocation calls :func:`resolve_key`
@@ -42,26 +33,27 @@ from daecore import term
 from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 from daecore.cli.retrieval_commands import cmd_refresh
-from daecore.memory.portable import (
+from daecore.memory.import_safety import (
     PortableImportError,
-    _scan_and_stamp_records,
-    export_portable_archive,
-    import_portable_archive,
+    scan_imported_records,
+)
+from daecore.memory.location import (
+    GLOBAL_MEMORY_STORE_ID,
+    memory_store_location_for_home,
+    resolve_memory_store_location,
 )
 from daecore.operations.rollback_snapshot import (
     RollbackSnapshotFamily,
     rollback_journal_hash,
 )
-from daecore.paths import home
 from daecore.security.sqlcipher_keystore import (
     KeystoreUnavailableError,
-    encryption_enabled,
     resolve_key,
 )
 
 _IMPORT_ROLLBACK_FAMILY = RollbackSnapshotFamily(
     label='import',
-    operation_type='daecore.cli.store.import',
+    operation_type='daecore.cli.store.import.archive',
     error=PortableImportError,
 )
 
@@ -95,34 +87,6 @@ def _render_failure(label: str, detail: str, *, fix: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _ecs_active(daecore_home: Path, config) -> bool:
-    """Whether the home is on encrypted canonical storage.
-
-    Single source of truth so ``cmd_export`` / ``cmd_import`` never
-    bypass the sovereignty gate when the home is actually encrypted.
-    Mirrors :class:`MemoryStore`'s auto-routing predicate:
-
-      * marker file present (``daecore store encrypt`` ran), OR
-      * any ``<home>/projects/<id>/store.enc`` exists (encrypted state may
-        have landed before the marker; treat as active and fail closed
-        through the sovereignty path), OR
-      * ``encryption_enabled(config)`` reports explicit opt-in via env
-        or config.
-
-    A migrated home with an explicit plaintext/legacy config could
-    bypass the encrypted export branch before this check existed; the
-    plaintext branch's ``MemoryStore(config)`` would auto-route to
-    SQLCipher under the marker and decrypt records into the archive
-    without TTY / confirmation / keychain re-auth.
-    """
-    from daecore.memory.store import ECS_MARKER_FILENAME
-    if (daecore_home / ECS_MARKER_FILENAME).is_file():
-        return True
-    if _has_existing_projects(daecore_home):
-        return True
-    return encryption_enabled(config=config)
-
-
 def cmd_export(args) -> int:
     if args.format != 'portable':
         _render_failure(
@@ -132,33 +96,13 @@ def cmd_export(args) -> int:
         )
         return exit_codes.FAILED
     config = _load_config(args)
-    daecore_home = _daecore_home_dir(config)
     with term.lifecycle('daecore store export', stream=sys.stdout) as flow:
         flow.stage(
             'resolved',
             'Resolve portable export',
             detail=str(Path(args.archive)),
         )
-        # Discriminate on home state, not on config flag alone. A migrated
-        # home with default config previously took the plaintext branch,
-        # which then auto-routed through the marker and dumped decrypted
-        # records without the sovereignty gate.
-        if _ecs_active(daecore_home, config):
-            rc = _cmd_export_encrypted(args, config, flow=flow)
-        else:
-            flow.stage(
-                'apply',
-                'Validate and export records',
-                detail='portable JSONL archive',
-            )
-            result = export_portable_archive(config, Path(args.archive))
-            flow.stage(
-                'verify',
-                'Verify export receipt',
-                detail=f'{result.records_exported} record(s)',
-            )
-            flow.finish('complete', detail=f'wrote {result.archive}')
-            rc = exit_codes.OK
+        rc = _cmd_export_encrypted(args, config, flow=flow)
         if not flow.finished:
             flow.finish(
                 'complete' if rc == exit_codes.OK else 'failed',
@@ -206,61 +150,13 @@ def _post_import_refresh(args) -> int:
 
 def cmd_import(args) -> int:
     config = _load_config(args)
-    daecore_home = _daecore_home_dir(config)
-    with term.lifecycle('daecore store import', stream=sys.stdout) as flow:
+    with term.lifecycle('daecore store import archive', stream=sys.stdout) as flow:
         flow.stage(
             'resolved',
             'Resolve portable import',
             detail=str(Path(args.archive)),
         )
-        if _ecs_active(daecore_home, config):
-            rc = _cmd_import_encrypted(args, config, flow=flow)
-        else:
-            flow.stage(
-                'apply',
-                'Validate and import records',
-                detail='archive schema + destination policy',
-            )
-            try:
-                result = import_portable_archive(
-                    config,
-                    Path(args.archive),
-                    force=bool(args.force),
-                    allow_unscanned=bool(getattr(args, 'allow_unscanned', False)),
-                )
-            except PortableImportError as exc:
-                _render_failure(
-                    'portable import failed',
-                    str(exc),
-                    fix='daecore store import --help',
-                )
-                flow.finish('failed', detail='no verified portable import receipt')
-                return exit_codes.FAILED
-            flow.stage(
-                'verify',
-                'Project imported memory',
-                detail=f'{result.records_imported} record(s)',
-            )
-            if result.scanner_flagged or result.scanner_unavailable:
-                term.step(
-                    'warn', 'scanner',
-                    detail=(
-                        f'{result.scanner_flagged} flagged, '
-                        f'{result.scanner_unavailable} admitted unscanned'
-                    ),
-                    stream=sys.stdout,
-                )
-            refresh_rc = _post_import_refresh(args)
-            if refresh_rc != exit_codes.OK:
-                flow.finish(
-                    'failed',
-                    detail=(
-                        f'imported from {result.archive}; corpus projection is unavailable'
-                    ),
-                )
-                return refresh_rc
-            flow.finish('complete', detail=f'imported from {result.archive}')
-            rc = exit_codes.OK
+        rc = _cmd_import_encrypted(args, config, flow=flow)
         if not flow.finished:
             flow.finish(
                 'complete' if rc == exit_codes.OK else 'failed',
@@ -430,7 +326,7 @@ def _build_encrypted_archive(
 
         <staging>/
           manifest.json
-          archon.jsonl                       # decrypted from .enc if present
+          archon.jsonl                       # current audit log
           projects/<project_id>/
             records.jsonl
             events.jsonl
@@ -460,7 +356,7 @@ def _build_encrypted_archive(
         )
         total_records += project_records
         project_ids.append(project_id)
-    _write_archon_log(daecore_home, master_key, staging / 'archon.jsonl')
+    _write_archon_log(daecore_home, staging / 'archon.jsonl')
     _write_archive_manifest(
         staging / 'manifest.json',
         project_ids=project_ids,
@@ -589,62 +485,11 @@ def _write_project_jsonls(
     return len(records)
 
 
-def _write_archon_log(
-    daecore_home: Path, master_key: bytes, dest_path: Path,
-) -> None:
-    """Copy archon.jsonl into the archive, decrypting if Fernet-wrapped.
+def _write_archon_log(daecore_home: Path, dest_path: Path) -> None:
+    """Copy the current content-free audit log into a portable archive."""
 
-    archon.jsonl.enc is Fernet whole-file-wrapped by the encrypted
-    migration path. Support both encrypted and plaintext forms so export
-    remains compatible with pre-migration and migrated homes. When both
-    exist, the encrypted history is written first and the plaintext tail
-    follows; this preserves audit events appended by commands that still
-    write ``archon.jsonl`` after migration.
-
-      * ``<home>/archon.jsonl.enc`` — decrypt with Fernet keyed off the
-        master via HKDF-derived archon-scoped key (info pinned below).
-      * ``<home>/archon.jsonl`` — copy plaintext verbatim.
-      * neither present — write an empty file so the archive layout is
-        deterministic.
-    """
-    enc_src = daecore_home / 'archon.jsonl.enc'
-    plain_src = daecore_home / 'archon.jsonl'
-    chunks: list[bytes] = []
-    if enc_src.is_file():
-        chunks.append(_fernet_decrypt_archon(enc_src.read_bytes(), master_key))
-    if plain_src.is_file():
-        chunks.append(plain_src.read_bytes())
-    if chunks:
-        with dest_path.open('wb') as fh:
-            last_wrote_newline = True
-            for chunk in chunks:
-                if not chunk:
-                    continue
-                if not last_wrote_newline:
-                    fh.write(b'\n')
-                fh.write(chunk)
-                last_wrote_newline = chunk.endswith(b'\n')
-        return
-    dest_path.write_bytes(b'')
-
-
-def _fernet_decrypt_archon(ciphertext: bytes, master_key: bytes) -> bytes:
-    """Decrypt the archon log under a deterministic Fernet key."""
-    import base64
-
-    from cryptography.fernet import Fernet
-    from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-
-    hkdf = HKDF(
-        algorithm=hashes.SHA256(),
-        length=32,
-        salt=b'daecore-archon-fernet-salt-v1',
-        info=b'daecore-archon-fernet-key-v1',
-    )
-    raw = hkdf.derive(bytes(master_key))
-    fernet = Fernet(base64.urlsafe_b64encode(raw))
-    return fernet.decrypt(ciphertext)
+    source = daecore_home / 'archon.jsonl'
+    dest_path.write_bytes(source.read_bytes() if source.is_file() else b'')
 
 
 def _enumerate_projects(daecore_home: Path) -> Iterable[tuple[str, Path]]:
@@ -662,23 +507,16 @@ def _enumerate_projects(daecore_home: Path) -> Iterable[tuple[str, Path]]:
     Both fall outside the projects/ subtree by construction; they are never
     enumerated, and explicit asserts in the tests cover the omission.
     """
-    from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
-
-    store_path = daecore_home / 'projects' / GLOBAL_MEMORY_STORE_ID / 'store.enc'
+    location = memory_store_location_for_home(daecore_home)
+    store_path = location.store_dir / 'store.enc'
     if store_path.is_file():
         yield GLOBAL_MEMORY_STORE_ID, store_path
 
 
 def _daecore_home_dir(config) -> Path:
-    """Resolve the DAECORE_HOME root for the encrypted store layout.
+    """Resolve the canonical encrypted-store home."""
 
-    Mirrors the helper in ``memory/portable.py`` so the encrypted export
-    path tracks the same single source of truth.
-    """
-    memory_root = getattr(config, 'memory_root', None)
-    if memory_root is not None:
-        return Path(memory_root).parent
-    return home()
+    return resolve_memory_store_location(config).home
 
 
 def _write_jsonl_records(
@@ -750,9 +588,8 @@ def _write_checksums_file(staging: Path, dest: Path) -> None:
 def _stdout_is_tty() -> bool:
     """Indirection so tests can mock the TTY check without touching sys.stdout.
 
-    sys.stdout under pytest is a captured pipe (isatty=False), so the
-    plaintext path also has to skip this check during tests; the
-    encrypted path enforces it for real CLI invocations.
+    ``sys.stdout`` under pytest is a captured pipe (``isatty=False``), while
+    real portable import/export invocations enforce the interactive gate.
     """
     try:
         return bool(sys.stdout.isatty())
@@ -826,7 +663,7 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
                 'supplied together'
             ),
             fix=(
-                'daecore store import --non-interactive '
+                'daecore store import archive --non-interactive '
                 '--confirm-decrypt-import --help'
             ),
         )
@@ -839,7 +676,7 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
             'encrypted import refused',
             'interactive stdin/stdout TTY required',
             fix=(
-                'daecore store import --non-interactive '
+                'daecore store import archive --non-interactive '
                 '--confirm-decrypt-import --help'
             ),
         )
@@ -849,7 +686,7 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
         _render_failure(
             'portable archive not found',
             str(archive_path),
-            fix='daecore store import --help',
+            fix='daecore store import archive --help',
         )
         return exit_codes.FAILED
 
@@ -858,7 +695,7 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
         _render_failure(
             'encrypted import refused',
             'destination already has global memory data; --force is required',
-            fix='daecore store import --force --help',
+            fix='daecore store import archive --force --help',
         )
         return exit_codes.FAILED
 
@@ -929,7 +766,7 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
             _render_failure(
                 'encrypted import refused',
                 'confirmation sentence did not match',
-                fix='daecore store import --help',
+                fix='daecore store import archive --help',
             )
             return exit_codes.FAILED
     flow.approval_granted(
@@ -951,7 +788,7 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
     )
     from daecore.operations.runtime import domain_operation_scope
 
-    operation_type = 'daecore.cli.store.import'
+    operation_type = 'daecore.cli.store.import.archive'
     journal_id = uuid.uuid4().hex
     snapshot_root = _import_rollback_dir_path(daecore_home, journal_id)
     try:
@@ -1026,7 +863,7 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
         _render_failure(
             'encrypted import failed; destination restored',
             str(exc),
-            fix='daecore store import --help',
+            fix='daecore store import archive --help',
         )
         return exit_codes.FAILED
     except (
@@ -1141,7 +978,7 @@ def _apply_encrypted_import(
         # that record then survives in neither the replaced data nor the
         # snapshot meant to recover it. The outer fence has already quiesced
         # the daemon, so the writer this closes over is a standalone process.
-        with store_access(daecore_home, operation='store import'):
+        with store_access(daecore_home, operation='store import archive'):
             snapshot = _snapshot_import_targets(
                 daecore_home,
                 journal_id=journal_id,
@@ -1196,13 +1033,6 @@ def _apply_encrypted_import(
                         force=force,
                         allow_unscanned=bool(getattr(args, 'allow_unscanned', False)),
                     )
-                    # Commit the ECS marker so subsequent bare MemoryStore(config)
-                    # calls auto-route to the SQLCipher backend just populated.
-                    # Without this the imported store.enc files exist but are
-                    # invisible. Keep this inside the rollback-protected import
-                    # transaction.
-                    from daecore.cli.migrate_commands import _write_marker
-                    _write_marker(daecore_home)
                     t.stop(detail=f'{record_count} record(s)')
             except BaseException as exc:
                 try:
@@ -1253,11 +1083,9 @@ def _has_existing_projects(daecore_home: Path) -> bool:
 
 def _global_memory_store_exists(daecore_home: Path) -> bool:
     """Return whether the fixed installation-global memory store exists."""
-    from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
 
-    return (
-        daecore_home / 'projects' / GLOBAL_MEMORY_STORE_ID / 'store.enc'
-    ).is_file()
+    location = memory_store_location_for_home(daecore_home)
+    return (location.store_dir / 'store.enc').is_file()
 
 
 def _import_rollback_dir_path(daecore_home: Path, journal_id: str) -> Path:
@@ -1270,8 +1098,6 @@ def _snapshot_import_targets(
     journal_id: str,
 ) -> dict[str, Any]:
     """Publish a durable snapshot of every encrypted-import target."""
-    from daecore.memory.store import ECS_MARKER_FILENAME
-
     snapshot_root = _import_rollback_dir_path(daecore_home, journal_id)
     if snapshot_root.exists():
         raise PortableImportError('import recovery snapshot already exists')
@@ -1280,16 +1106,11 @@ def _snapshot_import_targets(
     projects_existed = projects.exists()
     if projects.exists():
         shutil.copytree(projects, snapshot_root / 'projects')
-    marker = daecore_home / ECS_MARKER_FILENAME
-    marker_existed = marker.exists()
-    if marker_existed:
-        shutil.copy2(marker, snapshot_root / ECS_MARKER_FILENAME)
     manifest: dict[str, Any] = {
         'schema_version': 1,
-        'operation_type': 'daecore.cli.store.import',
+        'operation_type': 'daecore.cli.store.import.archive',
         'journal_id': journal_id,
         'projects_existed': projects_existed,
-        'marker_existed': marker_existed,
     }
     manifest['journal_hash'] = rollback_journal_hash(manifest)
     from daecore._atomic_file import atomic_write_bytes
@@ -1313,12 +1134,6 @@ def _load_import_rollback_manifest(
     )
     if manifest.get('projects_existed') and not (snapshot_root / 'projects').is_dir():
         raise PortableImportError('import recovery project snapshot is missing')
-    from daecore.memory.store import ECS_MARKER_FILENAME
-
-    if manifest.get('marker_existed') and not (
-        snapshot_root / ECS_MARKER_FILENAME
-    ).is_file():
-        raise PortableImportError('import recovery marker snapshot is missing')
     return manifest
 
 
@@ -1332,8 +1147,7 @@ def _restore_import_targets(
     *,
     journal_id: str,
 ) -> None:
-    """Restore project stores + ECS marker from an import rollback snapshot."""
-    from daecore.memory.store import ECS_MARKER_FILENAME
+    """Restore project stores from an import rollback snapshot."""
 
     snapshot_root = Path(snapshot['root'])
     manifest = _load_import_rollback_manifest(
@@ -1348,16 +1162,6 @@ def _restore_import_targets(
         if not snapshot_projects.is_dir():
             raise PortableImportError('import recovery project snapshot is missing')
         shutil.copytree(snapshot_projects, projects)
-
-    marker = daecore_home / ECS_MARKER_FILENAME
-    marker_snapshot = snapshot_root / ECS_MARKER_FILENAME
-    if manifest.get('marker_existed'):
-        if not marker_snapshot.is_file():
-            raise PortableImportError('import recovery marker snapshot is missing')
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(marker_snapshot, marker)
-    else:
-        marker.unlink(missing_ok=True)
 
 
 def _cleanup_import_snapshot_path(snapshot_root: Path) -> None:
@@ -1375,7 +1179,7 @@ class _EncryptedImportRecoveryAdapter:
         )
 
         if (
-            request.operation_type != 'daecore.cli.store.import'
+            request.operation_type != 'daecore.cli.store.import.archive'
             or request.journal_kind != 'portable-encrypted-import-v1'
         ):
             raise OperationRecoveryError('import recovery lineage is invalid')
@@ -1419,7 +1223,7 @@ class _EncryptedImportRecoveryAdapter:
             )
             from daecore.memory.access_lock import store_access
 
-            with store_access(daecore_home, operation='store import recovery'):
+            with store_access(daecore_home, operation='store import archive recovery'):
                 _restore_import_targets(
                     daecore_home,
                     {'root': snapshot_root},
@@ -1590,7 +1394,7 @@ def _restore_projects(
     before ANY project is written. An archive can carry records authored on
     another machine, so nothing from it reaches an encrypted store unscanned
     — and the fail-closed refusal on an unavailable scanner (see
-    :func:`daecore.memory.portable._scan_and_stamp_records`) must fire while
+    :func:`daecore.memory.import_safety.scan_imported_records`) must fire while
     the destination is still untouched, not after earlier projects were
     already replaced. ``allow_unscanned`` is the explicit operator override:
     records are admitted stamped ``scanner_unavailable`` (doctor-visible).
@@ -1599,10 +1403,9 @@ def _restore_projects(
 
     Returns ``(records, scanner_flagged, scanner_unavailable)``.
     """
-    from daecore.memory.portable import _refuse_unscanned
+    from daecore.memory.import_safety import refuse_unscanned
     from daecore.memory.schema import MemoryEdge, MemoryEvent, MemoryRecord
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
     from daecore.security.keys import derive_memory_key
 
     total_records = 0
@@ -1665,7 +1468,7 @@ def _restore_projects(
         # Stamp with allow_unscanned=True here so the per-call refusal never
         # fires mid-sweep; the aggregate fail-closed verdict for the WHOLE
         # archive is applied once after every project has been scanned.
-        project_flagged, project_unavailable = _scan_and_stamp_records(
+        project_flagged, project_unavailable = scan_imported_records(
             list(records_map.values()), allow_unscanned=True,
         )
         total_scanner_flagged += project_flagged
@@ -1680,7 +1483,7 @@ def _restore_projects(
             + ', '.join(missing_projects)
         )
     if total_scanner_unavailable and not allow_unscanned:
-        _refuse_unscanned(total_scanner_unavailable)
+        refuse_unscanned(total_scanner_unavailable)
 
     # Commit only after every project is scanned or the override is recorded.
     # Each archive currently has one installation-global
@@ -1691,7 +1494,7 @@ def _restore_projects(
         # destination data.
         bundles.append((GLOBAL_MEMORY_STORE_ID, {}, [], {}, [], []))
     for _project_id, records_map, events, edges_map, bindings, conversations in bundles:
-        dest_dir = daecore_home / 'projects' / GLOBAL_MEMORY_STORE_ID
+        dest_dir = memory_store_location_for_home(daecore_home).store_dir
         memory_key = derive_memory_key(dest_master)
         backend = SqlcipherBackend(dest_dir, memory_key)
         try:

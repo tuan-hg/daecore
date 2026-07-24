@@ -76,8 +76,13 @@ class ManifestTests(unittest.TestCase):
             SourceConfig(name='globonly', path_glob='docs/**/*.md', recursive=False),
         )
         data = indexer._sources_to_manifest_data(sources)
-        # JSON-cycle the manifest the way the index does (set_meta stores a string).
-        rebuilt = _loader._build_config(json.loads(json.dumps(data)), None, self._root)
+        # JSON-cycle the manifest the way the index does (set_meta stores a
+        # string). The manifest is the INTERNAL trusted path, so resolved
+        # provenance facts (origin/origin_subtype) are admitted.
+        rebuilt = _loader._build_config(
+            json.loads(json.dumps(data)), None, self._root,
+            trusted_source_provenance=True,
+        )
         self.assertEqual(rebuilt.sources, sources)
 
     def test_manifest_read_skips_filesystem(self):

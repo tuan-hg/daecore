@@ -5,8 +5,9 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
+from daecore.memory.coordinates import Attention
 from daecore.memory.decay import current_strength
-from daecore.memory.policy import TERMINAL_STATES, is_scanner_flagged
+from daecore.memory.policy import is_scanner_flagged
 from daecore.memory.schema import MemoryRecord, MemoryTier
 from daecore.time_utils import utc_now
 
@@ -54,14 +55,12 @@ def _record_text(record: MemoryRecord) -> str:
 
 def score_memory(
     record: MemoryRecord, query: str, *, now: datetime | None = None,
-    include_terminal: bool = False,
+    include_retired: bool = False,
 ) -> MemorySearchHit | None:
     now = now or utc_now()
-    # Terminal records (superseded/expired/archived/quarantined) are excluded from
-    # normal recall. ``include_terminal`` is the opt-in for the as_of "deliberate
-    # recall" fallback: a query whose term lives ONLY in a retired version must be
-    # able to find that version, then resolve it via the supersession chain.
-    if not include_terminal and record.state in TERMINAL_STATES:
+    # Closed revisions are excluded from normal recall. Historical lookup opts in
+    # so a query can find an older revision and resolve its successor chain.
+    if not include_retired and not record.is_current:
         return None
     q_terms = _tokens(query)
     r_terms = _tokens(_record_text(record))
@@ -103,7 +102,8 @@ def search_memory(
     now: datetime | None = None,
     limit: int | None = 10,
     tier: MemoryTier | str | None = None,
-    include_terminal: bool = False,
+    include_retired: bool = False,
+    include_dormant: bool = False,
 ) -> list[MemorySearchHit]:
     """Ranked lexical hits. ``limit=None`` returns the FULL ranked list (the
     caller then applies its own filter+cap) — needed when a post-fetch filter
@@ -111,11 +111,13 @@ def search_memory(
     now = now or utc_now()
     tier_filter = MemoryTier(tier) if tier else None
     hits: list[MemorySearchHit] = []
-    # ``list_records`` excludes inactive (superseded/expired/...) records by default;
-    # the terminal-inclusive fallback needs them, so lift the filter in lockstep —
-    # score_memory then admits them. Without this, include_terminal is dead code
-    # (the record is filtered one level up before scoring).
-    for record in store.list_records(include_inactive=include_terminal):
+    for record in store.list_records(
+        include_inactive=include_retired or include_dormant,
+    ):
+        if not include_retired and not record.is_current:
+            continue
+        if not include_dormant and record.attention is Attention.DORMANT:
+            continue
         if tier_filter and record.tier != tier_filter:
             continue
         if is_scanner_flagged(record):
@@ -125,7 +127,7 @@ def search_memory(
             # `memory search` / `brief` renderers and the as_of / eval scans — so
             # a flagged record is neither returned nor (in `brief`) reinforced.
             continue
-        hit = score_memory(record, query, now=now, include_terminal=include_terminal)
+        hit = score_memory(record, query, now=now, include_retired=include_retired)
         if hit:
             hits.append(hit)
     hits.sort(key=lambda h: (h.score, h.record.updated_at), reverse=True)

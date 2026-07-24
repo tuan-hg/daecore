@@ -1,162 +1,126 @@
-"""Tests for encrypted_schema.init_encrypted_schema."""
 from __future__ import annotations
 
-import sys
-import tempfile
-import unittest
-from pathlib import Path
+import sqlite3
 
 import pytest
 
-pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+from daecore.storage.encrypted_schema import (
+    ENCRYPTED_SCHEMA_VERSION,
+    EXPECTED_ENCRYPTED_INDEXES,
+    EXPECTED_ENCRYPTED_TABLES,
+    RECORD_COLUMNS,
+    EncryptedSchemaMismatchError,
+    init_encrypted_schema,
+    validate_encrypted_schema,
+)
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
 
-class EncryptedSchemaTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
-        self.addCleanup(self._cleanup)
+def _connection() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    return conn
 
-    def _cleanup(self) -> None:
-        import shutil
-        shutil.rmtree(self._tmp, ignore_errors=True)
 
-    def _open(self) -> tuple:
-        from daecore.storage.encrypted import open_encrypted_db
-        from daecore.storage.encrypted_schema import init_encrypted_schema
-        key = b'k' * 32
-        conn = open_encrypted_db(self._tmp / 's.enc', key)
+def _names(conn: sqlite3.Connection, kind: str) -> set[str]:
+    return {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = ?", (kind,)
+        ).fetchall()
+    }
+
+
+def test_fresh_schema_is_exact_and_idempotent() -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+    before = set(conn.iterdump())
+
+    init_encrypted_schema(conn)
+
+    assert EXPECTED_ENCRYPTED_TABLES <= _names(conn, "table")
+    assert EXPECTED_ENCRYPTED_INDEXES <= _names(conn, "index")
+    assert "edges" not in _names(conn, "table")
+    assert "coactivation_edges" in _names(conn, "table")
+    assert set(conn.iterdump()) == before
+    validate_encrypted_schema(conn)
+
+
+def test_records_table_matches_the_single_current_coordinate_schema() -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+
+    columns = tuple(
+        str(row[1]) for row in conn.execute("PRAGMA table_info(records)").fetchall()
+    )
+
+    assert columns == RECORD_COLUMNS
+    assert {
+        "state",
+        "source",
+        "confidence",
+        "epistemic_class",
+        "lifecycle_state",
+        "validation_status",
+        "action_vector",
+        "memory_kind",
+    }.isdisjoint(columns)
+
+
+def test_fresh_schema_writes_current_versions_and_disabled_future_seams() -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+
+    metadata = dict(conn.execute("SELECT key, value FROM daecore_meta"))
+    runtime = dict(conn.execute("SELECT key, value FROM runtime_state"))
+
+    assert metadata == {
+        "encrypted_schema_version": str(ENCRYPTED_SCHEMA_VERSION),
+        "memory_schema_version": "5",
+    }
+    assert runtime == {
+        "evidence_promoted_producer": "disabled",
+        "receipt_producer": "disabled",
+        "relation_query_projection": "disabled",
+        "semantic_query_policy": "disabled",
+    }
+
+
+@pytest.mark.parametrize("damage", ["old_version", "missing_table", "wrong_records"])
+def test_existing_noncurrent_store_is_refused_without_self_migration(damage: str) -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+    if damage == "old_version":
+        conn.execute(
+            "UPDATE daecore_meta SET value = '3' WHERE key = 'encrypted_schema_version'"
+        )
+    elif damage == "missing_table":
+        conn.execute("DROP TABLE coactivation_edges")
+    else:
+        conn.execute("ALTER TABLE records RENAME TO records_current")
+        conn.execute("CREATE TABLE records (id TEXT PRIMARY KEY)")
+    conn.commit()
+
+    before = "\n".join(conn.iterdump())
+    with pytest.raises(EncryptedSchemaMismatchError):
         init_encrypted_schema(conn)
-        return conn
 
-    def test_init_encrypted_schema_idempotent(self) -> None:
-        from daecore.storage.encrypted_schema import init_encrypted_schema
-        conn = self._open()
-        try:
-            # Second call must NOT raise — every CREATE is IF NOT EXISTS,
-            # and the schema_version meta uses INSERT OR IGNORE.
-            init_encrypted_schema(conn)
-            init_encrypted_schema(conn)
-            # All tables still present + readable.
-            tables = {
-                row[0]
-                for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                ).fetchall()
-            }
-            for expected in {
-                'records',
-                'events',
-                'edges',
-                'memory_source_bindings',
-                'conversations',
-                'archon_per_project',
-                'daecore_meta',
-            }:
-                self.assertIn(expected, tables, f'missing table {expected}')
-        finally:
-            conn.close()
-
-    def test_records_table_columns_match_schema_v2(self) -> None:
-        conn = self._open()
-        try:
-            cols = {
-                row[1]
-                for row in conn.execute(
-                    'PRAGMA table_info(records)'
-                ).fetchall()
-            }
-            # Multi-axis schema-v2 coordinates per memory/schema.py
-            required = {
-                'id',
-                'content',
-                'tier',
-                'state',
-                'content_type',
-                'epistemic_class',
-                'lifecycle_state',
-                'validation_status',
-                'action_vector',
-                'memory_kind',
-                'zone',
-                'valid_at',
-                'invalid_at',
-                'observed_at',
-                'superseded_at',
-                'schema_version',
-                'payload',
-            }
-            missing = required - cols
-            self.assertFalse(missing, f'records table missing columns {missing}')
-        finally:
-            conn.close()
-
-    def test_schema_version_metadata_written(self) -> None:
-        from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
-        conn = self._open()
-        try:
-            row = conn.execute(
-                "SELECT value FROM daecore_meta WHERE key='encrypted_schema_version'"
-            ).fetchone()
-            self.assertIsNotNone(row)
-            self.assertEqual(row[0], str(ENCRYPTED_SCHEMA_VERSION))
-        finally:
-            conn.close()
-
-    def test_indexes_created(self) -> None:
-        conn = self._open()
-        try:
-            indexes = {
-                row[0]
-                for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='index'"
-                ).fetchall()
-            }
-            # Spot-check the explicit indexes the engine + forget query.
-            self.assertIn('idx_records_lifecycle_state', indexes)
-            self.assertIn('idx_events_record_id', indexes)
-            self.assertIn('idx_events_created_at', indexes)
-            self.assertIn('idx_edges_source_id', indexes)
-        finally:
-            conn.close()
+    assert "\n".join(conn.iterdump()) == before
 
 
-    def test_schema_version_not_downgraded_on_reinit(self) -> None:
-        """INSERT OR IGNORE must preserve a higher on-disk version stamp.
+def test_coactivation_and_typed_relations_are_distinct_storage_families() -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
 
-        Simulate a store written by a newer runtime: manually set the meta
-        row to a higher version number, then call init_encrypted_schema()
-        again. The row must retain the manually-set higher value — it must
-        NOT be overwritten by the running ENCRYPTED_SCHEMA_VERSION.
-        """
-        from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION, init_encrypted_schema
-        conn = self._open()
-        try:
-            future_version = ENCRYPTED_SCHEMA_VERSION + 1
-            conn.execute(
-                "UPDATE daecore_meta SET value = ? WHERE key = 'encrypted_schema_version'",
-                (str(future_version),),
-            )
-            conn.commit()
-            # Re-run schema init — must not downgrade.
-            init_encrypted_schema(conn)
-            row = conn.execute(
-                "SELECT value FROM daecore_meta WHERE key='encrypted_schema_version'"
-            ).fetchone()
-            self.assertIsNotNone(row)
-            self.assertEqual(
-                row[0],
-                str(future_version),
-                'INSERT OR IGNORE must preserve the higher on-disk version; '
-                'downgrade detected',
-            )
-        finally:
-            conn.close()
+    coactivation_columns = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(coactivation_edges)")
+    }
+    relation_columns = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(relations)")
+    }
 
-
-if __name__ == '__main__':  # pragma: no cover
-    unittest.main()
+    assert {"activation_count", "weight", "payload"} <= coactivation_columns
+    assert {"relation_type", "provenance", "traversable"} <= relation_columns
+    assert "traversable" not in coactivation_columns
+    assert "activation_count" not in relation_columns

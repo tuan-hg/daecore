@@ -80,7 +80,7 @@ class RendererEmitsStablePathTests:
         assert 'runtime' not in Path(command).parts
 
     def test_daecore_cli_falls_back_without_seed_venv(self, monkeypatch, tmp_path):
-        """No `DAECORE_SEED_VENV` (fresh, pre-migration installs; dev/editable
+        """No `DAECORE_SEED_VENV` (before first managed update; dev/editable
         runs) -- the existing venv-relative behavior is unchanged."""
         monkeypatch.delenv('DAECORE_SEED_VENV', raising=False)
         fallback = (tmp_path / 'daecore.exe').as_posix()

@@ -15,7 +15,7 @@ from daecore.retrieval.build.state import initialize_build_state, read_stage
 def _contract() -> BuildSemanticContract:
     return BuildSemanticContract(
         build_state_version=2,
-        index_schema_version="13.1",
+        index_schema_version=str(storage.SCHEMA_VERSION),
         resolved_config_sha256="0" * 64,
         parser_contract_version=1,
         facet_contract_version=1,
@@ -49,13 +49,18 @@ def _candidate(path: Path):
 
 
 def _chunk(content: str) -> dict:
-    return {
-        "source": "docs",
-        "source_path": f"{content}.md",
-        "section_path": None,
-        "content": content,
-        "workspace_id": "ws",
-    }
+    # The writer accepts only fully projected rows; stamp through the shared
+    # projection helper (the same CorpusProjector the indexer uses).
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    chunk = make_chunk(
+        content,
+        source="docs",
+        source_path=f"{content}.md",
+        section_path=None,
+        workspace_id="ws",
+    )
+    return project_chunks([chunk], source_name="docs")[0]
 
 
 def test_row_stage_reconciles_source_rebase_without_rewriting_unchanged_rows(
@@ -150,7 +155,8 @@ def test_source_rebase_refreshes_metadata_without_reembedding(tmp_path: Path) ->
             (chunk_id,),
         ).fetchone()
         assert result.reused == 1
-        assert tuple(row) == ('{"version": 2}', "2026-02-02", "decision")
+        # Metadata is stored in the writer's canonical compact JSON form.
+        assert tuple(row) == ('{"version":2}', "2026-02-02", "decision")
         vector = conn.execute(
             "SELECT embedding FROM vec_chunks WHERE rowid = ?", (rowid,)
         ).fetchone()
@@ -182,6 +188,7 @@ def test_duplicate_across_windows_preserves_first_source_metadata(tmp_path: Path
         row = conn.execute(
             "SELECT source, metadata FROM chunks WHERE content = 'shared'"
         ).fetchone()
-        assert tuple(row) == ("first-source", '{"owner": "first"}')
+        # Metadata is stored in the writer's canonical compact JSON form.
+        assert tuple(row) == ("first-source", '{"owner":"first"}')
     finally:
         conn.close()

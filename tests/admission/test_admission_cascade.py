@@ -590,7 +590,7 @@ def test_admission_sample_caps_at_512_token_budget(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Authority stamping (resolve_deterministic_facets reuse) + provenance
+# Discovery-lane provenance
 # ---------------------------------------------------------------------------
 
 _DOC = (
@@ -599,33 +599,10 @@ _DOC = (
 )
 
 
-def test_authority_unknown_and_cascade_when_no_roots_overrides(tmp_path):
+def test_discovery_admission_is_stamped_as_cascade(tmp_path):
     _write(tmp_path, "docs/guide.md", _DOC)
     report = classify_workspace(tmp_path, embed_fn=None)
     v = next(v for v in report.admitted if v.rel_path == "docs/guide.md")
-    assert v.authority == "unknown", "no roots/overrides -> ranking-neutral 'unknown'"
-    assert v.discovered_by == "cascade"
-
-
-def test_authority_stamped_from_roots_when_passed(tmp_path):
-    from daecore.config.schema import RootConfig
-
-    _write(tmp_path, "docs/guide.md", _DOC)
-    roots = [RootConfig(path="docs", authority="canonical")]
-    report = classify_workspace(tmp_path, embed_fn=None, roots=roots)
-    v = next(v for v in report.admitted if v.rel_path == "docs/guide.md")
-    assert v.authority == "canonical", "a [[roots]] longest-path match stamps authority"
-    assert v.discovered_by == "cascade"
-
-
-def test_authority_stamped_from_overrides_when_passed(tmp_path):
-    from daecore.config.schema import OverrideConfig
-
-    _write(tmp_path, "docs/guide.md", _DOC)
-    overrides = [OverrideConfig(path_glob="docs/*.md", authority="local")]
-    report = classify_workspace(tmp_path, embed_fn=None, overrides=overrides)
-    v = next(v for v in report.admitted if v.rel_path == "docs/guide.md")
-    assert v.authority == "local", "an [[overrides]] path_glob pin stamps authority"
     assert v.discovered_by == "cascade"
 
 
@@ -942,6 +919,7 @@ def test_deep_dir_two_extensions_survive_loader_parse(tmp_path):
 # ---------------------------------------------------------------------------
 
 _DIM = 768
+_INDEX_KEY = b"a" * 32
 
 
 class _FakeEmbedder:
@@ -971,20 +949,24 @@ def _build_global(global_config, registry):
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
-        return indexer.build_global_index(global_config, registry)
+        return indexer.build_global_index(
+            global_config,
+            registry,
+            target_encryption_key=_INDEX_KEY,
+        )
 
 
 def _chunks_by_workspace(index_path: Path) -> dict[str, int]:
     # Use the posture-aware evidence reader: fresh generations are SQLCipher,
     # and a raw stdlib sqlite connection correctly refuses them.
     from daecore import storage
-    conn = storage.open_db_readonly(index_path)
+    conn = storage.open_db_readonly(index_path, encryption_key=_INDEX_KEY)
     try:
         return {
             wsid: n
             for wsid, n in conn.execute(
                 "SELECT workspace_id, COUNT(*) FROM chunks "
-                "WHERE memory_class='corpus' GROUP BY workspace_id"
+                "WHERE memory_id IS NULL GROUP BY workspace_id"
             )
         }
     finally:
@@ -1050,7 +1032,7 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path):
     # The junk .jsonl and the eval/ fixture must not have contributed chunks:
     # the only indexed source_path should be the guide.
     from daecore import storage
-    conn = storage.open_db_readonly(cfg.index_path)
+    conn = storage.open_db_readonly(cfg.index_path, encryption_key=_INDEX_KEY)
     try:
         paths = {
             r[0]

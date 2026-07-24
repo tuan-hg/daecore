@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import json
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from daecore.doctor.checks._common import (
     DoctorFinding,
-    _parse_event_datetime,
-    _store_presence,
 )
 from daecore.doctor.signals import EncStoreFailure
 from daecore.paths import home
@@ -373,7 +369,7 @@ def _check_page_checksum_mismatch() -> DoctorFinding:
             f'BREACH: {len(breach)} encrypted store(s) failed page-integrity '
             f'check: {", ".join(breach[:10])}. Stop using the affected '
             'project(s) and restore a known-good backup with '
-            '`daecore store restore <backup-dir>` or `daecore store import '
+            '`daecore store restore <backup-dir>` or `daecore store import archive '
             '<archive>`. F-encstore-sqlcipher-page-checksum-mismatch.',
             payload=EncStoreFailure(
                 failure_mode='page_checksum_mismatch',
@@ -467,10 +463,10 @@ def _check_tpm_unavailable_after_opt_in() -> DoctorFinding:
 
 
 def _check_machine_derived_tier_refused(config=None) -> DoctorFinding:
-    """ERROR when encryption is on, only machine-derived is available, no override.
+    """ERROR when only machine-derived is available without an override.
 
-    ``DAECORE_ENCRYPT_AT_REST=1`` AND the verdict tier is MACHINE_DERIVED
-    AND ``DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK`` is NOT set is the exact
+    A MACHINE_DERIVED verdict while ``DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK`` is
+    unset is the exact
     branch that ``sqlcipher_keystore.resolve_key`` refuses by raising
     :class:`KeystoreUnavailableError` (F-encstore-machine-derived-tier-
     refused). Surface as FAIL because the daemon will not start. The optional
@@ -479,12 +475,6 @@ def _check_machine_derived_tier_refused(config=None) -> DoctorFinding:
     """
     import os as _os
     env_truthy = {'1', 'true', 'yes', 'on'}
-    encrypt_at_rest = _os.environ.get('DAECORE_ENCRYPT_AT_REST', '').strip().lower()
-    if encrypt_at_rest not in env_truthy:
-        return DoctorFinding(
-            'machine-derived-tier-refused', 'OK',
-            'encrypt-at-rest not enabled via env',
-        )
     allow_weak = _os.environ.get(
         'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', '',
     ).strip().lower() in env_truthy
@@ -493,17 +483,8 @@ def _check_machine_derived_tier_refused(config=None) -> DoctorFinding:
             'machine-derived-tier-refused', 'OK',
             'machine-derived tier explicitly allowed via _ALLOW_WEAK override',
         )
-    # Never mint key material during a diagnostic: only probe the tier when an
-    # encrypted store already exists (its key was sealed at creation, so a
-    # GET-ONLY resolve reads it without minting). A store-less home has nothing
-    # to protect yet — the daemon seals on first encrypted write — so SKIP; the
-    # sibling keystore checks gate on this same probe for the same reason.
-    presence, _presence_detail = _encrypted_store_presence(config)
-    if presence != 'present':
-        return DoctorFinding(
-            'machine-derived-tier-refused', 'SKIP',
-            'no encrypted store on disk — key tier is sealed at first encrypted write',
-        )
+    # Never mint key material during a diagnostic. The non-required probe
+    # reveals which tier would be selected without creating a key.
     try:
         from daecore.security import sqlcipher_keystore as _keystore
         verdict = _keystore.resolve_key(
@@ -521,8 +502,8 @@ def _check_machine_derived_tier_refused(config=None) -> DoctorFinding:
     if verdict.backend is _keystore.KeystoreBackend.MACHINE_DERIVED:
         return DoctorFinding(
             'machine-derived-tier-refused', 'FAIL',
-            'DAECORE_ENCRYPT_AT_REST=1 but only the machine-derived '
-            'fallback key is available. Daemon refuses to start. '
+            'only the machine-derived fallback key is available. Daemon '
+            'refuses to start the content plane. '
             'Install/configure a TPM or OS keychain backend, or set '
             'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1 for local dev only. '
             'F-encstore-machine-derived-tier-refused.',
@@ -534,290 +515,6 @@ def _check_machine_derived_tier_refused(config=None) -> DoctorFinding:
     return DoctorFinding(
         'machine-derived-tier-refused', 'OK',
         f'strong keystore backend resolving ({verdict.backend.value})',
-    )
-
-
-def _check_migration_verify_fail() -> DoctorFinding:
-    """WARN if any ``migration_to_encrypted_failed`` event landed in the last 7 days.
-
-    The migrate verb writes a ``migration_kind`` metadata tag of
-    ``migration_to_encrypted_failed`` into the project's events table on
-    verification failure (per migrate_commands._emit_migration_event).
-    During the migrate window the same event also lands in
-    ``<home>/events.jsonl`` plaintext form (pre-encryption) so doctor can
-    surface it without holding the master key. Scan both surfaces.
-
-    Within the last 7 days → WARN; older events are dropped as stale
-    history. F-encstore-migration-verify-fail.
-    """
-    now = datetime.now(UTC)
-    cutoff = now - timedelta(days=7)
-    candidates: list[Path] = []
-    root = home()
-    # Scan plaintext event surfaces. The migration-to-doctor contract
-    # (tests/cli/test_cli_migrate.py
-    # ::test_migrate_verify_fail_writes_failed_event_to_plaintext) pins the
-    # primary path as ``<home>/memory/events.jsonl`` (JsonlBackend default);
-    # ``<home>/events.jsonl`` and ``<home>/daemon_events.jsonl`` are scanned
-    # as defense-in-depth for hosts that have customised event-log locations.
-    candidates.append(root / 'memory' / 'events.jsonl')
-    candidates.append(root / 'events.jsonl')
-    candidates.append(root / 'daemon_events.jsonl')
-    projects_dir = root / 'projects'
-    if projects_dir.exists():
-        for project_dir in projects_dir.iterdir():
-            if not project_dir.is_dir():
-                continue
-            candidates.append(project_dir / 'events.jsonl')
-    failures: list[tuple[str, str]] = []  # (project_id, timestamp)
-    for path in candidates:
-        if not path.exists():
-            continue
-        try:
-            text = path.read_text(encoding='utf-8', errors='replace')
-        except OSError:
-            continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            metadata = row.get('metadata') if isinstance(row, dict) else None
-            if not isinstance(metadata, dict):
-                metadata = {}
-            # Primary detection: match the typed enum value stamped by the
-            # current _build_migration_event signature.
-            event_type = row.get('event_type') if isinstance(row, dict) else None
-            from daecore.memory.schema import MemoryEventType
-            is_failure_event = (
-                event_type == MemoryEventType.MIGRATION_TO_ENCRYPTED_FAILED.value
-            )
-            if not is_failure_event:
-                # Backward-compat: older on-disk events written before the
-                # typed enum existed carry metadata['migration_kind'] instead.
-                # Keep this branch so a legacy events.jsonl does not go silent.
-                # Can be removed in a future cleanup pass once all active homes
-                # have been migrated or their logs rotated.
-                mig_kind = metadata.get('migration_kind') or row.get('migration_kind')
-                if mig_kind != 'migration_to_encrypted_failed':
-                    continue
-            ts = _parse_event_datetime(
-                row.get('created_at') or row.get('timestamp'),
-            )
-            if ts is not None and ts < cutoff:
-                continue
-            # Primary source: metadata['project_id'] stamped by the new
-            # _build_migration_event. Fall back to path.parent.name for
-            # legacy events that predate the project_id stamp.
-            project_id = metadata.get('project_id')
-            if not project_id:
-                # Backward-compat fallback — path.parent.name yields
-                # the project directory name for per-project event logs, but
-                # produces "memory" for the plaintext fallback path
-                # <home>/memory/events.jsonl. The primary source above avoids
-                # this bug for new events; the fallback is retained for
-                # legacy on-disk logs only.
-                project_id = (
-                    path.parent.name
-                    if path.parent != root
-                    else (row.get('project_id') or 'unknown')
-                )
-            failures.append(
-                (project_id, row.get('created_at') or row.get('timestamp') or '?'),
-            )
-    if failures:
-        first = failures[:3]
-        affected_ids = tuple(p for p, _t in failures)
-        return DoctorFinding(
-            'migration-verify-fail', 'WARN',
-            f'{len(failures)} store-encryption migration failure(s) in the last 7 days: '
-            f'{"; ".join(f"{p}@{t}" for p, t in first)}'
-            f'{" (+more)" if len(failures) > 3 else ""}. Investigate the '
-            f'failure log; F-encstore-migration-verify-fail.',
-            payload=EncStoreFailure(
-                failure_mode='migration_verify_fail',
-                project_id=affected_ids[0] if len(affected_ids) == 1 else None,
-                affected_projects=affected_ids,
-                detail=f'{len(failures)} failure(s) in the last 7 days; first timestamp {failures[0][1]}',
-            ),
-        )
-    return DoctorFinding(
-        'migration-verify-fail', 'OK',
-        'no migration_to_encrypted_failed events in the last 7 days',
-    )
-
-
-def _check_content_rekey_pending(config) -> DoctorFinding:
-    """Surface a store that predates the content-only memory id, loud.
-
-    ``memory_id`` is content-ONLY (schema.py): a record's id is a hash of its
-    normalized content alone. Every record written BEFORE that change was keyed
-    under the legacy ``f'{scope or ""}\\n{content}'`` form, so its on-disk id
-    differs from its content-only id -- even for scope=None. The remember path
-    is an exact content-only-id lookup with NO legacy/dual-read fallback (the
-    operator deliberately removed the write-path probe), so a later exact-repeat
-    ``remember`` of the same content MISSES the stranded legacy record and
-    INSERTS a second one instead of reinforcing. An operator ``daecore refresh``
-    now drains this automatically as its pre-reproject step (debt-gated), so a
-    normal refresh cadence self-heals it; ``daecore store rekey --apply`` remains
-    the explicit manual path.
-
-    This is a read-only diagnostic -- it never mutates the store. It REUSES the
-    migration's own dry-run census (``content_rekey(apply=False)``) so the
-    doctor signal matches EXACTLY what ``--apply`` would fix: that census keys
-    off the on-disk dict key, returns before any write, and counts every record
-    whose stored id differs from its content-only id (``records_rekeyed``) plus
-    every multi-record content collision (``merge_groups``). ACTIVATION (loud,
-    exit-1) because an unmigrated store silently duplicates on repeat writes and
-    is a gated precondition for the deploy. A missing/unresolved store is SKIP
-    (nothing to migrate); a read/open error is WARN, never a crash. After the
-    operator runs the migration the census returns 0/0 and this reads OK,
-    idempotently.
-    """
-    # Pure path probe BEFORE construction: MemoryStore lazily provisions a
-    # missing store (and seals key material), so the exists() branch below
-    # could never fire on its own — the constructor had already created what
-    # it was about to call absent. Doctor must diagnose, not provision. A
-    # probe error skips naming the failure (memory-store owns the FAIL).
-    presence, presence_err = _store_presence(config)
-    if presence == 'error':
-        return DoctorFinding(
-            'content-rekey-pending', 'SKIP',
-            f'store presence could not be determined ({presence_err}); '
-            'see the memory-store finding',
-        )
-    if presence == 'absent':
-        return DoctorFinding(
-            'content-rekey-pending', 'SKIP',
-            'no memory store on disk -- nothing to content-rekey',
-        )
-    try:
-        from daecore.memory import MemoryStore
-        # create=False: a read-only census never provisions or re-keys. The
-        # presence gate above already SKIPs an absent store; on a PRESENT store
-        # whose key tier shifted, get-only resolution surfaces the existing key
-        # or raises (caught below → SKIP), never mints a replacement.
-        store = MemoryStore(config, create=False)
-    except Exception as exc:  # noqa: BLE001 -- doctor should report, not crash.
-        return DoctorFinding(
-            'content-rekey-pending', 'SKIP',
-            f'memory store unresolved ({type(exc).__name__}); nothing to migrate',
-        )
-    if not getattr(store, 'memory_dir', None) or not store.memory_dir.exists():
-        return DoctorFinding(
-            'content-rekey-pending', 'SKIP',
-            'no memory store on disk -- nothing to content-rekey',
-        )
-    try:
-        from daecore.memory.migrations.content_rekey import content_rekey
-        result = content_rekey(store, apply=False)
-    except Exception as exc:  # noqa: BLE001 -- read error -> WARN, never crash.
-        return DoctorFinding(
-            'content-rekey-pending', 'WARN',
-            f'could not census the memory store for content-rekey '
-            f'({type(exc).__name__}: {exc}); re-run after the store is readable',
-        )
-    pending = result['records_rekeyed'] or result['merge_groups']
-    if pending:
-        return DoctorFinding(
-            'content-rekey-pending', 'ACTIVATION',
-            f"memory store not content-rekeyed: {result['records_rekeyed']} record(s) "
-            f"on a stale legacy id, {result['merge_groups']} content-collision group(s) "
-            "-- exact repeats will DUPLICATE instead of reinforce. Run "
-            "`daecore refresh --all` (drains it before the global reproject) or "
-            "`daecore store rekey --apply`.",
-        )
-    return DoctorFinding(
-        'content-rekey-pending', 'OK',
-        'memory store ids are content-uniform',
-    )
-
-
-def _check_content_rekey_integrity(config) -> DoctorFinding:
-    """Detect a store left mid-migration by a crashed content-rekey, loud.
-
-    The pending census (``_check_content_rekey_pending``) keys solely off
-    record-id-vs-content-id, so it CANNOT see a partial migration: a crash that
-    rewrote the records onto content-only ids but died before the events/edges
-    replace leaves every record uniform (census reads zero work, returns the
-    early no-op) while the reference tables still point at vanished old ids. That
-    stale census would green-light the deploy on a half-migrated store. This
-    check is the necessary complement.
-
-    The reliable partial-migration signal is the JSONL backend's leftover
-    crash-recovery journal (``.content-rekey.journal``): it is written before the
-    multi-file replaces and cleared only after all three complete, so its
-    presence means a rekey was interrupted between replaces. A scan for dangling
-    record-id FKs is deliberately NOT used: ``execute_due_forgets`` removes a
-    record's row + edges but intentionally KEEPS its events (events.jsonl is an
-    append-only audit trail), so an event ``record_id`` pointing at a forgotten
-    record is a HEALTHY by-design state on every store that has ever forgotten --
-    flagging it would fire a destructive "restore backup" alarm on a clean store.
-    The encrypted SqlcipherBackend commits the rekey in one atomic transaction
-    (a crash rolls back, no partial state, no journal), so it never trips this
-    check -- correct.
-
-    Read-only. ACTIVATION (loud, exit-1) when a recovery journal is present: the
-    operator re-runs the migration, which replays the journal idempotently. A
-    missing/unresolved store is SKIP; a read error is WARN, never a crash. A
-    clean store reads OK.
-    """
-    # Same pre-construction probe as the pending census: never provision a
-    # store while checking one; a probe error skips naming the failure.
-    presence, presence_err = _store_presence(config)
-    if presence == 'error':
-        return DoctorFinding(
-            'content-rekey-integrity', 'SKIP',
-            f'store presence could not be determined ({presence_err}); '
-            'see the memory-store finding',
-        )
-    if presence == 'absent':
-        return DoctorFinding(
-            'content-rekey-integrity', 'SKIP',
-            'no memory store on disk -- nothing to check',
-        )
-    try:
-        from daecore.memory import MemoryStore
-        # create=False: read-only integrity check never provisions or re-keys
-        # (see the pending census for the full rationale) — get-only resolution
-        # surfaces the existing key or raises (caught below → SKIP).
-        store = MemoryStore(config, create=False)
-    except Exception as exc:  # noqa: BLE001 -- doctor should report, not crash.
-        return DoctorFinding(
-            'content-rekey-integrity', 'SKIP',
-            f'memory store unresolved ({type(exc).__name__}); nothing to check',
-        )
-    if not getattr(store, 'memory_dir', None) or not store.memory_dir.exists():
-        return DoctorFinding(
-            'content-rekey-integrity', 'SKIP',
-            'no memory store on disk -- nothing to check',
-        )
-    backend = store._backend
-    try:
-        journal_path = getattr(backend, 'rekey_journal_path', None)
-        journal_present = journal_path is not None and journal_path.exists()
-    except Exception as exc:  # noqa: BLE001 -- read error -> WARN, never crash.
-        return DoctorFinding(
-            'content-rekey-integrity', 'WARN',
-            f'could not check the memory store for a recovery journal '
-            f'({type(exc).__name__}: {exc}); re-run after the store is readable',
-        )
-
-    if journal_present:
-        return DoctorFinding(
-            'content-rekey-integrity', 'ACTIVATION',
-            'a content-rekey crash-recovery journal is present '
-            f'({journal_path.name}) -- a migration was interrupted mid-write. '
-            'Re-run `daecore store rekey --apply` (it replays the '
-            'recovery journal); restore the pre-apply backup only if the replay '
-            'fails.',
-        )
-    return DoctorFinding(
-        'content-rekey-integrity', 'OK',
-        'no interrupted content-rekey (no recovery journal present)',
     )
 
 
@@ -891,22 +588,26 @@ def _plaintext_wal_residues(config) -> list[Path]:
     implementation.
     """
     from daecore.paths import effective_home
-    from daecore.store.legacy import legacy_queue_artifacts
-
     root = effective_home(config)
-    residues: list[Path] = []
-    for artifact in legacy_queue_artifacts(root):
-        residues.append(artifact.wal)
-        residues.extend(artifact.deadletters)
-    return residues
+    return [
+        path
+        for queue_root in (root, root / 'projects')
+        for path in (
+            queue_root / 'write_queue.wal.jsonl',
+            queue_root / 'write_queue.wal.wal.deadletter',
+        )
+    ]
 
 
 def _plaintext_auxiliary_residues(config) -> list[Path]:
-    """Classifier ledgers and recovery JSONL left outside encrypted stores."""
-    from daecore.paths import effective_home, memory_store_dirs
+    """Retired canonical-store files and recovery JSONL outside SQLCipher."""
+    from daecore.paths import (
+        effective_home,
+        retired_plaintext_memory_residues,
+    )
 
     root = effective_home(config)
-    out = [directory / 'stamp_ledger.jsonl' for directory in memory_store_dirs(root)]
+    out = retired_plaintext_memory_residues(root)
     quarantine = root / 'quarantine'
     if quarantine.is_dir():
         for snapshot in quarantine.glob('pre-forget-*'):
@@ -986,33 +687,13 @@ def _check_projection_outbox_lag(config=None) -> DoctorFinding:
     )
 
 
-def _at_rest_policy_enabled(config, store_presence: str) -> bool:
-    """Whether memory-content at-rest closure applies, without resolving a key."""
-    if store_presence == 'present':
-        return True
-    from daecore.memory.store import ECS_MARKER_FILENAME
-    from daecore.paths import effective_home
-    from daecore.security.sqlcipher_keystore import encryption_enabled
-    from daecore.storage.index_key import index_activation_marker
-
-    if (effective_home(config) / ECS_MARKER_FILENAME).exists():
-        return True
-    index_path = getattr(config, '_doctor_index_base', None)
-    if index_path is None:
-        index_path = getattr(config, 'index_path', None)
-    if index_path is not None and index_activation_marker(index_path).exists():
-        return True
-    return encryption_enabled(config=config)
-
-
 def _check_plaintext_at_rest(config=None) -> DoctorFinding:
-    """Diagnose incomplete memory-content at-rest cutover.
+    """Diagnose plaintext residue under the encrypted-only storage policy.
 
-    Once encryption is configured or an ECS/index activation marker exists,
-    every durable copy of canonical/generated memory bodies and the derived
-    serving index must be encrypted. This read-only check names plaintext
-    pre-cutover index files, retired application-WAL residue, stamp ledgers,
-    and forget snapshots without reading or rendering their content.
+    Every durable copy of canonical/generated memory bodies and the derived
+    serving index must be encrypted. This read-only check names retired
+    canonical-store files, application-WAL residue, stamp ledgers, forget
+    snapshots, and plaintext index artifacts without rendering their content.
 
     OK requires POSITIVE verification: every probe must affirmatively report
     no exposure. A probe that could not run (unreadable index, refused stat,
@@ -1025,19 +706,6 @@ def _check_plaintext_at_rest(config=None) -> DoctorFinding:
             'plaintext-at-rest', 'WARN',
             f'at-rest policy could not be evaluated because encrypted-store '
             f'presence is unknown ({detail})',
-        )
-    try:
-        enabled = _at_rest_policy_enabled(config, presence)
-    except OSError as exc:
-        return DoctorFinding(
-            'plaintext-at-rest', 'WARN',
-            f'at-rest activation markers could not be read '
-            f'({type(exc).__name__}: {exc})',
-        )
-    if not enabled:
-        return DoctorFinding(
-            'plaintext-at-rest', 'SKIP',
-            'memory-content at-rest encryption is not active for this home',
         )
     exposed: list[str] = []
     unverified: list[str] = []
@@ -1065,12 +733,15 @@ def _check_plaintext_at_rest(config=None) -> DoctorFinding:
     if exposed:
         return DoctorFinding(
             'plaintext-at-rest', 'ACTIVATION',
-            'memory-content at-rest cutover is active but plaintext durable '
-            'artifacts remain: ' + ', '.join(exposed) + '. Stop the daemon and '
-            'run `daecore store encrypt-index` to preview the one-time cutover, '
-            'then apply it with `--no-dry-run`. Preserve these files until the '
-            'migration proves their canonical/encrypted replacements. (Paths only '
-            '— record content is never rendered.)',
+            'encrypted-only storage is active but plaintext durable artifacts '
+            'remain: ' + ', '.join(exposed) + '. A plaintext serving '
+            'index heals with a cold `daecore refresh --all` — new generations '
+            'are always encrypted — followed by `daecore restart`. Retired '
+            'plaintext residue files (application-WAL, stamp ledgers, forget '
+            'snapshots) have no automated path: preserve them until the '
+            'encrypted store provably serves their content (verify with reads, '
+            'not exit codes), then remove them. (Paths only — record content '
+            'is never rendered.)',
         )
     if unverified:
         return DoctorFinding(

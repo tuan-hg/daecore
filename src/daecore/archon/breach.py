@@ -334,14 +334,14 @@ class BreachWatcher:
         self,
         *,
         reason: str,
-        meta_store: Any | None = None,
-        decision_log: Any | None = None,
+        meta_store: Any,
+        decision_log: Any,
     ) -> BreachState:
         """Clear the breach sentinel after operator-confirmed acknowledgement.
 
         The TTY+sentence+flag-pair UX gate lives in the CLI; this
         method persists the state transition AND writes durable audit
-        records when the caller supplies them:
+        records:
 
           - ``decision_log.record(breach_acknowledge decision)`` — an
             immutable audit row in the cross-project decision log;
@@ -349,11 +349,8 @@ class BreachWatcher:
             ``chain_anchor_reset`` record legitimizing the new segment.
 
         Both writes happen BEFORE the sentinel is cleared so a crash
-        between them cannot leave the recall gate open with no audit
-        trail. Callers that pass ``meta_store=None`` and
-        ``decision_log=None`` get the legacy clear-only behaviour for
-        backward compatibility with test fixtures; production callers
-        (``daecore archon acknowledge``) MUST pass both.
+        between them cannot leave the recall gate open with no audit trail.
+        The durable stores are mandatory; there is no clear-only path.
 
         Idempotency: ``decision_id`` and ``anchor_id`` are derived
         deterministically from the breach state + operator reason. A
@@ -368,6 +365,11 @@ class BreachWatcher:
             raise ValueError(
                 'acknowledge: reason must be a non-empty string; the '
                 'operator must record WHY the breach was acknowledged.'
+            )
+        if meta_store is None or decision_log is None:
+            raise ValueError(
+                'acknowledge: meta_store and decision_log are required; '
+                'a breach cannot be cleared without durable audit records'
             )
         previous = self.current_state()
         if not previous.active:
@@ -395,56 +397,50 @@ class BreachWatcher:
         _ANCHOR_NAMESPACE = _uuid_mod.UUID('a2c8d1f3-4b6e-4759-9e1b-7c0a3d5f8e21')
         _decision_uuid = _uuid_mod.uuid5(_DECISION_NAMESPACE, _ack_seed)
         _anchor_uuid = _uuid_mod.uuid5(_ANCHOR_NAMESPACE, _ack_seed)
-        if decision_log is not None:
-            from daecore.archon.decisions import ArchonAction, make_decision
-            decision = make_decision(
-                action=ArchonAction.BREACH_ACKNOWLEDGE,
-                rationale=reason.strip(),
-                target={
-                    'breach_kind': previous.kind,
-                    'breach_stream': previous.stream,
-                    'breach_row_index': previous.row_index,
-                    'detected_at': previous.detected_at,
-                    'affected_paths': list(previous.affected_paths),
-                },
-                severity='warn',
-                outcome='success',
-                decision_id=f'AD-{_decision_uuid}',
+        from daecore.archon.decisions import ArchonAction, make_decision
+        decision = make_decision(
+            action=ArchonAction.BREACH_ACKNOWLEDGE,
+            rationale=reason.strip(),
+            target={
+                'breach_kind': previous.kind,
+                'breach_stream': previous.stream,
+                'breach_row_index': previous.row_index,
+                'detected_at': previous.detected_at,
+                'affected_paths': list(previous.affected_paths),
+            },
+            severity='warn',
+            outcome='success',
+            decision_id=f'AD-{_decision_uuid}',
+        )
+        decision_log.record(decision, allow_idempotent=True)
+        new_segment_id = f'seg-{_anchor_uuid}'
+        prev_segment_id = previous.stream or None
+        try:
+            meta_store.append_chain_anchor(
+                anchor_id=f'anchor-{_anchor_uuid}',
+                reason=f'breach_acknowledge: {reason.strip()}',
+                new_segment_id=new_segment_id,
+                prev_segment_id=prev_segment_id,
+                operator_note=(
+                    f'kind={previous.kind!r} '
+                    f'detected_at={previous.detected_at} '
+                    f'detail={previous.detail!r}'
+                ),
             )
-            decision_log.record(decision, allow_idempotent=True)
-        if meta_store is not None:
-            new_segment_id = f'seg-{_anchor_uuid}'
-            prev_segment_id = previous.stream or None
-            try:
-                meta_store.append_chain_anchor(
-                    anchor_id=f'anchor-{_anchor_uuid}',
-                    reason=f'breach_acknowledge: {reason.strip()}',
-                    new_segment_id=new_segment_id,
-                    prev_segment_id=prev_segment_id,
-                    operator_note=(
-                        f'kind={previous.kind!r} '
-                        f'detected_at={previous.detected_at} '
-                        f'detail={previous.detail!r}'
-                    ),
-                )
-            except Exception as exc:  # noqa: BLE001 — idempotent retry
-                # Treat duplicate anchor_id as idempotent (operator
-                # retried after a partial-failure crash). Any other
-                # sqlite error propagates so the operator sees it.
-                #
-                # Production uses sqlcipher3 whose ``IntegrityError`` is
-                # a distinct class from ``sqlite3.IntegrityError`` — a
-                # plain isinstance check against ``sqlite3`` would miss
-                # the duplicate-anchor case and re-raise. Match by class
-                # name + the anchor_id substring so the catch covers
-                # both drivers.
-                is_integrity_error = (
-                    type(exc).__name__ == 'IntegrityError'
-                )
-                if is_integrity_error and 'anchor_id' in str(exc):
-                    pass
-                else:
-                    raise
+        except Exception as exc:  # noqa: BLE001 — idempotent retry
+            # Treat duplicate anchor_id as idempotent (operator
+            # retried after a partial-failure crash). Any other
+            # sqlite error propagates so the operator sees it.
+            #
+            # Production uses sqlcipher3 whose ``IntegrityError`` is
+            # a distinct class from ``sqlite3.IntegrityError`` — a
+            # plain isinstance check against ``sqlite3`` would miss
+            # the duplicate-anchor case and re-raise. Match by class
+            # name + the anchor_id substring so the catch covers
+            # both drivers.
+            is_integrity_error = type(exc).__name__ == 'IntegrityError'
+            if not (is_integrity_error and 'anchor_id' in str(exc)):
+                raise
         if not self._persist_state(ack_state):
             raise RuntimeError(
                 'breach sentinel still active after acknowledge; retry once '

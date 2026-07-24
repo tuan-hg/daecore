@@ -113,10 +113,11 @@ UNSTABLE: frozenset[str] = frozenset({
     'archon feedback submit', 'archon feedback list',
     'maintenance status', 'maintenance recover',
     'remember', 'brief',
-    'memory search', 'memory conflicts', 'memory budget', 'memory graph',
+    'memory search', 'memory budget', 'memory graph',
     'memory map', 'memory clear-flag',
     'memory compact', 'memory sync-native', 'memory bootstrap-golden',
     'memory maintain',
+    'store import list', 'store import detach',
 })
 """Surfaces that emit JSON best-effort and declare themselves unstable in help.
 

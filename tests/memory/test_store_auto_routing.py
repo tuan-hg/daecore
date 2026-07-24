@@ -1,11 +1,13 @@
-"""MemoryStore.__init__ encrypted-store auto-routing.
+"""MemoryStore construction invariants for the mandatory encrypted store.
 
-Verifies that bare ``MemoryStore(config)`` calls consult
-``<home>/.daecore_ecs_enabled`` and auto-route to SqlcipherBackend when
-the marker is present, while remaining identical to the pre-encryption
-baseline when the marker is absent.
+The canonical store is always SQLCipher — there is no plaintext fallback and
+no routing marker. These tests pin the construction contract: fresh homes
+provision ``store.enc`` with no plaintext residue, read-only construction
+never provisions, and key resolution is forced GET-ONLY whenever a store
+already exists (minting a replacement key over an existing store would render
+it permanently unreadable).
 
-Also covers the global-memory routing rule: other project-scoped stores and
+Also covers the global-memory location rule: other project-scoped stores and
 the retired ``DAECORE_PROJECT_ID`` environment variable cannot partition or
 redirect generated memory.
 
@@ -38,17 +40,17 @@ def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""
     posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
     return store.remember(
-        content, types=list(types), facet_posteriors=posteriors,
+        content, content_types=list(types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
     )
 
 
-class StoreAutoRoutingTests(unittest.TestCase):
-    """Auto-routing invariants for the encrypted-store marker pattern."""
+class StoreConstructionTests(unittest.TestCase):
+    """Construction invariants for the mandatory encrypted canonical store."""
 
     def setUp(self) -> None:
         # Every test mkdtemps its own DAECORE_HOME and never touches the
-        # operator's live ~/.daecore. The marker lookup anchors to <home>
+        # operator's live ~/.daecore. Location resolution anchors to <home>
         # derived from config.memory_root.parent, so the config is shaped
         # with memory_root=<tmp>/memory.
         self._home = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
@@ -62,38 +64,25 @@ class StoreAutoRoutingTests(unittest.TestCase):
     def _cleanup(self) -> None:
         shutil.rmtree(self._home, ignore_errors=True)
 
-    def test_legacy_no_marker_routes_to_jsonl_when_encryption_not_enabled(self) -> None:
-        """Marker absent + no encryption flag → legacy tests stay on JSONL."""
-        from daecore.memory.store import (
-            ECS_MARKER_FILENAME,
-            MemoryStore,
-        )
+    def _create_encrypted_store(self, master_key: bytes) -> None:
+        from daecore.security.keys import derive_project_key
+        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.encrypted_schema import init_encrypted_schema
 
-        # Sanity: marker is NOT present.
-        self.assertFalse(
-            (self._home / ECS_MARKER_FILENAME).exists(),
-            'precondition: marker must not exist on a fresh home',
-        )
+        project_dir = self._home / 'projects' / 'default'
+        project_dir.mkdir(parents=True, exist_ok=True)
+        key = derive_project_key(master_key, 'default')
+        conn = open_encrypted_db(project_dir / 'store.enc', key)
+        try:
+            init_encrypted_schema(conn)
+        finally:
+            conn.close()
 
-        store = MemoryStore(self._config)
-        self.assertEqual(
-            store.backend_kind, 'jsonl',
-            'bare MemoryStore(config) on a marker-less home must route to '
-            'JsonlBackend; auto-routing would break the 2226-test baseline.',
-        )
-        # Backend class identity confirms — defends against future
-        # backend_kind label drift.
-        from daecore.memory.jsonl_backend import JsonlBackend
-        self.assertIsInstance(store.backend, JsonlBackend)
-
-    def test_fresh_default_encryption_home_routes_to_sqlcipher(self) -> None:
-        """Fresh config-default encrypted home writes store.enc, not JSONL."""
-        self._config.security = types.SimpleNamespace(encrypt_at_rest=True)
+    def test_fresh_home_provisions_encrypted_store(self) -> None:
+        """Fresh home: bare MemoryStore(config) provisions store.enc, mints
+        normally (create=True rides through), and leaves no plaintext residue."""
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
-        from daecore.memory.store import ECS_MARKER_FILENAME, MemoryStore
-
-        self.assertFalse((self._home / ECS_MARKER_FILENAME).exists())
-
+        from daecore.memory.store import MemoryStore
         from daecore.security import sqlcipher_keystore as _keystore
         from daecore.security.sqlcipher_keystore import (
             KeystoreBackend,
@@ -101,8 +90,10 @@ class StoreAutoRoutingTests(unittest.TestCase):
         )
 
         sentinel_master = b'\x08' * 32
+        captured: dict = {}
 
         def fake_resolve(**kwargs):
+            captured.update(kwargs)
             return KeystoreVerdict(
                 backend=KeystoreBackend.TPM, key=sentinel_master,
             )
@@ -115,82 +106,36 @@ class StoreAutoRoutingTests(unittest.TestCase):
         finally:
             _keystore.resolve_key = original
 
-        self.assertEqual(store.backend_kind, 'sqlcipher')
-        self.assertIsInstance(store.backend, SqlcipherBackend)
-        self.assertTrue(
-            (self._home / 'projects' / 'default' / 'store.enc').is_file(),
-        )
-        self.assertFalse(
-            (self._memory_dir / 'records.jsonl').exists(),
-            'fresh encryption-enabled homes must not create plaintext residue',
-        )
-
-    def test_marker_present_auto_routes_to_sqlcipher(self) -> None:
-        """Marker present + resolvable keystore → SqlcipherBackend auto-routes.
-
-        After migration, the marker exists and every bare
-        ``MemoryStore(config)`` call site picks up the encrypted backend
-        without source modification.
-        """
-        from daecore.memory.sqlcipher_backend import SqlcipherBackend
-        from daecore.memory.store import (
-            ECS_MARKER_FILENAME,
-            MemoryStore,
-        )
-
-        # Write the marker — mere presence is the signal per the
-        # plan's marker-design rule.
-        marker = self._home / ECS_MARKER_FILENAME
-        marker.touch()
-
-        # Patch the keystore resolver so the test does not depend on a
-        # real OS keychain — return a fixed 32-byte verdict that the
-        # HKDF derivation will reduce to a stable project key.
-        from daecore.security import sqlcipher_keystore as _keystore
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
-
-        sentinel_master = b'\x07' * 32
-
-        def fake_resolve(**kwargs):
-            return KeystoreVerdict(
-                backend=KeystoreBackend.TPM, key=sentinel_master,
-            )
-
-        original = _keystore.resolve_key
-        _keystore.resolve_key = fake_resolve
         try:
-            store = MemoryStore(self._config)
+            self.assertIsInstance(store.backend, SqlcipherBackend)
+            self.assertTrue(
+                (self._home / 'projects' / 'default' / 'store.enc').is_file(),
+            )
+            self.assertFalse(
+                (self._memory_dir / 'records.jsonl').exists(),
+                'fresh encrypted homes must not create plaintext residue',
+            )
+            self.assertIs(
+                captured.get('create'), True,
+                'a genuinely fresh home (no existing store.enc) must still '
+                'mint normally',
+            )
+            self.assertIs(captured.get('existing_store'), False)
         finally:
-            _keystore.resolve_key = original
-
-        self.assertEqual(
-            store.backend_kind, 'sqlcipher',
-            'marker-present home with resolvable keystore must auto-route '
-            'to SqlcipherBackend.',
-        )
-        self.assertIsInstance(store.backend, SqlcipherBackend)
+            store.backend.close()
 
     def test_create_false_raises_for_unprovisioned_global_store(self) -> None:
         """Read-only construction never provisions the global store."""
         from daecore.memory.store import (
-            ECS_MARKER_FILENAME,
             MemoryStore,
             StoreNotProvisionedError,
         )
-        (self._home / ECS_MARKER_FILENAME).touch()
-        with patch.dict(os.environ, {'DAECORE_PROJECT_ID': 'ghost'}):
-            with self.assertRaises(StoreNotProvisionedError):
-                MemoryStore(self._config, create=False)
-            # Nothing provisioned as a side effect (no key sealed, no store).
-            self.assertFalse(
-                (self._home / 'projects' / 'ghost' / 'store.enc').exists()
-            )
-            self.assertFalse(
-                (self._home / 'projects' / 'default' / 'store.enc').exists()
-            )
+        with self.assertRaises(StoreNotProvisionedError):
+            MemoryStore(self._config, create=False)
+        # Nothing provisioned as a side effect (no key sealed, no store).
+        self.assertFalse(
+            (self._home / 'projects' / 'default' / 'store.enc').exists()
+        )
 
     def test_create_false_forwards_get_only_to_keystore_for_existing_store(self) -> None:
         """An EXISTING-store read under create=False must resolve the key
@@ -200,16 +145,12 @@ class StoreAutoRoutingTests(unittest.TestCase):
         cannot MINT a fresh key, win the tier order, and lock the store out. The
         store-absent short-circuit does not cover this: here the store exists, so
         resolution actually runs and the create flag must ride through."""
-        from daecore.memory.store import (
-            ECS_MARKER_FILENAME,
-            _load_ecs_marker_and_resolve_key,
-        )
+        from daecore.memory.store import _resolve_memory_store_key
         from daecore.security.sqlcipher_keystore import (
             KeystoreBackend,
             KeystoreVerdict,
         )
 
-        (self._home / ECS_MARKER_FILENAME).touch()
         # Provision the one global memory store so the create=False
         # store-absent short-circuit does not fire.
         project_dir = self._home / 'projects' / 'default'
@@ -228,11 +169,7 @@ class StoreAutoRoutingTests(unittest.TestCase):
         original = _keystore.resolve_key
         _keystore.resolve_key = fake_resolve
         try:
-            with patch.dict(os.environ, {}, clear=False):
-                os.environ.pop('DAECORE_PROJECT_ID', None)
-                result = _load_ecs_marker_and_resolve_key(
-                    self._config, create=False,
-                )
+            result = _resolve_memory_store_key(self._config, create=False)
         finally:
             _keystore.resolve_key = original
 
@@ -259,7 +196,6 @@ class StoreAutoRoutingTests(unittest.TestCase):
         what the caller passed -- so construction must fail closed
         (EcsRequiredButUnavailableError) rather than mint."""
         from daecore.memory.store import (
-            ECS_MARKER_FILENAME,
             EcsRequiredButUnavailableError,
             MemoryStore,
         )
@@ -271,7 +207,6 @@ class StoreAutoRoutingTests(unittest.TestCase):
 
         master_key = b'\x30' * 32
         self._create_encrypted_store(master_key)
-        (self._home / ECS_MARKER_FILENAME).touch()
 
         captured: dict = {}
 
@@ -312,7 +247,6 @@ class StoreAutoRoutingTests(unittest.TestCase):
         proves the create=False force threads all the way through the real
         resolver's tier chain, not just a store.py-level mock."""
         from daecore.memory.store import (
-            ECS_MARKER_FILENAME,
             EcsRequiredButUnavailableError,
             MemoryStore,
         )
@@ -320,7 +254,6 @@ class StoreAutoRoutingTests(unittest.TestCase):
 
         master_key = b'\x41' * 32
         self._create_encrypted_store(master_key)
-        (self._home / ECS_MARKER_FILENAME).touch()
 
         keychain_calls: list = []
 
@@ -331,7 +264,17 @@ class StoreAutoRoutingTests(unittest.TestCase):
             keychain_calls.append(kwargs)
             return None
 
-        with patch.object(sk, '_try_tpm_backend', _tpm_none), \
+        # The suite exports the weak-tier opt-out globally; this test pins the
+        # STRICT default, so clear it for the resolver call.
+        import os
+        from unittest.mock import patch as _patch
+
+        strict_env = {
+            k: v for k, v in os.environ.items()
+            if k != 'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'
+        }
+        with _patch.dict(os.environ, strict_env, clear=True), \
+                patch.object(sk, '_try_tpm_backend', _tpm_none), \
                 patch.object(sk, '_try_os_keychain_backend', _keychain_none):
             with self.assertRaises(EcsRequiredButUnavailableError):
                 MemoryStore(self._config)
@@ -342,117 +285,6 @@ class StoreAutoRoutingTests(unittest.TestCase):
             'a default MemoryStore(config) (create=True) over an EXISTING '
             'store must reach the real resolver with create=False',
         )
-
-    def test_fresh_home_default_create_true_still_forwards_create_true(self) -> None:
-        """Regression guard: the store_exists gate must not block fresh
-        minting. A genuinely fresh encryption-enabled home (no existing
-        store.enc) must still forward create=True unchanged so first-time
-        provisioning mints normally."""
-        from daecore.memory.store import MemoryStore
-        from daecore.security import sqlcipher_keystore as _keystore
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
-
-        self._config.security = types.SimpleNamespace(encrypt_at_rest=True)
-        captured: dict = {}
-        sentinel_master = b'\x31' * 32
-
-        def fake_resolve(**kwargs):
-            captured.update(kwargs)
-            return KeystoreVerdict(
-                backend=KeystoreBackend.TPM, key=sentinel_master,
-            )
-
-        original = _keystore.resolve_key
-        _keystore.resolve_key = fake_resolve
-        try:
-            store = MemoryStore(self._config)
-        finally:
-            _keystore.resolve_key = original
-
-        self.assertEqual(store.backend_kind, 'sqlcipher')
-        self.assertIs(
-            captured.get('create'), True,
-            'a genuinely fresh home (no existing store.enc) must still '
-            'mint normally',
-        )
-        self.assertIs(captured.get('existing_store'), False)
-
-    def _create_encrypted_store(self, master_key: bytes) -> None:
-        from daecore.security.keys import derive_project_key
-        from daecore.storage.encrypted import open_encrypted_db
-        from daecore.storage.encrypted_schema import init_encrypted_schema
-
-        project_dir = self._home / 'projects' / 'default'
-        project_dir.mkdir(parents=True, exist_ok=True)
-        key = derive_project_key(master_key, 'default')
-        conn = open_encrypted_db(project_dir / 'store.enc', key)
-        try:
-            init_encrypted_schema(conn)
-        finally:
-            conn.close()
-
-    def test_legacy_key_promotes_only_after_existing_store_validates(self) -> None:
-        from daecore.memory.store import ECS_MARKER_FILENAME, MemoryStore
-        from daecore.security import keychain_common
-        from daecore.security import sqlcipher_keystore as _keystore
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
-
-        master_key = b'\x19' * 32
-        self._create_encrypted_store(master_key)
-        (self._home / ECS_MARKER_FILENAME).touch()
-
-        with patch.object(
-            _keystore,
-            'resolve_key',
-            return_value=KeystoreVerdict(
-                backend=KeystoreBackend.OS_KEYCHAIN,
-                key=master_key,
-                legacy_source=True,
-            ),
-        ), patch.object(
-            keychain_common, 'promote_legacy_key', return_value=True,
-        ) as promote:
-            store = MemoryStore(self._config)
-            try:
-                self.assertIsNotNone(store.backend._conn)
-                promote.assert_called_once_with()
-            finally:
-                store.backend.close()
-
-    def test_wrong_legacy_key_never_promotes(self) -> None:
-        from daecore.memory.store import ECS_MARKER_FILENAME, MemoryStore
-        from daecore.security import keychain_common
-        from daecore.security import sqlcipher_keystore as _keystore
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
-        from daecore.storage.encrypted import EncryptedDbUnavailable
-
-        self._create_encrypted_store(b'\x20' * 32)
-        (self._home / ECS_MARKER_FILENAME).touch()
-
-        with patch.object(
-            _keystore,
-            'resolve_key',
-            return_value=KeystoreVerdict(
-                backend=KeystoreBackend.OS_KEYCHAIN,
-                key=b'\x21' * 32,
-                legacy_source=True,
-            ),
-        ), patch.object(
-            keychain_common, 'promote_legacy_key', return_value=True,
-        ) as promote:
-            with self.assertRaises(EncryptedDbUnavailable):
-                MemoryStore(self._config)
-
-        promote.assert_not_called()
 
 
 class GlobalMemoryStoreRoutingTests(unittest.TestCase):
@@ -478,24 +310,24 @@ class GlobalMemoryStoreRoutingTests(unittest.TestCase):
         return project_dir
 
     def test_other_project_stores_never_make_memory_routing_ambiguous(self) -> None:
-        from daecore.memory.store import _global_memory_store_dir
+        from daecore.memory.location import resolve_memory_store_location
 
         self._make_store_enc('alpha')
         self._make_store_enc('beta')
 
         self.assertEqual(
-            _global_memory_store_dir(self._home),
+            resolve_memory_store_location(self._config).store_dir,
             self._home / 'projects' / 'default',
         )
 
     def test_environment_project_id_cannot_partition_memory(self) -> None:
-        from daecore.memory.store import _global_memory_store_dir
+        from daecore.memory.location import resolve_memory_store_location
 
         self._make_store_enc('alpha')
         self._make_store_enc('beta')
 
         with patch.dict(os.environ, {'DAECORE_PROJECT_ID': 'alpha'}):
-            result = _global_memory_store_dir(self._home)
+            result = resolve_memory_store_location(self._config).store_dir
 
         self.assertEqual(
             result,
@@ -503,12 +335,26 @@ class GlobalMemoryStoreRoutingTests(unittest.TestCase):
         )
 
     def test_global_memory_store_uses_one_lazy_target(self) -> None:
-        from daecore.memory.store import _global_memory_store_dir
+        from daecore.memory.location import resolve_memory_store_location
 
         expected = self._home / 'projects' / 'default'
-        self.assertEqual(_global_memory_store_dir(self._home), expected)
+        self.assertEqual(
+            resolve_memory_store_location(self._config).store_dir, expected,
+        )
         # Lazy target — the directory need not exist yet.
         self.assertFalse(expected.exists())
+
+    def test_resolved_home_and_config_share_the_same_store_layout(self) -> None:
+        from daecore.memory.location import (
+            memory_store_location_for_home,
+            resolve_memory_store_location,
+        )
+
+        from_home = memory_store_location_for_home(self._home)
+        from_config = resolve_memory_store_location(self._config)
+        self.assertEqual(from_home.home, from_config.home)
+        self.assertEqual(from_home.store_dir, from_config.store_dir)
+        self.assertIsNone(from_home.repo_root)
 
 
 class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
@@ -550,7 +396,8 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
         """A home the active guard refuses still opens under recovery_ro
         (bypassing the guard, mode='recovery-ro'); a write attempt through
         the resulting connection is refused."""
-        from daecore.memory.store import ECS_MARKER_FILENAME, MemoryStore
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.memory.store import MemoryStore
         from daecore.security import sqlcipher_keystore as _keystore
         from daecore.security.sqlcipher_keystore import (
             KeystoreBackend,
@@ -561,7 +408,6 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
 
         master_key = b'\x50' * 32
         self._seed_encrypted_store(master_key)
-        (self._home / ECS_MARKER_FILENAME).touch()
 
         def fake_resolve(**kwargs):
             return KeystoreVerdict(backend=KeystoreBackend.TPM, key=master_key)
@@ -582,7 +428,7 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
             _keystore.resolve_key = original_resolve
 
         try:
-            self.assertEqual(store.backend_kind, 'sqlcipher')
+            self.assertIsInstance(store.backend, SqlcipherBackend)
             self.assertEqual(store.backend._mode, 'recovery-ro')
             with self.assertRaises(_encrypted._sqlcipher.DatabaseError):
                 store.backend.write_records({})
@@ -593,13 +439,11 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
         """recovery_ro over a project with no store.enc yet must fail
         closed before ever consulting the keystore -- never mint."""
         from daecore.memory.store import (
-            ECS_MARKER_FILENAME,
             MemoryStore,
             StoreNotProvisionedError,
         )
         from daecore.security import sqlcipher_keystore as _keystore
 
-        (self._home / ECS_MARKER_FILENAME).touch()
         calls: list = []
 
         def fake_resolve(**kwargs):
@@ -622,7 +466,7 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
         """Default (recovery_ro=False) construction on a SAFE home is
         unaffected: active mode, normal writes succeed."""
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
-        from daecore.memory.store import ECS_MARKER_FILENAME, MemoryStore
+        from daecore.memory.store import MemoryStore
         from daecore.security import sqlcipher_keystore as _keystore
         from daecore.security.sqlcipher_keystore import (
             KeystoreBackend,
@@ -631,7 +475,6 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
 
         master_key = b'\x51' * 32
         self._seed_encrypted_store(master_key)
-        (self._home / ECS_MARKER_FILENAME).touch()
 
         def fake_resolve(**kwargs):
             return KeystoreVerdict(backend=KeystoreBackend.TPM, key=master_key)
@@ -643,7 +486,6 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
         finally:
             _keystore.resolve_key = original
         try:
-            self.assertEqual(store.backend_kind, 'sqlcipher')
             self.assertIsInstance(store.backend, SqlcipherBackend)
             self.assertEqual(store.backend._mode, 'active')
             _remember_typed(
@@ -653,12 +495,8 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
             store.backend.close()
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class BareDeclaredTypesProvenanceTests(unittest.TestCase):
-    """A bare ``types=`` without posteriors never routes but IS provenance.
+    """A bare ``content_types=`` without posteriors never routes but is provenance.
 
     Classify-only writes ignore caller-declared facets for routing; the
     label must survive in ``declared_types`` (provenance) instead of being
@@ -683,8 +521,8 @@ class BareDeclaredTypesProvenanceTests(unittest.TestCase):
         with patch(
             'daecore.memory.engine._get_write_classifier', return_value=None,
         ):
-            rec = store.remember('a free-form body', types=['trap'])
-        self.assertEqual(rec.types, ['observation'])
+            rec = store.remember('a free-form body', content_types=['trap'])
+        self.assertEqual(rec.content_types, ['observation'])
         self.assertEqual(rec.declared_types, ['trap'])
 
     def test_explicit_declared_types_win_over_bare_types(self) -> None:
@@ -695,7 +533,11 @@ class BareDeclaredTypesProvenanceTests(unittest.TestCase):
             'daecore.memory.engine._get_write_classifier', return_value=None,
         ):
             rec = store.remember(
-                'a free-form body', types=['trap'],
+                'a free-form body', content_types=['trap'],
                 declared_types=['legacy-label'],
             )
         self.assertEqual(rec.declared_types, ['legacy-label'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 
+from daecore import storage
 from daecore.retrieval.build.contract import (
     ArtifactDigest,
     BuildSemanticContract,
@@ -28,7 +29,7 @@ from daecore.retrieval.build.state import (
 def _contract() -> BuildSemanticContract:
     return BuildSemanticContract(
         build_state_version=2,
-        index_schema_version="13.1",
+        index_schema_version=str(storage.SCHEMA_VERSION),
         resolved_config_sha256="0" * 64,
         parser_contract_version=1,
         facet_contract_version=1,

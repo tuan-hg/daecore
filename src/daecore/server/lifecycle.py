@@ -171,31 +171,14 @@ def _get_memory_store():
                         probe=_make_near_dup_probe(),
                     )
             _state._memory_store = ms
-            # Live projection is a per-backend obligation, not an encryption
-            # feature: remember() must become recallable without a manual
-            # refresh on every backend that exposes the outbox protocol.
+            # The projector owns a separate SQLCipher connection so the live
+            # write transaction is never shared with the polling worker.
             from daecore.store.outbox import OutboxDrainer
-            backend = getattr(ms, 'backend', None)
-            if getattr(ms, 'backend_kind', None) == 'sqlcipher':
-                # The encrypted store and the projector must never share one
-                # SQLite connection; the worker gets its own. Polling resumes
-                # durable obligations left over from a previous process.
-                _state._outbox_drainer = OutboxDrainer(
-                    backend.projection_worker_backend(),
-                    project=_sync_record_index,
-                    remove=_remove_record_from_index,
-                )
-            elif callable(getattr(backend, 'pending_projection', None)):
-                # The JSONL backend's queue is in-memory on the live instance,
-                # so the drainer reads the same object. It still polls: only
-                # `remember` and the correction verbs notify, while every other
-                # write on this store (recall-driven activation, decay) enqueues
-                # silently — those would strand forever on a notify-only worker.
-                _state._outbox_drainer = OutboxDrainer(
-                    backend,
-                    project=_sync_record_index,
-                    remove=_remove_record_from_index,
-                )
+            _state._outbox_drainer = OutboxDrainer(
+                ms.backend.projection_worker_backend(),
+                project=_sync_record_index,
+                remove=_remove_record_from_index,
+            )
         return _state._memory_store
 
 
@@ -210,8 +193,8 @@ def _make_near_dup_probe():
     """Build the near-duplicate probe closure for the engine.
 
     Returns ``Callable[[str], tuple[str, float] | None]``: embed the incoming
-    content, dense-retrieve the nearest PROJECTED memory row (written/imported
-    only -- never corpus), and return that row's ``(memory_id, cosine)`` or
+    content, dense-retrieve the nearest current projected memory row (never
+    corpus), and return that row's ``(memory_id, cosine)`` or
     None. The cosine is the RAW dense similarity (``1 - cosine_distance`` in
     [-1,1]) the engine's threshold compares against -- NOT the RRF-fused recall
     score (which tops out near 0.016 and would make a 0.93 bar never fire).
@@ -243,9 +226,7 @@ def _make_near_dup_probe():
                 model = _state._model
             if searcher is None or model is None or searcher.chunk_count == 0:
                 return None
-            rowids = searcher._rowids_for_facets(
-                None, memory_classes=['written', 'imported'],
-            )
+            rowids = searcher._rowids_for_memory()
             if not rowids:
                 return None
             embedding = list(model.embed([storage.EMBED_QUERY_PREFIX + content]))[0]
@@ -363,15 +344,10 @@ def _remove_record_from_index(memory_id: str) -> None:
 
 
 def _sync_record_index(record) -> None:
-    """Maintain the SAC invariant: a record's index embedding exists IFF the record
-    is in a retrieval (non-terminal) state. Project (re-embed) a non-terminal
-    record; reap a terminal one. Supersession drives the loser terminal (reaped)
-    and activates a replacement (projected); revert restores the loser (re-embedded)
-    and cycles the winner back (reaped)."""
-    from daecore.memory.policy import TERMINAL_STATES
+    """Keep current, scanner-clean memory projected for query-time filtering."""
 
     if (
-        record.state in TERMINAL_STATES
+        not record.is_current
         or (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True
     ):
         _remove_record_from_index(record.id)
@@ -449,7 +425,7 @@ def _get_searcher() -> SemanticSearcher:
             # new generation by pointer flip while this process serves the old
             # file. The pointer stat is the cheap change token; on change,
             # drop the searcher and fall through to reopen the new
-            # generation. Without a pointer (legacy layout) the token is
+            # generation. Without a pointer (direct isolated database) the token is
             # constant, and a None recorded token (searcher injected without
             # going through the publish path) disables the check — either way
             # this stays the plain fast path.

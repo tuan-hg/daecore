@@ -36,10 +36,10 @@ else:
     _sqlcipher_import_error = None
 
 
-# Unified DB-error classes for code that runs against a connection which may be
-# plaintext (stdlib sqlite3) OR encrypted (sqlcipher3). sqlcipher3 is a separate
-# driver whose exception hierarchy does NOT subclass stdlib sqlite3.Error, so a
-# bare `except sqlite3.Error` silently fails to catch them on an encrypted index.
+# Unified DB-error classes for SQLCipher serving connections and the narrow
+# stdlib sqlite probes used to prove that encrypted artifacts are unreadable
+# without a key. This is an exception boundary, not a plaintext serving path:
+# sqlcipher3's hierarchy does NOT subclass stdlib sqlite3.Error.
 DB_ERRORS: tuple[type[BaseException], ...] = (
     (sqlite3.Error, _sqlcipher.Error) if _sqlcipher is not None else (sqlite3.Error,)
 )

@@ -37,9 +37,6 @@ from daecore.retrieval.ingest_governor import (
     _ingest_ram_cap_pct,  # noqa: F401 — resolved via indexer
     _IngestRamGovernor,
 )
-from daecore.retrieval.memory_projection import (
-    _populate_references_locked,
-)
 from daecore.retrieval.recall_policy import (
     FACET_SOURCE_CONTENT_TYPE as _FACET_SOURCE_CONTENT_TYPE,
 )
@@ -49,7 +46,6 @@ from daecore.retrieval.recall_policy import (
 from daecore.retrieval.workspace_resolution import (
     _autodetect_workspace_config,  # noqa: F401 — patched/called via indexer
     _declared_lane_suppressed_by_ignore,  # noqa: F401 — resolved via indexer
-    _discovered_source_names,
     _discovery_lane_report,  # noqa: F401 — resolved via indexer
     _merge_discovery_lane,  # noqa: F401 — resolved via indexer
     _resolve_workspace_config,
@@ -682,30 +678,6 @@ def _estimate_classify_progress_units(n_texts: int) -> int:
     )
 
 
-def _memory_embed_progress_units(
-    records: list,
-    embedding_cache: dict[str, bytes | list[float]] | None = None,
-    model_id: str | None = None,
-) -> dict[str, int]:
-    """Progress units for live memory records that will be embedded."""
-    try:
-        from daecore.memory.policy import TERMINAL_STATES
-    except Exception:  # noqa: BLE001 — progress accounting must never block ingest
-        TERMINAL_STATES = set()
-    cache = embedding_cache or {}
-    out: dict[str, int] = {}
-    for record in records or []:
-        content = getattr(record, 'content', '')
-        if not content or content in cache:
-            continue
-        if getattr(record, 'state', None) in TERMINAL_STATES:
-            continue
-        if (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True:
-            continue
-        out[content] = _estimate_embed_progress_units(content, model_id)
-    return out
-
-
 def _quantize_embedder_padding(inner) -> bool:
     """Snap the inner embedder tokenizer's longest-in-batch padding to
     multiples of 64 tokens. Length-grouped batches otherwise present a nearly
@@ -1010,7 +982,8 @@ def _validated_build_source_plan(config: Config) -> None:
     snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
     if snapshot_store is None:
         return
-    from daecore.auto_init.walker import CandidateFingerprint, _sha256_file
+    from daecore.auto_init.walker import CandidateFingerprint
+    from daecore.storage.schema import sha256_file
 
     try:
         snapshot_store.validate_snapshots()
@@ -1019,7 +992,7 @@ def _validated_build_source_plan(config: Config) -> None:
             (
                 CandidateFingerprint(
                     rel_path=snapshot_store.source_key(config.repo_root, path),
-                    sha256=_sha256_file(path),
+                    sha256=sha256_file(path),
                 )
                 for path in current_paths
             ),
@@ -1132,9 +1105,7 @@ def _group_chunks_by_shape(chunks: list[dict]) -> dict[str, list[dict]]:
     inducer can scan per-shape evidence.
 
     `parser_trace` lives in `chunk['metadata']['parser_trace']`.
-    Chunks lacking the key (e.g. from a source still using a legacy
-    named parser instead of `parser = "auto"`) are dropped from the
-    induction scan; they won't gain induced fields until they migrate.
+    Chunks lacking the key are dropped from the induction scan.
     """
     by_shape: dict[str, list[dict]] = {}
     for c in chunks:
@@ -1368,8 +1339,7 @@ def _chunk_base_shape(chunk: dict) -> str | None:
 
     The auto path stamps `metadata.parser_trace.base_shape` on every chunk it
     emits (even with no induced-rules sidecar), so a renamed or archived bullet
-    log -- parser='auto', not name-matched -- is recognised as trap by shape
-    without enumerating its source name.
+    log is recognised as trap by shape without enumerating its source name.
     """
     meta = chunk.get('metadata') or {}
     trace = meta.get('parser_trace') or {}
@@ -1383,7 +1353,6 @@ def _plan_facets(
     classifier=None,
     facet_cache: dict | None = None,
     workspace_id: str | None = None,
-    discovered_source_names: frozenset[str] = frozenset(),
 ) -> dict | None:
     """Plan the ingest classify pass over `chunks` WITHOUT touching the GPU.
 
@@ -1395,26 +1364,19 @@ def _plan_facets(
     the GPU work this workspace adds. Returns None for an empty chunk list
     (nothing to stamp).
 
-    Deterministic facets (override > frontmatter `type:` > retired trap source
-    shapes) always apply and yield a single-element content_types set with NULL
+    A frontmatter ``type`` applies only when it names a current facet and then
+    yields a single-element content_types set with NULL
     posteriors/versions/confidence — `facet_confidence IS NULL` remains the
-    deterministic-stamp marker. Sections with no deterministic signal go to
-    `clf_idx` (the comprehension classifier, run later) ONLY when their source
-    is `embedding_eligible`; a warm `facet_cache` hit reuses the prior stamp
+    deterministic-stamp marker. Retired taxonomy labels are not folded into a
+    new meaning. Sections with no deterministic signal go to `clf_idx` (the
+    comprehension classifier, run later) ONLY when their source is
+    `embedding_eligible`; a warm `facet_cache` hit reuses the prior stamp
     verbatim (keyed by the workspace-scoped chunk id, invalidated on a
-    classifier/tau version change). Sections with neither a deterministic signal
-    nor an eligible classifier stay unstamped (NULL).
+    classifier/tau version change). Sections with neither a deterministic
+    signal nor an eligible classifier stay unstamped (NULL).
 
-    `discovered_source_names`: the subset of `config.sources` names that the
-    two-lane discovery cascade admitted (`_merge_discovery_lane`), as opposed
-    to an operator-declared `[[sources]]` entry. Threaded through to
-    `_stamp_chunks_from_plan` (via the returned plan) so a discovery-admitted
-    chunk with no deterministic authority signal falls back to the
-    ranking-neutral `'unknown'` floor instead of `'canonical'` — an
-    auto-discovered file earns only the authority a real signal (override /
-    frontmatter / `[[roots]]`) gives it. Empty by default: a caller that
-    cannot cheaply determine discovery provenance (e.g. the single-file delta
-    path) gets today's declared-lane behavior unchanged, never a crash.
+    Source admission provenance is already resolved on each ``SourceConfig``;
+    the plan carries that immutable mapping to the stamping boundary.
     """
     if not chunks:
         return None
@@ -1424,7 +1386,7 @@ def _plan_facets(
 
     # Sources whose chunks may be CLASSIFIER-stamped — eligible by default; a
     # source opts out with `embedding_eligible = false`. The deterministic
-    # signals (frontmatter/override) are ungated and stamp regardless; this
+    # frontmatter signal is ungated and stamps regardless; this
     # set gates only the learned generalization.
     eligible_sources = {
         s.name for s in config.sources if getattr(s, 'embedding_eligible', False)
@@ -1439,14 +1401,7 @@ def _plan_facets(
         first = group[0]
         sp = first.get('source_path')
         doc_fm, doc_head = _doc_frontmatter(config, sp, fm_cache)
-        resolved = _fc.resolve_deterministic_facets(
-            sp,
-            first.get('section_path'),
-            first.get('content') or '',
-            doc_fm,
-            config.overrides,
-            config.roots,
-        )
+        resolved = _fc.resolve_deterministic_facets(doc_fm)
         if resolved.content_type is None:
             # Last-resort deterministic tier. The source NAME maps to its routing
             # facet first (operator intent: a source named `decisions` is a
@@ -1460,8 +1415,6 @@ def _plan_facets(
             if facet_ct is not None:
                 resolved = _fc.DeterministicFacets(
                     content_type=facet_ct,
-                    lifecycle=resolved.lifecycle,
-                    authority=resolved.authority,
                     source='source_parser',
                 )
         det.append(resolved)
@@ -1522,7 +1475,6 @@ def _plan_facets(
         'corpus_dates': corpus_dates,
         'clf_idx': clf_idx,
         'clf_stamps': clf_stamps,
-        'discovered_source_names': discovered_source_names,
     }
 
 
@@ -1616,23 +1568,15 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
     deterministic facets plus any classifier stamps scattered by `_run_classify`.
     No GPU work; safe to call whether or not the classify pass ran.
     """
-    from daecore.memory.coordinates import (
-        DEFAULT_ACTION_VECTOR,
-        ContentType,
-        primary_content_type,
-    )
+    from daecore.memory.coordinates import ContentType, primary_content_type
     groups = plan['groups']
     det = plan['det']
     corpus_dates = plan['corpus_dates']
     clf_stamps = plan['clf_stamps']
-    # Names of `[[sources]]` entries the two-lane discovery cascade admitted
-    # (not operator-declared). `.get` + `or` tolerates a plan built before this
-    # key existed (defensive; every live caller now populates it).
-    discovered_source_names = plan.get('discovered_source_names') or frozenset()
     for i, (group, d, corpus_date) in enumerate(
         zip(groups, det, corpus_dates, strict=True)
     ):
-        content_type = d.content_type
+        content_type = d.content_type or ContentType.OBSERVATION.value
         content_types: list[str] | None = [content_type] if content_type else None
         facet_confidence = None
         facet_posteriors = None
@@ -1651,51 +1595,11 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
             facet_confidence = facet_posteriors.get(
                 content_type, max(facet_posteriors.values()),
             )
-        action_vector = None
-        if content_type is not None:
-            try:
-                action_vector = DEFAULT_ACTION_VECTOR[ContentType(content_type)].value
-            except (ValueError, KeyError):
-                action_vector = None
         zone = _zone_for_source_path(group[0].get('source_path'))
-        # Discovery-lane provenance is a per-SOURCE fact (the cascade admits
-        # whole files, not sections), so it is resolved once per group rather
-        # than per chunk. `first.get('source')` names the `[[sources]]` entry
-        # (declared or cascade-synthesized) this group's file was collected
-        # under — see `_collect_chunks` / `collect_for_source`.
-        is_discovered = group[0].get('source') in discovered_source_names
         for c in group:
             c['content_type'] = content_type
             c['content_types'] = list(content_types) if content_types else None
-            c['lifecycle_state'] = d.lifecycle
-            if d.authority:
-                # A real signal (override > frontmatter > `[[roots]]`) always
-                # wins, for both a declared and a discovery-admitted file — an
-                # auto-discovered file that earns a signal keeps it unchanged.
-                c['authority'] = d.authority
-            elif is_discovered:
-                # No operator declared this file in `[[sources]]`; nobody
-                # vetted it. Falling back to 'canonical' here would let an
-                # auto-admitted file outrank operator-declared content it was
-                # never trusted at that level (oci_ranker._AUTHORITY_LADDER
-                # treats an unrecognized label as a null/neutral axis, NOT the
-                # ladder floor — the conservative-but-not-punitive contract).
-                c['authority'] = 'unknown'
-            else:
-                # Unstamped DECLARED (or convention-autodetected) corpus is
-                # canonical by the epistemic bridge (None -> canonical): the
-                # operator vouched for this source by declaring/absorbing it,
-                # even without an explicit authority stamp. Unchanged from
-                # pre-two-lane behavior.
-                c['authority'] = 'canonical'
-            # Provenance (HOW a file entered the corpus) is orthogonal to its
-            # authority (WHAT trust level it carries) — stamp it regardless of
-            # which branch above fired. Not yet a `chunks` table column
-            # (storage schema follow-up); carried on the in-memory chunk so a
-            # future persistence pass has nothing left to wire on this side.
-            c['discovered_by'] = 'cascade' if is_discovered else None
             c['facet_confidence'] = facet_confidence
-            c['action_vector'] = action_vector
             c['facet_posteriors'] = dict(facet_posteriors) if facet_posteriors else None
             c['classifier_version'] = classifier_version
             c['tau_version'] = tau_version
@@ -1710,7 +1614,6 @@ def _classify_and_stamp_facets(
     classifier=None,
     facet_cache: dict | None = None,
     workspace_id: str | None = None,
-    discovered_source_names: frozenset[str] = frozenset(),
 ) -> None:
     """Plan, classify, and stamp `chunks` in place — the single-doc delta path's
     self-contained classify pass (own `ingesting (classify)` bar). The global
@@ -1718,18 +1621,12 @@ def _classify_and_stamp_facets(
     across embed + classify + memory; this wrapper keeps the delta caller's
     contract unchanged.
 
-    `discovered_source_names` defaults to empty: the single-file delta path
-    (`delta_update_for_file`, this wrapper's only caller today) resolves its
-    `config` once, up front, from a caller that does not cheaply know which of
-    `config.sources` the discovery cascade admitted — see `_stamp_chunks_from_plan`.
-    Threading a real set through here (once the delta path's caller can supply
-    one) is a follow-up; today it reproduces the pre-existing declared-lane
-    fallback for every chunk, same as before this parameter existed.
+    Admission provenance is part of the resolved source config, so the delta
+    and full-build paths stamp the same coordinates without a side channel.
     """
     plan = _plan_facets(
         config, chunks, classifier=classifier,
         facet_cache=facet_cache, workspace_id=workspace_id,
-        discovered_source_names=discovered_source_names,
     )
     if plan is None:
         return
@@ -1833,7 +1730,7 @@ def _corpus_source_paths_in_index(config: Config) -> set[str]:
     try:
         rows = conn.execute(
             "SELECT DISTINCT source_path FROM chunks "
-            "WHERE memory_class = 'corpus' AND source_path IS NOT NULL "
+            "WHERE memory_id IS NULL AND source_path IS NOT NULL "
             "AND source_path <> ''"
         ).fetchall()
         return {str(row['source_path']) for row in rows}
@@ -2056,28 +1953,26 @@ def delta_update_for_file(
         # form is kept byte-identical (avoids the NULL-comparison trap).
         if workspace_id:
             rows = conn.execute(
-                "SELECT id, rowid, content_type, lifecycle_state, authority, "
-                "facet_confidence "
-                "FROM chunks WHERE source_path = ? AND workspace_id = ?",
+                "SELECT id, rowid, content_type, origin, origin_subtype, "
+                "corpus_state FROM chunks WHERE memory_id IS NULL "
+                "AND source_path = ? AND workspace_id = ?",
                 (source_path_str, workspace_id),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT id, rowid, content_type, lifecycle_state, authority, "
-                "facet_confidence "
-                "FROM chunks WHERE source_path = ?",
+                "SELECT id, rowid, content_type, origin, origin_subtype, "
+                "corpus_state FROM chunks WHERE memory_id IS NULL "
+                "AND source_path = ?",
                 (source_path_str,),
             ).fetchall()
         existing_ids = {r['id']: r['rowid'] for r in rows}
         existing_id_set = set(existing_ids)
-        # Old facet-filter columns, keyed by chunk id. Only these three drive
-        # `_rowids_for_facets`, so only a change to them can stale the live
-        # searcher's facet-rowid cache (corpus_date is served via the
-        # mtime-keyed result cache, facet_confidence is a float and not a
-        # filter). Used below to decide whether a re-stamp of an unchanged
-        # chunk warrants a cache invalidation signal to the watcher.
+        # Search/filter-visible projection fields used to decide whether the
+        # live searcher's cached rowid sets need invalidation.
         old_facets = {
-            r['id']: (r['content_type'], r['lifecycle_state'], r['authority'])
+            r['id']: (
+                r['content_type'], r['origin'], r['origin_subtype'], r['corpus_state'],
+            )
             for r in rows
         }
         to_delete = existing_id_set - new_id_set
@@ -2124,7 +2019,7 @@ def delta_update_for_file(
 
         # Facet + corpus_date stamping covers the FULL set of the document's
         # current chunks, not just the inserts. A frontmatter-only edit
-        # (`date:`/`authority:`/`type:`/`status:`) changes no chunk content, so
+        # (`date:`/`type:`/`status:`) changes no chunk content, so
         # it yields zero inserts — yet the deterministic facets and corpus_date
         # of every still-present chunk may have moved. Classifying over
         # unchanged + inserted together also keeps a logical section grouped
@@ -2140,50 +2035,27 @@ def delta_update_for_file(
                 config, parsed_chunks, classifier=_load_ingest_classifier(config),
                 workspace_id=workspace_id,
             )
-            unchanged_facet_ids = unchanged
+            resolved_workspace_id = str(workspace_id or '')
+            if not resolved_workspace_id:
+                raise ValueError('incremental corpus projection requires a workspace id')
+            for chunk in parsed_chunks:
+                chunk['workspace_id'] = resolved_workspace_id
+            from datetime import UTC, datetime
 
-        # Pre-compute graph reference extraction for inserted chunks so
-        # the work runs OUTSIDE the SQLite transaction (registry build
-        # walks the filesystem; pattern compile is regex). Keeping the
-        # write window short reduces lock contention with concurrent
-        # readers. When graph is disabled this is effectively a no-op.
-        graph_refs_to_insert: list[tuple[str, list[tuple[str, str, float]]]] = []
-        if config.graph.enabled and config.graph.patterns and to_insert:
-            try:
-                from daecore.graph import extract as graph_extract
-                indexed_files: list[Path] = []
-                for source in config.sources:
-                    indexed_files.extend(expand_paths(
-                        source.path, source.path_glob, source.glob,
-                        source.recursive, config.repo_root,
-                        exclude_globs=source.exclude_globs,
-                    ))
-                registry = graph_extract.build_reference_registry(
-                    config.repo_root, indexed_files,
-                )
-                compiled = graph_extract.compile_patterns(config.graph)
-                for chunk in to_insert:
-                    cid = storage.chunk_id(
-                        chunk['content'],
-                        chunk.get('source_path', ''),
-                        chunk.get('section_path'),
-                        workspace_id=workspace_id,
-                    )
-                    refs = graph_extract.extract_references(
-                        chunk['content'], registry, compiled,
-                    )
-                    own_path = chunk.get('source_path') or ''
-                    refs = [(d, t, c) for d, t, c in refs if d != own_path]
-                    graph_refs_to_insert.append((cid, refs))
-            except Exception as e:  # noqa: BLE001
-                # Reference extraction is best-effort. A graph-extract
-                # failure must not block the chunk insert path; the next
-                # full `refresh_archive` will reconcile.
-                print(
-                    f"  graph references skipped for delta ({e})",
-                    file=sys.stderr,
-                )
-                graph_refs_to_insert = []
+            from daecore.retrieval.projection import (
+                CorpusProjector,
+                read_previous_source_revisions,
+            )
+            from daecore.storage.schema import PROJECTION_VERSION
+
+            projection_time = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
+            CorpusProjector(
+                projection_version=PROJECTION_VERSION,
+                observed_at=projection_time,
+                served_from=projection_time,
+                previous_revisions=read_previous_source_revisions(conn),
+            ).project_source(parsed_chunks, source)
+            unchanged_facet_ids = unchanged
 
         # Single transaction: apply all deletes + inserts atomically.
         cur = conn.cursor()
@@ -2195,50 +2067,10 @@ def delta_update_for_file(
                 # only covers FK relationships, not virtual-table sidecars.
                 cur.execute('DELETE FROM chunks_fts WHERE rowid = ?', (rowid,))
                 cur.execute('DELETE FROM vec_chunks WHERE rowid = ?', (rowid,))
-                cur.execute(
-                    'DELETE FROM chunk_references WHERE src_chunk_id = ?',
-                    (chunk_id_val,),
-                )
                 cur.execute('DELETE FROM chunks WHERE id = ?', (chunk_id_val,))
-
-            # File-level dst-side cleanup: when a file is deleted from
-            # disk (no parsed chunks AND existing chunks for this path),
-            # references in OTHER files that pointed AT this path become
-            # orphans. The full rebuild rewrites all references and
-            # self-cleans; the delta path didn't, leaving stale
-            # `dst_source_path` rows visible to graph expansion queries.
-            file_was_deleted = not file_exists and existing_id_set
-            if file_was_deleted:
-                if workspace_id:
-                    # Global index: refs from OTHER workspaces may point at the
-                    # SAME relative `dst_source_path`. `chunk_references` has no
-                    # workspace_id column, but `src_chunk_id` is
-                    # workspace-namespaced and joins back to `chunks.workspace_id`
-                    # — scope the orphan cleanup to refs whose SOURCE chunk is in
-                    # this workspace so a sibling workspace's same-path refs
-                    # survive. (Refs whose src chunk was itself just deleted are
-                    # already gone via the per-chunk src_chunk_id delete above.)
-                    cur.execute(
-                        'DELETE FROM chunk_references WHERE dst_source_path = ? '
-                        'AND src_chunk_id IN ('
-                        '  SELECT id FROM chunks WHERE workspace_id = ?'
-                        ')',
-                        (source_path_str, workspace_id),
-                    )
-                else:
-                    cur.execute(
-                        'DELETE FROM chunk_references WHERE dst_source_path = ?',
-                        (source_path_str,),
-                    )
 
             now_epoch = int(time.time())
             for chunk in to_insert:
-                # Tag the workspace BEFORE insert so the stored row carries it
-                # (storage.insert_chunk reads chunk['workspace_id']); a None tag
-                # leaves the column NULL, the single-repo shape. Mirrors the
-                # global build core (it sets c['workspace_id'] per workspace).
-                if workspace_id:
-                    chunk['workspace_id'] = workspace_id
                 cid = storage.chunk_id(
                     chunk['content'],
                     chunk.get('source_path', ''),
@@ -2249,12 +2081,6 @@ def delta_update_for_file(
                 storage.insert_chunk(
                     conn, chunk=chunk, embedding=emb, now_epoch=now_epoch,
                 )
-
-            # Insert pre-computed graph references for new chunks. Mirrors
-            # what `_populate_references` does at full-rebuild time so
-            # graph expansion stays consistent across delta vs full paths.
-            for cid, refs in graph_refs_to_insert:
-                storage.insert_references(conn, cid, refs)
 
             # Re-stamp the facet + corpus_date columns of chunks that survived
             # the edit unchanged. Their content (and embedding) is identical, so
@@ -2279,30 +2105,21 @@ def delta_update_for_file(
                     c = stamped_by_id.get(cid)
                     if c is None:
                         continue
-                    storage.update_chunk_facets(
+                    storage.refresh_chunk_projection(
                         conn,
                         cid,
-                        content_type=c.get('content_type'),
-                        content_types=c.get('content_types'),
-                        lifecycle_state=c.get('lifecycle_state'),
-                        authority=c.get('authority'),
-                        facet_confidence=c.get('facet_confidence'),
-                        action_vector=c.get('action_vector'),
-                        corpus_date=c.get('corpus_date'),
-                        facet_posteriors=c.get('facet_posteriors'),
-                        classifier_version=c.get('classifier_version'),
-                        tau_version=c.get('tau_version'),
-                        zone=c.get('zone'),
+                        chunk=c,
                         now_epoch=now_epoch,
                     )
                     # Signal a cache invalidation only when a facet-FILTER
                     # column actually flipped. A corpus_date-only move is
-                    # served fresh by the mtime-keyed result cache and must not
+                    # served fresh by the generation-bound result cache and must not
                     # force a vocab-cache reread on every no-op file touch.
                     new_facets = (
                         c.get('content_type'),
-                        c.get('lifecycle_state'),
-                        c.get('authority'),
+                        c.get('origin'),
+                        c.get('origin_subtype'),
+                        c.get('corpus_state'),
                     )
                     if old_facets.get(cid) != new_facets:
                         facets_restamped = True
@@ -2336,11 +2153,8 @@ def delta_update_for_file(
         else:
             action = 'no_chunks'  # no-op (e.g., file touched but content unchanged)
 
-        # `inserted_ids` / `deleted_ids` let the SSE consumer (Console)
-        # animate the affected chunks specifically — pulse new nodes,
-        # red-flash deleted ones — instead of refetching the whole
-        # graph and diffing client-side. Keep counts too for log
-        # ergonomics (CHANGELOG, doctor, etc).
+        # `inserted_ids` / `deleted_ids` let the SSE consumer animate the
+        # affected chunks without refetching and diffing the whole index.
         inserted_ids = [
             storage.chunk_id(
                 c['content'], c.get('source_path', ''), c.get('section_path'),
@@ -2360,7 +2174,7 @@ def delta_update_for_file(
             'inserted_ids': inserted_ids,
             'deleted_ids': deleted_ids,
             # True when an unchanged chunk's facet-filter columns moved on a
-            # zero-insert edit (e.g. a frontmatter authority flip) — the
+            # zero-insert edit (for example, a frontmatter state flip) — the
             # watcher uses it to invalidate the searcher's facet-rowid cache,
             # which inserted/deleted counts alone would miss.
             'facets_restamped': facets_restamped,
@@ -2479,7 +2293,7 @@ def _read_existing_facets(conn) -> dict[str, object]:
     existing index, for warm-rebuild reuse (see `_classify_and_stamp_facets`).
 
     Only classifier-derived rows are cached (``classifier_version`` NOT NULL);
-    deterministic stamps (override / frontmatter / source-name) are cheap to
+    deterministic frontmatter stamps are cheap to
     recompute and carry no classifier_version. Reuse is gated downstream on the
     cached (classifier_version, tau_version) matching the live classifier, so a
     model or threshold update invalidates every entry. Fail-soft: any read
@@ -2988,40 +2802,6 @@ def _discard_generation(target: Path) -> None:
             pass
 
 
-def _target_encryption_key_for_build(
-    config: Config,
-    *,
-    serving_path: str | Path,
-    explicit_key: bytes | None,
-) -> bytes | None:
-    """Choose the target key without turning refresh into a migration verb.
-
-    A fresh encrypted-by-default installation has no index marker yet, so its
-    first generation needs an explicit key. An existing plaintext index is a
-    different state: only ``daecore store encrypt-index`` may cross that
-    boundary because it first reconciles retired write artifacts and owns the
-    daemon lifecycle lock. Existing encrypted indexes self-key from their
-    irreversible marker, and explicit migration callers always win.
-    """
-    if explicit_key is not None:
-        return explicit_key
-    if Path(serving_path).exists():
-        return None
-
-    from daecore.security.sqlcipher_keystore import encryption_enabled
-
-    if not encryption_enabled(config=config):
-        return None
-    from daecore.security.keys import bootstrap_master_key, derive_index_key
-
-    master_key = bootstrap_master_key(config)
-    if master_key is None:
-        raise RuntimeError(
-            'encrypted index build requested but no master key was resolved'
-        )
-    return derive_index_key(master_key)
-
-
 def _residency_profile_path(config: Config) -> Path:
     """Home-derived residency-profile location, shared by the build gate (reader)
     and the post-build measured writer. Sits beside the served index so the
@@ -3148,7 +2928,14 @@ def _memory_store_watermark(config: Config) -> dict:
     try:
         from daecore.memory import MemoryStore
 
-        snapshot = MemoryStore(config).read_identity_snapshot()
+        store = MemoryStore(config)
+        try:
+            snapshot = store.read_identity_snapshot()
+        finally:
+            # Close the observation handle: an open store.enc blocks file
+            # replacement (restore/import) for the rest of this process on
+            # Windows.
+            store.close()
     except Exception as exc:  # noqa: BLE001 - evidence is never a gate
         return {'unavailable': f'{type(exc).__name__}: {exc}'}
     return {
@@ -3598,15 +3385,17 @@ def _build_global_index_leased(
     the durable record of a completed publication is the generation's own
     publication phase and evidence, not this dict.
     """
+    # Key-provisioning order: settle the home's master key BEFORE the first
+    # index open. On a fresh home this mints the single master under the
+    # store's provisioning rules; the get-only index-key resolution then
+    # derives from that same master instead of caching a machine-derived
+    # fallback that the mid-build store bootstrap would immediately orphan.
+    from daecore.memory.store import ensure_master_key_provisioned
     from daecore.storage import index_generations as gens
+    ensure_master_key_provisioned(config)
 
     src_path = Path(config.index_path)
     serving, _pointer_repair_required = _resolve_rebuild_source(src_path)
-    target_encryption_key = _target_encryption_key_for_build(
-        config,
-        serving_path=serving,
-        explicit_key=target_encryption_key,
-    )
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
 
     # Residency gate — BEFORE any workspace resolution so the admission Stage-2
@@ -3773,12 +3562,6 @@ def _build_global_index_leased(
                 str(item.entry.workspace_id): item.include_auto for item in prepared
             },
         )
-        from daecore.storage.index_key import plain_sqlite_can_read
-
-        encrypted_index = target_encryption_key is not None
-        if serving.exists():
-            encrypted_index = encrypted_index or not plain_sqlite_can_read(serving)
-
         def _current_semantic_contract():
             return semantic_contract_for_build(
                 config,
@@ -3786,7 +3569,7 @@ def _build_global_index_leased(
                     item.config for item in prepared
                 ),
                 classifier=classifier,
-                encrypted_index=encrypted_index,
+                encrypted_index=True,
                 embedder_bundle_path=embedder_bundle,
                 parser_artifacts=induction_artifacts_from_configs(
                     item.config for item in prepared
@@ -3922,6 +3705,7 @@ def _build_global_index_leased(
                 pointer = gens.commit_generation(
                     src_path,
                     target,
+                    encryption_key=target_encryption_key,
                 )  # quick_check + atomic pointer flip
             from daecore.testing.crashpoints import crashpoint
 
@@ -4081,7 +3865,6 @@ def build_workspace_index(
     )
     if pcfg is None:
         return build_global_index(config, registry)
-    discovered_names = _discovered_source_names(entry, pcfg)
     # Same opt-out the global core reads (~2582): lets an operator force a
     # populated→empty scoped wipe past the fail-closed empty-result guard below.
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
@@ -4109,7 +3892,7 @@ def build_workspace_index(
                 config, target, pcfg, raw,
                 workspace_id=workspace_id, entry=entry,
                 effective_embedder=effective_embedder, effective_dim=effective_dim,
-                discovered_names=discovered_names, allow_empty=allow_empty,
+                allow_empty=allow_empty,
                 started_epoch=build_started_epoch,
                 started_micro=build_started_micro,
             )
@@ -4179,7 +3962,7 @@ def _workspace_refresh_requires_global(config: Config, registry, workspace_id: s
 def _build_workspace_rows_into(
     config: Config, target: Path, pcfg, raw: list[dict], *,
     workspace_id: str, entry, effective_embedder: str, effective_dim: int,
-    discovered_names, allow_empty: bool,
+    allow_empty: bool,
     started_epoch: int | None = None, started_micro: float | None = None,
 ) -> dict:
     """The scoped delete+insert body, run against an uninstalled generation.
@@ -4190,6 +3973,32 @@ def _build_workspace_rows_into(
     conn = storage.open_db(str(target))
     try:
         storage.init_schema(conn, embed_dim=effective_dim)
+        from datetime import UTC, datetime
+
+        from daecore.retrieval.projection import (
+            CorpusProjector,
+            project_sources,
+            read_previous_source_revisions,
+        )
+        from daecore.storage.schema import PROJECTION_VERSION
+
+        projection_epoch = time.time() if started_micro is None else started_micro
+        projection_time = datetime.fromtimestamp(
+            projection_epoch,
+            tz=UTC,
+        ).isoformat().replace('+00:00', 'Z')
+        for chunk in raw:
+            chunk['workspace_id'] = workspace_id
+        project_sources(
+            CorpusProjector(
+                projection_version=PROJECTION_VERSION,
+                observed_at=projection_time,
+                served_from=projection_time,
+                previous_revisions=read_previous_source_revisions(conn),
+            ),
+            raw,
+            pcfg.sources,
+        )
         cache = _read_existing_embeddings(
             conn, embedder_model=effective_embedder, embed_dim=effective_dim,
         )
@@ -4198,7 +4007,6 @@ def _build_workspace_rows_into(
         plan = _plan_facets(
             pcfg, raw, classifier=ws_classifier,
             facet_cache=facet_cache, workspace_id=workspace_id,
-            discovered_source_names=discovered_names,
         )
         plans = [plan] if plan is not None else []
 
@@ -4334,8 +4142,7 @@ def _build_workspace_rows_into(
                 # refuse only populated→empty; a legitimately-new empty
                 # workspace (old empty) still indexes to 0. Mirrors the global
                 # core's whole-index guard (~2606). Roll the (empty) tx back and
-                # raise BEFORE any delete — the graph-ref population later in this
-                # same tx is then simply never reached.
+                # raise before any delete.
                 if not ded_chunks and old and not allow_empty:
                     conn.rollback()
                     raise EmptyRebuildError(
@@ -4349,9 +4156,6 @@ def _build_workspace_rows_into(
                     # FTS5 + vec0 sidecars need explicit DELETE-by-rowid (no FK cascade).
                     cur.execute('DELETE FROM chunks_fts WHERE rowid = ?', (r['rowid'],))
                     cur.execute('DELETE FROM vec_chunks WHERE rowid = ?', (r['rowid'],))
-                    cur.execute(
-                        'DELETE FROM chunk_references WHERE src_chunk_id = ?', (r['id'],),
-                    )
                     cur.execute('DELETE FROM chunks WHERE id = ?', (r['id'],))
 
                 for c, cid in zip(ded_chunks, ded_ids, strict=True):
@@ -4403,21 +4207,6 @@ def _build_workspace_rows_into(
                         json.dumps(inventory, sort_keys=True, separators=(',', ':')),
                     )
 
-                # Graph refs populated INSIDE the corpus tx so the refresh is
-                # atomic with the replacement: a ref-extraction failure after a
-                # separate corpus commit would leave new chunks committed but
-                # old refs deleted with no replacement (and the generation would
-                # still flip, installing that half-state).
-                # `_populate_references_locked` does NOT manage its own tx; if
-                # it raises, the except below rolls the whole
-                # delete/insert/refs unit back and the generation is discarded.
-                n_refs = 0
-                if pcfg.graph.enabled:
-                    # Refs never cross a workspace boundary (full core invariant),
-                    # so re-populating just this workspace's refs is complete.
-                    n_refs = _populate_references_locked(
-                        conn, ded_chunks, ded_ids, pcfg,
-                    )
                 # Census revalidation runs once, at the caller's pre-flip
                 # boundary: the target generation is invisible until the
                 # pointer flip, so committing this tx first is harmless.
@@ -4431,7 +4220,6 @@ def _build_workspace_rows_into(
         return {
             'chunk_count': storage.get_chunk_count(conn),
             'workspace': workspace_id,
-            'references': n_refs,
             'embedded': len(needs),
             'cached': len(ded_ids) - len(needs),
             'scoped': True,
@@ -4460,11 +4248,9 @@ def _record_last_index_duration(db_path: str, duration_ms: float) -> None:
 def _existing_index_is_populated(db_path: str) -> bool:
     """RO probe: does an existing index file have ≥1 chunk row?
 
-    Independent of snapshot success — the empty-rebuild guard MUST refuse
-    to wipe a populated index even if `_maybe_snapshot_existing_index`
-    returned None due to a snapshot copy failure (disk full, EBUSY).
-    Treats corrupt/unreadable as "not populated" to avoid wedging a
-    legitimate rebuild on a broken file.
+    The empty-rebuild guard must refuse to replace a populated serving
+    generation. Treats corrupt/unreadable as "not populated" so a legitimate
+    rebuild can replace a broken file.
     """
     p = Path(db_path)
     from daecore.storage.index_generations import GenerationActivationError, index_exists

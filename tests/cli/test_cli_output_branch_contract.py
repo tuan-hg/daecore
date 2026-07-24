@@ -424,8 +424,9 @@ def test_memory_sync_native_success_uses_exact_requested_channel(
         files_seen=2,
         records_imported=1,
         records_updated=0,
-        records_archived=0,
-        records_pruned=0,
+        records_withdrawn=0,
+        records_pending_removal=0,
+        transient_unavailable_sources=0,
         skipped_unchanged=1,
         skipped_tombstoned=0,
         scanner_flagged=0,
@@ -493,7 +494,7 @@ def test_formatted_memory_leaf_zero_state_uses_exact_data_channel(
         "map": (
             memory_commands.cmd_memory_map,
             SimpleNamespace(
-                json=(fmt == "json"), type=None, tier=None, lifecycle=None,
+                    json=(fmt == "json"), type=None, tier=None, attention=None,
                 workspace=None, flagged=False, all=False, limit=50,
             ),
         ),
@@ -538,43 +539,6 @@ def test_memory_search_hit_uses_exact_data_channel(
         assert json.loads(captured.out)[0]["record"]["content"].startswith("Prefer")
     else:
         assert "Prefer explicit source selection" in captured.out
-
-
-@pytest.mark.parametrize("fmt", ["markdown", "json"])
-def test_memory_conflict_packet_uses_exact_data_channel(
-    monkeypatch, capsys, fmt,
-):
-    packet = {
-        "conflict_id": "conflict-1",
-        "suggested_action": "supersede",
-        "suggested_winner_id": "mem-new",
-        "suggested_loser_id": "mem-old",
-        "suggested_confidence": 0.91,
-        "records": [
-            {
-                "id": "mem-new",
-                "tier": "short",
-                "state": "active",
-                "content": "Use the resolved setup host plan.",
-            }
-        ],
-    }
-    monkeypatch.setattr(memory_commands, "_memory_store", lambda _args: object())
-    monkeypatch.setattr(
-        "daecore.memory.build_conflict_packets", lambda _store: [packet]
-    )
-
-    assert memory_commands.cmd_memory_conflicts(
-        SimpleNamespace(format=fmt)
-    ) == exit_codes.OK
-
-    captured = capsys.readouterr()
-    assert captured.err == ""
-    assert "\x1b[" not in captured.out
-    if fmt == "json":
-        assert json.loads(captured.out)[0]["conflict_id"] == "conflict-1"
-    else:
-        assert captured.out.startswith("## conflict-1")
 
 
 @pytest.mark.parametrize("fmt", ["markdown", "json"])

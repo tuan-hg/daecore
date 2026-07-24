@@ -60,6 +60,7 @@ def iter_workspace_chunk_windows(
     include_auto: bool,
     enrich: bool,
     max_groups: int,
+    projector=None,
 ):
     """Parse the frozen source plan one file at a time."""
     from daecore.parsers import get as get_parser
@@ -91,6 +92,13 @@ def iter_workspace_chunk_windows(
                     chunks = ix._enrich_chunks_after_parse(
                         config, chunks, full_corpus=False
                     )
+                if projector is not None:
+                    workspace_id = str(getattr(config, "workspace_id", "") or "")
+                    if not workspace_id:
+                        raise ValueError("corpus projection requires a workspace id")
+                    for chunk in chunks:
+                        chunk["workspace_id"] = workspace_id
+                    projector.project_source(chunks, source)
                 yield from logical_windows(chunks, max_groups=max_groups)
 
 

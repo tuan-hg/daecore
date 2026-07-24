@@ -28,7 +28,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.config import SecurityConfig, load_config
+from daecore.config import load_config
 from daecore.retrieval import indexer
 from daecore.storage import index_generations as gens
 
@@ -38,7 +38,6 @@ def _stranded_config(tmp_path):
     config = replace(
         load_config(repo_root=tmp_path),
         index_path=tmp_path / 'index.db',
-        security=SecurityConfig(encrypt_at_rest=False),
     )
     base = Path(config.index_path)
     gens.generation_activation_marker(base).write_text('{}', encoding='utf-8')

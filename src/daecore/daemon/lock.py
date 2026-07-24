@@ -33,8 +33,10 @@ import sys
 from pathlib import Path
 
 from daecore._exclusive_lock import (
-    LockHeldError,
     _WIN32_LOCK_BYTE,
+    LockHeldError,
+)
+from daecore._exclusive_lock import (
     acquire_exclusive as _acquire_exclusive,
 )
 

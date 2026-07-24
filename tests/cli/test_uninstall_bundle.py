@@ -57,7 +57,7 @@ def _isolate_legacy_keychain_probe(monkeypatch):
         ),
     )
 
-def _make_home(tmp: Path, *, legacy: bool = False, keystore: bool = True) -> Path:
+def _make_home(tmp: Path, *, keystore: bool = True) -> Path:
     """Build a realistic Daecore home: an encrypted store + sealed key + a pile
     of system artifacts that the reducer must remove."""
     home = tmp / '.daecore'
@@ -81,10 +81,6 @@ def _make_home(tmp: Path, *, legacy: bool = False, keystore: bool = True) -> Pat
     (home / 'backups').mkdir()
     (home / 'runtime').mkdir()
     (home / 'runtime' / 'current').write_text('daecore-1')
-    if legacy:
-        mem = home / 'memory'
-        mem.mkdir()
-        (mem / 'records.jsonl').write_text('{"schema_version": 1}\n{"x": 2}\n')
     return home
 
 
@@ -159,13 +155,13 @@ def test_reduce_preserves_store_and_keystore_removes_system(tmp_path):
     assert not (home / 'runtime').exists()
 
 
-def test_reduce_preserves_legacy_memory_store(tmp_path):
-    # Shared truth-set guard (paths.memory_store_dirs): a legacy memory/*.jsonl
-    # store must survive — the reducer must not silently eat a layout the
-    # presence probe calls a store.
-    home = _make_home(tmp_path, legacy=True)
+def test_reduce_removes_retired_plaintext_residue(tmp_path):
+    home = _make_home(tmp_path)
+    residue = home / 'memory' / 'records.jsonl'
+    residue.parent.mkdir()
+    residue.write_text('{"retired": true}\n')
     uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
-    assert (home / 'memory' / 'records.jsonl').exists()
+    assert not residue.exists()
 
 
 def test_reduce_without_keystore_still_preserves_store(tmp_path):
@@ -661,13 +657,6 @@ def test_count_null_when_no_key(tmp_path, monkeypatch):
     home = _make_home(tmp_path)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
     assert uninstall.count_bundle_records(home) is None  # never raises
-
-
-def test_count_legacy_plaintext(tmp_path, monkeypatch):
-    home = _make_home(tmp_path, legacy=True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    # 2 non-blank lines counted from the legacy records.jsonl, no key needed.
-    assert uninstall.count_bundle_records(home) == 2
 
 
 # --------------------------------------------------------------------------
@@ -1679,19 +1668,16 @@ def test_cmd_uninstall_renders_sentinel_skip_line(tmp_path, monkeypatch, capsys)
 
 def _split_home(tmp_path):
     """Build a split-home fixture: system home A (a full realistic install,
-    via `_make_home`) plus an UNRELATED external parent B holding a legacy
+    via `_make_home`) plus an UNRELATED external parent B holding an encrypted
     memory store and a sibling file that has nothing to do with Daecore."""
     system_home = _make_home(tmp_path)
     external_parent = tmp_path / 'external-parent'
-    external_memory = external_parent / 'memory'
-    external_memory.mkdir(parents=True)
-    (external_memory / 'records.jsonl').write_text(
-        '{"id": "a", "schema_version": 1}\n{"id": "b", "schema_version": 1}\n',
-        encoding='utf-8',
-    )
+    external_store = external_parent / 'projects' / 'default'
+    external_store.mkdir(parents=True)
+    (external_store / 'store.enc').write_bytes(b'EXTERNAL-ENC')
     sibling = external_parent / 'sibling.txt'
     sibling.write_text('unrelated file living next to the relocated store', encoding='utf-8')
-    return system_home, external_parent, external_memory, sibling
+    return system_home, external_parent, external_store, sibling
 
 
 def test_cmd_uninstall_purge_split_home_purges_external_store_precisely(
@@ -1702,10 +1688,10 @@ def test_cmd_uninstall_purge_split_home_purges_external_store_precisely(
     # bytes under B must be removed precisely, (c) A (the system home) must
     # still be rmtree'd wholesale, exactly as an unsplit purge would.
     from daecore.cli import setup_commands
-    system_home, external_parent, external_memory, sibling = _split_home(tmp_path)
+    system_home, external_parent, external_store, sibling = _split_home(tmp_path)
 
     monkeypatch.setattr('daecore.paths.home', lambda: system_home)
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(external_memory))
+    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(external_parent / 'memory'))
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
@@ -1728,7 +1714,7 @@ def test_cmd_uninstall_purge_split_home_purges_external_store_precisely(
         'unrelated file living next to the relocated store'
     )
     # (b) the external store's bytes are gone, precisely.
-    assert not external_memory.exists()
+    assert not external_store.exists()
     # (c) the system home is rmtree'd wholesale, same as an unsplit purge.
     assert not system_home.exists()
 
@@ -1770,13 +1756,13 @@ def test_cmd_uninstall_default_split_home_preserves_external_store_and_counts_it
     # inspected for reduction); the manifest's record count must reflect B's
     # real content instead of silently reading zero from A.
     from daecore.cli import setup_commands
-    system_home, external_parent, external_memory, sibling = _split_home(tmp_path)
+    system_home, external_parent, external_store, sibling = _split_home(tmp_path)
 
     monkeypatch.setattr('daecore.paths.home', lambda: system_home)
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(external_memory))
+    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(external_parent / 'memory'))
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    monkeypatch.setattr(uninstall, 'count_bundle_records', lambda *_args, **_kwargs: 2)
     import daecore.daemon.auto_update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
 
@@ -1784,8 +1770,8 @@ def test_cmd_uninstall_default_split_home_preserves_external_store_and_counts_it
 
     assert rc == 0
     # B is completely untouched -- not even reduced or swept.
-    assert external_memory.exists()
-    assert (external_memory / 'records.jsonl').exists()
+    assert external_store.exists()
+    assert (external_store / 'store.enc').read_bytes() == b'EXTERNAL-ENC'
     assert sibling.exists()
     # A is reduced to its own bundle, as usual.
     assert not (system_home / 'index.db.gen-0001').exists()
@@ -1812,7 +1798,7 @@ def test_cmd_uninstall_purge_split_home_preserves_foreign_keystore_and_manifest(
     # foreign-shaped stand-ins -- that would silently drop the distinguishing
     # signal this test exists to pin.
     from daecore.cli import setup_commands
-    system_home, external_parent, external_memory, sibling = _split_home(tmp_path)
+    system_home, external_parent, external_store, sibling = _split_home(tmp_path)
 
     foreign_ks = external_parent / '.keystore'
     foreign_ks.mkdir()
@@ -1830,7 +1816,7 @@ def test_cmd_uninstall_purge_split_home_preserves_foreign_keystore_and_manifest(
     )
 
     monkeypatch.setattr('daecore.paths.home', lambda: system_home)
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(external_memory))
+    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(external_parent / 'memory'))
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
@@ -1853,7 +1839,7 @@ def test_cmd_uninstall_purge_split_home_preserves_foreign_keystore_and_manifest(
     assert foreign_manifest['daecore_version'] == '9.9.9'
     assert sibling.exists()
     # The recognised store under the external parent is still purged precisely.
-    assert not external_memory.exists()
+    assert not external_store.exists()
     # The SYSTEM home -- including its own genuinely-Daecore-owned keystore and
     # the manifest just seeded there -- is wiped wholesale, same as an
     # unsplit purge.

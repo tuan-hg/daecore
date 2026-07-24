@@ -70,8 +70,7 @@ def _check_unknown_env_vars() -> DoctorFinding:
     any ``DAECORE_*`` keys present in ``os.environ`` that the registry
     does not know about.
 
-    Also surfaces deprecated-but-set entries — the user gets a single
-    line per offending name with the deprecation date.
+    Retired names are unknown rather than silently accepted.
     """
     try:
         from daecore import envconf
@@ -79,17 +78,11 @@ def _check_unknown_env_vars() -> DoctorFinding:
         return DoctorFinding('env-vars', 'SKIP', 'envconf module not importable')
 
     unknown = envconf.unknown_env_vars()
-    deprecated = envconf.deprecated_in_use()
 
-    if not unknown and not deprecated:
+    if not unknown:
         return DoctorFinding('env-vars', 'OK', 'all DAECORE_* env vars are registered')
 
-    parts: list[str] = []
-    if unknown:
-        parts.append(f'unknown: {", ".join(unknown)}')
-    if deprecated:
-        parts.append(f'deprecated-in-use: {", ".join(deprecated)}')
-    return DoctorFinding('env-vars', 'WARN', '; '.join(parts))
+    return DoctorFinding('env-vars', 'WARN', f'unknown: {", ".join(unknown)}')
 
 
 def _check_scanner_flagged() -> DoctorFinding:

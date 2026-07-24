@@ -1,4 +1,4 @@
-"""Lifecycle engine: state transitions, scoring, facet stamps, and edge maintenance.
+"""Lifecycle engine: visibility, attention, scoring, stamps, and edges.
 
 The Engine operates on a MemoryStore owner for locking and a backend adapter
 for file I/O. All locking is acquired via ``store._locked()`` so that tests
@@ -13,23 +13,23 @@ from enum import Enum
 from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
-from daecore.memory.coordinates import (
-    DEFAULT_ACTION_VECTOR as _DEFAULT_ACTION_VECTOR,
+from daecore.memory.coordinate_runtime import (
+    AttentionEvent,
+    apply_attention_event,
+    apply_strength_event,
+    stamp_origin,
 )
 from daecore.memory.coordinates import (
-    DEFAULT_MEMORY_KIND as _DEFAULT_MEMORY_KIND,
+    Attention,
 )
 from daecore.memory.coordinates import (
     CodeAnchor as _CodeAnchor,
 )
 from daecore.memory.coordinates import (
-    ContentType as _ContentType,
-)
-from daecore.memory.coordinates import (
     primary_content_type as _primary_content_type,
 )
 from daecore.memory.decay import current_strength
-from daecore.memory.policy import ACTIVATABLE_STATES, TERMINAL_STATES, clamp_half_life
+from daecore.memory.policy import clamp_half_life, is_activatable
 from daecore.memory.schema import (
     TIER_CONTENT_BYTE_LIMITS,
     TIER_DEFAULT_HALF_LIFE_HOURS,
@@ -39,13 +39,12 @@ from daecore.memory.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
-    MemoryState,
     MemoryTier,
     derive_facet_confidence,
     memory_edge_id,
     memory_id,
     normalize_query,
-    tier_for_types,
+    tier_for_content_types,
     utc_now,
 )
 from daecore.memory.validation import validate_record as _validate_record
@@ -109,8 +108,7 @@ def _remember_output(
     return record
 
 # Sentinel distinguishing "caller supplied no workspace origin" (resolve it from
-# the active-workspace pointer -- the legacy path for direct callers like the
-# rewrite migration and tests) from "caller supplied an explicit origin, possibly
+# the active-workspace pointer for direct callers) from "caller supplied an explicit origin, possibly
 # None" (the WAL drain threading a per-request-resolved workspace_id, where None
 # means 'no active workspace', not 'unknown'). Without this, a None from the
 # drain would fall back to the pointer and re-introduce the async-drain
@@ -198,12 +196,8 @@ _CORROBORATION_ORIGINS_CAP = 64
 # hot record reinforced from many reworded writes can't bloat its metadata.
 _ALTERNATE_PHRASINGS_CAP = 32
 
-# Promotion threshold for `candidate → active`: recall under at least two
-# distinct normalized queries.
-_PROMOTION_DISTINCT_QUERIES_THRESHOLD = 2
-
-# Event types that bump `recall_count` and therefore admit a query string
-# into the distinct-query gate. Matches the set enumerated inside `activate`.
+# Event types that record delivery/query telemetry. Delivery is deliberately
+# not an attention-promotion signal in the current policy.
 _QUERY_BEARING_EVENT_TYPES = frozenset({
     MemoryEventType.RECALLED,
     MemoryEventType.BRIEF,
@@ -213,16 +207,15 @@ _QUERY_BEARING_EVENT_TYPES = frozenset({
 })
 
 ACTIVATION_PROFILES: dict[MemoryEventType, tuple[float, float]] = {
-    MemoryEventType.RECALLED: (0.03, 1.03),
-    MemoryEventType.BRIEF: (0.08, 1.08),
-    MemoryEventType.USED: (0.15, 1.15),
-    MemoryEventType.VALIDATED: (0.25, 1.25),
+    MemoryEventType.RECALLED: (0.0, 1.0),
+    MemoryEventType.BRIEF: (0.0, 1.0),
+    MemoryEventType.USED: (0.0, 1.0),
+    MemoryEventType.VALIDATED: (0.0, 1.0),
     MemoryEventType.CONTRADICTED: (-0.20, 0.92),
-    MemoryEventType.SYNTHESIZED: (0.20, 1.20),
-    MemoryEventType.DECAYED: (0.0, 1.0),
-    MemoryEventType.EXPIRED: (0.0, 1.0),
-    MemoryEventType.ARCHIVED: (0.0, 1.0),
-    MemoryEventType.RESOLVED: (0.05, 1.05),
+    MemoryEventType.SYNTHESIZED: (0.0, 1.0),
+    MemoryEventType.STRENGTH_DECAYED: (0.0, 1.0),
+    MemoryEventType.DORMANCY: (0.0, 1.0),
+    MemoryEventType.RESOLVED: (0.0, 1.0),
 }
 
 
@@ -302,13 +295,10 @@ class Engine:
         records = list(self._b._read_records().values())
         if include_inactive:
             return records
-        inactive = {
-            MemoryState.EXPIRED,
-            MemoryState.ARCHIVED,
-            MemoryState.SUPERSEDED,
-            MemoryState.QUARANTINED,
-        }
-        return [r for r in records if r.state not in inactive]
+        return [
+            record for record in records
+            if record.is_current and record.attention is not Attention.DORMANT
+        ]
 
     def iter_record_batches(
         self,
@@ -317,15 +307,13 @@ class Engine:
         batch_size: int = 256,
     ):
         """Yield bounded record windows using the backend's streaming reader."""
-        inactive = {
-            MemoryState.EXPIRED,
-            MemoryState.ARCHIVED,
-            MemoryState.SUPERSEDED,
-            MemoryState.QUARANTINED,
-        }
         for batch in self._b.iter_record_batches(batch_size=batch_size):
             if not include_inactive:
-                batch = [record for record in batch if record.state not in inactive]
+                batch = [
+                    record for record in batch
+                    if record.is_current
+                    and record.attention is not Attention.DORMANT
+                ]
             if batch:
                 yield batch
 
@@ -412,7 +400,7 @@ class Engine:
         active_ids = sorted({
             record_id for record_id in record_ids
             if (record := records.get(record_id)) is not None
-            and record.state in ACTIVATABLE_STATES
+            and is_activatable(record)
         })
         if len(active_ids) < 2:
             return self._b._read_edges(), []
@@ -474,8 +462,8 @@ class Engine:
         *,
         tags: list[str] | None,
         evidence: dict[str, Any] | None,
-        source: str,
-        resolved_origin: str,
+        origin: str,
+        origin_subtype: str | None,
         created_at,
         reason: str,
         alternate_phrasing: str | None = None,
@@ -505,9 +493,8 @@ class Engine:
         # independently written it. Increment only on a genuinely NEW origin — a
         # same-origin re-remember must not bump it. This is an observed signal;
         # it does NOT touch facet confidence and nothing reads it for
-        # ranking yet. The origin definition here is IDENTICAL to the one the
-        # content-rekey migration uses, so a migrated count and live increments
-        # agree.
+        # ranking yet. This is the canonical live-write attribution rule, so
+        # duplicate detection and new-record creation count origins identically.
         # Origin = the per-request workspace threaded from the write request
         # (resolved from the relay cwd at request time), so a re-remember from
         # repo B is attributed to B even while the daemon pointer rests on repo
@@ -539,8 +526,8 @@ class Engine:
                 target.metadata['corroboration_origins'] = seen_origins
         history = list(target.metadata.get('producer_history', []))
         history.append({
-            'source': source,
-            'source_origin': resolved_origin,
+            'origin': origin,
+            'origin_subtype': origin_subtype,
             'ts': created_at.isoformat(),
         })
         if len(history) > _PRODUCER_HISTORY_CAP:
@@ -602,7 +589,7 @@ class Engine:
         target = records.get(matched_id)
         if target is None:
             return None, None
-        if target.state not in ACTIVATABLE_STATES or target.state in TERMINAL_STATES:
+        if not is_activatable(target):
             return None, None
         return target, None
 
@@ -611,30 +598,21 @@ class Engine:
         content: str,
         *,
         tier: MemoryTier | str | None = None,
-        source: str = 'agent',
-        types: list[str] | None = None,
+        producer_kind: str = 'agent_write',
+        producer_id: str = 'agent',
+        content_types: list[str] | None = None,
         tags: list[str] | None = None,
         evidence: dict[str, Any] | None = None,
         now=None,
-        state: MemoryState = MemoryState.ACTIVE,
+        attention: Attention | str = Attention.CANDIDATE,
         linked_memory_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         content_byte_limit: int | None = None,
         overload_threshold: int = DEFAULT_OVERLOAD_THRESHOLD,
         overload_window_hours: float = DEFAULT_OVERLOAD_WINDOW_HOURS,
-        source_origin: str | None = None,
-        _stamped_source: str | None = None,
         scanner_flagged: bool = False,
         scanner_unavailable: bool = False,
-        # Multi-axis coordinate fields. Defaults are derived from
-        # content_type / types[0] at write time so records are fully classified
-        # on first commit without requiring callers to specify every axis.
         content_type: str | None = None,
-        epistemic_class: str | None = None,
-        lifecycle_state: str | None = None,
-        validation_status: str | None = None,
-        action_vector: str | None = None,
-        memory_kind: str | None = None,
         zone: str | None = None,
         code_anchors: list[dict[str, Any]] | None = None,
         valid_at=None,
@@ -642,7 +620,7 @@ class Engine:
         observed_at=None,
         superseded_at=None,
         # Classifier stamp provenance. Callers that already classified the
-        # content (the re-stamp migration, the index projector round-trip)
+        # content (restoration/import and the index projector round-trip)
         # pass these through; free-form writes get them from the write-path
         # classifier below.
         facet_posteriors: dict[str, float] | None = None,
@@ -653,70 +631,61 @@ class Engine:
         # relay-stamped cwd and threaded through the WAL (see the remember MCP
         # tool). Unset for direct callers -> resolve from the pointer below.
         workspace_id=_WORKSPACE_UNSET,
+        _defer_visibility: bool = False,
         _return_result: bool = False,
     ) -> MemoryRecord | RememberWriteResult:
         # Classify-only write policy: the
         # comprehension classifier is the SOLE source of a written record's
         # content_types. A precomputed stamp (facet_posteriors passed in — the
         # internal re-stamp / index-projector round-trip) is honored verbatim
-        # with its paired `types`; every other write is classified from the
-        # content. A bare `types=` WITHOUT precomputed posteriors is ignored:
+        # with its paired `content_types`; every other write is classified from
+        # the content. A bare `content_types=` WITHOUT precomputed posteriors is ignored:
         # an agent cannot declare a facet, and the classifier owns the routing.
         # An empty posterior map is treated as absent (→ classify), never a
         # restamp-pending routed record.
         if facet_posteriors:
-            resolved_types = list(types) if types else ['observation']
+            resolved_content_types = (
+                list(content_types) if content_types else ['observation']
+            )
         else:
-            # A bare `types=` (legacy WAL records, pre-classify-on-write
-            # callers) never routes, but it IS caller provenance — preserve it
-            # in declared_types instead of dropping it, unless the caller
-            # supplied declared_types explicitly.
-            if types and not declared_types:
-                declared_types = list(types)
+            # A caller-provided facet set without a classifier stamp never
+            # routes, but it is provenance. Preserve it in declared_types unless
+            # the caller supplied that provenance explicitly.
+            if content_types and not declared_types:
+                declared_types = list(content_types)
             # Free-form write: classify. Fail-soft — an unconfigured or failing
             # classifier degrades to the observation residual, never blocks
             # the write.
-            resolved_types = ['observation']
+            resolved_content_types = ['observation']
             clf = _get_write_classifier()
             if clf is not None:
                 try:
                     stamps = clf.classify(content)
-                    resolved_types = list(stamps.content_types)
+                    resolved_content_types = list(stamps.content_types)
                     facet_posteriors = stamps.posteriors
                     classifier_version = stamps.classifier_version
                     tau_version = stamps.tau_version
                 except Exception:  # noqa: BLE001 — classify must never block a write
-                    resolved_types = ['observation']
-        # Auto-tier from types when caller didn't pin one. Explicit `tier=`
+                    resolved_content_types = ['observation']
+        # Auto-tier from content types when caller didn't pin one. Explicit `tier=`
         # always wins. Single source of truth for the mapping is
-        # schema.tier_for_types — recall-side composers may need the same
+        # schema.tier_for_content_types — recall-side composers may need the same
         # rule to surface tier-aware bundles.
         if tier is None:
-            tier = tier_for_types(resolved_types)
+            tier = tier_for_content_types(resolved_content_types)
         facet_confidence = derive_facet_confidence(
-            resolved_types,
+            resolved_content_types,
             facet_posteriors,
             classifier_version,
             tau_version,
         )
 
-        # Resolve `source` + `source_origin` across three provenance branches:
-        # `_stamped_source` set → server stamped from MCP clientInfo (trustworthy)
-        # caller-overridden `source`  → 'override' (captured but not trusted as
-        #                               cross-agent attribution)
-        # neither                     → 'unknown' (no attribution available)
-        # An explicit `source_origin=` from the caller wins over the inferred
-        # value; that is how the MCP-side helper labels stamps unambiguously.
-        if _stamped_source is not None:
-            source = _stamped_source
-            inferred_origin = 'stamped'
-        elif source != 'agent':
-            inferred_origin = 'override'
-        else:
-            inferred_origin = 'unknown'
-        resolved_origin = source_origin if source_origin is not None else inferred_origin
-
         tier = MemoryTier(tier)
+        attention = Attention(attention)
+        origin, origin_subtype = stamp_origin(
+            producer_kind,
+            producer=producer_id,
+        )
         created_at = now or utc_now()
         metadata = dict(metadata or {})
         content, content_budget = _constrain_content(
@@ -725,8 +694,7 @@ class Engine:
         )
         if content_budget:
             metadata['content_budget'] = content_budget
-            if state == MemoryState.ACTIVE:
-                state = MemoryState.CANDIDATE
+            attention = Attention.CANDIDATE
         record_id = memory_id(content)
         if scanner_flagged:
             # Persist the scanner verdict on the durable record so
@@ -747,8 +715,8 @@ class Engine:
                     existing,
                     tags=tags,
                     evidence=evidence,
-                    source=source,
-                    resolved_origin=resolved_origin,
+                    origin=origin,
+                    origin_subtype=origin_subtype,
                     created_at=created_at,
                     reason='duplicate remember reinforced existing memory',
                     workspace_id=workspace_id,
@@ -783,8 +751,8 @@ class Engine:
                         matched,
                         tags=tags,
                         evidence=evidence,
-                        source=source,
-                        resolved_origin=resolved_origin,
+                        origin=origin,
+                        origin_subtype=origin_subtype,
                         created_at=created_at,
                         reason='near-duplicate remember reinforced existing memory',
                         alternate_phrasing=content,
@@ -819,32 +787,13 @@ class Engine:
             if overload['overloaded']:
                 pressure = overload['pressure']
                 metadata['overload'] = overload
-                if state == MemoryState.ACTIVE:
-                    state = MemoryState.CANDIDATE
+                attention = Attention.CANDIDATE
                 strength = TIER_DEFAULT_STRENGTH[tier] * max(0.25, 1.0 - (0.75 * pressure))
                 base_for_overload = half_life if half_life is not None else TIER_DEFAULT_HALF_LIFE_HOURS[tier]
                 half_life = base_for_overload * max(0.10, 1.0 - (0.85 * pressure))
-            # Resolve multi-axis coordinate defaults before construction so the
-            # record is fully classified on first write. Explicit caller values
-            # win; absent fields fall back to content_type-driven defaults
-            # validate_record() then enforces enum membership
-            # before any bytes reach disk.
-            resolved_content_type = content_type or _primary_content_type(resolved_types)
-            resolved_action_vector = action_vector
-            resolved_memory_kind = memory_kind
-            if resolved_content_type is not None:
-                try:
-                    ct_enum = _ContentType(resolved_content_type)
-                    if resolved_action_vector is None:
-                        av = _DEFAULT_ACTION_VECTOR.get(ct_enum)
-                        if av is not None:
-                            resolved_action_vector = av.value
-                    if resolved_memory_kind is None:
-                        mk = _DEFAULT_MEMORY_KIND.get(ct_enum)
-                        if mk is not None:
-                            resolved_memory_kind = mk.value
-                except ValueError:
-                    pass
+            resolved_content_type = (
+                content_type or _primary_content_type(resolved_content_types)
+            )
             resolved_observed_at = observed_at if observed_at is not None else created_at
             # observed_at must not regress per daemon installation.
             # Clamp forward against the most-recent observed_at already on disk so
@@ -857,7 +806,7 @@ class Engine:
             # legitimate cross-machine restore signal — accept the write but
             # raise bi_temporal_skew_detected so an operator can review the
             # restored snapshot for drift. The flag rides on the CREATED event
-            # metadata so it persists across daemon restarts via events.jsonl.
+            # metadata in the encrypted store, so it survives daemon restarts.
             skew_detected = valid_at is not None and valid_at < resolved_observed_at
             resolved_zone = zone or 'unanchored'
             resolved_code_anchors = list(code_anchors or [])
@@ -878,10 +827,10 @@ class Engine:
                 id=record_id,
                 content=content,
                 tier=tier,
-                state=state,
-                source=source,
-                source_origin=resolved_origin,
-                types=list(resolved_types),
+                attention=attention,
+                origin=origin,
+                origin_subtype=origin_subtype,
+                content_types=list(resolved_content_types),
                 facet_confidence=facet_confidence,
                 strength=strength,
                 base_half_life_hours=half_life,
@@ -893,15 +842,10 @@ class Engine:
                 linked_memory_ids=list(linked_memory_ids or []),
                 metadata=metadata,
                 content_type=resolved_content_type,
-                epistemic_class=epistemic_class,
-                lifecycle_state=lifecycle_state or 'active',
-                validation_status=validation_status or 'unverified',
-                action_vector=resolved_action_vector,
-                memory_kind=resolved_memory_kind,
                 zone=resolved_zone,
                 code_anchors=resolved_code_anchors,
                 valid_at=valid_at,
-                invalid_at=invalid_at,
+                invalid_at=(created_at if _defer_visibility else invalid_at),
                 observed_at=resolved_observed_at,
                 superseded_at=superseded_at,
                 facet_posteriors=dict(facet_posteriors) if facet_posteriors else None,
@@ -929,18 +873,11 @@ class Engine:
                 if facet_posteriors and classifier_version
                 else None
             )
-            commit_remember = getattr(self._b, 'commit_remember', None)
-            if callable(commit_remember):
-                commit_remember(
-                    record,
-                    created_event,
-                    stamp_entry=stamp_entry,
-                )
-            else:
-                self._b._write_records(records)
-                self._b._append_event_unlocked(created_event)
-                if stamp_entry is not None:
-                    self._append_stamp_ledger_entry(stamp_entry)
+            self._b.commit_remember(
+                record,
+                created_event,
+                stamp_entry=stamp_entry,
+            )
             return _remember_output(
                 record,
                 RememberDisposition.CREATED,
@@ -956,32 +893,9 @@ class Engine:
             'classifier_version': record.classifier_version,
             'tau_version': record.tau_version,
             'posteriors': record.facet_posteriors,
-            'content_types': list(record.types),
+            'content_types': list(record.content_types),
             'content': record.content,
         }
-
-    def _append_stamp_ledger_entry(self, entry: dict[str, Any]) -> None:
-        """Append one classifier-stamp sample to the sealed-banking ledger.
-
-        Every classifier stamp over live traffic is banked — text plus the
-        full posterior map plus artifact/τ versions — so future sealed
-        evaluation sets can be drawn from real ingest under a frozen judge
-        protocol (judges see the text, never the stamps). Append-only JSONL
-        next to the records file; failures are swallowed because banking
-        must never block a write.
-        """
-        try:
-            encrypted_append = getattr(self._b, 'append_stamp_ledger', None)
-            if callable(encrypted_append):
-                encrypted_append(entry)
-                return
-            import json as _json
-            from pathlib import Path as _Path
-            ledger = _Path(self._store.memory_dir) / 'stamp_ledger.jsonl'
-            with open(ledger, 'a', encoding='utf-8') as f:
-                f.write(_json.dumps(entry, ensure_ascii=False) + '\n')
-        except Exception:  # noqa: BLE001 — banking must never block a write
-            pass
 
     def activate(
         self,
@@ -993,6 +907,7 @@ class Engine:
         coactivated_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         query: str | None = None,
+        operator_attributed: bool = False,
     ) -> MemoryRecord:
         event_type = MemoryEventType(event_type)
         with self._store._locked():
@@ -1006,6 +921,7 @@ class Engine:
                 coactivated_ids=coactivated_ids,
                 metadata=metadata,
                 query=query,
+                operator_attributed=operator_attributed,
             )
 
     def _activate_locked(
@@ -1019,27 +935,52 @@ class Engine:
         coactivated_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         query: str | None = None,
+        operator_attributed: bool = False,
     ) -> MemoryRecord:
         """Apply one activation while the owner already holds the store lock."""
         at = now or utc_now()
         record = records[record_id]
-        if record.state not in ACTIVATABLE_STATES or record.state in TERMINAL_STATES:
+        if not is_activatable(record):
             self._b._append_event_unlocked(MemoryEvent(
                 record_id=record.id,
                 event_type=MemoryEventType.BLOCKED,
                 created_at=at,
-                reason=reason or f'activation blocked for {record.state.value} memory',
+                reason=reason or 'activation blocked for non-current or dormant memory',
                 metadata={
                     'requested_event_type': event_type.value,
-                    'state': record.state.value,
+                    'attention': record.attention.value,
+                    'is_current': record.is_current,
                     **dict(metadata or {}),
                 },
             ))
             return record
 
+        if (
+            event_type in {MemoryEventType.USED, MemoryEventType.VALIDATED}
+            and not operator_attributed
+        ):
+            raise ValueError(
+                f'{event_type.value} activation requires explicit operator attribution'
+            )
+
         delta, multiplier = ACTIVATION_PROFILES.get(event_type, (0.0, 1.0))
         record.strength = current_strength(record, now=at)
-        record.strength = max(0.0, min(1.0, record.strength + delta))
+        if event_type in {MemoryEventType.USED, MemoryEventType.VALIDATED}:
+            strength_transition = apply_strength_event(
+                strength=record.strength,
+                facet_confidence=record.facet_confidence,
+                event_type=(
+                    'operator_validated'
+                    if event_type is MemoryEventType.VALIDATED
+                    else 'operator_used'
+                ),
+                operator_attributed=operator_attributed,
+            )
+            delta = strength_transition.strength - record.strength
+            record.strength = strength_transition.strength
+            record.facet_confidence = strength_transition.facet_confidence
+        else:
+            record.strength = max(0.0, min(1.0, record.strength + delta))
         record.base_half_life_hours = clamp_half_life(
             record.tier,
             record.base_half_life_hours * multiplier,
@@ -1057,11 +998,7 @@ class Engine:
                         record.distinct_recall_queries = (
                             record.distinct_recall_queries[-_DISTINCT_QUERIES_CAP:]
                         )
-        if event_type in {
-            MemoryEventType.USED,
-            MemoryEventType.VALIDATED,
-            MemoryEventType.SYNTHESIZED,
-        }:
+        if event_type in {MemoryEventType.USED, MemoryEventType.VALIDATED}:
             record.successful_use_count += 1
         if event_type == MemoryEventType.VALIDATED:
             record.validated_use_count += 1
@@ -1074,23 +1011,37 @@ class Engine:
         if metadata:
             record.metadata.update(metadata)
 
-        promotion_metadata: dict[str, Any] | None = None
-        if (
-            event_type in _QUERY_BEARING_EVENT_TYPES
-            and record.state == MemoryState.CANDIDATE
-            and len(record.distinct_recall_queries)
-            >= _PROMOTION_DISTINCT_QUERIES_THRESHOLD
-        ):
-            record.state = MemoryState.ACTIVE
-            promotion_metadata = {
-                'state_transition': 'candidate->active',
-                'gate': 'distinct_queries',
-                'distinct_query_count': len(record.distinct_recall_queries),
-            }
+        attention_metadata: dict[str, Any] = {}
+        if event_type in {MemoryEventType.RECALLED, MemoryEventType.BRIEF}:
+            transition = apply_attention_event(
+                record.attention.value,
+                AttentionEvent(
+                    event_type=(
+                        'delivered_recall'
+                        if event_type is MemoryEventType.RECALLED
+                        else 'delivered_brief'
+                    ),
+                    created_at=at,
+                ),
+            )
+            attention_metadata['attention_credit'] = transition.no_credit_reason
+        elif event_type is MemoryEventType.VALIDATED:
+            transition = apply_attention_event(
+                record.attention.value,
+                AttentionEvent(
+                    event_type='operator_established',
+                    created_at=at,
+                    operator_authorized=True,
+                ),
+            )
+            if transition.changed:
+                attention_metadata['attention_transition'] = (
+                    f'{record.attention.value}->{transition.attention}'
+                )
+                record.attention = Attention(transition.attention)
         records[record_id] = record
         event_metadata = dict(metadata or {})
-        if promotion_metadata:
-            event_metadata.update(promotion_metadata)
+        event_metadata.update(attention_metadata)
         event = MemoryEvent(
             record_id=record.id,
             event_type=event_type,

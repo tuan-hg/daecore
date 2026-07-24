@@ -103,24 +103,26 @@ class CoordinateVectorTests(unittest.TestCase):
         self.assertIn('coordinates', ev)
 
     def test_coordinates_empty_when_no_axes_present(self) -> None:
-        # A memory-class row with no authority and no facet/lifecycle/zone data
-        # yields an empty vector — nothing is fabricated. (A corpus row defaults
-        # to canonical via the bridge, so `written` is the truly-null case.)
-        self.assertEqual(self._coords(memory_class='written'), {})
+        self.assertEqual(self._coords(), {})
 
     def test_full_vector_surfaced_from_row(self) -> None:
         coords = self._coords(
             content_types=['decision', 'trap'],
             facet_posteriors={'decision': 0.82, 'trap': 0.4, 'mechanism': 0.1},
-            authority='local',
-            lifecycle_state='active',
+            origin='imported',
+            origin_subtype='claude',
+            standing='provisional',
+            governance='mirrored',
+            attention='established',
             zone='api',
             valid_at='2026-01-01', invalid_at=None,
         )
         self.assertEqual(coords['content_types'], ['decision', 'trap'])
-        self.assertEqual(coords['epistemic_class'], 'imported')  # local -> imported
-        self.assertEqual(coords['authority'], 'local')
-        self.assertEqual(coords['lifecycle'], 'active')
+        self.assertEqual(coords['origin'], 'imported')
+        self.assertEqual(coords['origin_subtype'], 'claude')
+        self.assertEqual(coords['standing'], 'provisional')
+        self.assertEqual(coords['governance'], 'mirrored')
+        self.assertEqual(coords['attention'], 'established')
         self.assertEqual(coords['zone'], 'api')
         self.assertEqual(
             coords['valid_interval'], {'valid_at': '2026-01-01', 'invalid_at': None}
@@ -145,47 +147,38 @@ class CoordinateVectorTests(unittest.TestCase):
         )
         self.assertEqual(coords['facet_posteriors'], {'decision': 0.5})
 
-    def test_unstamped_corpus_is_canonical_via_bridge(self) -> None:
-        # No authority + corpus (the default class) -> canonical, mirroring the
-        # ranker's None->canonical corpus bridge. Bridge output, not fabrication.
-        coords = self._coords(content_types=['mechanism'])  # no authority key
-        self.assertEqual(coords['epistemic_class'], 'canonical')
-        self.assertNotIn('authority', coords)  # raw authority absent -> omitted
+    def test_missing_attribution_is_not_fabricated(self) -> None:
+        coords = self._coords(content_types=['mechanism'])
+        self.assertNotIn('origin', coords)
+        self.assertNotIn('standing', coords)
 
-    def test_unstamped_memory_omits_epistemic_class(self) -> None:
-        # A memory-class row with no authority and no stored class carries no
-        # provenance signal — the axis stays null (omitted), NOT canonical.
-        coords = self._coords(memory_class='written', content_types=['decision'])
-        self.assertNotIn('epistemic_class', coords)
-
-    def test_resolved_epistemic_class_from_row_is_preferred(self) -> None:
-        # _to_result resolves the fine-grained stored class onto memory rows
-        # (e.g. 'confirmed'); the evidence vector surfaces it, not the coarse
-        # authority bridge.
+    def test_superseded_by_is_not_a_coordinate(self) -> None:
         coords = self._coords(
-            epistemic_class='confirmed', memory_class='written', authority='generated'
+            superseded_by='mem-next',
+            valid_at='2026-01-01',
+            invalid_at='2026-02-01',
         )
-        self.assertEqual(coords['epistemic_class'], 'confirmed')
-
-    def test_superseded_by_is_not_emitted_in_v1(self) -> None:
-        # V1 descope: the supersession edge is not projected onto retrieval
-        # rows; lifecycle carries the terminal signal instead.
-        coords = self._coords(lifecycle_state='superseded')
         self.assertNotIn('superseded_by', coords)
-        self.assertEqual(coords['lifecycle'], 'superseded')
+        self.assertEqual(
+            coords['valid_interval'],
+            {'valid_at': '2026-01-01', 'invalid_at': '2026-02-01'},
+        )
 
     def test_format_line_renders_coordinates(self) -> None:
         [enriched] = attach_evidence(
             [_result(content_types=['decision'],
                      facet_posteriors={'decision': 0.82},
-                     lifecycle_state='active')],
+                     origin='declared',
+                     standing='canonical',
+                     corpus_state='live')],
             object(), pipeline='hybrid',
         )
         line = format_evidence_line(enriched)
-        self.assertIn('types=decision', line)
+        self.assertIn('content_types=decision', line)
         self.assertIn('facet=decision:0.82', line)
-        self.assertIn('epistemic=canonical', line)  # unstamped corpus
-        self.assertIn('lifecycle=active', line)
+        self.assertIn('origin=declared', line)
+        self.assertIn('standing=canonical', line)
+        self.assertIn('corpus_state=live', line)
 
 
 if __name__ == '__main__':  # pragma: no cover

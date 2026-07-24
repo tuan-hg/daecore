@@ -3,9 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from daecore.memory.schema import MemoryEdgeType, MemoryState
-
-GRAPH_ALLOWED_STATES = {MemoryState.ACTIVE, MemoryState.CANDIDATE, MemoryState.DECAYED}
+from daecore.memory.policy import is_activatable
+from daecore.memory.schema import MemoryEdgeType
 
 
 def memory_graph_report(store, *, min_count: int = 1) -> dict[str, Any]:
@@ -29,8 +28,8 @@ def _clusters(store, edges) -> list[dict[str, Any]]:
         if (
             left is None
             or right is None
-            or left.state not in GRAPH_ALLOWED_STATES
-            or right.state not in GRAPH_ALLOWED_STATES
+            or not is_activatable(left)
+            or not is_activatable(right)
         ):
             continue
         adjacency.setdefault(edge.source_id, set()).add(edge.target_id)

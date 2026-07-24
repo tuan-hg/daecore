@@ -102,7 +102,14 @@ class TestHelpScreens:
         memory = _run_cli('memory', '--help')
         lines = memory.stdout.splitlines()
         reclassify = next(i for i, line in enumerate(lines) if line.startswith('  reclassify'))
-        assert lines[reclassify + 1].startswith(' ' * 21)
+        # A wrapped description continues at the description column (derived
+        # from the group's longest command name), never at the name column.
+        description_column = len(lines[reclassify]) - len(
+            lines[reclassify].lstrip()[len('reclassify'):].lstrip()
+        )
+        continuation = lines[reclassify + 1]
+        assert continuation.startswith(' ' * description_column)
+        assert not continuation[description_column:].startswith(' ')
 
     def test_delegated_verb_help_uses_designed_chrome(self, monkeypatch):
         monkeypatch.setenv('FORCE_COLOR', '1')

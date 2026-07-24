@@ -29,18 +29,3 @@ def test_classifier_work_counts_more_than_a_short_embed_chunk():
     one_classifier_text = ix._estimate_classify_progress_units(1)
 
     assert one_classifier_text > short_embed
-
-
-def test_memory_progress_units_follow_record_content_length():
-    class Rec:
-        def __init__(self, content, state='active'):
-            self.content = content
-            self.state = state
-
-    weights = ix._memory_embed_progress_units(
-        [Rec('x' * 6000), Rec('tiny'), Rec('cached'), Rec('retired', 'superseded')],
-        {'cached': [0.0]},
-    )
-
-    assert set(weights) == {'x' * 6000, 'tiny'}
-    assert weights['x' * 6000] > weights['tiny']
