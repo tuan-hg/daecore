@@ -6,6 +6,30 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: reactive recall includes candidate memories by default
+  (2026-07-24).** `recall_memory`, facet recalls, timeline, history, and
+  composed briefs now expose relevance-ranked candidate memories with their
+  attention label. Pass `include_candidates=false` for an established-only
+  result. Candidate attention and overload no longer act as hidden filters or
+  ranking coefficients. Scanner, dormant, retired, and temporal gates remain
+  unchanged, and the separate Salience establishment floor still prevents
+  ordinary candidates from proactive output.
+
+- **Changed: the permanent coordinate schema is now the only supported
+  runtime shape (2026-07-24).** The index now uses schema 14 and generated
+  memory uses schema 5, with stable source/revision/atom identities,
+  structurally derived origin and standing, explicit attention and hold
+  state, corpus sealing, and classifier facet confidence. The live
+  installation was rebuilt and activated through the encrypted generation
+  publisher; subsequent reads and writes use the new schema directly.
+
+- **Changed: canonical memory and retrieval storage is encrypted-only
+  (2026-07-24).** Fresh installs, refreshes, backup/restore, portable import,
+  and projection recovery all use the encrypted store/index path. Plaintext
+  store selection, automatic fallback, migration commands, and the one-time
+  cutover/target-shadow implementation have been removed after the sole
+  installation completed and verified the forward transition.
+
 - **Fixed: the memory recall channel carries the retrieval stack's own order (2026-07-21).**
   Generated-memory results were re-sorted by a legacy authority+lifecycle
   composite after retrieval, discarding the hybrid stack's fused/reranked

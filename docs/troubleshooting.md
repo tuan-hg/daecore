@@ -247,10 +247,10 @@ After ~60 s daecore retries automatically (`_RERANKER_RETRY_SECONDS`).
 
 ## Schema / index lifecycle
 
-### `SchemaMismatchError: index schema_version=3, package expects 4`
+### `SchemaMismatchError: index schema_version does not match this runtime`
 
-**Cause:** you updated daecore and the on-disk index is from an older
-schema.
+**Cause:** the on-disk index was built by a different schema owner than the
+current runtime.
 
 **Fix:**
 

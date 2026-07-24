@@ -4,9 +4,7 @@ Generated from `daecore.envconf.REGISTRY` by `scripts/gen_env_vars_doc.py`.
 Do not edit by hand — re-run the generator after changing the registry.
 
 Empty-string env values are treated as unset; the registry default
-applies. Deprecated entries are kept until a future release and emit a
-`DeprecationWarning` at first read.
-
+applies.
 
 ## config
 
@@ -34,12 +32,6 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_REEXEC` | str | _(unset)_ | Set by the entry stub on the redirected child so it runs the CLI directly instead of redirecting again (loop breaker; process plumbing, not an operator knob) |
 | `DAECORE_SEED_VENV` | Path | _(unset)_ | Set by the entry stub on the redirected child: the pipx seed venv this invocation came through, read by seed-drift detection (process plumbing, not an operator knob) |
 | `DAECORE_SPAWN_TIMEOUT` | int | `60` | Daemon spawn /health probe timeout (sec); ONNX cold start can take 30-60s on first daemon spawn, so 15s was insufficient |
-
-## memory
-
-| Name | Type | Default | Description |
-|---|---|---|---|
-| `DAECORE_DISABLE_MIGRATION` | bool | `False` | Skip auto-migration on store open (debug) |
 
 ## observability
 
@@ -70,7 +62,6 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_HOME` | Path | _(unset)_ | Override for ~/.daecore |
 | `DAECORE_MODELS_HOME` | Path | _(unset)_ | Override for the model-asset directory |
 | `DAECORE_MODELS_READ_ONLY` | bool | `False` | Refuse to stage or modify model bundles |
-| `DAECORE_ROOT` _(deprecated)_ | Path | _(unset)_ | Alias for DAECORE_HOME used by some legacy scripts — deprecated since 2026-05-09 |
 
 ## salience
 
@@ -126,7 +117,6 @@ applies. Deprecated entries are kept until a future release and emit a
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `DAECORE_ENCRYPT_AT_REST` | str | `''` | Enable SQLCipher encryption (requires keystore). Truthy values: 1/true/yes/on. |
 | `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK` | bool | `False` | Explicitly allow machine-derived encryption key fallback for development only. |
 
 ## server

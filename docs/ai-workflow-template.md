@@ -203,11 +203,10 @@ matters. **One file per decision wins because:**
   every chunk, so the LLM never confuses one decision's context for
   another's. An append-only `decisions.md` would lose that linkage at
   the chunk boundary.
-- Decisions accrete cross-references. ADR-0014 referencing ADR-0007
-  is normal; with one-file-per-decision, the
-  `[[graph]] regex = '\b(ADR|IDR)-(\d{3,4})\b'` extractor turns
-  those refs into first-class graph edges. With one giant file the
-  refs become noise.
+- Decisions accrete cross-references. ADR-0014 referencing ADR-0007 is normal;
+  one-file-per-decision keeps those identifiers attached to a focused,
+  independently retrievable passage. With one giant file the refs become
+  noise.
 
 ### What works
 
@@ -216,8 +215,8 @@ matters. **One file per decision wins because:**
 - **Status / Context / Decision / Rationale / Consequences** as the
   five canonical H2 sections. The taxonomy is borrowed from MADR;
   agents learn the shape and query against it.
-- **Cross-references as `ADR-0014` / `IDR-007`.** The graph extractor
-  picks them up; recalling *"what's connected to ADR-0014?"* returns
+- **Cross-references as `ADR-0014` / `IDR-007`.** The identifiers remain
+  searchable; recalling *"what's connected to ADR-0014?"* returns
   the linked decisions.
 
 ### What breaks

@@ -17,6 +17,9 @@ need an explicit override. This doc is the reference for that tuning surface.
 If multiple `daecore.toml` files exist in your tree, only the one matching
 the resolution above is loaded — daecore does not merge configs.
 
+Generated memory and retrieval indexes are always encrypted. Encryption is
+not a `daecore.toml` option; a `[security]` table is rejected.
+
 ## Top-level structure
 
 ```toml
@@ -38,9 +41,6 @@ alpha = 0.6                           # only used by tm2c2
 [recall.cross_workspace]
 default = "active"                    # "active" (strict corpus default) | "all" | "global"
 
-[security]
-encrypt_at_rest = true                # default
-
 [[sources]]                           # ≥1 required
 name = "docs"                         # required ingestion/provenance identifier
 path = "docs"                         # required (or path_glob)
@@ -51,12 +51,6 @@ reconstitute = false                  # for dated-incident sources; default fals
 [sources.parser_options]              # parser-specific dict; see per-parser tables
 labels = ["TRAP", "PATTERN"]          # restricts dated-entry indexing to these TYPE values
 
-[graph]
-enabled = false                        # default
-[[graph.patterns]]
-type = "code"                          # "code" | "path" | "slug"
-regex = '\b(ADR|IDR)-(\d{3,4})\b'
-
 ```
 
 ## Sections in detail
@@ -65,7 +59,7 @@ regex = '\b(ADR|IDR)-(\d{3,4})\b'
 
 | Field | Type | Default | Purpose |
 |---|---|---|---|
-| `path` | string | `<repo_root>/.daecore/index.db` | Where to write the SQLite index. Path is `~`-expanded. Override with `DAECORE_INDEX` env var (env wins). |
+| `path` | string | `<repo_root>/.daecore/index.db` | Logical base path for encrypted SQLCipher index generations. Path is `~`-expanded. Override with `DAECORE_INDEX` env var (env wins). |
 
 ### `[embedder]`
 
@@ -140,12 +134,6 @@ Generated and imported memory is installation-global under all three values;
 its `workspace_id` is provenance only. The retired `[scope]` table is a config
 error, and no per-call memory workspace selector exists.
 
-### `[security]`
-
-| Field | Type | Default | Purpose |
-|---|---|---|---|
-| `encrypt_at_rest` | bool | `true` | Encrypt fresh canonical memory stores and fresh index generations with domain-separated SQLCipher keys. Existing plaintext state requires the explicit one-time migration verbs. |
-
 ### `[[sources]]`
 
 One block per logical corpus. Order matters only for display
@@ -195,28 +183,6 @@ path = "docs/agents/logs/errors-resolved.md"
 reconstitute = true
 ```
 
-### `[graph]`
-
-Cross-reference extraction at index time. Captures `(src_chunk, dst_path, ref_type)` edges so retrieval can optionally expand to linked
-chunks ("graph-1hop").
-
-| Field | Type | Default | Purpose |
-|---|---|---|---|
-| `enabled` | bool | `false` | Master switch. |
-| `patterns` | array of `{type, regex}` | `[]` | One per pattern. |
-
-Pattern fields:
-
-| Field | Type | Purpose |
-|---|---|---|
-| `type` | string | `"code"` (literal identifiers like ADR-0014), `"path"` (file references), or `"slug"` (free-form, e.g. `[[wiki-link]]` targets). |
-| `regex` | string | First captured group is the slug. The pattern matches per chunk; multiple matches → multiple edges. |
-
-Graph expansion is **off by default at query time** even when extraction
-is enabled — the eval harness can flip `--graph-expand=N` for ablation,
-but production queries today don't use it. Indexing the graph is cheap
-(~1 s on 2K chunks); leaving extraction on is fine.
-
 ## Environment variables
 
 Env wins over `daecore.toml` for every setting where both are honored.
@@ -234,7 +200,7 @@ value.
 | `DAECORE_LORA_RERANKER_DIR` | Local ONNX bundle dir for reranker LoRAs. |
 | `DAECORE_FUSION_MODE` | `rrf` or `tm2c2`. |
 | `DAECORE_FUSION_ALPHA` | Dense weight for tm2c2. |
-| `DAECORE_ENCRYPT_AT_REST` | Override `[security].encrypt_at_rest` (`1`/`true`/`yes`/`on` enables). |
+| `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK` | Permit the machine-derived development key when no strong key backend is available. |
 | `DAECORE_USE_GPU` | `dml` (DirectX 12) or `cuda`. Bulk indexer only — query path stays on CPU. |
 | `DAECORE_EMBED_BATCH_SIZE` | Default 32. |
 | `DAECORE_ALLOW_OUTSIDE_REPO` | `1` to disable repo-root containment on `[[sources]]` paths. NOT recommended (anything indexed becomes recallable via MCP). |

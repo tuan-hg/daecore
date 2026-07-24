@@ -95,17 +95,17 @@ embeds configured corpus sources separately; imported Claude/Codex memories
 are consumed through generated-memory recall and agent-context tools.
 
 After consent is recorded, `daecore memory sync-native` resynchronizes the
-same native sources without prompting. It updates changed chunks and archives
-generated-memory records whose native file or parser chunk disappeared. Those
-archives are hard-pruned after three days unless the native file/chunk
-reappears first, in which case the generated-memory record is restored to
-active state. Pass `--confirm-detected` only when you explicitly want the
-command to consent and import newly detected native sources. When
+same native sources without prompting. It updates changed chunks and withdraws
+a missing record only after a positive file-removal event or two distinct,
+readable reconciliation passes. An unavailable source directory is retained
+and flagged; it is never treated as deletion. Reappearing unchanged content
+restores the same record and its operator annotations. Pass `--confirm-detected`
+only when you explicitly want the command to consent and import newly detected
+native sources. When
 `[live_reindex].enabled = true`, the daemon also watches already-consented
 native-memory directories and runs the same sync on startup and on
-created/modified/deleted file events. The daemon also runs a daily native
-sync so expired native-delete archives are pruned even when no later file
-event arrives.
+created/modified/deleted file events. The daemon also runs a periodic
+reconciliation so a missed file event cannot leave a stale mirror indefinitely.
 
 Interactive installs show a multi-select before importing newly detected
 sources. Generic `--yes` never answers that materially different selection,
@@ -113,8 +113,10 @@ whether the command is local, scripted, or running in CI. Add
 `--confirm-detected` only when every newly detected source should be selected;
 otherwise new sources are shown and skipped while install continues.
 Previously consented sources remain selected. Import tombstones live at
-`~/.daecore/import_tombstones.jsonl` so content intentionally dropped by decay
-or future drop-import commands is not re-imported unchanged.
+`~/.daecore/import_tombstones.jsonl` so imported content explicitly deleted by
+the operator is not re-imported unchanged. Use `daecore store import list` to
+inspect import families and `daecore store import detach FAMILY` to revoke one
+family's consent and remove its mirrored records.
 
 For Codex, Claude Code, and Cursor MCP wiring, run setup from a
 non-editable Daecore install. Setup refuses to write those global MCP
@@ -279,9 +281,7 @@ The persistent row contains keyed identities, generation/orientation digests,
 delivery capability, timestamps, and bounded handoff acknowledgement. It does
 not contain a raw host session id, prompt, query, retrieved excerpt, memory
 content, transcript body, or source path. The capsule itself is handed to the
-host and is not persisted in the receipt file. `adoption-ledger.jsonl` is an
-inert retired file: V3 has no reader or writer for it, while cleanup code still
-recognizes the filename.
+host and is not persisted in the receipt file.
 
 The salience relay writes a separate local-only trace at
 `~/.claude/hooks/data/daecore-reflex-trace.jsonl` (or the project-scope
