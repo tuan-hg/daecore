@@ -121,13 +121,28 @@ class MemoryTierContractTests(unittest.TestCase):
                 f'MemoryTier.{tier.name} is missing from TIER_DEFAULT_HALF_LIFE_HOURS',
             )
 
-    def test_every_tier_has_content_byte_limit(self) -> None:
-        from daecore.memory.schema import TIER_CONTENT_BYTE_LIMITS, MemoryTier
-        for tier in MemoryTier:
-            self.assertIn(
-                tier, TIER_CONTENT_BYTE_LIMITS,
-                f'MemoryTier.{tier.name} is missing from TIER_CONTENT_BYTE_LIMITS',
-            )
+    def test_content_byte_limit_is_global_not_tier_dependent(self) -> None:
+        from daecore.memory import schema
+
+        self.assertEqual(schema.MAX_MEMORY_CONTENT_BYTES, 200 * 1024)
+        self.assertFalse(hasattr(schema, 'TIER_CONTENT_BYTE_LIMITS'))
+
+    def test_native_intake_ceiling_cannot_exceed_the_record_ceiling(self) -> None:
+        # The two ceilings are separate policies that happen to coincide: a
+        # source file may be admitted only if one of its chunks could still be
+        # stored. Fusing them into one symbol hides that dependency.
+        from daecore.memory import native_import
+        from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
+
+        self.assertLessEqual(
+            native_import.MAX_NATIVE_MEMORY_BYTES, MAX_MEMORY_CONTENT_BYTES,
+        )
+
+    def test_non_string_content_is_refused_not_stringified(self) -> None:
+        from daecore.memory.schema import validate_memory_content
+
+        with self.assertRaises(TypeError):
+            validate_memory_content({'content': 'not a string'})
 
     def test_every_tier_has_rank(self) -> None:
         from daecore.memory.schema import _TIER_RANK, MemoryTier

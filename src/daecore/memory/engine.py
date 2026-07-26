@@ -31,7 +31,7 @@ from daecore.memory.coordinates import (
 from daecore.memory.decay import current_strength
 from daecore.memory.policy import clamp_half_life, is_activatable
 from daecore.memory.schema import (
-    TIER_CONTENT_BYTE_LIMITS,
+    MAX_MEMORY_CONTENT_BYTES,
     TIER_DEFAULT_HALF_LIFE_HOURS,
     TIER_DEFAULT_STRENGTH,
     MemoryEdge,
@@ -46,6 +46,7 @@ from daecore.memory.schema import (
     normalize_query,
     tier_for_content_types,
     utc_now,
+    validate_memory_content,
 )
 from daecore.memory.validation import validate_record as _validate_record
 from daecore.memory.zone import derive_zone as _derive_zone
@@ -217,35 +218,6 @@ ACTIVATION_PROFILES: dict[MemoryEventType, tuple[float, float]] = {
     MemoryEventType.DORMANCY: (0.0, 1.0),
     MemoryEventType.RESOLVED: (0.0, 1.0),
 }
-
-
-def _fit_utf8(value: str, max_bytes: int) -> str:
-    while len(value.encode('utf-8')) > max_bytes and value:
-        value = value[:-1]
-    return value
-
-
-def _constrain_content(content: str, max_bytes: int) -> tuple[str, dict[str, Any] | None]:
-    content = str(content)
-    original_bytes = len(content.encode('utf-8'))
-    if original_bytes <= max_bytes:
-        return content, None
-    marker = '\n...[truncated by Daecore content budget]...\n'
-    marker_bytes = len(marker.encode('utf-8'))
-    if max_bytes <= marker_bytes + 8:
-        truncated = _fit_utf8(content, max_bytes)
-    else:
-        allowance = max_bytes - marker_bytes
-        encoded = content.encode('utf-8')
-        head = encoded[: allowance // 2].decode('utf-8', errors='ignore')
-        tail = encoded[-(allowance - (allowance // 2)):].decode('utf-8', errors='ignore')
-        truncated = _fit_utf8(head + marker + tail, max_bytes)
-    return truncated, {
-        'truncated': True,
-        'original_bytes': original_bytes,
-        'stored_bytes': len(truncated.encode('utf-8')),
-        'max_bytes': max_bytes,
-    }
 
 
 class Engine:
@@ -634,6 +606,16 @@ class Engine:
         _defer_visibility: bool = False,
         _return_result: bool = False,
     ) -> MemoryRecord | RememberWriteResult:
+        # A caller-supplied limit may only NARROW the global ceiling: it is a
+        # test seam, never a way to widen the safety bound.
+        content = validate_memory_content(
+            content,
+            (
+                MAX_MEMORY_CONTENT_BYTES
+                if content_byte_limit is None
+                else min(MAX_MEMORY_CONTENT_BYTES, content_byte_limit)
+            ),
+        )
         # Classify-only write policy: the
         # comprehension classifier is the SOLE source of a written record's
         # content_types. A precomputed stamp (facet_posteriors passed in — the
@@ -688,13 +670,6 @@ class Engine:
         )
         created_at = now or utc_now()
         metadata = dict(metadata or {})
-        content, content_budget = _constrain_content(
-            content,
-            content_byte_limit or TIER_CONTENT_BYTE_LIMITS[tier],
-        )
-        if content_budget:
-            metadata['content_budget'] = content_budget
-            attention = Attention.CANDIDATE
         record_id = memory_id(content)
         if scanner_flagged:
             # Persist the scanner verdict on the durable record so
@@ -777,8 +752,8 @@ class Engine:
                 # posterior instead of jumping at the stamp threshold — a
                 # sub-threshold 0.6-decision keeps 0.6 of evergreen
                 # durability, floored at the observation (SHORT) base. The
-                # discrete tier label keeps governing byte budgets and
-                # display; decay consumes this continuous value.
+                # discrete tier label keeps governing display and dormancy
+                # thresholds; decay consumes this continuous value.
                 soft = max(facet_posteriors.values(), default=0.0)
                 half_life = max(
                     TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT],
@@ -863,7 +838,6 @@ class Engine:
                 reason='memory created',
                 metadata={
                     'content_bytes': len(record.content.encode('utf-8')),
-                    **({'content_budget': content_budget} if content_budget else {}),
                     **({'overload': overload} if overload['overloaded'] else {}),
                     **({'bi_temporal_skew_detected': True} if skew_detected else {}),
                 },

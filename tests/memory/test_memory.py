@@ -16,6 +16,7 @@ from daecore.memory import (
     MemoryTier,
     apply_decay,
 )
+from daecore.memory.schema import memory_id
 
 
 @contextmanager
@@ -95,16 +96,44 @@ def test_overload_governor_keeps_burst_write_in_candidate_attention(tmp_path) ->
         assert overloaded.metadata["overload"]["pressure"] > 0
 
 
-def test_content_budget_truncates_and_keeps_candidate_attention(tmp_path) -> None:
+def test_content_limit_refuses_without_mutating_or_rewriting(tmp_path) -> None:
+    content = "Important context. " + ("noisy detail " * 100)
+    with _store(tmp_path) as store:
+        with pytest.raises(ValueError, match="exceeds the 160-byte memory content limit"):
+            store.remember(
+                content,
+                tier=MemoryTier.SHORT,
+                content_byte_limit=160,
+            )
+        assert store.list_records(include_inactive=True) == []
+
+
+def test_caller_limit_cannot_raise_the_global_ceiling(tmp_path) -> None:
+    # content_byte_limit is a narrowing test seam, never a way to widen the
+    # global safety ceiling: a caller passing MAX+1 must still be refused.
+    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
+
+    content = "x" * (MAX_MEMORY_CONTENT_BYTES + 1)
+    with _store(tmp_path) as store:
+        with pytest.raises(ValueError, match="memory content limit"):
+            store.remember(
+                content,
+                content_byte_limit=MAX_MEMORY_CONTENT_BYTES + 1,
+            )
+        assert store.list_records(include_inactive=True) == []
+
+
+def test_content_within_limit_is_preserved_exactly(tmp_path) -> None:
+    content = "é" * 75
     with _store(tmp_path) as store:
         record = store.remember(
-            "Important context. " + ("noisy detail " * 100),
+            content,
             tier=MemoryTier.SHORT,
             content_byte_limit=160,
         )
-        assert record.attention is Attention.CANDIDATE
-        assert len(record.content.encode("utf-8")) <= 160
-        assert record.metadata["content_budget"]["truncated"] is True
+        assert record.content == content
+        assert record.id == memory_id(content)
+        assert "content_budget" not in record.metadata
 
 
 def test_remember_times_out_when_store_lock_is_unavailable(tmp_path) -> None:

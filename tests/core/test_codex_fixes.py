@@ -25,28 +25,11 @@ _stub_sqlite_vec()
 class StableIdTests:
     def test_server_record_id_matches_memory_id_helper(self):
         """The public id helper is the same identity MemoryStore computes."""
-        from daecore.memory.schema import (
-            MemoryTier,
-            memory_id,
-            tier_for_content_types,
-        )
-        from daecore.memory.store import (
-            TIER_CONTENT_BYTE_LIMITS,
-            _constrain_content,
-        )
+        from daecore.memory.schema import memory_id
 
         content = 'A reusable observation about decay correctness.'
-        types_in = ['observation']
-
-        resolved_tier = tier_for_content_types(types_in)
-        constrained, _ = _constrain_content(content, TIER_CONTENT_BYTE_LIMITS[resolved_tier])
-        expected = memory_id(constrained)
-
-        resolved_tier_2 = MemoryTier(resolved_tier)
-        constrained_2, _ = _constrain_content(
-            content, TIER_CONTENT_BYTE_LIMITS[resolved_tier_2],
-        )
-        server_computed = memory_id(constrained_2)
+        expected = memory_id(content)
+        server_computed = memory_id(content)
 
         assert server_computed == expected, (
             'server-side id must equal MemoryStore-side id so supersede_memory + '
@@ -55,22 +38,13 @@ class StableIdTests:
 
     def test_remember_id_round_trips_through_canonical_commit(self, tmp_path):
         """The acknowledged id resolves immediately from the canonical store."""
-        from daecore.memory.schema import (
-            memory_id,
-            tier_for_content_types,
-        )
-        from daecore.memory.store import (
-            TIER_CONTENT_BYTE_LIMITS,
-            MemoryStore,
-            _constrain_content,
-        )
+        from daecore.memory.schema import memory_id
+        from daecore.memory.store import MemoryStore
 
         content = 'durable observation for round-trip test'
         types_in = ['observation']
 
-        tier = tier_for_content_types(types_in)
-        constrained, _ = _constrain_content(content, TIER_CONTENT_BYTE_LIMITS[tier])
-        server_id = memory_id(constrained)
+        server_id = memory_id(content)
 
         store = MemoryStore(tmp_path)
         stored = store.remember(content, content_types=types_in)
@@ -84,18 +58,12 @@ class StableIdTests:
         assert record.content == content
 
     def test_id_compute_is_deterministic_for_same_inputs(self):
-        from daecore.memory.schema import memory_id, tier_for_content_types
-        from daecore.memory.store import (
-            TIER_CONTENT_BYTE_LIMITS,
-            _constrain_content,
-        )
+        from daecore.memory.schema import memory_id
 
         content = 'idempotent observation'
-        tier = tier_for_content_types(['observation'])
-        constrained, _ = _constrain_content(content, TIER_CONTENT_BYTE_LIMITS[tier])
 
-        a = memory_id(constrained)
-        b = memory_id(constrained)
+        a = memory_id(content)
+        b = memory_id(content)
         assert a == b
 
 

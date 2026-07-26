@@ -231,9 +231,9 @@ def test_import_degrades_to_observation_without_classifier(tmp_path, monkeypatch
 
 def test_import_tier_follows_classified_facet_not_declared(tmp_path, monkeypatch):
     # A 'feedback' file declares -> 'constraint' (LONG tier). When the classifier
-    # scores it 'observation' (SHORT), the record's tier + byte budget MUST follow
-    # the classification, not the declared type — otherwise retention/truncation
-    # drift (regression guard for the classify-before-tier ordering).
+    # scores it 'observation' (SHORT), the record's lifecycle tier MUST follow
+    # the classification, not the declared type. Canonical content is independent
+    # of either tier.
     from daecore.memory import MemoryTier
 
     fake_home = _wire_home(monkeypatch, tmp_path)
@@ -512,7 +512,7 @@ def test_scanner_flagged_import_is_admitted_with_metadata(tmp_path, monkeypatch)
     assert records[0].metadata['scanner_matched_patterns']
 
 
-def test_large_native_file_is_budgeted_before_scanner(tmp_path, monkeypatch):
+def test_large_native_file_preserves_parser_chunks_before_scanner(tmp_path, monkeypatch):
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
@@ -526,9 +526,52 @@ def test_large_native_file_is_budgeted_before_scanner(tmp_path, monkeypatch):
     assert report.records_imported > 1
     assert report.scanner_flagged == 0
     assert len(records) == report.records_imported
-    assert all(len(record.content.encode('utf-8')) <= 4096 for record in records)
-    assert any(record.metadata['content_budget']['truncated'] is True for record in records)
+    assert any(len(record.content.encode('utf-8')) > 4096 for record in records)
+    assert all('content_budget' not in record.metadata for record in records)
+    assert all(
+        '...[truncated by Daecore content budget]...' not in record.content
+        for record in records
+    )
     assert all(record.metadata['_daecore_parser'] == 'auto' for record in records)
+
+
+def test_parser_amplified_chunk_above_the_ceiling_is_refused(tmp_path, monkeypatch):
+    # The intake gate admits a source by FILE size, but the section parser
+    # prepends the document title to every chunk it emits. A long title
+    # therefore amplifies an admitted source far past the per-record ceiling:
+    # a ~200 KiB title with a short body yields dozens of ~206 KiB chunks.
+    # No record may be persisted above the ceiling, and nothing may be
+    # truncated to fit — the oversized chunks are refused and counted.
+    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text(
+        '# ' + ('T' * 200000) + '\n\n## Body\n\nshort body line\n',
+        encoding='utf-8',
+    )
+    source = discover_native_memory_sources(fake_home)[0]
+    cfg = _config(tmp_path)
+
+    report = import_native_memory_sources(cfg, [source])
+
+    records = MemoryStore(cfg).list_records(include_inactive=True)
+    assert all(
+        len(record.content.encode('utf-8')) <= MAX_MEMORY_CONTENT_BYTES
+        for record in records
+    )
+    assert report.skipped_oversize > 0
+
+    # A refused chunk leaves a parsed source_uid with no stored record. Sync
+    # runs repeatedly (CLI + daemon), so reconciliation must treat that as a
+    # stable refusal, not churn a withdrawal or re-import on every pass.
+    again = import_native_memory_sources(cfg, [source])
+
+    assert again.skipped_oversize == report.skipped_oversize
+    assert again.records_withdrawn == 0
+    assert again.records_pending_removal == 0
+    assert len(MemoryStore(cfg).list_records(include_inactive=True)) == len(records)
 
 
 def test_readable_reconciles_require_two_distinct_epochs(tmp_path, monkeypatch):

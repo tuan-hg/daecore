@@ -925,6 +925,32 @@ class McpRememberTests(unittest.TestCase):
                 # removed — it projects into the index under td.
                 self._reset_store(server)
 
+    def test_remember_refuses_content_above_the_real_ceiling(self):
+        from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = self._temp_store_config(td)
+            self._reset_store(server)
+            try:
+                ctx = self._ctx_with_client('claude-code')
+                body = server.remember(
+                    content='x' * (MAX_MEMORY_CONTENT_BYTES + 1),
+                    ctx=ctx,
+                )
+
+                self.assertTrue(
+                    body.startswith('ERROR:'),
+                    f'oversize remember must refuse cleanly, got: {body[:200]}',
+                )
+                self.assertIn('memory content limit', body)
+                self.assertEqual(
+                    list(server._get_memory_store().list_records(include_inactive=True)),
+                    [],
+                )
+            finally:
+                self._reset_store(server)
+
     def test_remember_success_output_is_compact_and_actionable(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
@@ -946,6 +972,7 @@ class McpRememberTests(unittest.TestCase):
                 )
                 self.assertIn('source: codex-cli', body)
                 self.assertIn('workspace:', body)
+                self.assertIn('classification: unavailable; restamp pending', body)
                 self.assertNotIn('async', body)
                 self.assertNotIn('WAL', body)
             finally:

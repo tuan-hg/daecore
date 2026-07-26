@@ -83,6 +83,9 @@ def format_history_results(items: list[dict]) -> list[str]:
     return parts
 
 
+_MEMORY_EXCERPT_CHARS = 500
+
+
 def format_memory_results(label: str, items: list[dict]) -> list[str]:
     """Render generated-memory items returned by `retrieve_memory_context`.
 
@@ -106,11 +109,17 @@ def format_memory_results(label: str, items: list[dict]) -> list[str]:
         )
         parts.append(f"### [{score_token}] memory:{memory_id} ({tier}, {attention})")
         text = item.get('text') or ''
-        parts.append(wrap_excerpt(text[:500], 'generated_memory'))
+        parts.append(wrap_excerpt(text[:_MEMORY_EXCERPT_CHARS], 'generated_memory'))
         suffix_bits = [
             f"tier={tier}",
             f"attention={attention}",
         ]
+        # Accepted bodies run far past the excerpt budget, so disclose the cut
+        # OUTSIDE the fence — inside it would be indistinguishable from content.
+        if len(text) > _MEMORY_EXCERPT_CHARS:
+            suffix_bits.append(
+                f'excerpt truncated at {_MEMORY_EXCERPT_CHARS} of {len(text)} chars'
+            )
         if item.get('score_kind'):
             suffix_bits.append(f"score_kind={item['score_kind']}")
         if item.get('origin'):

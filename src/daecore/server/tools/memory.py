@@ -62,6 +62,20 @@ def _format_remember_success_body(
         f"source: {agent_runtime or 'unknown'}",
     ]
     metadata = getattr(stored_record, 'metadata', None) or {}
+    from daecore.memory.schema import has_complete_facet_stamp
+
+    # A complete stamp is the normal case and needs no per-write commentary;
+    # report only the state an operator can act on, and name the repair verb.
+    if not has_complete_facet_stamp(
+        stored_record.content_types,
+        stored_record.facet_posteriors,
+        stored_record.classifier_version,
+        stored_record.tau_version,
+    ):
+        lines.append(
+            'classification: unavailable; restamp pending '
+            '(daecore memory reclassify)'
+        )
     if metadata.get('scanner_flagged'):
         lines.append('scan: flagged for review')
     elif metadata.get('scanner_unavailable'):

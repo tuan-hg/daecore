@@ -25,15 +25,12 @@ from daecore.memory.engine import (
     DEFAULT_OVERLOAD_THRESHOLD,
     DEFAULT_OVERLOAD_WINDOW_HOURS,
     Engine,
-    _constrain_content,
-    _fit_utf8,
 )
 from daecore.memory.location import (
     GLOBAL_MEMORY_STORE_ID,
     resolve_memory_store_location,
 )
 from daecore.memory.schema import (
-    TIER_CONTENT_BYTE_LIMITS,
     MemoryEdge,
     MemoryEdgeType,
     MemoryEvent,
@@ -72,15 +69,12 @@ __all__ = [
     'MemoryStoreLockTimeout',
     'MemoryStoreWriteError',
     'EcsRequiredButUnavailableError',
-    '_constrain_content',
-    '_fit_utf8',
     '_DISTINCT_QUERIES_CAP',
     '_PRODUCER_HISTORY_CAP',
     '_QUERY_BEARING_EVENT_TYPES',
     'ACTIVATION_PROFILES',
     'DEFAULT_OVERLOAD_THRESHOLD',
     'DEFAULT_OVERLOAD_WINDOW_HOURS',
-    'TIER_CONTENT_BYTE_LIMITS',
     'GLOBAL_MEMORY_STORE_ID',
     '_resolve_memory_store_key',
 ]

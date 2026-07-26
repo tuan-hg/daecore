@@ -107,6 +107,31 @@ def test_classifier_stamp_sets_primary_facet_and_its_confidence(tmp_path) -> Non
     assert chunk["tau_version"] == "tau-current"
 
 
+def test_complete_observation_stamp_has_no_facet_confidence(tmp_path) -> None:
+    source = SourceConfig(name="notes", path_glob="notes/**/*.md")
+    classifier = _Classifier(FacetStamps(
+        content_types=("observation",),
+        posteriors={
+            "trap": 0.10,
+            "decision": 0.20,
+            "constraint": 0.30,
+            "mechanism": 0.40,
+            "procedure": 0.49,
+        },
+        classifier_version="classifier-current",
+        tau_version="tau-current",
+    ))
+    chunk = _chunk("notes", "notes/status.md", "A neutral status note.")
+
+    indexer._classify_and_stamp_facets(
+        _config(tmp_path, source=source), [chunk], classifier=classifier,
+    )
+
+    assert chunk["content_type"] == "observation"
+    assert chunk["facet_posteriors"] == classifier.stamps.posteriors
+    assert chunk["facet_confidence"] is None
+
+
 @pytest.mark.parametrize(
     ("cached_version", "expected_type", "expected_calls"),
     [

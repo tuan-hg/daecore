@@ -1,12 +1,20 @@
 """Coactivation-driven memory synthesis."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 
 from daecore.memory.coordinates import Origin
 from daecore.memory.policy import is_activatable
-from daecore.memory.schema import MemoryEdgeType, MemoryEventType, MemoryTier
+from daecore.memory.schema import (
+    MemoryEdgeType,
+    MemoryEventType,
+    MemoryTier,
+    validate_memory_content,
+)
 from daecore.time_utils import utc_now
+
+logger = logging.getLogger(__name__)
 
 
 def synthesize_coactivations(
@@ -42,6 +50,19 @@ def synthesize_coactivations(
             'Agents should consider these memories together:\n'
             + '\n'.join(f'- {r.content}' for r in records)
         )
+        # Members are individually within the content ceiling, but their
+        # concatenation need not be. Skip such a cluster and keep going: raising
+        # here would abandon every later group and repeat on each scheduled run.
+        try:
+            validate_memory_content(content)
+        except ValueError as exc:
+            logger.warning(
+                'coactivation synthesis skipped an oversized cluster of %d '
+                'memories (%s)',
+                len(records),
+                exc,
+            )
+            continue
         if apply:
             synthesized = store.remember(
                 content,

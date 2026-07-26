@@ -62,6 +62,9 @@ class _CapturingStore:
             id='mem_scanner_test',
             attention=types.SimpleNamespace(value='candidate'),
             content_types=['observation'],
+            facet_posteriors=None,
+            classifier_version=None,
+            tau_version=None,
             metadata=metadata,
         )
         if kwargs.get('_return_result'):

@@ -208,6 +208,22 @@ def _render_store_io_failure(exc: OSError, retry_command: str) -> int:
     return exit_codes.FAILED
 
 
+def _render_write_refused(exc: ValueError, retry_command: str) -> int:
+    """Render a declared write-policy refusal (e.g. the content ceiling).
+
+    A refusal is an expected outcome, so it must not reach the dispatch
+    boundary's crash frame, which is reserved for defects.
+    """
+    term.step(
+        'fail',
+        'memory write refused',
+        detail=f'{exc}; nothing was written',
+        stream=sys.stderr,
+    )
+    term.fix_hint(retry_command, stream=sys.stderr)
+    return exit_codes.FAILED
+
+
 def _render_store_preview_io_failure(exc: OSError, retry_command: str) -> int:
     term.step(
         'fail',
@@ -239,6 +255,8 @@ def cmd_remember(args):
         return exit_codes.INTERRUPTED
     except MemoryStoreLockTimeout as exc:
         return _render_store_busy(exc, 'daecore remember <content>')
+    except ValueError as exc:
+        return _render_write_refused(exc, 'daecore remember <content>')
     except OSError as exc:
         return _render_store_io_failure(exc, 'daecore remember <content>')
     if args.format == 'json':
@@ -1441,9 +1459,20 @@ def _render_memory_inventory(report, *, stream) -> None:
         (diamond, 'Governance', _join_counts(report['by_governance'])),
         (diamond, 'Workspace',
          _join_counts(report['by_workspace'], residual='(unattributed)')),
-        (' ', 'Flagged',
-         f"{safety['flagged']} flagged · {safety['unavailable']} unavailable"
+        (' ', 'Safety',
+         f"{safety['flagged']} flagged · {safety['unavailable']} scan unavailable"
          f"   {arrow} memory map --flagged"),
+        (' ', 'Integrity',
+         f"{safety['classification_pending']} restamp pending"
+         f"   {arrow} memory reclassify"),
+        # Bodies truncated before the exact-content invariant are permanent
+        # loss, not a work queue, so the row appears only where such records
+        # exist.
+        *([
+            (' ', 'Legacy',
+             f"{safety['legacy_content_truncated']} legacy truncated · "
+             'no recovery source'),
+        ] if safety['legacy_content_truncated'] else []),
         (' ', 'Span',
          f"oldest {oldest} · newest {newest} · +{temporal['created_last_7d']} in 7d"),
         (' ', 'Store', f"{store_name} {_human_bytes(storage['bytes'])}"),
@@ -1637,6 +1666,7 @@ def cmd_memory_sync_native(args):
             'transient_unavailable_sources': report.transient_unavailable_sources,
             'skipped_unchanged': report.skipped_unchanged,
             'skipped_tombstoned': report.skipped_tombstoned,
+            'skipped_oversize': report.skipped_oversize,
             'scanner_flagged': report.scanner_flagged,
             'scanner_unavailable': report.scanner_unavailable,
             'errors': list(report.errors),
@@ -1701,6 +1731,15 @@ def cmd_memory_sync_native(args):
                 'info', 'tombstoned skips',
                 detail=str(report.skipped_tombstoned), stream=sys.stdout,
             )
+        if report.skipped_oversize:
+            term.step(
+                'warn', 'refused chunks',
+                detail=(
+                    f'{report.skipped_oversize} too large for one memory record; '
+                    'split the source file'
+                ),
+                stream=sys.stdout,
+            )
         if report.scanner_flagged or report.scanner_unavailable:
             scanner_detail = (
                 f"{report.scanner_flagged} flagged, "
@@ -1719,7 +1758,12 @@ def cmd_memory_sync_native(args):
                 detail='one or more native sources remain out of sync',
             )
             return exit_codes.FAILED
-        flow.finish('complete', detail='native memories synchronized')
+        completion = 'native memories synchronized'
+        if report.skipped_oversize:
+            completion += (
+                f'; {report.skipped_oversize} chunk(s) refused as too large'
+            )
+        flow.finish('complete', detail=completion)
         return exit_codes.OK
 
 

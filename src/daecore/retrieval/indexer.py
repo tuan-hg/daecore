@@ -1569,6 +1569,7 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
     No GPU work; safe to call whether or not the classify pass ran.
     """
     from daecore.memory.coordinates import ContentType, primary_content_type
+    from daecore.memory.schema import derive_facet_confidence
     groups = plan['groups']
     det = plan['det']
     corpus_dates = plan['corpus_dates']
@@ -1589,11 +1590,11 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
             facet_posteriors = stamps.posteriors
             classifier_version = stamps.classifier_version
             tau_version = stamps.tau_version
-            # The primary's posterior (observation residual has none — fall
-            # back to the strongest facet evidence). Non-NULL marks the stamp
-            # as classifier-derived.
-            facet_confidence = facet_posteriors.get(
-                content_type, max(facet_posteriors.values()),
+            facet_confidence = derive_facet_confidence(
+                content_types,
+                facet_posteriors,
+                classifier_version,
+                tau_version,
             )
         zone = _zone_for_source_path(group[0].get('source_path'))
         for c in group:

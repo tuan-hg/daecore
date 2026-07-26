@@ -47,6 +47,7 @@ def _sync_report(*, errors=()):
         transient_unavailable_sources=0,
         skipped_unchanged=2,
         skipped_tombstoned=0,
+        skipped_oversize=0,
         scanner_flagged=0,
         scanner_unavailable=0,
         errors=tuple(errors),
@@ -548,6 +549,88 @@ def test_remember_human_confirmation_uses_one_command_shape(monkeypatch, capsys)
     assert "daecore remember" in captured.out
     assert "\u2714 remembered mem_123" in captured.out
     assert captured.err == ""
+
+
+def _inventory_report(*, classification_pending=0, legacy_content_truncated=0):
+    return {
+        "totals": {"total_records": 3, "current_records": 3, "working_records": 3},
+        "by_type": {"trap": 3},
+        "by_tier": {"long": 3},
+        "by_attention": {"established": 3},
+        "by_origin": {"authored": 3},
+        "by_governance": {"owned": 3},
+        "by_workspace": {"daecore": 3},
+        "safety": {
+            "flagged": 0,
+            "unavailable": 0,
+            "classification_pending": classification_pending,
+            "legacy_content_truncated": legacy_content_truncated,
+        },
+        "temporal": {
+            "oldest_created_at": "2026-07-01T00:00:00+00:00",
+            "newest_created_at": "2026-07-20T00:00:00+00:00",
+            "created_last_7d": 1,
+        },
+        "storage": {"name": "store.enc", "bytes": 4096},
+    }
+
+
+def test_inventory_restamp_row_names_its_repair_command(capsys):
+    # Every actionable inventory row names the verb that repairs it; the
+    # Safety row already does, so the restamp row must too.
+    memory._render_memory_inventory(
+        _inventory_report(classification_pending=3), stream=sys.stdout,
+    )
+
+    out = capsys.readouterr().out
+    assert "3 restamp pending" in out
+    assert "memory reclassify" in out
+
+
+def test_inventory_reports_legacy_truncation_as_unrecoverable_only_when_present(capsys):
+    # Legacy truncated bodies are permanent loss, not a work queue, so the row
+    # says so — and stays off a store that never had one.
+    memory._render_memory_inventory(
+        _inventory_report(legacy_content_truncated=2), stream=sys.stdout,
+    )
+    present = capsys.readouterr().out
+
+    memory._render_memory_inventory(_inventory_report(), stream=sys.stdout)
+    absent = capsys.readouterr().out
+
+    assert "2 legacy truncated" in present
+    assert "no recovery source" in present
+    assert "legacy truncated" not in absent
+
+
+def test_remember_over_ceiling_is_a_designed_refusal_not_a_crash(monkeypatch, capsys):
+    # Oversize content is a declared policy outcome, so it must render as a
+    # designed failure with a fix hint — not escape to the global exception
+    # boundary, which reserves its frame ("unexpected error" + crash log) for
+    # defects.
+    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES, validate_memory_content
+
+    def _refuse(content, *_args, **_kwargs):
+        return validate_memory_content(content)
+
+    store = SimpleNamespace(remember=_refuse)
+    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
+
+    code = memory.cmd_remember(
+        SimpleNamespace(
+            content="x" * (MAX_MEMORY_CONTENT_BYTES + 1),
+            tier="short",
+            source="operator",
+            format="markdown",
+        )
+    )
+
+    captured = capsys.readouterr()
+    assert code == exit_codes.FAILED
+    assert captured.out == ""
+    assert "memory content limit" in captured.err
+    assert "unexpected error" not in captured.err
+    assert "Traceback" not in captured.err
 
 
 def test_capture_context_missing_index_names_refresh_prerequisite(
@@ -1191,7 +1274,12 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
             "working_records": 0,
         }
         assert payload["by_type"] == {}
-        assert payload["safety"] == {"flagged": 0, "unavailable": 0}
+        assert payload["safety"] == {
+            "flagged": 0,
+            "unavailable": 0,
+            "classification_pending": 0,
+            "legacy_content_truncated": 0,
+        }
     elif leaf == "compact":
         assert payload["applied"] is False
         assert payload["budget"]["total_records"] == 0
@@ -1284,7 +1372,12 @@ def test_memory_leaf_real_populated_store_state_is_designed(
         assert payload["by_attention"] == {"candidate": 1}
         assert payload["by_origin"] == {"authored": 1}
         assert payload["by_governance"] == {"owned": 1}
-        assert payload["safety"] == {"flagged": 0, "unavailable": 0}
+        assert payload["safety"] == {
+            "flagged": 0,
+            "unavailable": 0,
+            "classification_pending": 1,
+            "legacy_content_truncated": 0,
+        }
     elif leaf == "compact":
         assert payload["applied"] is False
         assert payload["budget"]["total_records"] == 1
@@ -1360,6 +1453,7 @@ def test_sync_native_command_no_sources_is_zero_state(monkeypatch, capsys):
             transient_unavailable_sources=0,
             skipped_unchanged=0,
             skipped_tombstoned=0,
+            skipped_oversize=0,
             scanner_flagged=0,
             scanner_unavailable=0,
             errors=(),

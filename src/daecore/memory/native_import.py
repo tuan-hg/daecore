@@ -42,13 +42,13 @@ from daecore.memory.import_safety import (
 )
 from daecore.memory.mirror_reconcile import MirrorObservation, observe_mirror_presence
 from daecore.memory.schema import (
-    TIER_CONTENT_BYTE_LIMITS,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
     tier_for_content_types,
+    validate_memory_content,
 )
-from daecore.memory.store import MemoryStore, StoreNotProvisionedError, _constrain_content
+from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore.paths import home
 
@@ -60,6 +60,11 @@ SOURCE_CODEX = 'codex'
 CONSENT_FILENAME = 'external_imports.json'
 CONSENT_SCHEMA_VERSION = 1
 IMPORT_TOMBSTONES_FILENAME = 'import_tombstones.jsonl'
+# Source-FILE intake ceiling. A separate policy from the per-record content
+# ceiling, bounded by it: admitting a file larger than one record could hold
+# would guarantee refused chunks. Section parsing can still amplify an admitted
+# file past the record ceiling (the title is prepended to every chunk), so
+# `_import_chunk` validates each chunk independently.
 MAX_NATIVE_MEMORY_BYTES = 200 * 1024
 DEFAULT_MIRROR_EPOCH_SEPARATION = timedelta(seconds=10)
 
@@ -137,6 +142,7 @@ class NativeImportReport:
     records_updated: int = 0
     skipped_unchanged: int = 0
     skipped_tombstoned: int = 0
+    skipped_oversize: int = 0
     scanner_flagged: int = 0
     scanner_unavailable: int = 0
     records_withdrawn: int = 0
@@ -1009,20 +1015,26 @@ def _import_chunk(
     classifier: ComprehensionClassifier | None,
 ) -> None:
     # Classify-only: the comprehension classifier is the sole source of an
-    # imported record's routing facets — and therefore of its tier and byte
-    # budget, so retention and truncation track the classified facets, not the
-    # source-declared `memory_type`. Classify the raw chunk first, derive the
-    # tier from the result, then constrain to that tier's budget. The declared
-    # type survives as provenance (declared_types + metadata['type']); fail-soft
-    # to the observation residual when no classifier is staged.
+    # imported record's routing facets — and therefore of its lifecycle tier,
+    # not its canonical bytes. Parser output is already bounded and must remain
+    # exact. The declared type survives as provenance (declared_types +
+    # metadata['type']); fail-soft to the observation residual when no
+    # classifier is staged.
+    #
+    # Intake admits a source by FILE size, but a section parser may prepend the
+    # document title to every chunk it emits, so an admitted file can still
+    # produce a chunk above the per-record ceiling. Refuse those chunks here,
+    # before classification and before any store mutation: the ceiling is a hard
+    # bound and content is never truncated to fit.
+    try:
+        stored_content = validate_memory_content(chunk.content)
+    except ValueError:
+        report.skipped_oversize += 1
+        return
     routing_types, facet_posteriors, classifier_version, tau_version = _classify_import(
         chunk.content, classifier,
     )
     memory_tier = tier_for_content_types(routing_types)
-    stored_content, content_budget = _constrain_content(
-        chunk.content,
-        TIER_CONTENT_BYTE_LIMITS[memory_tier],
-    )
     scan = scan_imported_content(stored_content)
     source_uid = _native_source_uid(source, item, chunk)
     metadata = {
@@ -1049,8 +1061,6 @@ def _import_chunk(
         metadata['_daecore_parser_date'] = chunk.date
     if chunk.parser_type:
         metadata['_daecore_parser_type'] = chunk.parser_type
-    if content_budget:
-        metadata['content_budget'] = content_budget
     metadata, flagged, unavailable = stamp_import_scan_metadata(metadata, scan)
     if flagged:
         report.scanner_flagged += 1

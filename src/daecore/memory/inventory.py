@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore.memory.coordinates import Attention, governance
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.schema import MemoryRecord, has_complete_facet_stamp
 from daecore.time_utils import format_time, utc_now
 
 DEFAULT_LISTING_LIMIT = 50
@@ -86,6 +86,8 @@ def memory_inventory_report(store, *, now=None) -> dict[str, Any]:
     display = _workspace_display_map()
     flagged = 0
     unavailable = 0
+    classification_pending = 0
+    legacy_content_truncated = 0
     oldest = None
     newest = None
     recent_7d = 0
@@ -100,6 +102,19 @@ def memory_inventory_report(store, *, now=None) -> dict[str, Any]:
             flagged += 1
         if record.metadata.get('scanner_unavailable') is True:
             unavailable += 1
+        if not has_complete_facet_stamp(
+            record.content_types,
+            record.facet_posteriors,
+            record.classifier_version,
+            record.tau_version,
+        ):
+            classification_pending += 1
+        content_budget = record.metadata.get('content_budget')
+        if (
+            isinstance(content_budget, dict)
+            and content_budget.get('truncated') is True
+        ):
+            legacy_content_truncated += 1
         if oldest is None or record.created_at < oldest:
             oldest = record.created_at
         if newest is None or record.created_at > newest:
@@ -127,6 +142,8 @@ def memory_inventory_report(store, *, now=None) -> dict[str, Any]:
         'safety': {
             'flagged': flagged,
             'unavailable': unavailable,
+            'classification_pending': classification_pending,
+            'legacy_content_truncated': legacy_content_truncated,
         },
         'temporal': {
             'oldest_created_at': format_time(oldest) if oldest is not None else None,

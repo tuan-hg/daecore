@@ -429,6 +429,7 @@ def test_memory_sync_native_success_uses_exact_requested_channel(
         transient_unavailable_sources=0,
         skipped_unchanged=1,
         skipped_tombstoned=0,
+        skipped_oversize=0,
         scanner_flagged=0,
         scanner_unavailable=0,
         errors=(),
@@ -456,6 +457,50 @@ def test_memory_sync_native_success_uses_exact_requested_channel(
     else:
         assert captured.out.count("lifecycle: daecore memory sync-native") == 1
         assert captured.out.count("  Success! —") == 1
+
+
+@pytest.mark.parametrize("fmt", ["markdown", "json"])
+def test_memory_sync_native_reports_chunks_refused_for_size(monkeypatch, capsys, fmt):
+    # A refused chunk is dropped data. Reporting only what was imported would
+    # read as full coverage, so the count must reach the operator in both
+    # channels.
+    report = SimpleNamespace(
+        sources_detected=1,
+        sources_selected=1,
+        files_seen=1,
+        records_imported=1,
+        records_updated=0,
+        records_withdrawn=0,
+        records_pending_removal=0,
+        transient_unavailable_sources=0,
+        skipped_unchanged=0,
+        skipped_tombstoned=0,
+        skipped_oversize=4,
+        scanner_flagged=0,
+        scanner_unavailable=0,
+        errors=(),
+    )
+    monkeypatch.setattr(
+        memory_commands,
+        "_load_config",
+        lambda _args: SimpleNamespace(repo_root="repo"),
+    )
+    monkeypatch.setattr(
+        "daecore.memory.native_import.sync_native_memory_sources",
+        lambda *_args, **_kwargs: report,
+    )
+
+    code = memory_commands.cmd_memory_sync_native(
+        SimpleNamespace(confirm_detected=True, format=fmt)
+    )
+
+    captured = capsys.readouterr()
+    assert code == exit_codes.OK
+    if fmt == "json":
+        assert json.loads(captured.out)["skipped_oversize"] == 4
+    else:
+        assert "4" in captured.out
+        assert "too large" in captured.out
 
 
 @pytest.mark.parametrize(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 
 import pytest
@@ -78,6 +79,39 @@ def test_repeated_coactivation_creates_long_term_candidate(store: MemoryStore) -
     assert set(synthesized[0].linked_memory_ids) == set(ids)
     assert synthesized[0].origin.value == "derived"
     assert synthesized[0].origin_subtype == "coactivation"
+
+
+def test_synthesis_skips_an_oversized_cluster_and_keeps_going(
+    store: MemoryStore, caplog
+) -> None:
+    # Every member of a cluster can be individually valid while their
+    # concatenation exceeds the content ceiling. That group must be skipped
+    # with an explicit log line, never raised — a raise would abort the rest
+    # of the pass and repeat on every scheduled retry.
+    now = datetime(2026, 5, 7, tzinfo=UTC)
+    big = [
+        store.remember("alpha bulk " + ("a" * 110_000), now=now),
+        store.remember("beta bulk " + ("b" * 110_000), now=now),
+    ]
+    small = [
+        store.remember("Mirror implementation changes.", now=now),
+        store.remember("A status snapshot is not a parity proof.", now=now),
+    ]
+    for pair in (big, small):
+        ids = [record.id for record in pair]
+        for _ in range(2):
+            for record in pair:
+                _used(
+                    store, record.id, now=now,
+                    peers=[item for item in ids if item != record.id],
+                )
+
+    with caplog.at_level(logging.WARNING, logger="daecore.memory.synthesis"):
+        synthesized = synthesize_coactivations(store, now=now, threshold=2, apply=True)
+
+    assert len(synthesized) == 1
+    assert set(synthesized[0].linked_memory_ids) == {small[0].id, small[1].id}
+    assert any('oversized' in message for message in caplog.messages)
 
 
 def test_synthesis_excludes_noncurrent_memory(store: MemoryStore) -> None:

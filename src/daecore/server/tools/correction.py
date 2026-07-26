@@ -169,16 +169,15 @@ def supersede_memory(
         # to the target and (b) fresh mint vs collapse onto an existing record.
         # winner_created drives the cycle-back marker, so it must be true ONLY for a
         # genuinely new record — never a collapse, or revert would retire a bystander.
-        # This duplicates remember's id derivation (store._constrain_content + the LONG
-        # byte limit); if that logic changes, prospective_id drifts — but drift fails
-        # safe (winner.id != prospective_id → winner_created=False, a missed cycle-back,
-        # never a retired bystander).
-        from daecore.memory.schema import MemoryTier, memory_id
-        from daecore.memory.store import TIER_CONTENT_BYTE_LIMITS, _constrain_content
-        constrained, _ = _constrain_content(
-            new_content, TIER_CONTENT_BYTE_LIMITS[MemoryTier.LONG],
-        )
-        prospective_id = memory_id(constrained)
+        # Mirror remember's exact-content validation and identity before minting
+        # the pending winner. Both paths share one global safety ceiling.
+        from daecore.memory.schema import memory_id, validate_memory_content
+
+        try:
+            accepted_content = validate_memory_content(new_content)
+        except ValueError as exc:
+            return f"ERROR: {exc}"
+        prospective_id = memory_id(accepted_content)
         if prospective_id == target.id:
             return (
                 "ERROR: new_content is identical to the target memory. Change it, "
@@ -435,13 +434,15 @@ def merge_memories(
     # new_content collapsing onto one of the targets and (b) fresh mint vs collapse
     # onto a pre-existing record. winner_created drives the cycle-back/merge marker,
     # so it must be true ONLY for a genuinely new record — never a collapse, or a
-    # revert would retire a bystander. Drift fails safe (id mismatch → not-created).
-    from daecore.memory.schema import MemoryTier, memory_id
-    from daecore.memory.store import TIER_CONTENT_BYTE_LIMITS, _constrain_content
-    constrained, _ = _constrain_content(
-        new_content, TIER_CONTENT_BYTE_LIMITS[MemoryTier.LONG],
-    )
-    prospective_id = memory_id(constrained)
+    # revert would retire a bystander. Both paths share the exact-content
+    # validation and identity contract.
+    from daecore.memory.schema import memory_id, validate_memory_content
+
+    try:
+        accepted_content = validate_memory_content(new_content)
+    except ValueError as exc:
+        return f"ERROR: {exc}"
+    prospective_id = memory_id(accepted_content)
     if prospective_id in set(distinct):
         return (
             "ERROR: new_content is identical to one of the merge targets. Change it "

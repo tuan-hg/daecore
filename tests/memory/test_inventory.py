@@ -68,7 +68,10 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
         _record(
             "m1",
             content_type="trap",
-            metadata={"scanner_flagged": True},
+            metadata={
+                "scanner_flagged": True,
+                "content_budget": {"truncated": True},
+            },
             created_at=NOW - timedelta(days=1),
         )
     )
@@ -108,10 +111,30 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
     assert report["by_attention"] == {"established": 2, "dormant": 1}
     assert report["by_origin"] == {"authored": 1, "imported": 1, "derived": 1}
     assert report["by_governance"] == {"owned": 2, "mirrored": 1}
-    assert report["safety"] == {"flagged": 1, "unavailable": 1}
+    assert report["safety"] == {
+        "flagged": 1,
+        "unavailable": 1,
+        "classification_pending": 3,
+        "legacy_content_truncated": 1,
+    }
     assert report["temporal"]["created_last_7d"] == 2
     assert report["storage"]["name"] == "store.enc"
     assert report["storage"]["bytes"] > 0
+
+
+def test_classification_pending_excludes_a_completely_stamped_record() -> None:
+    # The counter must discriminate, not just count rows: a record carrying a
+    # complete attributable stamp is not pending a restamp.
+    stamped = _record("m1", content_type="decision")
+    stamped.facet_posteriors = {"decision": 0.91}
+    stamped.classifier_version = "classifier-current"
+    stamped.tau_version = "tau-current"
+    stamped.facet_confidence = 0.91
+    unstamped = _record("m2", content_type="decision")
+
+    report = memory_inventory_report(_FakeStore([stamped, unstamped]), now=NOW)
+
+    assert report["safety"]["classification_pending"] == 1
 
 
 def test_inventory_workspace_residual_bucket_degrades_cleanly() -> None:

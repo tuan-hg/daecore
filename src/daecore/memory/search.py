@@ -13,7 +13,11 @@ from daecore.time_utils import utc_now
 
 _TOKEN_RE = re.compile(r'[A-Za-z0-9_./-]+')
 
-TIER_AUTHORITY = {
+# Retrieval-only prior on lifecycle tier. Tier no longer governs canonical
+# content, and this prior is NOT calibrated evidence of authority — it is an
+# inherited constant that still gives LONG a flat advantage. Changing either
+# value requires a measured sibling/non-sibling calibration set, not intuition.
+TIER_RETRIEVAL_PRIOR = {
     MemoryTier.SHORT: 0.35,
     MemoryTier.LONG: 0.60,
 }
@@ -71,7 +75,7 @@ def score_memory(
     score = (
         (0.30 * len(overlap))
         + (2.0 * strength)
-        + TIER_AUTHORITY[record.tier]
+        + TIER_RETRIEVAL_PRIOR[record.tier]
         + (0.12 * record.successful_use_count)
         + (0.18 * record.validated_use_count)
         + (0.08 * min(record.recall_count, 10))

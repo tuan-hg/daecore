@@ -288,10 +288,35 @@ def tier_for_content_types(content_types: list[str]) -> MemoryTier:
     return best
 
 
-TIER_CONTENT_BYTE_LIMITS = {
-    MemoryTier.SHORT: 4096,
-    MemoryTier.LONG: 8192,
-}
+# Canonical generated-memory bodies are exact once accepted. This is a hard
+# safety ceiling, not a tier-dependent truncation budget. Its value coincides
+# with the native-memory source intake boundary so a parser fallback can still
+# preserve one admitted source verbatim; the two remain separate policies and
+# neither derives from the other.
+MAX_MEMORY_CONTENT_BYTES = 200 * 1024
+
+
+def validate_memory_content(
+    content: str,
+    max_bytes: int = MAX_MEMORY_CONTENT_BYTES,
+) -> str:
+    """Return exact accepted content or refuse it before any mutation."""
+
+    if not isinstance(content, str):
+        raise TypeError(
+            f'memory content must be a string, not {type(content).__name__}'
+        )
+    max_bytes = int(max_bytes)
+    if max_bytes <= 0:
+        raise ValueError('memory content limit must be a positive byte count')
+    content_bytes = len(content.encode('utf-8'))
+    if content_bytes > max_bytes:
+        raise ValueError(
+            f'memory content is {content_bytes} UTF-8 bytes and exceeds the '
+            f'{max_bytes}-byte memory content limit; split it into coherent '
+            'records or store it as a source document for parser-managed chunking'
+        )
+    return content
 
 
 def parse_time(value: str | datetime | None) -> datetime:
