@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: explicit cold global refresh (2026-07-25).** `daecore refresh
+  --all --cold` starts a fresh generation for every registered workspace,
+  retires any resumable candidate, and recomputes classifier facets, corpus
+  vectors, and generated-memory vectors without inference-cache reuse. The
+  serving generation remains available for structural safety checks and live
+  reads until the verified replacement is atomically published. Ordinary
+  `refresh` and `refresh --all` retain warm reuse.
+
 - **Changed: reactive recall includes candidate memories by default
   (2026-07-24).** `recall_memory`, facet recalls, timeline, history, and
   composed briefs now expose relevance-ranked candidate memories with their

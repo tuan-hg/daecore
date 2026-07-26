@@ -20,9 +20,6 @@ markdown corpus (per daecore.toml [[sources]])
        ▼
    retrieval.indexer.build_index()  ← bounded, checkpointed candidate build;
        │                              exact-contract resume + content-hash reuse
-       │
-       └─ build_index_incremental() ← opt-in source-file delta planner for
-                                      `daecore refresh --incremental`
        ▼
    SQLCipher + sqlite-vec + FTS5 encrypted generation
        │  logical base: ~/.daecore/index.db; immutable generations selected by pointer
@@ -230,13 +227,14 @@ encrypted current-schema generation and atomically flips the serving pointer.
 The cache layer in `retrieval.indexer.build_index` keys embedding and facet
 reuse on the content-addressed chunk id
 (`content + source_path + section_path`), so default `daecore refresh`
-re-embeds only chunks whose cache identity changed. This is not the durable
-paid-label identity: retrieval judgments bind to `qrel_target_id` and its
-source/revision/atom coordinates. `daecore refresh --incremental` is narrower:
-it first verifies the existing index schema, embedder, and config hash, then
-applies `delta_update_for_file` to changed, newly discovered, and deleted
-source files. If any structural drift is detected, it falls back to the normal
-full rebuild.
+re-embeds only chunks whose cache identity changed. The explicit
+`daecore refresh --all --cold` path retires any unserved candidate and bypasses
+facet, corpus-vector, and memory-vector reuse while retaining read-only access
+to the serving generation for identity and data-loss guards. This is not the
+durable paid-label identity: retrieval judgments bind to `qrel_target_id` and
+its source/revision/atom coordinates. Source-file delta machinery remains
+behind the dormant live-reindex watcher; the current CLI synchronization
+surface is `refresh`.
 
 `remember` commits the canonical record and a payload-free projection outbox
 entry in one FULL-synchronous SQLCipher transaction. The success response is

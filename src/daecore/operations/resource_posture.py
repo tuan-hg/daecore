@@ -96,12 +96,15 @@ def classify_refresh_build(args: Any, config: Any) -> BuildClass | None:
     Only the whole-index rebuild shapes are escalation-eligible: a global
     rebuild (``--all`` / ``--global``) and an embedder re-vector
     (``--reembed-only``). A bare/scoped per-workspace refresh — and every
-    status-only shape — returns ``None`` and never escalates. Cold vs full
-    turns on whether a serving index already resolves for the root config.
+    status-only shape — returns ``None`` and never escalates. Explicit
+    ``--all --cold`` is always COLD; an ordinary global build turns on whether
+    a serving index already resolves for the root config.
     """
     if bool(getattr(args, "reembed_only", False)):
         return BuildClass.REEMBED
     if bool(getattr(args, "rebuild_global", False)):
+        if bool(getattr(args, "cold", False)):
+            return BuildClass.COLD
         return BuildClass.FULL if _serving_index_resolves(config) else BuildClass.COLD
     return None
 

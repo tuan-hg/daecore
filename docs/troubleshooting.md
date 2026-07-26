@@ -87,9 +87,18 @@ allowed and don't need the env override.
 
 A bare `daecore refresh` re-indexes ONLY the current workspace (the repo
 resolved from your cwd); `daecore refresh --all` (alias `--global`) rebuilds
-every registered workspace. Both reuse unchanged embeddings through the
-content-hash cache, so a refresh with no source changes re-embeds nothing; an
-embedder or classifier change invalidates the cache and re-embeds/re-classifies.
+every registered workspace. Both normally reuse compatible classifier facets
+and vectors, so a refresh with no source changes may perform no model
+inference; an embedder or classifier change invalidates the corresponding
+cache.
+
+`daecore refresh --all --cold` is the clean-room diagnostic path. It discards
+any unserved resumable candidate and recomputes classifier facets, corpus
+vectors, and generated-memory vectors. It is intentionally more expensive and
+is not needed for routine synchronization. The currently served generation
+remains readable until the cold candidate passes verification and the atomic
+pointer flips.
+
 The live-reindex watcher is currently dormant; run refresh explicitly after
 source changes. A running daemon can keep serving the previous generation
 during the build and observes the atomic pointer flip afterward.

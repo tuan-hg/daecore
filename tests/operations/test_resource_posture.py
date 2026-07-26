@@ -56,7 +56,7 @@ def _decision(mode: ResidencyMode, *, build_class: BuildClass = BuildClass.FULL)
 
 
 def _refresh_args(**flags):
-    base = {"reembed_only": False, "rebuild_global": False}
+    base = {"cold": False, "reembed_only": False, "rebuild_global": False}
     base.update(flags)
     return SimpleNamespace(**base)
 
@@ -97,6 +97,15 @@ def test_classify_global_is_cold_when_no_serving_index(monkeypatch):
     # mutation: classify hard-coding FULL regardless of serving state.
     monkeypatch.setattr(rp, "_serving_index_resolves", lambda _c: False)
     assert rp.classify_refresh_build(_refresh_args(rebuild_global=True), object()) is BuildClass.COLD
+
+
+def test_classify_explicit_cold_is_cold_with_a_serving_index(monkeypatch):
+    monkeypatch.setattr(rp, "_serving_index_resolves", lambda _c: True)
+
+    assert rp.classify_refresh_build(
+        _refresh_args(rebuild_global=True, cold=True),
+        object(),
+    ) is BuildClass.COLD
 
 
 def test_profile_path_matches_the_build_kernel_location():

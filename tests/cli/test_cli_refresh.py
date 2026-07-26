@@ -43,6 +43,71 @@ def _register_cwd(root):
     return ident
 
 
+def test_refresh_parser_exposes_cold_global_rebuild_mode():
+    from daecore.cli.parser import build_parser
+
+    args = build_parser().parse_args(["refresh", "--all", "--cold"])
+
+    assert args.rebuild_global is True
+    assert args.cold is True
+    assert args.reembed_only is False
+
+
+def test_refresh_cold_requires_all_before_workspace_resolution(monkeypatch, capsys):
+    from daecore.cli import exit_codes
+
+    monkeypatch.setattr(
+        retrieval,
+        "_require_registered_workspace",
+        lambda _args: pytest.fail("invalid cold mode reached workspace resolution"),
+    )
+
+    rc = retrieval._cmd_refresh(
+        SimpleNamespace(
+            cold=True,
+            incremental=False,
+            rebuild_global=False,
+            reembed_only=False,
+        ),
+        connected=True,
+    )
+
+    assert rc == exit_codes.USAGE
+    err = capsys.readouterr().err
+    assert "--cold requires --all" in err
+    assert "daecore refresh --all --cold" in err
+
+
+def test_refresh_cold_usage_error_precedes_autonomous_housekeeping(
+    monkeypatch,
+    capsys,
+):
+    from daecore.cli import exit_codes
+    from daecore.cli import parser as cli_parser
+
+    monkeypatch.setattr(
+        cli_parser.sys,
+        "argv",
+        ["daecore", "refresh", "--cold"],
+    )
+    monkeypatch.setattr(
+        cli_parser,
+        "_maybe_autonomous_forget_sweep",
+        lambda _args: pytest.fail("usage error reached autonomous housekeeping"),
+    )
+    monkeypatch.setattr(
+        cli_parser,
+        "_maybe_capture_drift",
+        lambda _args: pytest.fail("usage error reached drift capture"),
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli_parser._dispatch()
+
+    assert exc_info.value.code == exit_codes.USAGE
+    assert "--cold requires --all" in capsys.readouterr().err
+
+
 def test_refresh_workspace_root_honors_daecore_config_env(monkeypatch, tmp_path):
     # The gate must resolve the same root load_config will: --config > env > cwd.
     cfg = tmp_path / "elsewhere" / "daecore.toml"
@@ -354,6 +419,46 @@ def test_refresh_all_rebuilds_normally_when_no_publication_was_interrupted(
 
     assert rc == exit_codes.OK
     assert calls == ["global"]
+
+
+def test_refresh_all_cold_skips_publication_resume_and_forwards_cold(
+    monkeypatch, tmp_path,
+):
+    from daecore.cli import exit_codes
+    from daecore.retrieval import indexer
+
+    _global_refresh_config(monkeypatch, tmp_path)
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        indexer,
+        "complete_interrupted_publication",
+        lambda *_a, **_k: pytest.fail(
+            "an explicit cold rebuild must not return through warm recovery"
+        ),
+    )
+    monkeypatch.setattr(
+        indexer,
+        "build_global_index",
+        lambda *_a, cold=False, **_k: calls.append(cold)
+        or {
+            "chunk_count": 4,
+            "cached": 0,
+            "embedded": 4,
+            "mode": "cold",
+        },
+    )
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(
+            cold=True,
+            incremental=False,
+            reembed_only=False,
+            rebuild_global=True,
+        )
+    )
+
+    assert rc == exit_codes.OK
+    assert calls == [True]
 
 
 def test_refresh_reports_non_success_when_publication_did_not_complete(

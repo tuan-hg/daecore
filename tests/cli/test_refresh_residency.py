@@ -147,6 +147,47 @@ def test_offline_branch_enters_fence_with_journal_kind_and_marks_cutover(
     assert order == ["build-start", "flip"]
 
 
+def test_offline_branch_threads_cold_mode_into_the_build(
+    _offline_seam, tmp_path, monkeypatch
+):
+    observed = {}
+
+    def _fake_build(
+        config,
+        registry,
+        *,
+        cold=False,
+        precommit_validator=None,
+        **kwargs,
+    ):
+        observed["cold"] = cold
+        precommit_validator(config.index_path)
+        return {"chunk_count": 7, "mode": "cold"}
+
+    monkeypatch.setattr(
+        "daecore.retrieval.indexer.build_global_index",
+        _fake_build,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "daecore.workspace.registry.load_registry",
+        lambda: object(),
+        raising=False,
+    )
+
+    rc = retrieval._cmd_refresh_offline(
+        SimpleNamespace(),
+        _config(tmp_path),
+        _offline_decision(),
+        reembed_only=False,
+        cold=True,
+        connected=True,
+    )
+
+    assert rc == exit_codes.OK
+    assert observed == {"cold": True}
+
+
 def test_offline_branch_binds_the_admitted_decision_into_reopen_evidence(
     _offline_seam, tmp_path, monkeypatch
 ):

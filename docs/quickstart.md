@@ -120,10 +120,12 @@ daecore doctor          # 5. Health checks; exits 1 on any [FAIL].
 daecore search "how to handle webhook signatures"
 ```
 
-Use `daecore refresh --incremental` when the index already exists and
-you want to update only changed, new, or deleted source files. If the
-index is missing or structurally stale, Daecore falls back to the normal
-full refresh.
+Use `daecore refresh --all` to rebuild every registered workspace. This
+ordinary global rebuild reuses compatible classifier facets and vectors.
+Use `daecore refresh --all --cold` when a clean-room rebuild is needed:
+it starts a fresh candidate and recomputes classifier facets plus every
+corpus and generated-memory vector. The serving generation stays available
+until the replacement passes verification and is published atomically.
 
 Skip a step in the orchestrator with `--skip`:
 

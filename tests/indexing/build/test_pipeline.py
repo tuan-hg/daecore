@@ -101,6 +101,7 @@ def test_memory_store_open_failure_clears_resumed_candidate_rows(
         contract=_contract(),
         embedder=None,
         now_epoch=2,
+        reuse_inference_artifacts=True,
     )
 
     assert result.projected == 0
@@ -125,6 +126,9 @@ def test_memory_cleanup_failure_aborts_candidate_pipeline(monkeypatch, tmp_path:
             del batch_size
             return iter(())
 
+        def close(self):
+            pass
+
     monkeypatch.setattr(daecore.memory, "MemoryStore", _Store)
     monkeypatch.setattr(
         pipeline,
@@ -142,4 +146,5 @@ def test_memory_cleanup_failure_aborts_candidate_pipeline(monkeypatch, tmp_path:
             contract=_contract(),
             embedder=None,
             now_epoch=2,
+            reuse_inference_artifacts=True,
         )

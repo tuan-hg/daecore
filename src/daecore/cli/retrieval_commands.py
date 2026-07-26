@@ -226,12 +226,15 @@ def cmd_refresh(
             registry_override=registry_override,
         )
     with term.lifecycle('daecore refresh', stream=sys.stdout) as flow:
+        cold = bool(getattr(args, 'cold', False))
         flow.stage(
             'resolved',
             'Resolve refresh request',
             detail=(
                 'reembed existing chunks'
                 if bool(getattr(args, 'reembed_only', False))
+                else 'all registered workspaces · cold'
+                if cold and bool(getattr(args, 'rebuild_global', False))
                 else 'all registered workspaces'
                 if getattr(args, 'rebuild_global', False)
                 else 'current registered workspace'
@@ -266,6 +269,16 @@ def _cmd_refresh(
 ):
     from daecore import term
     from daecore.inference.accelerator import accelerator_notice
+    cold = bool(getattr(args, 'cold', False))
+    if cold and not bool(getattr(args, 'rebuild_global', False)):
+        term.step(
+            'fail',
+            '--cold requires --all',
+            detail='cold mode always rebuilds every registered workspace',
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore refresh --all --cold', stream=sys.stderr)
+        return exit_codes.USAGE
     # `--rebuild-global` and `--reembed-only` are maintenance ops on the resolved
     # (global) index used by update/import/install/embedder-swap: they rebuild or
     # re-vector EXISTING rows and intake nothing, so they skip the per-workspace
@@ -327,6 +340,7 @@ def _cmd_refresh(
             config,
             _residency,
             reembed_only=reembed_only,
+            cold=cold,
             registry_override=registry_override,
             workspace_config_overrides=workspace_config_overrides,
             connected=connected,
@@ -342,6 +356,7 @@ def _cmd_refresh(
         scoped_ident = identify_workspace(_refresh_workspace_root(args))
     sub = (
         'reembed' if reembed_only
+        else 'all workspaces · cold' if cold
         else 'all workspaces' if refresh_all
         else scoped_ident.display_name
     )
@@ -384,8 +399,10 @@ def _cmd_refresh(
     # is ALREADY SERVED and strictly fresher than the one it replaced, so the
     # repair is to finish it rather than to build over it. Probing costs one
     # small read of the pointed generation, and only the whole-index path can
-    # reach it: scoped and reembed builds never attest a publication.
-    if refresh_all:
+    # reach it: scoped and reembed builds never attest a publication. Explicit
+    # cold mode requests a new clean-room generation, so it bypasses this warm
+    # completion shortcut.
+    if refresh_all and not cold:
         recovery = _complete_interrupted_publication(
             config, registry_override or live_registry,
         )
@@ -416,13 +433,19 @@ def _cmd_refresh(
             # the live file-watcher (server._apply_delta_event), not a refresh
             # mode.
             from daecore.retrieval.indexer import build_global_index
+            build_options = {'cold': True} if cold else {}
             if workspace_config_overrides is None:
-                result = build_global_index(config, registry_override or live_registry)
+                result = build_global_index(
+                    config,
+                    registry_override or live_registry,
+                    **build_options,
+                )
             else:
                 result = build_global_index(
                     config,
                     registry_override or live_registry,
                     workspace_config_overrides=workspace_config_overrides,
+                    **build_options,
                 )
         else:
             # Bare `refresh`: re-index ONLY the current workspace via the scoped
@@ -715,6 +738,7 @@ def _run_offline_rebuild(
     fence,
     *,
     reembed_only: bool,
+    cold: bool = False,
     registry_override=None,
     workspace_config_overrides=None,
 ):
@@ -735,13 +759,21 @@ def _run_offline_rebuild(
     def _mark_cutover(_target):
         fence.mark_cutover()
 
+    build_options = {
+        'precommit_validator': _mark_cutover,
+        **({'cold': True} if cold else {}),
+    }
     if workspace_config_overrides is None:
-        return build_global_index(config, registry, precommit_validator=_mark_cutover)
+        return build_global_index(
+            config,
+            registry,
+            **build_options,
+        )
     return build_global_index(
         config,
         registry,
         workspace_config_overrides=workspace_config_overrides,
-        precommit_validator=_mark_cutover,
+        **build_options,
     )
 
 
@@ -751,6 +783,7 @@ def _cmd_refresh_offline(
     decision,
     *,
     reembed_only: bool,
+    cold: bool = False,
     registry_override=None,
     workspace_config_overrides=None,
     connected: bool = False,
@@ -803,6 +836,7 @@ def _cmd_refresh_offline(
                         config,
                         fence,
                         reembed_only=reembed_only,
+                        cold=cold,
                         registry_override=registry_override,
                         workspace_config_overrides=workspace_config_overrides,
                     )
@@ -844,6 +878,9 @@ def _cmd_refresh_offline(
                     'operation_type': operation_type,
                     'journal_id': journal_id,
                     'outcome': 'index-rebuilt',
+                    'mode': 'cold' if cold else (
+                        'reembed' if reembed_only else 'full'
+                    ),
                     'residency': decision.to_payload(),
                     'generation': generation,
                     'chunk_count': chunk_count,

@@ -97,12 +97,12 @@ def _chunks_by_workspace(index_path: Path) -> dict[str, int]:
         conn.close()
 
 
-def _build_global(global_config, registry):
+def _build_global(global_config, registry, *, cold=False):
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
-        return indexer.build_global_index(global_config, registry)
+        return indexer.build_global_index(global_config, registry, cold=cold)
 
 
 def test_global_build_tags_both_workspaces(tmp_path):
@@ -341,14 +341,14 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
             seen.extend(texts)
             return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 
-    def _build():
+    def _build(*, cold=False):
         with mock.patch.dict(os.environ), \
              mock.patch.object(indexer, "make_embedder",
                                return_value=_RecordingEmbedder()), \
              mock.patch.object(indexer, "_load_ingest_classifier",
                                return_value=_CountingClassifier()):
             os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
-            return indexer.build_global_index(cfg, load_registry())
+            return indexer.build_global_index(cfg, load_registry(), cold=cold)
 
     # Cold build: classifier runs, memory content is embedded.
     _build()
@@ -385,6 +385,16 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     assert "mechanism" in cts, (
         "warm rebuild must re-apply the cached classifier stamp, not leave NULL"
     )
+
+    # Explicit cold mode keeps the serving generation available for identity
+    # and safety checks, but no inference result may cross into the candidate.
+    calls["n"] = 0
+    seen.clear()
+    cold = _build(cold=True)
+    assert calls["n"] > 0, "cold mode must re-run the corpus classifier"
+    assert mem_text in seen, "cold mode must re-embed generated memory"
+    assert cold["cached"] == 0
+    assert cold["mode"] == "cold"
 
 
 def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
@@ -547,6 +557,46 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
     clean_pointer = read_pointer(clean_cfg.index_path)
     assert clean_pointer is not None
     assert_semantic_equivalent(ptr_resumed.path, clean_pointer.path)
+
+
+def test_cold_global_rebuild_retires_a_resumable_candidate(tmp_path):
+    root = tmp_path / "repo-a"
+    _make_workspace(
+        root,
+        doc_name="a.md",
+        body="# Alpha\n\nContent for a resumable candidate that cold mode must retire.\n",
+    )
+    register_workspace(_entry("ws-a", root, "repo-a"))
+    cfg = load_config(root / "daecore.toml", repo_root=root)
+    _build_global(cfg, load_registry())
+    pointer = read_pointer(cfg.index_path)
+    assert pointer is not None
+
+    def _retain_candidate(_target):
+        raise RuntimeError("retain completed candidate")
+
+    with mock.patch.dict(os.environ), mock.patch.object(
+        indexer,
+        "make_embedder",
+        return_value=_FakeEmbedder(),
+    ):
+        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        with pytest.raises(RuntimeError, match="retain completed candidate"):
+            indexer.build_global_index(
+                cfg,
+                load_registry(),
+                precommit_validator=_retain_candidate,
+            )
+
+    candidate = generation_path(cfg.index_path, pointer.generation + 1)
+    assert candidate.exists()
+
+    result = _build_global(cfg, load_registry(), cold=True)
+
+    assert result["mode"] == "cold"
+    assert result["cached"] == 0
+    assert result["metrics"]["candidate_adopted"] is False
+    assert result["metrics"]["quarantined_files"] >= 1
 
 
 def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypatch):

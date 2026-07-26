@@ -78,8 +78,10 @@ def _facet_cache_for_window(
     chunks: list[dict],
     workspace_id: str,
     contract: BuildSemanticContract,
+    *,
+    reuse_inference_artifacts: bool,
 ) -> dict:
-    if not chunks:
+    if not reuse_inference_artifacts or not chunks:
         return {}
     from daecore.inference.comprehension_classifier import FacetStamps
     from daecore.retrieval import indexer as ix
@@ -169,11 +171,17 @@ def _project_memories(
     contract: BuildSemanticContract,
     embedder,
     now_epoch: int,
+    reuse_inference_artifacts: bool,
 ) -> MemoryProjectionMetrics:
     from daecore.memory import MemoryStore
     from daecore.retrieval import indexer as ix
 
-    cache_source = serving if _serving_vectors_compatible(serving, contract) else None
+    cache_source = (
+        serving
+        if reuse_inference_artifacts
+        and _serving_vectors_compatible(serving, contract)
+        else None
+    )
     store = None
     try:
         store = MemoryStore(root_config)
@@ -230,6 +238,7 @@ def run_candidate_pipeline(
     classifier=None,
     metrics: BuildMetrics | None = None,
     decision=None,
+    reuse_inference_artifacts: bool = True,
 ) -> dict:
     """Build or resume one candidate without publishing its generation.
 
@@ -245,9 +254,20 @@ def run_candidate_pipeline(
     session is released before classify begins — so the two models are never
     resident at once. CORESIDENT keeps today's behavior. The decision (plus any
     mid-build pressure noted at the classify->embed boundary) is persisted as the
-    `residency_decision` meta on the finalized candidate."""
+    `residency_decision` meta on the finalized candidate.
+
+    When ``reuse_inference_artifacts`` is false, the caller must supply a fresh
+    candidate. Structural reads from the serving generation remain available
+    for source-loss guards and stable projection identity, but classifier
+    stamps and corpus or memory vectors are recomputed."""
     from daecore.retrieval import indexer as ix
 
+    if not reuse_inference_artifacts and (
+        compatibility is not None or finalized_candidate
+    ):
+        raise ValueError(
+            "inference reuse cannot be disabled for an adopted candidate"
+        )
     metrics = metrics or BuildMetrics()
     sequential = decision is not None and decision.mode in {
         residency.ResidencyMode.SEQUENTIAL,
@@ -354,6 +374,7 @@ def run_candidate_pipeline(
                             window,
                             str(entry.workspace_id),
                             contract,
+                            reuse_inference_artifacts=reuse_inference_artifacts,
                         )
                         plan = ix._plan_facets(
                             pcfg,
@@ -426,7 +447,10 @@ def run_candidate_pipeline(
             ).fetchone()[0]
         )
         serving_reuse = None
-        if _serving_vectors_compatible(serving, contract):
+        if (
+            reuse_inference_artifacts
+            and _serving_vectors_compatible(serving, contract)
+        ):
             with metrics.measure("write"):
                 serving_reuse = reuse_serving_vectors(
                     conn,
@@ -497,6 +521,7 @@ def run_candidate_pipeline(
                 contract=contract,
                 embedder=embedder,
                 now_epoch=started_epoch,
+                reuse_inference_artifacts=reuse_inference_artifacts,
             )
         crashpoint("build-memory-projection-committed")
         metrics.memory_vectors_reused += memory_metrics.reused

@@ -466,6 +466,15 @@ def build_parser() -> argparse.ArgumentParser:
             'load the new embedder'
         ),
     )
+    refresh_mode.add_argument(
+        '--cold',
+        action='store_true',
+        help=(
+            'force a from-scratch full-index build: do not resume an unserved '
+            'candidate or reuse cached classifier facets, corpus vectors, or '
+            'memory vectors. Requires --all'
+        ),
+    )
     refresh_p.add_argument(
         '--all', '--global', '--rebuild-global',
         dest='rebuild_global',
@@ -1949,6 +1958,12 @@ def _dispatch() -> int:
     if bare_rc is not None:
         return bare_rc
     args = parser.parse_args()
+    if (
+        args.cmd == 'refresh'
+        and bool(getattr(args, 'cold', False))
+        and not bool(getattr(args, 'rebuild_global', False))
+    ):
+        parser.error('--cold requires --all')
     operation_type = operation_type_for_cli(args)
     # Resolve automatic offline escalation BEFORE the scope opens: a
     # resource-heavy refresh that must run offline has to be admitted under the

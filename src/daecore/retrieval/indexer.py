@@ -3311,6 +3311,7 @@ def build_global_index(
     config: Config,
     registry,
     *,
+    cold: bool = False,
     workspace_config_overrides: dict[str, Config] | None = None,
     workspace_source_preimages: (
         dict[str, tuple[tuple[Path, str], ...]] | None
@@ -3325,6 +3326,7 @@ def build_global_index(
         return _build_global_index_leased(
             config,
             registry,
+            cold=cold,
             workspace_config_overrides=workspace_config_overrides,
             workspace_source_preimages=workspace_source_preimages,
             precommit_validator=precommit_validator,
@@ -3353,6 +3355,7 @@ def _build_global_index_leased(
     config: Config,
     registry,
     *,
+    cold: bool = False,
     workspace_config_overrides: dict[str, Config] | None = None,
     workspace_source_preimages: (
         dict[str, tuple[tuple[Path, str], ...]] | None
@@ -3363,10 +3366,10 @@ def _build_global_index_leased(
     """Atomic global rebuild from the registry. Used by `daecore absorb` /
     `daecore refresh`.
 
-    Builds a fresh GENERATION file side-by-side (warm-caching embeddings from
-    the serving generation), refuses to install a 0-chunk result over a
-    populated index, verifies the artifact with PRAGMA quick_check, then
-    installs it with one atomic pointer flip (`storage.index_generations`).
+    Builds a fresh GENERATION file side-by-side, refuses to install a 0-chunk
+    result over a populated index, verifies the artifact with PRAGMA
+    quick_check, then installs it with one atomic pointer flip
+    (`storage.index_generations`).
     The serving index file is never renamed over or mutated, so a live daemon
     — a legitimate concurrent writer via its watcher and memory-outbox
     projections — can keep serving its open generation through the entire
@@ -3374,6 +3377,9 @@ def _build_global_index_leased(
     sidecars, which kills the swap-under-stale-sidecars corruption observed
     2026-07-07. A FULL rebuild reconstructs every registered workspace, so a
     previously-absorbed workspace can never be silently dropped.
+    Explicit cold mode retires any resumable candidate and recomputes every
+    classifier facet, corpus vector, and memory vector. It still reads the
+    serving generation for source-loss guards and stable projection identity.
     `DAECORE_ALLOW_EMPTY_REBUILD=1` forces an empty install.
 
     Publication continues past the flip: the served generation is reconciled
@@ -3404,7 +3410,7 @@ def _build_global_index_leased(
     # way (decide() branches only DELTA out of escalation eligibility).
     build_class = (
         residency.BuildClass.COLD
-        if not _existing_index_is_populated(str(serving))
+        if cold or not _existing_index_is_populated(str(serving))
         else residency.BuildClass.FULL
     )
     embedder_providers = _embedder_providers()
@@ -3598,10 +3604,18 @@ def _build_global_index_leased(
             return assessment.resumable
 
         with build_metrics.measure("verify"):
-            acquisition = gens.adopt_or_begin_generation(
-                src_path,
-                adopt_probe=_probe,
-            )
+            if cold:
+                quarantined = gens.quarantine_next_generation_candidate(src_path)
+                acquisition = gens.CandidateAdoption(
+                    target=gens.begin_generation(src_path),
+                    adopted=False,
+                    quarantined=quarantined,
+                )
+            else:
+                acquisition = gens.adopt_or_begin_generation(
+                    src_path,
+                    adopt_probe=_probe,
+                )
         target = acquisition.target
         build_metrics.candidate_adopted = acquisition.adopted
         build_metrics.quarantined_files = len(acquisition.quarantined)
@@ -3648,8 +3662,10 @@ def _build_global_index_leased(
                 classifier=classifier,
                 metrics=build_metrics,
                 decision=residency_decision,
+                reuse_inference_artifacts=not cold,
             )
             result['skipped'] = skipped
+            result['mode'] = 'cold' if cold else 'full'
 
             _empty_rebuild_guard(result.get('chunk_count', 0))
 
