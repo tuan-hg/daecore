@@ -1,10 +1,13 @@
 """Serving-contract guards for the comprehension classifier (no model load)."""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import numpy as np
 
 import daecore.inference.comprehension_classifier as cc
 from daecore.inference.comprehension_classifier import (
@@ -19,6 +22,43 @@ from daecore.inference.comprehension_classifier import (
     _resolve_entailment_index,
     stamps_from_posteriors,
 )
+
+
+def _write_artifact_metadata(
+    directory: Path,
+    *,
+    architecture: str,
+    facet_order: tuple[str, ...] = FACETS,
+) -> None:
+    metadata = {
+        'schema_version': 1,
+        'architecture': architecture,
+        'facet_order': list(facet_order),
+    }
+    if architecture == 'direct-multilabel':
+        metadata.update({
+            'tau': {facet: 0.5 for facet in FACETS},
+            'tau_version': 'test-direct-calibration-v1',
+        })
+        (directory / 'config.json').write_text(
+            json.dumps({
+                'id2label': {
+                    str(index): facet
+                    for index, facet in enumerate(FACETS)
+                },
+                'label2id': {
+                    facet: index
+                    for index, facet in enumerate(FACETS)
+                },
+                'num_labels': len(FACETS),
+                'problem_type': 'multi_label_classification',
+            }),
+            encoding='utf-8',
+        )
+    (directory / 'classifier-metadata.json').write_text(
+        json.dumps(metadata),
+        encoding='utf-8',
+    )
 
 
 class InstrumentContractTests(unittest.TestCase):
@@ -136,6 +176,113 @@ class BackendSelectionTests(unittest.TestCase):
             ComprehensionClassifier('C:/nonexistent', backend='tensorflow')
 
 
+class ArtifactMetadataContractTests(unittest.TestCase):
+    def test_direct_artifact_requires_exact_metadata_contract(self):
+        malformed = (
+            '{',
+            json.dumps({
+                'schema_version': 1,
+                'facet_order': list(FACETS),
+            }),
+            json.dumps({
+                'schema_version': 2,
+                'architecture': 'direct-multilabel',
+                'facet_order': list(FACETS),
+            }),
+            json.dumps({
+                'schema_version': 1,
+                'architecture': 'direct-multilabel',
+                'facet_order': list(reversed(FACETS)),
+            }),
+            json.dumps({
+                'schema_version': 1,
+                'architecture': 'gliclass',
+                'facet_order': list(FACETS),
+            }),
+        )
+        for raw in malformed:
+            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                (d / 'classifier-metadata.json').write_text(
+                    raw, encoding='utf-8',
+                )
+                with self.assertRaisesRegex(ValueError, 'classifier metadata'):
+                    ComprehensionClassifier(d, backend='onnx')
+
+    def test_metadata_free_direct_head_is_not_mistaken_for_legacy_nli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / 'config.json').write_text(
+                json.dumps({
+                    'label2id': {
+                        facet: index for index, facet in enumerate(FACETS)
+                    },
+                }),
+                encoding='utf-8',
+            )
+            with self.assertRaisesRegex(ValueError, 'classifier metadata'):
+                ComprehensionClassifier(d, backend='onnx')
+
+    def test_direct_artifact_rejects_legacy_or_missing_calibration(self):
+        bad_calibrations = (
+            {},
+            {
+                'tau': {facet: 0.5 for facet in FACETS},
+                'tau_version': TAU_VERSION_RECALL_LEANING,
+            },
+        )
+        for calibration in bad_calibrations:
+            with (
+                self.subTest(calibration=calibration),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                d = Path(tmp)
+                (d / 'config.json').write_text('{}', encoding='utf-8')
+                metadata = {
+                    'schema_version': 1,
+                    'architecture': 'direct-multilabel',
+                    'facet_order': list(FACETS),
+                    **calibration,
+                }
+                (d / 'classifier-metadata.json').write_text(
+                    json.dumps(metadata),
+                    encoding='utf-8',
+                )
+                with self.assertRaisesRegex(ValueError, 'metadata'):
+                    ComprehensionClassifier(d, backend='onnx')
+
+    def test_direct_artifact_rejects_each_conflicting_config_declaration(self):
+        conflicts = (
+            {'id2label': {
+                str(index): facet
+                for index, facet in enumerate(reversed(FACETS))
+            }},
+            {'num_labels': len(FACETS) - 1},
+            {'problem_type': 'single_label_classification'},
+            {'label2id': {}},
+        )
+        for conflict in conflicts:
+            with (
+                self.subTest(conflict=conflict),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                d = Path(tmp)
+                _write_artifact_metadata(
+                    d,
+                    architecture='direct-multilabel',
+                )
+                config = json.loads(
+                    (d / 'config.json').read_text(encoding='utf-8')
+                )
+                config.update(conflict)
+                (d / 'config.json').write_text(
+                    json.dumps(config),
+                    encoding='utf-8',
+                )
+                with self.assertRaisesRegex(ValueError, 'config'):
+                    ComprehensionClassifier(d, backend='onnx')
+
+
 class VersionIdentityTests(unittest.TestCase):
     def test_version_prefers_safetensors_hash(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -166,6 +313,7 @@ class ClassifyBatchOrderTests(unittest.TestCase):
         d = Path(tmp)
         (d / 'model.onnx').write_bytes(b'engine')
         (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
+        _write_artifact_metadata(d, architecture='nli-pair')
         # backend pinned: _load (stubbed below) is what normally resolves it.
         clf = ComprehensionClassifier(d, backend='onnx')
         clf._load = lambda: None  # no model: probs are faked per test
@@ -209,6 +357,146 @@ class ClassifyBatchOrderTests(unittest.TestCase):
         # ceil(4/3)=2 batches x 5 facets = 10 units, monotonically advanced.
         self.assertEqual(calls[-1], (10, 10))
         self.assertEqual([d for d, _ in calls], list(range(1, 11)))
+
+
+class DirectMultilabelServingTests(unittest.TestCase):
+    class _Encoding:
+        def __init__(self, marker: int):
+            self.ids = [marker, 1]
+            self.attention_mask = [1, 1]
+
+    class _Tokenizer:
+        def __init__(self):
+            self.batches = []
+
+        def encode_batch(self, values):
+            batch = list(values)
+            self.batches.append(batch)
+            return [
+                DirectMultilabelServingTests._Encoding(len(value))
+                for value in batch
+            ]
+
+    class _Session:
+        def __init__(self, output):
+            self.output = output
+            self.calls = []
+
+        def run(self, outputs, feeds):
+            self.calls.append((outputs, feeds))
+            batch_size = int(feeds['input_ids'].shape[0])
+            logits = (
+                self.output(batch_size)
+                if callable(self.output)
+                else self.output
+            )
+            return [np.asarray(logits, dtype=np.float32)]
+
+    def _classifier(self, tmp, output):
+        d = Path(tmp)
+        (d / 'model.onnx').write_bytes(b'engine')
+        (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
+        _write_artifact_metadata(d, architecture='direct-multilabel')
+        clf = ComprehensionClassifier(d, backend='onnx')
+        clf._load = lambda: None
+        clf._tok = self._Tokenizer()
+        clf._session = self._Session(output)
+        # Keeps the pre-change NLI path executable so the intended RED is the
+        # five-pass behavior, not an unrelated missing-fixture error.
+        clf._entail_idx = 0
+        return clf
+
+    def test_direct_mode_runs_once_per_text_batch_and_preserves_facet_order(self):
+        logits = np.asarray([-2.0, -1.0, 0.0, 1.0, 2.0], dtype=np.float32)
+
+        def repeated(batch_size):
+            return np.repeat(logits[None, :], batch_size, axis=0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clf = self._classifier(tmp, repeated)
+            progress = []
+            with mock.patch.object(cc, 'BATCH_SIZE', 2):
+                stamps = clf.classify_batch(
+                    ['a', 'bbb', 'cc'],
+                    on_progress=lambda done, total: progress.append((done, total)),
+                )
+
+        self.assertEqual(len(clf._session.calls), 2)
+        self.assertEqual(progress, [(1, 2), (2, 2)])
+        self.assertTrue(all(
+            isinstance(value, str)
+            for batch in clf._tok.batches
+            for value in batch
+        ))
+        expected = {
+            facet: round(float(1.0 / (1.0 + np.exp(-logit))), 6)
+            for facet, logit in zip(FACETS, logits, strict=True)
+        }
+        self.assertEqual(
+            [stamp.posteriors for stamp in stamps],
+            [expected, expected, expected],
+        )
+        self.assertEqual(
+            {stamp.tau_version for stamp in stamps},
+            {'test-direct-calibration-v1'},
+        )
+
+    def test_direct_mode_rejects_wrong_logit_shape(self):
+        bad_outputs = (
+            np.zeros((2, len(FACETS) - 1), dtype=np.float32),
+            np.zeros((1, len(FACETS)), dtype=np.float32),
+            np.zeros((2, len(FACETS), 1), dtype=np.float32),
+            np.full((2, len(FACETS)), np.nan, dtype=np.float32),
+        )
+        for output in bad_outputs:
+            with self.subTest(shape=output.shape), tempfile.TemporaryDirectory() as tmp:
+                clf = self._classifier(tmp, output)
+                with self.assertRaisesRegex(
+                    ValueError,
+                    'logits (?:shape|contain non-finite)',
+                ):
+                    clf.classify_batch(['aa', 'b'])
+
+
+class LegacyNliPreservationTests(unittest.TestCase):
+    def test_metadata_free_entailment_head_keeps_five_hypothesis_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / 'model.onnx').write_bytes(b'engine')
+            (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
+            (d / 'config.json').write_text(
+                json.dumps({
+                    'label2id': {'entailment': 0, 'not_entailment': 1},
+                }),
+                encoding='utf-8',
+            )
+            clf = ComprehensionClassifier(d, backend='onnx')
+            clf._load = lambda: None
+            calls = []
+
+            def fake_probs(premises, hypothesis):
+                calls.append((list(premises), hypothesis))
+                return [
+                    (list(FACET_HYPOTHESES.values()).index(hypothesis) + 1) / 10
+                    for _ in premises
+                ]
+
+            clf._entail_probs_onnx = fake_probs
+            text = 'x' * (cc.PREMISE_CHARS + 50)
+            stamp = clf.classify(text)
+
+        self.assertEqual(
+            [hypothesis for _, hypothesis in calls],
+            list(FACET_HYPOTHESES.values()),
+        )
+        self.assertTrue(all(
+            premises == ['x' * cc.PREMISE_CHARS]
+            for premises, _ in calls
+        ))
+        self.assertEqual(
+            stamp.posteriors,
+            {facet: (index + 1) / 10 for index, facet in enumerate(FACETS)},
+        )
 
 
 if __name__ == '__main__':

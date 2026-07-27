@@ -10,6 +10,7 @@ so the "no env" branch is the default unless a test sets it.
 """
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,6 +24,10 @@ def _fake_onnx_bundle(d: Path) -> None:
     d.mkdir(parents=True, exist_ok=True)
     (d / 'model.onnx').write_bytes(b'x')
     (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
+    (d / 'config.json').write_text(
+        '{"label2id":{"entailment":0,"not_entailment":1}}',
+        encoding='utf-8',
+    )
 
 
 class ResolutionPrecedenceTests(unittest.TestCase):
@@ -84,6 +89,44 @@ class ResolutionPrecedenceTests(unittest.TestCase):
             clf = C.load_default()
         self.assertIsInstance(clf, C.ComprehensionClassifier)
         self.assertEqual(clf.model_dir, staged_dir)
+
+    def test_unresolved_architecture_is_unavailable_and_loads_fail_soft(self):
+        incomplete = self.tmp / 'incomplete'
+        incomplete.mkdir()
+        (incomplete / 'model.onnx').write_bytes(b'x')
+        (incomplete / 'tokenizer.json').write_text('{}', encoding='utf-8')
+        with mock.patch.object(C, '_resolve_model_dir', return_value=incomplete):
+            self.assertFalse(C.available())
+            self.assertIsNone(C.load_default())
+
+    def test_direct_config_conflict_is_unavailable_before_model_load(self):
+        direct = self.tmp / 'direct'
+        direct.mkdir()
+        (direct / 'model.onnx').write_bytes(b'x')
+        (direct / 'tokenizer.json').write_text('{}', encoding='utf-8')
+        (direct / 'config.json').write_text(
+            json.dumps({
+                'id2label': {
+                    str(index): facet
+                    for index, facet in enumerate(reversed(C.FACETS))
+                },
+                'num_labels': len(C.FACETS),
+            }),
+            encoding='utf-8',
+        )
+        (direct / 'classifier-metadata.json').write_text(
+            json.dumps({
+                'architecture': C.ARCHITECTURE_DIRECT_MULTILABEL,
+                'facet_order': list(C.FACETS),
+                'schema_version': C.ARTIFACT_METADATA_SCHEMA_VERSION,
+                'tau': {facet: 0.5 for facet in C.FACETS},
+                'tau_version': 'direct-calibration-v1',
+            }),
+            encoding='utf-8',
+        )
+        with mock.patch.object(C, '_resolve_model_dir', return_value=direct):
+            self.assertFalse(C.available())
+            self.assertIsNone(C.load_default())
 
 
 class WarmFailSoftTests(unittest.TestCase):

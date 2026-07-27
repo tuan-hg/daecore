@@ -7,14 +7,19 @@ routing: stamps come from what the text SAYS, never from where it lives. Provena
 epistemic class) stays deterministic-bridge-only; the classifier writes WHAT,
 never WHERE-FROM.
 
-Serving contract (matches the promoted evaluation instrument exactly):
-  - pairwise NLI cross-encoder (DebertaV2ForSequenceClassification, 2-label);
-  - premise = first PREMISE_CHARS characters of the text, hypothesis = the
-    per-facet sentence in FACET_HYPOTHESES, truncation='only_first',
-    max_length=MAX_LEN;
-  - posterior = softmax(logits)[entailment].
+Serving supports two explicitly identified artifact architectures:
+  - ``nli-pair`` preserves the promoted pairwise NLI contract exactly:
+    premise = first PREMISE_CHARS characters, one per-facet hypothesis pass,
+    and posterior = softmax(logits)[entailment];
+  - ``direct-multilabel`` tokenizes each text once, runs one forward pass per
+    text batch, and maps sigmoid(logits) to the frozen FACETS order.
 
-Two engines serve that one contract. The PREFERRED engine is ONNX: a model
+New artifacts bind their architecture and output order in
+``classifier-metadata.json``. Metadata-free bundles are treated as legacy NLI
+only when their config names an entailment class, so a direct or otherwise
+unsupported head cannot be silently served through the pairwise path.
+
+Two engines serve these contracts. The PREFERRED engine is ONNX: a model
 directory containing `model.onnx` + `tokenizer.json` (produced by
 scripts/export_classifier_onnx.py) runs on onnxruntime + tokenizers — both
 already installed with the base package — so users need no extra
@@ -46,6 +51,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 import threading
 from dataclasses import dataclass, field
@@ -77,6 +83,25 @@ MAX_LEN = 320
 # ~63 ms/chunk steady-state, 32/96 no better — no spill cliff in range, unlike
 # the embedder's window-scaled cap.
 BATCH_SIZE = 48
+
+# Serving-bundle metadata. This is intentionally smaller than a training
+# manifest: it binds only the two facts runtime cannot safely infer from an
+# ONNX graph — preprocessing/head architecture and output-coordinate order.
+ARTIFACT_METADATA_FILENAME = 'classifier-metadata.json'
+ARTIFACT_METADATA_SCHEMA_VERSION = 1
+ARCHITECTURE_NLI_PAIR = 'nli-pair'
+ARCHITECTURE_DIRECT_MULTILABEL = 'direct-multilabel'
+_SUPPORTED_ARCHITECTURES = frozenset({
+    ARCHITECTURE_NLI_PAIR,
+    ARCHITECTURE_DIRECT_MULTILABEL,
+})
+
+
+@dataclass(frozen=True)
+class _ArtifactContract:
+    architecture: str
+    tau: dict[str, float] | None = None
+    tau_version: str | None = None
 
 # Pinned thresholds, frozen with the promoted artifact. Two operating points:
 # the recall-leaning table (write path — stamps lean toward recall; precision
@@ -121,6 +146,233 @@ def _resolve_entailment_index(label2id: dict) -> int:
         f'model config has no entailment label (label2id={label2id!r}); '
         f'refusing to serve facet stamps from an unidentifiable head'
     )
+
+
+def _legacy_architecture_from_config(config: dict) -> str:
+    """Resolve a metadata-free artifact only when it proves the legacy shape."""
+    try:
+        _resolve_entailment_index(config.get('label2id'))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            'classifier metadata is required when config.json does not '
+            'unambiguously identify a legacy NLI entailment head'
+        ) from exc
+    return ARCHITECTURE_NLI_PAIR
+
+
+def _validate_direct_tau(
+    tau: object,
+    tau_version: object,
+) -> tuple[dict[str, float], str]:
+    if (
+        not isinstance(tau, dict)
+        or set(tau) != set(FACETS)
+        or not isinstance(tau_version, str)
+        or not tau_version.strip()
+        or tau_version in {
+            TAU_VERSION_RECALL_LEANING,
+            TAU_VERSION_CONTRACT,
+        }
+    ):
+        raise ValueError(
+            'direct-multilabel metadata requires its own calibrated '
+            'facet thresholds and tau_version'
+        )
+    normalized: dict[str, float] = {}
+    for facet in FACETS:
+        value = tau[facet]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not math.isfinite(float(value))
+            or not 0.0 <= float(value) <= 1.0
+        ):
+            raise ValueError(
+                'direct-multilabel metadata contains an invalid threshold'
+            )
+        normalized[facet] = float(value)
+    return normalized, tau_version.strip()
+
+
+def _read_config(model_dir: Path, *, required: bool) -> dict | None:
+    config_path = model_dir / 'config.json'
+    if not config_path.is_file():
+        if required:
+            raise ValueError(
+                'direct-multilabel artifact requires config.json'
+            )
+        return None
+    try:
+        config = json.loads(config_path.read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f'{config_path} is not valid JSON') from exc
+    if not isinstance(config, dict):
+        raise ValueError(f'{config_path} is not a JSON object')
+    return config
+
+
+def _resolve_artifact_architecture(
+    model_dir: Path,
+) -> _ArtifactContract | None:
+    """Read and validate the small serving contract.
+
+    ``None`` means the directory does not yet contain enough files to decide;
+    model loading will fail normally if it is later used. A present config with
+    no metadata is accepted only when it proves the historical NLI contract.
+    """
+    metadata_path = model_dir / ARTIFACT_METADATA_FILENAME
+    if metadata_path.is_file():
+        try:
+            payload = json.loads(metadata_path.read_text(encoding='utf-8'))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f'classifier metadata {metadata_path} is not valid JSON'
+            ) from exc
+        architecture = payload.get('architecture') if isinstance(payload, dict) else None
+        required = {'schema_version', 'architecture', 'facet_order'}
+        if architecture == ARCHITECTURE_DIRECT_MULTILABEL:
+            required |= {'tau', 'tau_version'}
+        if not isinstance(payload, dict) or set(payload) != required:
+            raise ValueError(
+                f'classifier metadata must contain exactly {sorted(required)!r}'
+            )
+        schema_version = payload.get('schema_version')
+        if (
+            not isinstance(schema_version, int)
+            or isinstance(schema_version, bool)
+            or schema_version != ARTIFACT_METADATA_SCHEMA_VERSION
+        ):
+            raise ValueError(
+                f'classifier metadata has unsupported schema_version '
+                f'{schema_version!r}'
+            )
+        if architecture not in _SUPPORTED_ARCHITECTURES:
+            raise ValueError(
+                f'classifier metadata names unsupported architecture '
+                f'{architecture!r}'
+            )
+        if payload.get('facet_order') != list(FACETS):
+            raise ValueError(
+                f'classifier metadata facet_order must equal {list(FACETS)!r}'
+            )
+        if architecture == ARCHITECTURE_DIRECT_MULTILABEL:
+            tau, tau_version = _validate_direct_tau(
+                payload['tau'],
+                payload['tau_version'],
+            )
+            config = _read_config(model_dir, required=True)
+            assert config is not None
+            _validate_direct_label_mapping(config)
+            return _ArtifactContract(
+                architecture=str(architecture),
+                tau=tau,
+                tau_version=tau_version,
+            )
+        return _ArtifactContract(architecture=str(architecture))
+
+    config = _read_config(model_dir, required=False)
+    if config is None:
+        return None
+    return _ArtifactContract(
+        architecture=_legacy_architecture_from_config(config),
+    )
+
+
+def _validate_direct_label_mapping(config: dict) -> None:
+    """Reject config metadata that contradicts the declared output order."""
+    expected_label2id = {
+        facet: index for index, facet in enumerate(FACETS)
+    }
+    expected_id2label = {
+        index: facet for index, facet in enumerate(FACETS)
+    }
+    label2id = config.get('label2id')
+    if label2id is not None:
+        if not isinstance(label2id, dict) or not label2id:
+            raise ValueError(
+                'classifier metadata conflicts with malformed config label2id'
+            )
+        try:
+            actual_label2id = {
+                str(label): int(index)
+                for label, index in label2id.items()
+            }
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                'classifier metadata conflicts with malformed config label2id'
+            ) from exc
+        if actual_label2id != expected_label2id:
+            raise ValueError(
+                'classifier metadata facet_order conflicts with config '
+                f'label2id {label2id!r}'
+            )
+    id2label = config.get('id2label')
+    if id2label is not None:
+        if not isinstance(id2label, dict) or not id2label:
+            raise ValueError(
+                'classifier metadata conflicts with malformed config id2label'
+            )
+        try:
+            actual_id2label = {
+                int(index): str(label)
+                for index, label in id2label.items()
+            }
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                'classifier metadata conflicts with malformed config id2label'
+            ) from exc
+        if actual_id2label != expected_id2label:
+            raise ValueError(
+                'classifier metadata facet_order conflicts with config '
+                f'id2label {id2label!r}'
+            )
+    num_labels = config.get('num_labels')
+    if num_labels is not None and (
+        isinstance(num_labels, bool)
+        or not isinstance(num_labels, int)
+        or num_labels != len(FACETS)
+    ):
+        raise ValueError(
+            'classifier metadata conflicts with config num_labels'
+        )
+    problem_type = config.get('problem_type')
+    if problem_type is not None and problem_type != 'multi_label_classification':
+        raise ValueError(
+            'classifier metadata conflicts with config problem_type'
+        )
+
+
+def _direct_posteriors_from_logits(
+    logits,
+    *,
+    batch_size: int,
+) -> list[list[float]]:
+    """Validate ``[batch, facet]`` geometry, then apply independent sigmoid."""
+    import numpy as np
+
+    try:
+        values = np.asarray(logits, dtype=np.float32)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            'direct-multilabel logits must be a numeric array'
+        ) from exc
+    expected_shape = (batch_size, len(FACETS))
+    if values.shape != expected_shape:
+        raise ValueError(
+            f'direct-multilabel logits shape {values.shape!r} does not match '
+            f'{expected_shape!r}'
+        )
+    if not np.isfinite(values).all():
+        raise ValueError('direct-multilabel logits contain non-finite values')
+    # Clipping avoids overflow while preserving float32 sigmoid to far beyond
+    # the point where FacetStamps' six-decimal storage rounds to 0 or 1.
+    probabilities = 1.0 / (
+        1.0 + np.exp(-np.clip(values, -80.0, 80.0))
+    )
+    return [
+        [float(probability) for probability in row]
+        for row in probabilities
+    ]
 
 
 def _detect_backend(model_dir: Path) -> str:
@@ -318,7 +570,7 @@ def stamps_from_posteriors(
 
 
 class ComprehensionClassifier:
-    """Cross-encoder classifier over a local model directory.
+    """Architecture-aware classifier over a local model directory.
 
     Lazy: engine imports and model load happen on first classify, never at
     construction, so config/doctor paths can hold an instance without paying
@@ -332,15 +584,45 @@ class ComprehensionClassifier:
         model_dir: str | Path,
         *,
         tau: dict[str, float] | None = None,
-        tau_version: str = TAU_VERSION_RECALL_LEANING,
+        tau_version: str | None = None,
         backend: str | None = None,
         providers: list[str] | None = None,
     ) -> None:
         if backend not in (None, 'onnx', 'torch'):
             raise ValueError(f'unknown backend {backend!r}')
         self.model_dir = Path(model_dir)
-        self.tau = dict(tau) if tau is not None else dict(TAU_RECALL_LEANING)
-        self.tau_version = tau_version
+        contract = _resolve_artifact_architecture(self.model_dir)
+        self._architecture = (
+            contract.architecture if contract is not None else None
+        )
+        if self._architecture == ARCHITECTURE_DIRECT_MULTILABEL:
+            assert contract is not None
+            assert contract.tau is not None
+            assert contract.tau_version is not None
+            if tau is not None and dict(tau) != contract.tau:
+                raise ValueError(
+                    'direct-multilabel thresholds do not match artifact metadata'
+                )
+            if (
+                tau_version is not None
+                and tau_version != contract.tau_version
+            ):
+                raise ValueError(
+                    'direct-multilabel tau_version does not match artifact metadata'
+                )
+            self.tau = dict(contract.tau)
+            self.tau_version = contract.tau_version
+        else:
+            self.tau = (
+                dict(tau)
+                if tau is not None
+                else dict(TAU_RECALL_LEANING)
+            )
+            self.tau_version = (
+                tau_version
+                if tau_version is not None
+                else TAU_VERSION_RECALL_LEANING
+            )
         # An explicit backend pins the engine (parity harnesses compare both
         # over one bundle); None auto-detects at first load.
         self._backend: str | None = backend
@@ -415,9 +697,25 @@ class ComprehensionClassifier:
         config = json.loads(
             (self.model_dir / 'config.json').read_text(encoding='utf-8'),
         )
-        self._entail_idx = _resolve_entailment_index(config.get('label2id'))
+        if self._architecture is None:
+            self._architecture = _legacy_architecture_from_config(config)
+        if self._architecture == ARCHITECTURE_NLI_PAIR:
+            self._entail_idx = _resolve_entailment_index(config.get('label2id'))
+        elif self._architecture == ARCHITECTURE_DIRECT_MULTILABEL:
+            _validate_direct_label_mapping(config)
+        else:  # pragma: no cover - constructor/metadata validation owns this
+            raise ValueError(
+                f'unsupported classifier architecture {self._architecture!r}'
+            )
         tok = Tokenizer.from_file(str(self.model_dir / 'tokenizer.json'))
-        tok.enable_truncation(MAX_LEN, strategy='only_first')
+        tok.enable_truncation(
+            MAX_LEN,
+            strategy=(
+                'only_first'
+                if self._architecture == ARCHITECTURE_NLI_PAIR
+                else 'longest_first'
+            ),
+        )
         pad_token = '[PAD]'
         tok_config_path = self.model_dir / 'tokenizer_config.json'
         if tok_config_path.exists():
@@ -470,7 +768,19 @@ class ComprehensionClassifier:
             .eval()
         )
         self._device = device
-        self._entail_idx = _resolve_entailment_index(self._model.config.label2id)
+        config = self._model.config.to_dict()
+        if self._architecture is None:
+            self._architecture = _legacy_architecture_from_config(config)
+        if self._architecture == ARCHITECTURE_NLI_PAIR:
+            self._entail_idx = _resolve_entailment_index(
+                self._model.config.label2id
+            )
+        elif self._architecture == ARCHITECTURE_DIRECT_MULTILABEL:
+            _validate_direct_label_mapping(config)
+        else:  # pragma: no cover - constructor/metadata validation owns this
+            raise ValueError(
+                f'unsupported classifier architecture {self._architecture!r}'
+            )
 
     def _entail_probs_onnx(self, premises: list[str], hypothesis: str) -> list[float]:
         import numpy as np
@@ -503,20 +813,93 @@ class ComprehensionClassifier:
             )[:, self._entail_idx].cpu().numpy()
         return [float(p) for p in probs]
 
+    def _direct_probs_onnx(self, texts: list[str]) -> list[list[float]]:
+        import numpy as np
+
+        encs = self._tok.encode_batch(texts)
+        ids = np.array([encoding.ids for encoding in encs], dtype=np.int64)
+        mask = np.array(
+            [encoding.attention_mask for encoding in encs],
+            dtype=np.int64,
+        )
+        logits = self._session.run(
+            ['logits'], {'input_ids': ids, 'attention_mask': mask},
+        )[0]
+        return _direct_posteriors_from_logits(
+            logits,
+            batch_size=len(texts),
+        )
+
+    def _direct_probs_torch(self, texts: list[str]) -> list[list[float]]:
+        import torch
+
+        with torch.no_grad():
+            enc = self._tokenizer(
+                texts,
+                truncation=True,
+                max_length=MAX_LEN,
+                padding=True,
+                return_tensors='pt',
+            ).to(self._device)
+            logits = self._model(**enc).logits.float().cpu().numpy()
+        return _direct_posteriors_from_logits(
+            logits,
+            batch_size=len(texts),
+        )
+
     def classify(self, text: str) -> FacetStamps:
         return self.classify_batch([text])[0]
 
     def classify_batch(
         self, texts: list[str], *, on_progress=None,
     ) -> list[FacetStamps]:
-        """Classify a batch of texts. One batched forward pass per facet.
+        """Classify texts through the artifact's bound architecture.
 
         ``on_progress(done, total)``, when supplied, is invoked after every
-        forward pass — ``total`` counts (facet x batch) units, so callers can
-        surface progress on large ingest passes without this module knowing
-        anything about terminals.
+        forward pass. NLI counts ``facet x batch`` passes; direct multi-label
+        counts one pass per text batch.
         """
         self._load()
+        if self._architecture == ARCHITECTURE_DIRECT_MULTILABEL:
+            direct_probs = (
+                self._direct_probs_onnx if self._backend == 'onnx'
+                else self._direct_probs_torch
+            )
+            normalized = [(text or '') for text in texts]
+            posteriors: list[dict[str, float]] = [{} for _ in texts]
+            order = sorted(
+                range(len(normalized)),
+                key=lambda index: len(normalized[index]),
+                reverse=True,
+            )
+            n_batches = (len(normalized) + BATCH_SIZE - 1) // BATCH_SIZE
+            done_units = 0
+            for start in range(0, len(order), BATCH_SIZE):
+                idxs = order[start:start + BATCH_SIZE]
+                batch = [normalized[index] for index in idxs]
+                probabilities = direct_probs(batch)
+                for offset, row in enumerate(probabilities):
+                    posteriors[idxs[offset]] = dict(
+                        zip(FACETS, row, strict=True),
+                    )
+                done_units += 1
+                if on_progress is not None:
+                    on_progress(done_units, n_batches)
+            version = self.version
+            return [
+                stamps_from_posteriors(
+                    posterior,
+                    tau=self.tau,
+                    classifier_version=version,
+                    tau_version=self.tau_version,
+                )
+                for posterior in posteriors
+            ]
+        if self._architecture != ARCHITECTURE_NLI_PAIR:
+            raise ValueError(
+                f'unsupported classifier architecture {self._architecture!r}'
+            )
+
         entail_probs = (
             self._entail_probs_onnx if self._backend == 'onnx'
             else self._entail_probs_torch
@@ -588,6 +971,12 @@ def available() -> bool:
     model_dir = _resolve_model_dir()
     if model_dir is None:
         return False
+    try:
+        contract = _resolve_artifact_architecture(model_dir)
+    except ValueError:
+        return False
+    if contract is None:
+        return False
     if _detect_backend(model_dir) == 'onnx':
         try:
             import onnxruntime  # noqa: F401
@@ -624,9 +1013,11 @@ def load_default(
 
 
 __all__ = [
+    'ARCHITECTURE_DIRECT_MULTILABEL', 'ARCHITECTURE_NLI_PAIR',
+    'ARTIFACT_METADATA_FILENAME', 'ARTIFACT_METADATA_SCHEMA_VERSION',
     'BATCH_SIZE', 'CLASSIFIER_BUNDLE', 'ClassifierBundleSpec',
-    'ComprehensionClassifier', 'FACETS', 'FACET_HYPOTHESES',
-    'FacetStamps', 'MAX_LEN', 'PREMISE_CHARS',
+    'ComprehensionClassifier', 'FACETS', 'FACET_HYPOTHESES', 'FacetStamps',
+    'MAX_LEN', 'PREMISE_CHARS',
     'TAU_CONTRACT', 'TAU_RECALL_LEANING',
     'TAU_VERSION_CONTRACT', 'TAU_VERSION_RECALL_LEANING',
     'available', 'load_default', 'stamps_from_posteriors',
