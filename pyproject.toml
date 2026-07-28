@@ -38,8 +38,21 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 dependencies = [
-    "mcp>=1.0.0",
+    # MCP 2 renamed FastMCP to MCPServer and moved the server modules. Keep
+    # resolution on that API line; MCP 1 cannot import this server.
+    "mcp>=2.0.0,<3",
+    # Daecore uses AnyIO directly in launcher/setup probes and Starlette
+    # directly in the HTTP transport wrappers.  They are MCP dependencies
+    # today, but remain explicit here because those imports are Daecore's
+    # runtime contract rather than an implementation detail of MCP.
+    "anyio>=4.9",
+    "starlette>=0.27",
     "fastembed>=0.8.0",
+    # The default model staging and ONNX tokenizer paths import these
+    # libraries directly.  Fastembed currently brings both transitively,
+    # but a future fastembed dependency change must not break those paths.
+    "huggingface-hub>=0.20,<2",
+    "tokenizers>=0.20,<1",
     # numpy upper bound deliberately unpinned: fastembed 0.8.0 requires
     # numpy>=2.1 on Python 3.13 while the broader ecosystem has settled
     # past the 1.x→2.x ABI break. The 1.24 floor is the API surface this
@@ -56,6 +69,9 @@ dependencies = [
     "tomlkit>=0.13",
     "pyyaml>=6.0",
     "questionary>=2.0",
+    # Shared interactive styling imports prompt_toolkit directly rather than
+    # only through questionary.
+    "prompt-toolkit>=2.0,<4",
     # OS keychain backend for at-rest encryption keystore: dispatches to
     # Windows Credential Manager / macOS Keychain Services / freedesktop
     # Secret Service. Required so the OS-keychain tier in
@@ -64,6 +80,9 @@ dependencies = [
     # tier, which mandatory encryption refuses unless
     # `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1` is explicitly set.
     "keyring>=24.0",
+    # HKDF key derivation, transparency signatures, and metadata encryption
+    # import cryptography directly on default runtime paths.
+    "cryptography>=42.0",
     # Live reindex is enabled by default and advertised as normal operation.
     # Watchdog uses native filesystem events, so it adds no polling loop or
     # meaningful idle cost; keeping it in the base runtime also ensures the
@@ -110,11 +129,11 @@ dependencies = [
 # directly — saves 4454 files / 102 MB of install cost AND eliminates
 # the 21 min cold-start spike on cloud-synced venvs (transformers
 # import was the entire hang, not the model load itself).
-# `tokenizers` is already transitively pulled by `fastembed` (base
-# dep) but listed explicitly here so a future fastembed dep change
-# can't quietly remove it from the [lora] install.
+# `tokenizers` is now also a direct base dependency because the default
+# reranker uses it.  Keep the historical [lora] extra as a compatible,
+# explicit marker for custom ONNX bundle installs.
 lora = [
-    "tokenizers>=0.20",
+    "tokenizers>=0.20,<1",
 ]
 # Heavy training/fine-tune deps. Required only for `daecore train` workflows.
 # Modernization pass 2026-05-01: peft / sentence-transformers / accelerate /
@@ -165,8 +184,8 @@ ui = [
 # (`onnxruntime`, pulled transitively by fastembed) and GPU runtimes
 # all install into the `onnxruntime/` namespace and the LAST-installed
 # wins. `daecore doctor --fix --yes` keeps the CPU distribution metadata
-# installed for fastembed, then force-reinstalls the accelerated runtime
-# with --no-deps so the GPU namespace wins without breaking `pip check`.
+# installed for fastembed, then installs the accelerated runtime last so
+# its shared import namespace wins while its own dependencies remain complete.
 gpu-directml = ["onnxruntime-directml>=1.20.0"]
 gpu-cuda = ["onnxruntime-gpu>=1.20.0"]
 # Dev / test extras.

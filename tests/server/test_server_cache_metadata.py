@@ -318,7 +318,7 @@ class MetadataPropagationTests(unittest.TestCase):
 
     def test_fastmcp_instructions_present(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
-        # FastMCP stub stores constructor kwargs on the instance via
+        # MCPServer stub stores constructor kwargs on the instance via
         # **_kwargs; assert the instructions string was passed through.
         self.assertTrue(hasattr(server, '_INSTRUCTIONS'))
         text = server._INSTRUCTIONS

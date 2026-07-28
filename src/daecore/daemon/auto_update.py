@@ -327,11 +327,12 @@ def install_side_by_side(
     runtime_root: Path | None = None,
     create_venv: Callable[[Path], None] | None = None,
     pip_install: Callable[[Path, str], None] | None = None,
+    pre_activate: Callable[[Path], None] | None = None,
     flip_current_symlink: Callable[[Path, Path], None] | None = None,
 ) -> InstallOutcome:
     """Provision a side-by-side venv and flip the ``current`` symlink.
 
-    The three callables (``create_venv``, ``pip_install``,
+    The callables (``create_venv``, ``pip_install``, ``pre_activate``,
     ``flip_current_symlink``) carry the production defaults but exist
     as injection seams so tests can run the full primitive without
     spawning subprocesses or touching real ``~/.daecore/runtime/``.
@@ -366,6 +367,9 @@ def install_side_by_side(
     current_now = _runtime.pointer_target(root)
 
     if target_dir.exists() and _runtime_is_complete(target_dir):
+        validation_error = _pre_activation_error(target_dir, pre_activate)
+        if validation_error is not None:
+            return validation_error
         if current_now is not None and _same_path(current_now, target_dir):
             return InstallOutcome(
                 status='noop',
@@ -402,11 +406,84 @@ def install_side_by_side(
             operation='error',
         )
 
+    validation_error = _pre_activation_error(target_dir, pre_activate)
+    if validation_error is not None:
+        _safe_remove_tree(target_dir)
+        return InstallOutcome(
+            status='error',
+            target_dir=None,
+            detail=validation_error.detail,
+            operation='error',
+        )
+
     return _flip_and_emit(
         root, target_dir, target_version,
         prior_dir=current_now, flip_current_symlink=flip_current_symlink,
         operation='installed',
     )
+
+
+def _pre_activation_error(
+    target_dir: Path,
+    pre_activate: Callable[[Path], None] | None,
+) -> InstallOutcome | None:
+    """Run the caller's readiness gate before any current-pointer flip."""
+    if pre_activate is None:
+        return None
+    try:
+        pre_activate(target_dir)
+    except Exception as exc:  # noqa: BLE001
+        return InstallOutcome(
+            status='error',
+            target_dir=target_dir,
+            detail=f'pre-activation validation failed: {exc}',
+            operation='error',
+        )
+    return None
+
+
+def validate_runtime_candidate(venv_dir: Path) -> None:
+    """Fail unless a candidate imports the real MCP v2 server and has a clean
+    installed dependency graph.
+
+    The probe runs in the candidate interpreter. The updater itself is still
+    executing old in-memory code, so importing in-process would validate the
+    wrong runtime.
+    """
+    sub = 'Scripts' if sys.platform == 'win32' else 'bin'
+    suffix = '.exe' if sys.platform == 'win32' else ''
+    python = venv_dir / sub / f'python{suffix}'
+    import_probe = (
+        'from mcp.server.mcpserver import MCPServer\n'
+        'import daecore.server as server\n'
+        'assert isinstance(server.mcp, MCPServer), type(server.mcp)\n'
+    )
+    checks = (
+        ([str(python), '-c', import_probe], 'server import'),
+        ([str(python), '-m', 'pip', 'check'], 'dependency check'),
+    )
+    import subprocess as _sp
+
+    for command, label in checks:
+        try:
+            proc = _sp.run(
+                command,
+                capture_output=True,
+                text=True,
+                encoding='utf-8',
+                errors='replace',
+                timeout=120,
+            )
+        except (OSError, _sp.TimeoutExpired) as exc:
+            raise RuntimeError(f'{label} could not run: {exc}') from exc
+        if proc.returncode != 0:
+            detail = ((proc.stdout or '') + (proc.stderr or '')).strip()
+            if len(detail) > 2000:
+                detail = detail[-2000:]
+            raise RuntimeError(
+                f'{label} failed'
+                + (f': {detail}' if detail else f' (exit {proc.returncode})')
+            )
 
 
 def _runtime_is_complete(venv_dir: Path) -> bool:
@@ -619,7 +696,6 @@ def run_auto_update_check(
             detail=policy.reason or '',
         )
 
-    install_fn = install or install_side_by_side
     from daecore.paths import home
     update_lock = acquire_update_lock(home() / 'update.lock')
     if update_lock is None:
@@ -631,7 +707,13 @@ def run_auto_update_check(
         )
     try:
         update_lock.touch()
-        outcome = install_fn(target_version=latest)
+        if install is None:
+            outcome = install_side_by_side(
+                target_version=latest,
+                pre_activate=validate_runtime_candidate,
+            )
+        else:
+            outcome = install(target_version=latest)
     finally:
         update_lock.release()
     if outcome.status == 'installed':

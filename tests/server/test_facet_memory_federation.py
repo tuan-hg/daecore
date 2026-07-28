@@ -381,7 +381,11 @@ def test_fused_cut_restamps_delivered_section_ranks(
     monkeypatch.setattr(
         server,
         "_search_recall_channels",
-        lambda *_args, **_kwargs: (corpus, [], {"mem-best": 1}),
+        lambda *_args, **_kwargs: (
+            corpus,
+            [],
+            {"mem-best": {"fused_rank": 1}},
+        ),
     )
     monkeypatch.setattr(
         "daecore.retrieval.context_composer.retrieve_memory_context",

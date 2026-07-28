@@ -102,7 +102,6 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     '.vs',
     '.nyc_output',
     'htmlcov',
-    'lcov-report',
     # Vendored third-party payloads. Packages ship their own READMEs and
     # guides: real prose, but another project's knowledge, and it drowns a
     # small corpus. Same intent as `node_modules` / `vendor` / `site-packages`
@@ -113,15 +112,15 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     'jspm_packages',
     '.yarn',
     '.pnpm-store',
-    'Pods',
     'Carthage',
     '.bundle',
     '.terraform',
     '.terragrunt-cache',
     # Framework build/cache outputs, alongside `dist` / `build` / `.next` /
-    # `.nuxt` / `target` / `out` above. `_build` covers Sphinx's generated HTML
-    # as well as Elixir's, and generated docs are the derivative-copy case
-    # again rather than a source of new knowledge.
+    # `.nuxt` / `target` / `out` above. Ambiguous generic names such as
+    # `_build`, `Pods`, `coverage`, and `lcov-report` are deliberately absent:
+    # the basename alone cannot distinguish generated output from a real
+    # content directory, and a global prune would silently bypass admission.
     '.turbo',
     '.parcel-cache',
     '.svelte-kit',
@@ -137,7 +136,6 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     '.gradle',
     '.dart_tool',
     '.stack-work',
-    '_build',
     '.eggs',
     '.nox',
     'storybook-static',

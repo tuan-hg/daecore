@@ -138,7 +138,7 @@ def append_recall(
     20 but only 5 matched."
 
     ``agent_runtime`` and ``agent_session`` carry per-call producer
-    attribution captured server-side from MCP ``clientInfo.name`` and
+    attribution captured server-side from MCP ``client_info.name`` and
     the session id. Both are optional on the writer for back-compat;
     once attribution ships across the call surface they should always
     be populated.

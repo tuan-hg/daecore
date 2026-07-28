@@ -672,6 +672,8 @@ def test_inventory_dashboard_leads_with_current_health_and_labels_history(capsys
     assert "\n    Store" not in out
     assert "\n  Storage" in out
     assert "\n  Filter records" in out
+    assert "daecore memory map --flagged" in out
+    assert "daecore memory map --type trap --limit 20" in out
 
 
 def test_inventory_dashboard_wraps_within_narrow_terminal(monkeypatch):
@@ -683,7 +685,7 @@ def test_inventory_dashboard_wraps_within_narrow_terminal(monkeypatch):
     lines = stream.getvalue().splitlines()
     assert max(map(len, lines)) <= 50
     assert "workspace-with-a-long-display-name" in stream.getvalue()
-    assert "memory map --type trap --limit 20" in stream.getvalue()
+    assert "daecore memory map --type trap --limit 20" in stream.getvalue()
 
 
 def test_inventory_dashboard_has_plain_ascii_status_and_bars(monkeypatch):
@@ -714,7 +716,7 @@ def test_inventory_restamp_row_names_its_repair_command(capsys):
 
     out = capsys.readouterr().out
     assert "3 restamp pending" in out
-    assert "memory reclassify" in out
+    assert "daecore memory reclassify" in out
 
 
 def test_inventory_reports_legacy_truncation_as_unrecoverable_only_when_present(capsys):

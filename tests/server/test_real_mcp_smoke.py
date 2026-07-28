@@ -1,6 +1,6 @@
-"""Real-MCP integration smoke test — guards against FastMCP-stub blind spots.
+"""Real-MCP integration smoke test — guards against MCPServer-stub blind spots.
 
-`tests/conftest.py` installs a fake `mcp.server.fastmcp` module for the
+`tests/conftest.py` installs a fake `mcp.server.mcpserver` module for the
 whole pytest process so server registration assertions can introspect
 ``_tools`` / ``_prompts`` / ``_resources`` lists. The fake covers most
 unit-test needs but masks any real-MCP regression — a broken settings
@@ -9,7 +9,7 @@ ship undetected.
 
 These tests spawn fresh subprocesses (clean ``sys.modules``, no conftest
 stubs) and assert ``daecore.server`` imports under the real MCP
-package, that the registered ``mcp`` instance is the real FastMCP
+package, that the registered ``mcp`` instance is the real MCPServer
 class, that the streamable HTTP app constructor returns a real ASGI
 callable, and that the stdio launcher can auto-start the daemon and
 complete ``initialize`` + ``list_tools`` + real tool calls through a
@@ -45,13 +45,13 @@ def _run(probe: str, *, timeout: int = 120) -> subprocess.CompletedProcess:
 
 class RealMcpImportTests:
 
-    def test_server_constructs_real_fastmcp_instance(self):
-        """daecore.server.mcp must be the real FastMCP, not the conftest fake."""
+    def test_server_constructs_real_mcpserver_instance(self):
+        """daecore.server.mcp must be the real MCPServer, not the test fake."""
         probe = (
             "import daecore.server as srv; "
             "cls = type(srv.mcp); "
-            "assert cls.__name__ == 'FastMCP', f'wrong class name: {cls.__name__}'; "
-            "assert cls.__module__.startswith('mcp.server'), "
+            "assert cls.__name__ == 'MCPServer', f'wrong class name: {cls.__name__}'; "
+            "assert cls.__module__ == 'mcp.server.mcpserver.server', "
             "    f'wrong module: {cls.__module__}'; "
             "print('OK', cls.__module__, cls.__name__)"
         )
@@ -63,14 +63,14 @@ class RealMcpImportTests:
         assert result.stdout.startswith('OK '), result.stdout
 
     def test_server_can_build_streamable_http_app(self):
-        """The HTTP transport wrapper must be reachable on the real FastMCP."""
+        """The HTTP transport wrapper must be reachable on the real MCPServer."""
         probe = (
             "import daecore.server as srv; "
             "fm = srv.mcp; "
             # streamable_http_app is the entrypoint used by run_http;
-            # if FastMCP's API changes, this catches it before prod.
+            # if MCPServer's API changes, this catches it before prod.
             "assert hasattr(fm, 'streamable_http_app'), "
-            "    f'real FastMCP missing streamable_http_app: {dir(fm)}'; "
+            "    f'real MCPServer missing streamable_http_app: {dir(fm)}'; "
             "app = fm.streamable_http_app(); "
             "assert callable(app), f'streamable_http_app returned non-callable: {type(app)}'; "
             "print('OK')"
@@ -82,15 +82,15 @@ class RealMcpImportTests:
         )
         assert result.stdout.strip() == 'OK', result.stdout
 
-    def test_tools_actually_register_on_real_fastmcp(self):
+    def test_tools_actually_register_on_real_mcpserver(self):
         """Every ``@mcp.tool()`` decorator must produce a live registration.
 
         Class-identity alone (test above) doesn't catch a regression where
-        the real FastMCP silently drops registrations — wrong decorator
+        the real MCPServer silently drops registrations — wrong decorator
         signature, async-vs-sync mismatch, version-API drift. Listing the
         registered tools and asserting non-empty closes that class of bug.
 
-        FastMCP's public ``list_tools()`` is async. The probe is multi-line
+        MCPServer's public ``list_tools()`` is async. The probe is multi-line
         because Python's ``python -c`` rejects compound ``if/elif/else``
         statements collapsed onto a single semicolon-separated line.
         """
@@ -102,8 +102,8 @@ class RealMcpImportTests:
             "elif hasattr(srv.mcp, '_tool_manager'):\n"
             "    tools = list(getattr(srv.mcp._tool_manager, '_tools', {}).values())\n"
             "else:\n"
-            "    raise AssertionError(f'no listable tool surface on FastMCP {dir(srv.mcp)}')\n"
-            "assert len(tools) > 0, f'no tools registered on real FastMCP: {tools}'\n"
+            "    raise AssertionError(f'no listable tool surface on MCPServer {dir(srv.mcp)}')\n"
+            "assert len(tools) > 0, f'no tools registered on real MCPServer: {tools}'\n"
             "print('OK', len(tools))\n"
         )
         result = _run(probe)

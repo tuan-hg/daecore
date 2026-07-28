@@ -254,3 +254,45 @@ def test_hydration_miss_recovers_live_store_only_records(
     )
 
     assert [hit.record.id for hit in memory_hits] == ['m-live']
+
+
+def test_memory_hydration_carries_shared_rank_metadata(
+    fused_boundary, monkeypatch,
+):
+    """The final post-store cut still needs the fused pass's rank basis."""
+    fused_boundary(
+        memory_rowids={7},
+        ranked={
+            'corpus': [],
+            'memory': [
+                {
+                    'memory_id': 'm-live',
+                    'score': 0.8,
+                    'hybrid_rank': 2,
+                },
+            ],
+        },
+    )
+    live = SimpleNamespace(
+        id='m-live',
+        tier=SimpleNamespace(value='long'),
+        facet_confidence=None,
+    )
+    monkeypatch.setattr(
+        server,
+        '_get_memory_store',
+        lambda: SimpleNamespace(get=lambda _memory_id: live),
+    )
+
+    _corpus, memory_hits, rank_metadata = (
+        server_search._search_recall_channels(
+            'anything', [0.1],
+            profile_facet='trap',
+            tool_name='recall_risks',
+            budget=5,
+            dense_threshold=None,
+        )
+    )
+
+    assert [hit.record.id for hit in memory_hits] == ['m-live']
+    assert rank_metadata == {'m-live': {'hybrid_rank': 2}}

@@ -494,7 +494,7 @@ def format_runtime_install_hint(
         f"run `daecore doctor --fix --yes` (recommended), or manually: "
         f"{py} -m pip uninstall -y onnxruntime-directml onnxruntime-gpu; "
         f"{py} -m pip install onnxruntime; "
-        f"{py} -m pip install --force-reinstall --no-deps {plan.package}; "
+        f"{py} -m pip install {plan.package}; "
         f"set DAECORE_USE_GPU={plan.provider_mode} before cold refresh"
     )
 

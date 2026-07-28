@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import time
 
-from mcp.server.fastmcp import Context
+from mcp.server.mcpserver import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
@@ -343,7 +343,7 @@ def remember(
     (visible to default `recall_memory` filters) happens automatically
     when the same record surfaces under at least 2 distinct queries —
     relevance is earned, not asserted. Producer attribution is
-    server-stamped from the MCP `clientInfo.name` handshake; agents
+    server-stamped from the MCP `client_info.name` handshake; agents
     cannot fake or omit it.
 
     **Workspace attribution:** the server stamps the record's origin

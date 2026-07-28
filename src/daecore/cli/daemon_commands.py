@@ -1002,7 +1002,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
     The auto-spawn launcher resurrects on the next client call.
 
     Transport is `streamable-http`; clients reach the same MCP tool
-    surface via `http://<host>:<port>/mcp` (see FastMCP settings
+    surface via `http://<host>:<port>/mcp` (see MCPServer's
     `streamable_http_path`).
     """
     import json as _json
@@ -1133,7 +1133,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                     stream=sys.stderr,
                 )
 
-            # Fail-fast bind check — otherwise FastMCP can swallow OSError deep
+            # Fail-fast bind check — otherwise MCPServer can surface OSError deep
             # in uvicorn and leave a stale pidfile pointing at a dead daemon.
             probe = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
             probe.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)

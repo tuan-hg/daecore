@@ -76,7 +76,7 @@ def _clamp_max_results(max_results, default: int = 20) -> int:
 def _extract_agent_attribution(ctx) -> tuple[str, str]:
     """Return (agent_runtime, agent_session) from an MCP Context.
 
-    Reads `clientInfo.name` from the MCP `initialize` handshake. The runtime
+    Reads `client_info.name` from the MCP `initialize` handshake. The runtime
     name is normalised (`name.lower().strip()`, whitespace -> `-`) so
     `Claude Code`, `claude-code`, and `Claude  Code` collapse to
     `claude-code`.
@@ -86,7 +86,7 @@ def _extract_agent_attribution(ctx) -> tuple[str, str]:
     calls within the same connection return the same id.
 
     Returns (`'unknown'`, _PROCESS_SESSION_ID) when ctx is None / session
-    is None / clientInfo is absent. The process-lifetime id keeps repeated
+    is None / client info is absent. The process-lifetime id keeps repeated
     ctx-less calls in one process attributable to one session.
     """
     runtime = _UNKNOWN_RUNTIME
@@ -98,7 +98,11 @@ def _extract_agent_attribution(ctx) -> tuple[str, str]:
             except AttributeError:
                 params = None
             if params is not None:
-                info = getattr(params, 'clientInfo', None)
+                info = getattr(params, 'client_info', None)
+                if info is None:
+                    # Read-tolerance for MCP v1-shaped test doubles and older
+                    # clients that expose the wire alias as an attribute.
+                    info = getattr(params, 'clientInfo', None)
                 name = getattr(info, 'name', None) if info is not None else None
                 if name:
                     runtime = '-'.join(str(name).lower().split()) or _UNKNOWN_RUNTIME
@@ -126,7 +130,7 @@ def _extract_request_cwd(ctx) -> str | None:
     ``params._meta.cwd`` (a transport-only, model-invisible field). The MCP
     lowlevel server surfaces ``params._meta`` as ``ctx.request_context.meta``
     (``RequestParams.Meta`` allows extra keys), readable here from the tool
-    worker thread because FastMCP's ``request_context`` is a plain instance
+    worker thread because MCPServer's ``request_context`` is a plain instance
     attribute, not a contextvar.
 
     Returns None on every absent/degraded path so the resolver falls back to the
@@ -138,7 +142,7 @@ def _extract_request_cwd(ctx) -> str | None:
     try:
         request_context = ctx.request_context
     except (AttributeError, ValueError):
-        # FastMCP raises ValueError("Context is not available outside of a
+        # MCPServer raises ValueError("Context is not available outside of a
         # request"); a stub ctx may expose request_context=None.
         return None
     meta = getattr(request_context, 'meta', None) if request_context is not None else None
@@ -390,7 +394,7 @@ def _search_recall_channels(
 ):
     """Rank corpus and store memory for one recall through ONE rerank pass.
 
-    Returns ``(corpus_results, memory_hits, memory_fused_rank)``, where
+    Returns ``(corpus_results, memory_hits, memory_rank_metadata)``, where
     ``memory_hits`` is None when the index carries no projected memory rows at
     all — absence of the channel, which the composer answers by falling back to
     the lexical scorer over the store, as distinct from an empty list meaning
@@ -500,14 +504,14 @@ def _search_recall_channels(
         # channel ran and found nothing relevant, which is what made a fresh
         # or isolated store look healthy while its records stayed invisible.
         return corpus_results, None, {}
-    memory_hits, memory_fused_rank = _memory_hits_from_rows(
+    memory_hits, memory_rank_metadata = _memory_hits_from_rows(
         ranked.get('memory', []),
         query=query_text,
         limit=budget,
         include_candidates=include_candidates,
         include_dormant=include_dormant,
     )
-    return corpus_results, memory_hits, memory_fused_rank
+    return corpus_results, memory_hits, memory_rank_metadata
 
 
 def _memory_hits_from_rows(
@@ -520,7 +524,7 @@ def _memory_hits_from_rows(
 ):
     """Convert fused memory result rows into store-backed search hits.
 
-    Returns ``(hits, fused_rank_by_memory_id)``. Governance decisions read the
+    Returns ``(hits, rank_metadata_by_memory_id)``. Governance decisions read the
     STORE copy, never the index row — the projection can lag the record by one
     outbox hop — so each row is hydrated by id. If any projected row cannot be
     hydrated, union the live store's lexical recovery path exactly as the
@@ -544,7 +548,7 @@ def _memory_hits_from_rows(
     except Exception:  # noqa: BLE001 — corpus recall survives a broken store
         return None, {}
     hits: list[MemorySearchHit] = []
-    fused_rank: dict[str, int] = {}
+    rank_metadata: dict[str, dict[str, int]] = {}
     seen: set[str] = set()
     missed = False
     for row in rows:
@@ -560,9 +564,13 @@ def _memory_hits_from_rows(
             missed = True
             continue
         score = float(row.get('score') or 0.0)
-        rank = row.get('fused_rank')
-        if rank is not None:
-            fused_rank[memory_id] = int(rank)
+        carried_ranks = {
+            key: int(row[key])
+            for key in ('fused_rank', 'hybrid_rank')
+            if row.get(key) is not None
+        }
+        if carried_ranks:
+            rank_metadata[memory_id] = carried_ranks
         hits.append(MemorySearchHit(
             record=record,
             score=round(score, 6),
@@ -600,7 +608,7 @@ def _memory_hits_from_rows(
             # A recovery scan is optional degraded coverage. One unreadable
             # record or scan must not take the already-ranked corpus down.
             pass
-    return hits, fused_rank
+    return hits, rank_metadata
 
 
 def _order_timeline_hits(

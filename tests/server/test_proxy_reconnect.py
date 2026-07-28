@@ -9,7 +9,6 @@ import anyio
 import pytest
 from mcp.shared.message import SessionMessage
 from mcp.types import (
-    JSONRPCMessage,
     JSONRPCNotification,
     JSONRPCRequest,
     JSONRPCResponse,
@@ -37,20 +36,20 @@ def load_launcher(monkeypatch, tmp_path):
 
 def _request(request_id, method="tools/call", name="recall_mechanism"):
     params = {"name": name, "arguments": {}} if method == "tools/call" else {}
-    return SessionMessage(message=JSONRPCMessage(
-        JSONRPCRequest(jsonrpc="2.0", id=request_id, method=method, params=params),
+    return SessionMessage(message=JSONRPCRequest(
+        jsonrpc="2.0", id=request_id, method=method, params=params,
     ))
 
 
 def _response(request_id):
-    return SessionMessage(message=JSONRPCMessage(
-        JSONRPCResponse(jsonrpc="2.0", id=request_id, result={}),
+    return SessionMessage(message=JSONRPCResponse(
+        jsonrpc="2.0", id=request_id, result={},
     ))
 
 
 def _notification(method):
-    return SessionMessage(message=JSONRPCMessage(
-        JSONRPCNotification(jsonrpc="2.0", method=method),
+    return SessionMessage(message=JSONRPCNotification(
+        jsonrpc="2.0", method=method,
     ))
 
 
@@ -104,8 +103,8 @@ class TestRelayState:
         state.observe_downstream(_request(1, method="tools/list", name=""))
         state.observe_downstream(_request(2, name="recall_mechanism"))
         replayable, fail_back = state.split_pending()
-        assert [m.message.root.id for m in replayable] == [1]
-        assert [m.message.root.id for m in fail_back] == [2]
+        assert [m.message.id for m in replayable] == [1]
+        assert [m.message.id for m in fail_back] == [2]
 
 
 class TestResumeAfterReconnect:
@@ -133,11 +132,11 @@ class TestResumeAfterReconnect:
         upstream, downstream = anyio.run(_drive)
 
         # Only the protocol request was replayed, under its ORIGINAL id.
-        assert [m.message.root.id for m in upstream] == [1]
+        assert [m.message.id for m in upstream] == [1]
         # BOTH tools/call requests failed back — the recall may have already
         # activated memory records; replaying it would double-count lifecycle
         # evidence. The tool-list nudge follows.
-        roots = [m.message.root for m in downstream]
+        roots = [m.message for m in downstream]
         failed_ids = {getattr(r, "id", None) for r in roots[:2]}
         assert failed_ids == {2, 3}
         assert all("unconfirmed -- retry it" in r.error.message for r in roots[:2])
@@ -163,7 +162,7 @@ class TestResumeAfterReconnect:
 
         downstream = anyio.run(_drive)
         # First downstream frame answers the host's ORIGINAL initialize id.
-        assert downstream[0].message.root.id == 0
+        assert downstream[0].message.id == 0
         assert 0 not in state.pending
 
 
@@ -389,7 +388,7 @@ class TestReplaySessionStart:
 
             async def _daemon():
                 first = await sent_to_daemon.receive()
-                root = first.message.root
+                root = first.message
                 assert root.method == "initialize"
                 assert str(root.id).startswith("daecore-relay-reinit-")
                 await daemon_send.send(_response(root.id))
@@ -406,7 +405,7 @@ class TestReplaySessionStart:
         assert response is not None
         assert early == []
         assert not state.synthetic_ids
-        assert follow_up.message.root.method == "notifications/initialized"
+        assert follow_up.message.method == "notifications/initialized"
 
     def test_daemon_frames_before_the_handshake_answer_are_buffered_not_dropped(
         self, monkeypatch, tmp_path,
@@ -422,7 +421,7 @@ class TestReplaySessionStart:
 
             async def _daemon():
                 first = await sent_to_daemon.receive()
-                root = first.message.root
+                root = first.message
                 # A log notification lands BEFORE the handshake answer.
                 await daemon_send.send(_notification("notifications/message"))
                 await daemon_send.send(_response(root.id))
@@ -436,18 +435,16 @@ class TestReplaySessionStart:
 
         response, early = anyio.run(_drive)
         assert response is not None
-        assert [m.message.root.method for m in early] == ["notifications/message"]
+        assert [m.message.method for m in early] == ["notifications/message"]
 
 
 def _session_terminated_error(request_id, code=32600, text="Session terminated"):
     from mcp.types import ErrorData, JSONRPCError
 
-    return SessionMessage(message=JSONRPCMessage(
-        JSONRPCError(
-            jsonrpc="2.0",
-            id=request_id,
-            error=ErrorData(code=code, message=text),
-        ),
+    return SessionMessage(message=JSONRPCError(
+        jsonrpc="2.0",
+        id=request_id,
+        error=ErrorData(code=code, message=text),
     ))
 
 
@@ -504,7 +501,7 @@ class TestSessionTerminatedDetection:
                 pass
 
             async def __aenter__(self):
-                return (up_read, up_write, lambda: "stale-session-id")
+                return (up_read, up_write)
 
             async def __aexit__(self, *exc):
                 return False
@@ -514,7 +511,7 @@ class TestSessionTerminatedDetection:
         client_mod = sys.modules.get("mcp.client") or types.ModuleType("mcp.client")
         monkeypatch.setattr(client_mod, "__path__", [], raising=False)
         http_mod = types.ModuleType("mcp.client.streamable_http")
-        http_mod.streamablehttp_client = _FakeTransport
+        http_mod.streamable_http_client = _FakeTransport
         monkeypatch.setitem(sys.modules, "mcp", mcp_mod)
         monkeypatch.setitem(sys.modules, "mcp.client", client_mod)
         monkeypatch.setitem(sys.modules, "mcp.client.streamable_http", http_mod)

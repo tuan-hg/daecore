@@ -24,12 +24,12 @@ _stub_sqlite_vec()
 
 
 def _make_server_stub():
-    """Return a minimal daecore.server stub that never imports real FastMCP.
+    """Return a minimal daecore.server stub that never imports real MCPServer.
 
     cmd_serve does `from daecore.server import run_http` and the warmup
     helper does `from daecore.server import _embed` — both must be satisfied
-    without triggering the real module-level code that imports FastMCP and
-    caches the real mcp singleton (which breaks test_server.py's _FakeFastMCP
+    without triggering the real module-level code that imports MCPServer and
+    caches the real mcp singleton (which breaks test_server.py's fake MCPServer
     stub detection when the two test files run in the same process).
     """
     stub = types.ModuleType('daecore.server')
@@ -42,7 +42,7 @@ def _make_server_stub():
 
 class WarmupCallTests:
     """Tests install a lightweight daecore.server stub before importing
-    daecore.cli so the real FastMCP is never imported into the test process.
+    daecore.cli so the real MCPServer is never imported into the test process.
     """
 
     def setup_method(self, method):

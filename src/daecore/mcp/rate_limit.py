@@ -9,7 +9,7 @@ translates that into a JSON-RPC error response with ``retry_after_ms``.
 This module owns ONLY the in-memory limiter — the wrapper that consults
 it from inside each ``@mcp.tool()`` handler, and the doctor check that
 surfaces a sustained over-cap rate, live in their respective surfaces
-so this stays import-light (no FastMCP, no event-log dependency).
+so this stays import-light (no MCPServer, no event-log dependency).
 
 Sliding window vs fixed window: sliding (rolling 60 s) is preferred so
 a burst at the boundary of a fixed window does not bypass the cap by

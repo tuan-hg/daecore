@@ -160,6 +160,37 @@ class PyPIPollerTests:
         assert result.latest_version == '1.5.0'
         assert installs == ['1.5.0']
 
+    def test_default_auto_update_applies_runtime_readiness_gate(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        captured = {}
+
+        def fake_install(*, target_version, pre_activate):
+            captured['version'] = target_version
+            captured['pre_activate'] = pre_activate
+            return SimpleNamespace(
+                status='installed',
+                target_dir=tmp_path / 'runtime' / f'daecore-{target_version}',
+                detail='installed',
+            )
+
+        monkeypatch.setattr(auto_update_mod, 'install_side_by_side', fake_install)
+        result = run_auto_update_check(
+            config=SimpleNamespace(update=SimpleNamespace(auto=True)),
+            current_version='1.0.0',
+            urlopen=lambda *_args, **_kwargs: _FakeResp(
+                _fake_pypi_response('1.5.0'),
+            ),
+            now=1800000000.0,
+        )
+
+        assert result.status == 'installed'
+        assert captured == {
+            'version': '1.5.0',
+            'pre_activate': auto_update_mod.validate_runtime_candidate,
+        }
+
     def test_run_auto_update_check_poll_failure_logs_and_skips(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         cfg = SimpleNamespace(update=SimpleNamespace(auto=True))
@@ -562,6 +593,103 @@ class InstallPrimitiveTests:
         assert 'pip install failed' in outcome.detail
         assert not (runtime_root / 'daecore-0.2.0').exists()
         assert flip_called == []
+
+    def test_failed_pre_activation_check_never_flips_or_keeps_fresh_candidate(
+        self, tmp_path,
+    ):
+        """A fully installed but unloadable runtime is not eligible to become
+        ``current``. Fresh invalid candidates are removed so a later update
+        cannot accidentally adopt one based only on console-script presence.
+        """
+        runtime_root = tmp_path / 'runtime'
+        old = runtime_root / 'daecore-0.1.0'
+        old.mkdir(parents=True)
+        (runtime_root / 'current').write_text(str(old), encoding='utf-8')
+        flips = []
+
+        def create(target):
+            target.mkdir(parents=True, exist_ok=True)
+
+        outcome = install_side_by_side(
+            target_version='0.2.0',
+            runtime_root=runtime_root,
+            create_venv=create,
+            pip_install=lambda _venv, _version: None,
+            pre_activate=lambda _venv: (_ for _ in ()).throw(
+                RuntimeError('daecore.server import failed'),
+            ),
+            flip_current_symlink=lambda _link, target: flips.append(target),
+        )
+
+        assert outcome.status == 'error'
+        assert 'pre-activation validation failed' in outcome.detail
+        assert 'daecore.server import failed' in outcome.detail
+        assert flips == []
+        assert (runtime_root / 'current').read_text(encoding='utf-8') == str(old)
+        assert not (runtime_root / 'daecore-0.2.0').exists()
+
+    def test_existing_candidate_is_revalidated_before_adoption(
+        self, tmp_path, monkeypatch,
+    ):
+        """A complete-looking directory may still have broken dependencies.
+        Re-adoption must apply the same readiness gate as a fresh build.
+        """
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        runtime_root = tmp_path / 'runtime'
+        old = runtime_root / 'daecore-0.1.0'
+        target = runtime_root / 'daecore-0.2.0'
+        old.mkdir(parents=True)
+        self._make_complete_runtime(target)
+        (runtime_root / 'current').write_text(str(old), encoding='utf-8')
+        flips = []
+
+        outcome = install_side_by_side(
+            target_version='0.2.0',
+            runtime_root=runtime_root,
+            pre_activate=lambda _venv: (_ for _ in ()).throw(
+                RuntimeError('dependency check failed'),
+            ),
+            flip_current_symlink=lambda _link, candidate: flips.append(candidate),
+        )
+
+        assert outcome.status == 'error'
+        assert 'dependency check failed' in outcome.detail
+        assert flips == []
+        assert target.exists(), 'an adopted rollback candidate is not disposable'
+        assert (runtime_root / 'current').read_text(encoding='utf-8') == str(old)
+
+    def test_runtime_candidate_probe_checks_server_then_dependencies(
+        self, tmp_path, monkeypatch,
+    ):
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append((command, kwargs))
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        monkeypatch.setattr('subprocess.run', fake_run)
+        auto_update_mod.validate_runtime_candidate(tmp_path / 'candidate')
+
+        assert len(calls) == 2
+        assert calls[0][0][1] == '-c'
+        assert 'mcp.server.mcpserver' in calls[0][0][2]
+        assert calls[1][0][-3:] == ['-m', 'pip', 'check']
+
+    def test_runtime_candidate_probe_reports_dependency_failure(
+        self, tmp_path, monkeypatch,
+    ):
+        results = iter((
+            SimpleNamespace(returncode=0, stdout='', stderr=''),
+            SimpleNamespace(
+                returncode=1,
+                stdout='broken-package requires missing-dependency',
+                stderr='',
+            ),
+        ))
+        monkeypatch.setattr('subprocess.run', lambda *_args, **_kwargs: next(results))
+
+        with pytest.raises(RuntimeError, match='broken-package requires'):
+            auto_update_mod.validate_runtime_candidate(tmp_path / 'candidate')
 
     @staticmethod
     def _make_complete_runtime(target_dir):

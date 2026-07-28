@@ -14,7 +14,7 @@ against the `mcp` instance created in daecore.server.__init__.
 """
 from __future__ import annotations
 
-from mcp.server.fastmcp import Context
+from mcp.server.mcpserver import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard

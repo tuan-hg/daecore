@@ -20,9 +20,9 @@ from daecore.auto_init.walker import DEFAULT_SKIP_DIRS, discover_candidates
     # Whole-tree copies — the class that content gates cannot decide.
     '.stryker-tmp', '.history', '.ipynb_checkpoints', 'htmlcov', '.nyc_output',
     # Vendored third-party payloads that ship their own documentation.
-    'node_modules', 'bower_components', '.yarn', '.terraform', 'Pods',
+    'node_modules', 'bower_components', '.yarn', '.terraform',
     # Build/cache outputs, including generated documentation.
-    'dist', 'build', '_build', '.docusaurus', '.svelte-kit', 'storybook-static',
+    'dist', 'build', '.docusaurus', '.svelte-kit', 'storybook-static',
     # VCS metadata.
     '.git', '.svn', '.hg',
 ])
@@ -41,9 +41,10 @@ def test_knowledge_directory_names_are_not_skipped(name):
     assert name not in DEFAULT_SKIP_DIRS
 
 
-def test_plain_coverage_directory_is_not_assumed_to_be_generated_output():
-    """A generic name is ambiguous; htmlcov and lcov-report remain precise."""
-    assert 'coverage' not in DEFAULT_SKIP_DIRS
+@pytest.mark.parametrize('name', ['coverage', '_build', 'Pods', 'lcov-report'])
+def test_ambiguous_directory_name_is_not_assumed_to_be_generated_output(name):
+    """A generic basename cannot prove that a directory is generated."""
+    assert name not in DEFAULT_SKIP_DIRS
 
 
 def test_a_repo_copy_inside_a_sandbox_never_reaches_admission(tmp_path):

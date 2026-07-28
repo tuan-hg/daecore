@@ -782,6 +782,71 @@ def _maybe_cap_cpu_batch(result, providers, model_id=None):
     return _CpuBatchCapEmbedder(result, _auto_cpu_embed_cap(_embedder_seq_len(model_id)))
 
 
+_FASTEMBED_REQUIRED_TOKENIZER_ARTIFACTS = frozenset({
+    'config.json',
+    'special_tokens_map.json',
+    'tokenizer.json',
+    'tokenizer_config.json',
+})
+_FASTEMBED_MISSING_ARTIFACT_RE = re.compile(
+    r'Could not find ([A-Za-z0-9_.-]+) in ',
+)
+
+
+def _repair_fastembed_missing_artifact(
+    text_embedding_cls,
+    model_id: str,
+    error: ValueError,
+) -> bool:
+    """Fetch one artifact omitted by a stale FastEmbed cache snapshot.
+
+    FastEmbed checks its cache before its online path. Older snapshots can be
+    accepted by that lookup even though a newer FastEmbed loader requires an
+    additional tokenizer JSON file; construction then fails after the download
+    decision has already been made. Repair only that recognized shape, only for
+    an allow-listed FastEmbed model with a declared Hugging Face source, and
+    retry construction once.
+    """
+    match = _FASTEMBED_MISSING_ARTIFACT_RE.search(str(error))
+    if match is None:
+        return False
+    filename = match.group(1)
+    if filename not in _FASTEMBED_REQUIRED_TOKENIZER_ARTIFACTS:
+        return False
+
+    import os
+    import tempfile
+
+    if os.environ.get('HF_HUB_OFFLINE', '').strip().upper() in {
+        '1', 'TRUE', 'YES', 'ON',
+    }:
+        return False
+
+    try:
+        description = next(
+            item
+            for item in text_embedding_cls.list_supported_models()
+            if item.get('model') == model_id
+        )
+        repo_id = description.get('sources', {}).get('hf')
+    except (AttributeError, StopIteration, TypeError):
+        return False
+    if not repo_id:
+        return False
+
+    cache_dir = os.environ.get('FASTEMBED_CACHE_PATH') or str(
+        Path(tempfile.gettempdir()) / 'fastembed_cache',
+    )
+    from huggingface_hub import hf_hub_download
+
+    hf_hub_download(
+        repo_id=repo_id,
+        filename=filename,
+        cache_dir=cache_dir,
+    )
+    return True
+
+
 def make_embedder(providers=None, model_id: str | None = None):
     """Return an embedder for `model_id` (defaults to `storage.EMBED_MODEL`).
 
@@ -841,10 +906,22 @@ def make_embedder(providers=None, model_id: str | None = None):
     # treatment resident_session_options gives its own sessions — the cap
     # bounds the worst-case spin burn instead (see providers module).
     from daecore.inference.providers import resident_intra_op_threads
-    result = TextEmbedding(
-        effective, providers=providers,
-        threads=resident_intra_op_threads(), **kwargs,
-    )
+    threads = resident_intra_op_threads()
+
+    def _load_fastembed():
+        return TextEmbedding(
+            effective,
+            providers=providers,
+            threads=threads,
+            **kwargs,
+        )
+
+    try:
+        result = _load_fastembed()
+    except ValueError as exc:
+        if not _repair_fastembed_missing_artifact(TextEmbedding, effective, exc):
+            raise
+        result = _load_fastembed()
     _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
     _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
     result = _maybe_cap_dml_batch(result, providers, model_id=effective)

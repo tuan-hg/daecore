@@ -105,10 +105,10 @@ def _stub_deps() -> None:
     test_storage, server tests that hit storage). The venv installs the real
     package as a declared dep, so no stub is needed.
     """
-    if 'mcp.server.fastmcp' not in sys.modules:
-        fm = types.ModuleType('mcp.server.fastmcp')
+    if 'mcp.server.mcpserver' not in sys.modules:
+        server_module = types.ModuleType('mcp.server.mcpserver')
 
-        class _FakeFastMCP:
+        class _FakeMCPServer:
             def __init__(self, *_args, **_kwargs):
                 self._tools: list = []
                 self._prompts: list = []
@@ -132,24 +132,24 @@ def _stub_deps() -> None:
                     return fn
                 return _decorator
 
-            def run(self, transport='stdio'):
+            def run(self, transport='stdio', **_kwargs):
                 pass
 
-        # Per-tool MCP Context stub.  Production FastMCP injects a real
+        # Per-tool MCP Context stub. Production MCPServer injects a real
         # Context instance; tests pass ``ctx=None`` and attribution falls back.
         class _FakeContext:
             session = None
             request_context = None
 
-        fm.FastMCP = _FakeFastMCP
-        fm.Context = _FakeContext
+        server_module.MCPServer = _FakeMCPServer
+        server_module.Context = _FakeContext
         ms = types.ModuleType('mcp.server')
-        ms.fastmcp = fm
+        ms.mcpserver = server_module
         m2 = types.ModuleType('mcp')
         m2.server = ms
         sys.modules['mcp'] = m2
         sys.modules['mcp.server'] = ms
-        sys.modules['mcp.server.fastmcp'] = fm
+        sys.modules['mcp.server.mcpserver'] = server_module
 
 
 # ---------------------------------------------------------------------------

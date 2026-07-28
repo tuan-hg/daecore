@@ -314,7 +314,7 @@ def _resolve_daemon_url() -> tuple[str, str, int, bool]:
 
     Explicit URLs are normalised: a bare root URL such as
     ``http://127.0.0.1:7424`` or ``http://127.0.0.1:7424/`` has '/mcp'
-    appended so that the MCP streamablehttp_client POSTs to the correct
+    appended so that the MCP streamable_http_client POSTs to the correct
     endpoint instead of receiving a 404 from the root handler.
     """
     explicit_url = _env_get('DAECORE_DAEMON_URL')
@@ -1297,6 +1297,16 @@ def _reconnect_window_sec() -> float:
         return _PROXY_RECONNECT_WINDOW_SEC_DEFAULT
 
 
+def _session_message_root(message):
+    """Return the JSON-RPC payload across MCP SDK message shapes.
+
+    MCP 1 wrapped the payload in a Pydantic RootModel; MCP 2 stores the
+    concrete request/response/notification/error directly.
+    """
+    payload = getattr(message, "message", None)
+    return getattr(payload, "root", payload)
+
+
 class _RelayState:
     """Protocol state the relay carries ACROSS daemon connections.
 
@@ -1315,7 +1325,7 @@ class _RelayState:
         self.synthetic_ids: set = set()
 
     def observe_downstream(self, message) -> None:
-        root = getattr(message.message, "root", None)
+        root = _session_message_root(message)
         method = getattr(root, "method", None)
         request_id = getattr(root, "id", None)
         if method is not None and request_id is not None:
@@ -1328,7 +1338,7 @@ class _RelayState:
     def should_forward_upstream(self, message) -> bool:
         """False for responses to the relay's own synthetic replay requests —
         the host never issued those ids and must never see them."""
-        root = getattr(message.message, "root", None)
+        root = _session_message_root(message)
         method = getattr(root, "method", None)
         request_id = getattr(root, "id", None)
         if (
@@ -1345,7 +1355,7 @@ class _RelayState:
         delivery would lose the call entirely if teardown lands between the
         pop and the send — the request would be neither replayed nor failed
         on the next reconnect."""
-        root = getattr(message.message, "root", None)
+        root = _session_message_root(message)
         if getattr(root, "method", None) is None:
             request_id = getattr(root, "id", None)
             if request_id is not None:
@@ -1355,15 +1365,13 @@ class _RelayState:
     def is_replay_safe(message) -> bool:
         """True only for protocol-level requests; every tools/call fails
         back to the host instead (see the replay-policy note above)."""
-        root = getattr(message.message, "root", None)
+        root = _session_message_root(message)
         return getattr(root, "method", None) != "tools/call"
 
     def split_pending(self):
         """(replayable, fail-back). The captured initialize request is
         excluded — the handshake replay answers it separately."""
-        init_root = getattr(
-            getattr(self.initialize_request, "message", None), "root", None,
-        )
+        init_root = _session_message_root(self.initialize_request)
         init_id = getattr(init_root, "id", None)
         replayable, fail_back = [], []
         for request_id, message in list(self.pending.items()):
@@ -1388,7 +1396,7 @@ def _is_session_terminated_error(message) -> bool:
     positive merely costs one bounded reconnect answered with an honest
     retry-me. The positive-32600 code requirement keeps ordinary JSON-RPC
     errors (negative codes) out regardless of their text."""
-    root = getattr(getattr(message, "message", None), "root", None)
+    root = _session_message_root(message)
     error = getattr(root, "error", None)
     if error is None:
         return False
@@ -1448,9 +1456,9 @@ async def _replay_session_start(state, up_read, up_write, timeout_sec: float = 1
     """
     import anyio
     from mcp.shared.message import SessionMessage
-    from mcp.types import JSONRPCMessage, JSONRPCRequest
+    from mcp.types import JSONRPCRequest
 
-    captured_root = state.initialize_request.message.root
+    captured_root = _session_message_root(state.initialize_request)
     synthetic_id = f"daecore-relay-reinit-{uuid.uuid4().hex[:8]}"
     state.synthetic_ids.add(synthetic_id)
     request = JSONRPCRequest(
@@ -1459,14 +1467,14 @@ async def _replay_session_start(state, up_read, up_write, timeout_sec: float = 1
         method="initialize",
         params=captured_root.params,
     )
-    await up_write.send(SessionMessage(message=JSONRPCMessage(request)))
+    await up_write.send(SessionMessage(message=request))
     response = None
     early_frames: list = []
     with anyio.fail_after(timeout_sec):
         async for message in up_read:
             if isinstance(message, Exception):
                 raise message
-            root = getattr(message.message, "root", None)
+            root = _session_message_root(message)
             is_reply = getattr(root, "method", None) is None
             if is_reply and getattr(root, "id", None) == synthetic_id:
                 state.synthetic_ids.discard(synthetic_id)
@@ -1490,22 +1498,21 @@ async def _resume_after_reconnect(state, up_write, down_write, init_response) ->
     from mcp.types import (
         ErrorData,
         JSONRPCError,
-        JSONRPCMessage,
         JSONRPCNotification,
     )
 
-    init_root = getattr(
-        getattr(state.initialize_request, "message", None), "root", None,
-    )
+    init_root = _session_message_root(state.initialize_request)
     init_id = getattr(init_root, "id", None)
     if init_id is not None and init_id in state.pending and init_response is not None:
         state.pending.pop(init_id, None)
-        rewritten = init_response.message.root.model_copy(update={"id": init_id})
-        await down_write.send(SessionMessage(message=JSONRPCMessage(rewritten)))
+        rewritten = _session_message_root(init_response).model_copy(
+            update={"id": init_id},
+        )
+        await down_write.send(SessionMessage(message=rewritten))
 
     replayable, fail_back = state.split_pending()
     for message in fail_back:
-        request_id = message.message.root.id
+        request_id = _session_message_root(message).id
         state.pending.pop(request_id, None)
         error = JSONRPCError(
             jsonrpc="2.0",
@@ -1516,25 +1523,25 @@ async def _resume_after_reconnect(state, up_write, down_write, init_response) ->
                         "unconfirmed -- retry it",
             ),
         )
-        await down_write.send(SessionMessage(message=JSONRPCMessage(error)))
+        await down_write.send(SessionMessage(message=error))
     for message in replayable:
         await up_write.send(message)
     notify = JSONRPCNotification(
         jsonrpc="2.0", method="notifications/tools/list_changed",
     )
-    await down_write.send(SessionMessage(message=JSONRPCMessage(notify)))
+    await down_write.send(SessionMessage(message=notify))
 
 
 async def _run_proxy_session(url: str, down_read, down_write, state) -> str:
     """Bridge stdio MCP ↔ HTTP MCP for the lifetime of ONE daemon connection.
 
     Every JSON-RPC frame on stdin is forwarded to the daemon over HTTP and
-    vice versa; MCP session affinity comes from `streamablehttp_client`.
+    vice versa; MCP session affinity comes from `streamable_http_client`.
     Returns the close reason: 'stdio_closed' is terminal (the host went
     away); everything else is a candidate for reconnection.
     """
     import anyio
-    from mcp.client.streamable_http import streamablehttp_client
+    from mcp.client.streamable_http import streamable_http_client
 
     connection_id = str(uuid.uuid4())
     started = time.perf_counter()
@@ -1547,7 +1554,7 @@ async def _run_proxy_session(url: str, down_read, down_write, state) -> str:
     pump_started: float | None = None
     _record_proxy_connection_opened(connection_id, url)
     try:
-        async with streamablehttp_client(url) as (up_read, up_write, _get_session_id):
+        async with streamable_http_client(url) as (up_read, up_write):
             if state.initialize_request is not None:
                 init_response, early_frames = await _replay_session_start(
                     state, up_read, up_write,
@@ -1622,7 +1629,7 @@ async def _run_proxy_session(url: str, down_read, down_write, state) -> str:
                         _interval_sec, _max_failures,
                     )
     except BaseException as exc:
-        # ExceptionGroup from streamablehttp_client's internal task group
+        # ExceptionGroup from streamable_http_client's internal task group
         # surfaces HERE (entry or exit), not inside this task group — this is
         # the immediate-RST-at-SSE-open path that used to kill the relay.
         close_reason = "proxy_failed"

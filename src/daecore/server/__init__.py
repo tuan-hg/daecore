@@ -13,7 +13,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from daecore import storage
 from daecore.config import Config
@@ -245,14 +245,12 @@ def _build_instructions(config: Config) -> str:
     )
 
 
-# Build instructions before FastMCP construction: `instructions` is a
+# Build instructions before MCPServer construction: `instructions` is a
 # read-only property post-init. `_get_config` is already callable at
 # module-load (it initialises the server's search config).
 _INSTRUCTIONS = _build_instructions(_get_config())
 
-# `instructions` was added to FastMCP in mcp>=1.0; older versions silently
-# ignore unknown kwargs, so this is forward-compatible without a version pin.
-mcp = FastMCP('daecore', instructions=_INSTRUCTIONS)
+mcp = MCPServer('daecore', instructions=_INSTRUCTIONS)
 register_agentic_prompts(mcp)
 
 

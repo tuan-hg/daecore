@@ -1178,7 +1178,7 @@ def test_proxy_records_connection_failure(monkeypatch, tmp_path):
     opened = []
     closed = []
 
-    def fake_streamablehttp_client(url):
+    def fake_streamable_http_client(url):
         class _Manager:
             async def __aenter__(self):
                 raise RuntimeError("boom")
@@ -1193,7 +1193,7 @@ def test_proxy_records_connection_failure(monkeypatch, tmp_path):
     client_mod = types.ModuleType("mcp.client")
     client_mod.__path__ = []
     streamable_http_mod = types.ModuleType("mcp.client.streamable_http")
-    streamable_http_mod.streamablehttp_client = fake_streamablehttp_client
+    streamable_http_mod.streamable_http_client = fake_streamable_http_client
     server_mod = sys.modules.get("mcp.server") or types.ModuleType("mcp.server")
     monkeypatch.setattr(server_mod, "__path__", [], raising=False)
     stdio_mod = types.ModuleType("mcp.server.stdio")
@@ -1333,14 +1333,14 @@ def test_run_proxy_tears_down_cleanly_when_daemon_dies_mid_connection(monkeypatc
         lambda cid, **kw: closed.append(kw),
     )
 
-    def fake_streamablehttp_client(url):
+    def fake_streamable_http_client(url):
         # up_read: daemon→proxy; never sent → `async for` blocks (half-open).
         up_send, up_read = anyio.create_memory_object_stream(0)
         up_write, _up_recv = anyio.create_memory_object_stream(8)  # send end (unused)
 
         class _CM:
             async def __aenter__(self):
-                return (up_read, up_write, lambda: "sid")
+                return (up_read, up_write)
 
             async def __aexit__(self, *exc):
                 up_send.close()
@@ -1354,7 +1354,7 @@ def test_run_proxy_tears_down_cleanly_when_daemon_dies_mid_connection(monkeypatc
     client_mod = types.ModuleType("mcp.client")
     client_mod.__path__ = []
     streamable_http_mod = types.ModuleType("mcp.client.streamable_http")
-    streamable_http_mod.streamablehttp_client = fake_streamablehttp_client
+    streamable_http_mod.streamable_http_client = fake_streamable_http_client
     monkeypatch.setitem(sys.modules, "mcp", mcp_mod)
     monkeypatch.setitem(sys.modules, "mcp.client", client_mod)
     monkeypatch.setitem(sys.modules, "mcp.client.streamable_http", streamable_http_mod)

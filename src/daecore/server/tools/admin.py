@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-from mcp.server.fastmcp import Context
+from mcp.server.mcpserver import Context
 
 from daecore import envconf
 from daecore.server import mcp  # mcp is bound before tools is imported

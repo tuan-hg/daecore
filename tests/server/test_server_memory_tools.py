@@ -770,13 +770,13 @@ class BriefCorpusWorkspaceUnresolvedTests(unittest.TestCase):
 
 
 class AttributionExtractionTests(unittest.TestCase):
-    """Extract MCP `clientInfo.name` into the producer-attribution fields
+    """Extract MCP client info into the producer-attribution fields
     that downstream `query_log.append_recall` and `Daecore.remember()` consume.
     """
 
     def _ctx_with_client(self, client_name, *, session_obj=None):
-        """Build a stub Context that mimics FastMCP's session.client_params
-        chain. Production reads `ctx.session.client_params.clientInfo.name`.
+        """Build a stub Context that mimics MCPServer's session.client_params
+        chain. The legacy wire-alias shape remains a read-tolerance fixture.
         """
         info = types.SimpleNamespace(name=client_name)
         params = types.SimpleNamespace(clientInfo=info)
@@ -801,6 +801,21 @@ class AttributionExtractionTests(unittest.TestCase):
             ctx = self._ctx_with_client(raw)
             runtime, _ = server._extract_agent_attribution(ctx)
             self.assertEqual(runtime, 'claude-code', f'raw={raw!r}')
+
+    def test_reads_mcp_v2_snake_case_client_info(self):
+        """MCP v2 exposes InitializeRequestParams.client_info."""
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        session = types.SimpleNamespace(
+            client_params=types.SimpleNamespace(
+                client_info=types.SimpleNamespace(name='Codex CLI'),
+            ),
+        )
+
+        runtime, _ = server._extract_agent_attribution(
+            types.SimpleNamespace(session=session),
+        )
+
+        self.assertEqual(runtime, 'codex-cli')
 
     def test_session_id_is_stable_across_calls_in_same_session(self):
         # Telemetry stability + coactivation-graph correctness depend on

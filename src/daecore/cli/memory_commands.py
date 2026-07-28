@@ -1647,7 +1647,7 @@ def _inventory_health_rows(
             *([f'{unavailable:,} scans unavailable'] if unavailable else []),
         ]
         if flagged:
-            details.append(f'{arrow} memory map --flagged')
+            details.append(f'{arrow} daecore memory map --flagged')
         rows.append(('warn', 'Safety', separator.join(details)))
     else:
         rows.append(('ok', 'Safety', 'no scanner flags'))
@@ -1659,7 +1659,7 @@ def _inventory_health_rows(
             'Classification',
             separator.join([
                 f'{pending:,} restamp pending',
-                f'{arrow} memory reclassify',
+                f'{arrow} daecore memory reclassify',
             ]),
         ))
     else:
@@ -1898,7 +1898,7 @@ def _render_memory_inventory(report, *, stream) -> None:
     _append_inventory_row(
         out,
         'Filter records',
-        'memory map --type trap --limit 20',
+        'daecore memory map --type trap --limit 20',
         stream=stream,
         width=width,
         label_width=len('Filter records'),

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests._server_test_helpers import _stub_deps
 
@@ -107,6 +107,26 @@ class BackgroundBootWiring(unittest.TestCase):
         self.assertIn(
             '_common_boot(start_lifecycle_services=True)',
             inspect.getsource(transport.run_http),
+        )
+
+    def test_http_passes_bind_address_to_mcp_v2_run(self):
+        """MCP v2 moved host/port off ``settings`` and onto ``run``."""
+        from daecore.server import transport
+
+        mcp = SimpleNamespace(run=Mock())
+        module = SimpleNamespace(mcp=mcp)
+        with (
+            patch.object(transport, '_server_mod', return_value=module),
+            patch.object(transport, '_register_idle_tracking_once'),
+            patch.object(transport, '_register_admin_routes_once'),
+            patch.object(transport, '_common_boot'),
+        ):
+            transport.run_http(host='127.0.0.2', port=8123)
+
+        mcp.run.assert_called_once_with(
+            transport='streamable-http',
+            host='127.0.0.2',
+            port=8123,
         )
 
 

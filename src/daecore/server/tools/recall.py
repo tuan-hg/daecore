@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import time
 
-from mcp.server.fastmcp import Context
+from mcp.server.mcpserver import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
@@ -223,7 +223,7 @@ def _make_facet_recall_tool(
                 # single budget across them rather than a quota each.
                 from daecore.retrieval.channel_fusion import apply_fused_budget
                 from daecore.retrieval.context_composer import retrieve_memory_context
-                results, memory_hits, memory_fused_rank = _s._search_recall_channels(
+                results, memory_hits, memory_rank_metadata = _s._search_recall_channels(
                     query, q,
                     profile_facet=query_facet,
                     tool_name=tool_name,
@@ -270,9 +270,12 @@ def _make_facet_recall_tool(
                                 or 'memory_retrieval_degraded'
                             )
                         for item in memory_items:
-                            rank = memory_fused_rank.get(item.get('memory_id'))
-                            if rank is not None:
-                                item['fused_rank'] = rank
+                            item.update(
+                                memory_rank_metadata.get(
+                                    item.get('memory_id'),
+                                    {},
+                                ),
+                            )
                     except Exception:  # noqa: BLE001 — memory channel must never break corpus recall
                         memory_items = []
                         memory_degradation_reason = 'memory_context_unavailable'

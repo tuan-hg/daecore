@@ -495,7 +495,9 @@ class GpuRuntimeRemediationTests:
             'onnxruntime-gpu',
         ]
         assert calls[1][-1] == 'onnxruntime'
-        assert calls[2][-3:] == ['--force-reinstall', '--no-deps', 'onnxruntime-directml']
+        assert calls[2][-2:] == ['install', 'onnxruntime-directml']
+        assert '--no-deps' not in calls[2]
+        assert '--force-reinstall' not in calls[2]
 
     def test_gpu_runtime_refuses_when_dlls_already_loaded_on_windows(
         self, monkeypatch, tmp_path,

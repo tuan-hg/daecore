@@ -1,7 +1,7 @@
 """MCP tool rate-limit wrapper.
 
 This module bridges the import-light limiter in ``daecore.mcp.rate_limit``
-to FastMCP tool handlers. It keeps the policy local to the MCP surface:
+to MCPServer tool handlers. It keeps the policy local to the MCP surface:
 tools call ``check_mcp_rate_limit(...)`` before expensive retrieval or
 write work, and over-cap requests return a structured JSON-RPC error.
 """
@@ -106,7 +106,9 @@ def _client_id(ctx: Any | None) -> str:
         sess = getattr(ctx, 'session', None)
         if sess is not None:
             params = getattr(sess, 'client_params', None)
-            info = getattr(params, 'clientInfo', None) if params is not None else None
+            info = getattr(params, 'client_info', None) if params is not None else None
+            if info is None and params is not None:
+                info = getattr(params, 'clientInfo', None)
             name = getattr(info, 'name', None) if info is not None else None
             if name:
                 runtime = '-'.join(str(name).lower().split()) or 'unknown'

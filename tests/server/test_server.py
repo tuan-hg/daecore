@@ -242,7 +242,7 @@ class PublicToolInventoryTests(unittest.TestCase):
     def test_registered_tools_match_authoritative_inventory_exactly(self):
         # Reload through the shared isolation helper: earlier server tests
         # intentionally mutate/reload the module and install a lightweight
-        # FastMCP double in sys.modules.
+        # MCPServer double in sys.modules.
         server, _ = _load_server_with_config(_BASIC_TOML)
         from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
 

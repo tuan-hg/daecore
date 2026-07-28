@@ -1330,17 +1330,50 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         if full_remove is not None:
             _stage('apply', 'Remove stale target runtime', str(full_remove))
             auto_update._safe_remove_tree(full_remove)
-        # 1. Install side-by-side + flip current (writes the rollback marker
-        # and emits update.installed). Never touches the running runtime.
+        # 1. Install and validate side-by-side before flipping current. The
+        # candidate must import its real MCP server and pass `pip check`;
+        # otherwise the previously selected runtime remains current.
         _stage(
             'apply',
             f'Install runtime daecore-{target_version}',
-            'side-by-side install + atomic current-pointer flip',
+            'side-by-side install + readiness gate + atomic pointer flip',
         )
+        gpu_package = _accelerated_gpu_package(str(_exe(pre_venv, 'python')))
+
+        def _prepare_candidate(candidate: Path) -> None:
+            candidate_python = str(_exe(candidate, 'python'))
+            if gpu_package and _accelerated_gpu_package(candidate_python) is None:
+                _stage(
+                    'apply',
+                    f'Restore {gpu_package}',
+                    'preserve accelerator flavor and dependencies',
+                )
+                restore_rc = _run(
+                    [
+                        candidate_python,
+                        '-m',
+                        'pip',
+                        'install',
+                        gpu_package,
+                    ],
+                    check=False,
+                    quiet=True,
+                )
+                _touch_lock(lock)
+                if restore_rc != 0:
+                    term.step(
+                        'warn',
+                        f'{gpu_package} restore deferred',
+                        detail=f'exit {restore_rc}; runtime serves on CPU',
+                        stream=sys.stdout,
+                    )
+            auto_update.validate_runtime_candidate(candidate)
+
         outcome = auto_update.install_side_by_side(
             target_version=target_version,
             runtime_root=runtime_root,
             pip_install=pip_install,
+            pre_activate=_prepare_candidate,
         )
         if outcome.status == 'error':
             term.step(
@@ -1362,43 +1395,15 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             )
         new_venv = outcome.target_dir
         new_exe = str(_exe(new_venv, 'daecore'))
-        new_python = str(_exe(new_venv, 'python'))
 
-        # 2. Re-apply an accelerated ONNX flavor the fresh venv lost (its
-        # deps pull the CPU runtime). Best-effort — failure keeps CPU service.
-        gpu_package = _accelerated_gpu_package(str(_exe(pre_venv, 'python')))
-        if gpu_package and _accelerated_gpu_package(new_python) is None:
-            _stage('apply', f'Restore {gpu_package}', 'preserve accelerator flavor')
-            restore_rc = _run(
-                [
-                    new_python,
-                    '-m',
-                    'pip',
-                    'install',
-                    '--force-reinstall',
-                    '--no-deps',
-                    gpu_package,
-                ],
-                check=False,
-                quiet=True,
-            )
-            _touch_lock(lock)
-            if restore_rc != 0:
-                term.step(
-                    'warn',
-                    f'{gpu_package} restore deferred',
-                    detail=f'exit {restore_rc}; runtime serves on CPU',
-                    stream=sys.stdout,
-                )
-
-        # 3. Stop the daemon AFTER the flip — the next MCP call / restart below
+        # 2. Stop the daemon AFTER the flip — the next MCP call / restart below
         # relaunches from the freshly flipped runtime.
         _stage('apply', 'Stop daemon', 'quiesce the previous runtime')
         if not _stop_daemon():
             term.step('info', 'daemon', detail='already stopped', stream=sys.stdout)
         _touch_lock(lock)
 
-        # 4. Warm the new runtime before data reconciliation.
+        # 3. Warm the new runtime before data reconciliation.
         if not getattr(args, 'skip_warm', False):
             _stage('apply', 'Warm runtime models', 'new runtime bundles')
             warm_rc = _run(
@@ -1415,7 +1420,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                     stream=sys.stdout,
                 )
 
-        # 5. Host configs — global; refresh through the NEW exe.
+        # 4. Host configs — global; refresh through the NEW exe.
         _stage('apply', 'Refresh host configurations', 'run through the new runtime')
         host_rc = _refresh_host_configs(new_exe)
         _touch_lock(lock)
@@ -1431,7 +1436,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                 stream=sys.stdout,
             )
 
-        # 6. Reconcile — only when the NEW runtime actually plans work: a
+        # 5. Reconcile — only when the NEW runtime actually plans work: a
         #    captured `reconcile --check` probe first, so a no-op never nests a
         #    'nothing to reconcile' screen inside the update (conditional steps
         #    render only when they run). Real work still streams through the
@@ -1474,7 +1479,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                               stream=sys.stdout)
                 _touch_lock(lock)
 
-        # 7. GC old runtimes, keeping whatever `current` and `rollback` point
+        # 6. GC old runtimes, keeping whatever `current` and `rollback` point
         #    at RIGHT NOW — never `new_venv`. On the happy path current ==
         #    new_venv, but keying GC off new_venv while `current` is elsewhere
         #    (a build the pointer was never flipped onto) would delete the live
@@ -1518,7 +1523,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
     else:
         final_rc = exit_codes.FAILED
 
-    # 8. Restart the daemon on the new runtime (unless opted out) — best-effort.
+    # 7. Restart the daemon on the new runtime (unless opted out).
     restarted = False
     if final_rc in (exit_codes.OK, exit_codes.DRIFT) and not getattr(args, 'no_restart', False) and new_venv is not None:
         _stage('apply', 'Restart daemon', 'serve the new runtime immediately')
@@ -1526,13 +1531,14 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             restarted = True
         else:
             term.step(
-                'warn',
-                'daemon restart deferred',
-                detail='daemon will relaunch on the next tool call',
+                'fail',
+                'daemon activation failed',
+                detail='runtime installed but verified restart did not succeed',
                 stream=sys.stdout,
             )
+            final_rc = exit_codes.FAILED
 
-    # 9. Receipt.
+    # 8. Receipt.
     total = term._fmt_secs(time.monotonic() - t_start)
     _stage(
         'verify',

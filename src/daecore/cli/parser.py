@@ -1460,8 +1460,8 @@ def build_parser() -> argparse.ArgumentParser:
     memory_map_p = memory_sub.add_parser(
         'map',
         help=(
-            'Inventory of the generated-memory store (counts by type/tier/'
-            'attention/origin, or a filtered record listing)'
+            'Show current memory health and composition, or list filtered '
+            'records'
         ),
     )
     memory_map_p.add_argument(

@@ -2238,10 +2238,10 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
     async def _probe() -> McpReadinessProbe:
         import anyio
         from mcp import ClientSession
-        from mcp.client.streamable_http import streamablehttp_client
+        from mcp.client.streamable_http import streamable_http_client
 
         with anyio.fail_after(30):
-            async with streamablehttp_client(url) as (read, write, _session_id):
+            async with streamable_http_client(url) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     listed = await session.list_tools()

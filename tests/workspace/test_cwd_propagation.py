@@ -311,7 +311,7 @@ class TestExtractRequestCwd:
         assert server._extract_request_cwd(ctx) is None
 
     def test_request_context_raises_value_error(self):
-        # FastMCP raises ValueError outside a request; treated as no-cwd.
+        # MCPServer raises ValueError outside a request; treated as no-cwd.
         class _Ctx:
             @property
             def request_context(self):
@@ -321,13 +321,13 @@ class TestExtractRequestCwd:
 
     def test_real_request_params_meta_roundtrip(self):
         # End-to-end seam: the daemon reads the relay's _meta.cwd off the real
-        # RequestParams.Meta type (extra='allow'), the way the MCP server builds
-        # ctx.request_context.meta from params._meta.
+        # MCP 2 RequestParams model. The SDK normalizes the open _meta object
+        # to a dict before MCPServer exposes it as ctx.request_context.meta.
         mcp_types = pytest.importorskip("mcp.types")
-        meta = mcp_types.RequestParams.Meta.model_validate(
-            {"progressToken": 7, "cwd": "C:/projects/wsReal"}
+        params = mcp_types.RequestParams.model_validate(
+            {"_meta": {"progressToken": 7, "cwd": "C:/projects/wsReal"}}
         )
-        ctx = SimpleNamespace(request_context=SimpleNamespace(meta=meta))
+        ctx = SimpleNamespace(request_context=SimpleNamespace(meta=params.meta))
         assert server._extract_request_cwd(ctx) == "C:/projects/wsReal"
 
 

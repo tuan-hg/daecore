@@ -172,8 +172,6 @@ def _apply_gpu_runtime_plan(
         '-m',
         'pip',
         'install',
-        '--force-reinstall',
-        '--no-deps',
         plan.package,
     ]
     try:

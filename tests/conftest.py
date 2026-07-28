@@ -411,23 +411,23 @@ del _daecore_bootstrap_probe
 # at SQL execution time). The venv always has it installed. Loading it here
 # guarantees every test file's `if 'sqlite_vec' not in sys.modules` check
 # sees the real module and skips its local stub.
-# Pre-load a FastMCP stub into sys.modules['mcp.server.fastmcp'] so test_server.py
+# Pre-load an MCPServer stub into sys.modules['mcp.server.mcpserver'] so test_server.py
 # (which asserts on `server.mcp._tools` — a stub-only attribute) can run AFTER
-# any other test file that triggers a real `mcp.server.fastmcp` import. Without
+# any other test file that triggers a real `mcp.server.mcpserver` import. Without
 # this preload, the first file to import wins: if a non-server test causes
-# daecore.server to be loaded under the real FastMCP, `server.mcp._tools`
+# daecore.server to be loaded under the real MCPServer, `server.mcp._tools`
 # AttributeError fires throughout test_server.py's registration assertions.
 #
-# The stub mirrors _server_test_helpers.py:_FakeFastMCP so reload-driven
+# The stub mirrors _server_test_helpers.py:_FakeMCPServer so reload-driven
 # re-registration produces the expected _tools/_prompts/_resources lists.
 import types as _types  # noqa: E402
 
 import sqlite_vec as _sqlite_vec_preload  # noqa: E402, F401
 
-if 'mcp.server.fastmcp' not in sys.modules:
-    _fm = _types.ModuleType('mcp.server.fastmcp')
+if 'mcp.server.mcpserver' not in sys.modules:
+    _mcpserver = _types.ModuleType('mcp.server.mcpserver')
 
-    class _FakeFastMCP:
+    class _FakeMCPServer:
         def __init__(self, *_args, **_kwargs):
             self._tools: list = []
             self._prompts: list = []
@@ -451,22 +451,22 @@ if 'mcp.server.fastmcp' not in sys.modules:
                 return fn
             return _decorator
 
-        def run(self, transport='stdio'):
+        def run(self, transport='stdio', **_kwargs):
             pass
 
     class _FakeContext:
         session = None
         request_context = None
 
-    _fm.FastMCP = _FakeFastMCP
-    _fm.Context = _FakeContext
+    _mcpserver.MCPServer = _FakeMCPServer
+    _mcpserver.Context = _FakeContext
     _ms = _types.ModuleType('mcp.server')
-    _ms.fastmcp = _fm
+    _ms.mcpserver = _mcpserver
     _m = _types.ModuleType('mcp')
     _m.server = _ms
     sys.modules['mcp'] = _m
     sys.modules['mcp.server'] = _ms
-    sys.modules['mcp.server.fastmcp'] = _fm
+    sys.modules['mcp.server.mcpserver'] = _mcpserver
 
 
 def _load_real_mcp_protocol_types() -> None:
@@ -474,7 +474,7 @@ def _load_real_mcp_protocol_types() -> None:
 
     The relay (mcp_launcher) and its tests construct genuine JSON-RPC frames.
     Importing these normally would execute mcp/__init__, which pulls in the
-    real mcp.server.fastmcp and defeats the stub above; loading the submodule
+    real MCP server stack and defeats the stub above; loading the submodule
     FILES skips the package __init__ entirely. Dependency order matters:
     mcp.types first, so mcp.shared.message's `from mcp.types import ...`
     resolves through sys.modules instead of the stubbed package path.
@@ -494,17 +494,21 @@ def _load_real_mcp_protocol_types() -> None:
     if spec is None or not spec.submodule_search_locations:
         return
     pkg_dir = _Path(next(iter(spec.submodule_search_locations)))
-    for dotted, relative in (
-        ('mcp.types', 'types.py'),
-        ('mcp.shared', 'shared/__init__.py'),
-        ('mcp.shared.message', 'shared/message.py'),
+    for dotted, relative, is_package in (
+        ('mcp.types', 'types/__init__.py', True),
+        ('mcp.shared', 'shared/__init__.py', True),
+        ('mcp.shared.message', 'shared/message.py', False),
     ):
         if dotted in sys.modules:
             continue
         source = pkg_dir / relative
         if not source.exists():
             return
-        sub_spec = ilu.spec_from_file_location(dotted, source)
+        sub_spec = ilu.spec_from_file_location(
+            dotted,
+            source,
+            submodule_search_locations=[str(source.parent)] if is_package else None,
+        )
         if sub_spec is None or sub_spec.loader is None:
             return
         module = ilu.module_from_spec(sub_spec)

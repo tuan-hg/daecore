@@ -82,7 +82,7 @@ def _stub_candidates(searcher, order):
         for name, allowed in channel_rowids.items():
             seq = [r for r in order if allowed is None or r in allowed][:top_n]
             rankings[name] = [seq] if seq else []
-        return rankings, {rid: 0.9 for rid in order}, [], []
+        return rankings, [list(order)], {rid: 0.9 for rid in order}, [], []
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
 
@@ -312,6 +312,29 @@ def test_incomparable_lexical_scores_never_rank_against_a_cosine():
     assert out['corpus'] and not out['memory']
 
 
+def test_shared_hybrid_rank_keeps_a_bm25_only_hit_competitive():
+    """The global lexical+dense fusion is comparable even when cosine is not.
+
+    A BM25-only corpus row legitimately carries ``score=None``.  Falling
+    straight back to the dense-score tier demotes it below every dense row and
+    throws away the hybrid order on the keyword-shaped queries where BM25 is
+    most useful.
+    """
+    out = apply_fused_budget(
+        {
+            'corpus': [
+                {'chunk_id': 'c-keyword', 'score': None, 'hybrid_rank': 0},
+            ],
+            'memory': [
+                {'chunk_id': 'm-dense', 'score': 0.99, 'hybrid_rank': 1},
+            ],
+        },
+        budget=1,
+    )
+
+    assert out['corpus'] and not out['memory']
+
+
 def test_acknowledged_writes_survive_the_shared_cut():
     """Read-your-write: a just-written memory is not in the index yet.
 
@@ -448,7 +471,7 @@ def test_weak_dense_affinity_skips_the_cross_encoder(tmp_path, monkeypatch):
             seq = [r for r in order if allowed is None or r in allowed][:top_n]
             rankings[name] = [seq] if seq else []
         # Every candidate sits below the embedder-calibrated dense floor.
-        return rankings, {rid: 0.01 for rid in order}, [], []
+        return rankings, [list(order)], {rid: 0.01 for rid in order}, [], []
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
     reranker = _CountingReranker()
@@ -487,7 +510,7 @@ def test_mixed_dense_affinity_scores_both_channels_in_the_shared_pass(
             rid: (0.01 if rid in corpus_ids else 0.90)
             for rid in order
         }
-        return rankings, dense, [], []
+        return rankings, [list(order)], dense, [], []
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
     reranker = _CountingReranker()
@@ -534,6 +557,39 @@ def test_keyword_skip_mode_scores_nothing_at_all(tmp_path, monkeypatch):
     )
 
 
+def test_keyword_skip_carries_the_global_hybrid_order_across_channels(
+    tmp_path, monkeypatch,
+):
+    """BM25-only rows must retain their place when reranking is skipped."""
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
+    monkeypatch.setenv('DAECORE_ADAPTIVE_TOPK', 'off')
+    searcher, corpus_ids, memory_ids = _make_searcher(
+        tmp_path, corpus=1, memory=1,
+    )
+    corpus_rowid = next(iter(corpus_ids))
+    memory_rowid = next(iter(memory_ids))
+    searcher._query_definitely_misses = lambda _query: False  # type: ignore[method-assign]
+    searcher._dense_retrieve = (  # type: ignore[method-assign]
+        lambda _embedding, *, top_n: [(memory_rowid, 0.99)]
+    )
+    searcher._bm25_retrieve_scored = (  # type: ignore[method-assign]
+        lambda _query, *, top_n: [(corpus_rowid, -20.0)]
+    )
+
+    ranked = searcher.fused_channel_search(
+        'deployment rollback identifier', [0.1],
+        channels=_channels(corpus_ids, memory_ids, top_k=1),
+        budget=1,
+        top_n=2,
+    )
+    out = apply_fused_budget(ranked, budget=1)
+
+    assert ranked['corpus'][0]['score'] is None
+    assert ranked['corpus'][0]['hybrid_rank'] == 0
+    assert ranked['memory'][0]['hybrid_rank'] == 1
+    assert out['corpus'] and not out['memory']
+
+
 def test_paraphrase_route_fires_on_the_fused_path_too(tmp_path, monkeypatch):
     """The router decision belongs to the query, not to a channel.
 
@@ -556,7 +612,7 @@ def test_paraphrase_route_fires_on_the_fused_path_too(tmp_path, monkeypatch):
         # BM25 top-1 weaker than the calibrated threshold, dense strong: the
         # paraphrase regime exactly.
         bm25_pairs = [(order[0], -1.0)]
-        return rankings, dict(dense_pairs), dense_pairs, bm25_pairs
+        return rankings, [list(order)], dict(dense_pairs), dense_pairs, bm25_pairs
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
     reranker = _CountingReranker()
@@ -589,7 +645,13 @@ def test_paraphrase_route_still_applies_adaptive_expansion(tmp_path, monkeypatch
             seq = [r for r in order if allowed is None or r in allowed][:top_n]
             rankings[name] = [seq] if seq else []
         dense_pairs = [(rid, 0.40 - i * 0.001) for i, rid in enumerate(order)]
-        return rankings, dict(dense_pairs), dense_pairs, [(order[0], -1.0)]
+        return (
+            rankings,
+            [list(order)],
+            dict(dense_pairs),
+            dense_pairs,
+            [(order[0], -1.0)],
+        )
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
 
@@ -617,12 +679,12 @@ def test_empty_fused_candidate_set_still_applies_adaptive_expansion(
         nonlocal calls
         calls += 1
         if calls == 1:
-            return ({name: [] for name in channel_rowids}, {}, [], [])
+            return ({name: [] for name in channel_rowids}, [], {}, [], [])
         rankings = {}
         for name, allowed in channel_rowids.items():
             seq = [r for r in order if allowed is None or r in allowed][:top_n]
             rankings[name] = [seq] if seq else []
-        return rankings, {rid: 0.80 for rid in order}, [], []
+        return rankings, [list(order)], {rid: 0.80 for rid in order}, [], []
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
 
@@ -651,7 +713,7 @@ def test_adaptive_expansion_never_shrinks_an_overfetching_channel(
         for name, allowed in channel_rowids.items():
             seq = [r for r in order if allowed is None or r in allowed][:top_n]
             rankings[name] = [seq] if seq else []
-        return rankings, {rid: 0.40 for rid in order}, [], []
+        return rankings, [list(order)], {rid: 0.40 for rid in order}, [], []
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
     reranker = _CountingReranker()
@@ -688,7 +750,7 @@ def test_adaptive_expansion_keeps_trigger_metadata(tmp_path, monkeypatch):
         for name, allowed in channel_rowids.items():
             seq = [r for r in order if allowed is None or r in allowed][:top_n]
             rankings[name] = [seq] if seq else []
-        return rankings, {rid: 0.40 for rid in order}, [], []
+        return rankings, [list(order)], {rid: 0.40 for rid in order}, [], []
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
     out = searcher.fused_channel_search(

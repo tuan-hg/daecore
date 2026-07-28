@@ -120,6 +120,9 @@ class _Harness:
         self._stack.enter_context(mock.patch.object(up, '_stop_daemon', return_value=True))
         self._stack.enter_context(mock.patch.object(
             up, '_accelerated_gpu_package', return_value=None))
+        self._stack.enter_context(mock.patch(
+            'daecore.daemon.auto_update.validate_runtime_candidate',
+        ))
         self._stack.enter_context(mock.patch.object(
             up, '_installed_version', return_value='9.9.9'))
         # Best-effort in production, but NOT hermetic here: the real
@@ -314,7 +317,7 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             probe_values = iter(['onnxruntime-directml', None])
 
             def _rc_for(cmd):
-                if cmd[-3:] == ['--force-reinstall', '--no-deps', 'onnxruntime-directml']:
+                if cmd[-2:] == ['install', 'onnxruntime-directml']:
                     return 1
                 return 0
             h.run_rc_for = _rc_for

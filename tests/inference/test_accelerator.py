@@ -84,7 +84,9 @@ def test_install_hint_uses_current_interpreter_and_runtime_package():
     hint = format_runtime_install_hint(plan, python_executable="python")
 
     assert "python -m pip install onnxruntime" in hint
-    assert "python -m pip install --force-reinstall --no-deps onnxruntime-directml" in hint
+    assert "python -m pip install onnxruntime-directml" in hint
+    assert "--no-deps" not in hint
+    assert "--force-reinstall" not in hint
     assert "DAECORE_USE_GPU=dml" in hint
 
 
@@ -109,7 +111,7 @@ def test_install_hint_is_order_robust_and_points_at_auto_fix():
     assert "daecore doctor --fix" in hint  # preferred, maintained path
     # uninstall precedes the install so a stale accelerated build can't shadow it
     assert "pip uninstall -y onnxruntime-directml onnxruntime-gpu" in hint
-    assert hint.index("uninstall") < hint.index("--force-reinstall --no-deps onnxruntime-directml")
+    assert hint.index("uninstall") < hint.index("pip install onnxruntime-directml")
 
 
 def test_azure_stub_provider_is_not_counted_as_acceleration():

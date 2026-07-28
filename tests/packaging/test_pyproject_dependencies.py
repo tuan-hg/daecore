@@ -4,7 +4,47 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
+from packaging.requirements import Requirement
+
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_mcp_v2_is_the_supported_runtime_line() -> None:
+    """The server uses MCP v2's MCPServer API, so a fresh resolver must not
+    select the incompatible v1 FastMCP package line.
+    """
+    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+
+    dependencies = [
+        Requirement(raw)
+        for raw in data['project']['dependencies']
+    ]
+    mcp = next(dep for dep in dependencies if dep.name == 'mcp')
+    assert mcp.specifier.contains('2.0.0')
+    assert not mcp.specifier.contains('1.29.0')
+
+
+def test_direct_runtime_imports_are_declared_directly() -> None:
+    """Runtime modules must not rely on another package's dependency graph.
+
+    These libraries are imported by Daecore itself.  Keeping them explicit
+    prevents an otherwise-compatible MCP, fastembed, or questionary release
+    from removing a transitive dependency that the runtime still needs.
+    """
+    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+
+    declared = {
+        Requirement(raw).name
+        for raw in data['project']['dependencies']
+    }
+    assert {
+        'anyio',
+        'cryptography',
+        'huggingface-hub',
+        'prompt-toolkit',
+        'starlette',
+        'tokenizers',
+    } <= declared
 
 
 def test_rich_is_declared_as_base_runtime_dependency() -> None:

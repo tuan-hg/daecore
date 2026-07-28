@@ -1242,7 +1242,10 @@ class SemanticSearcher:
 
         ``channel_rowids`` maps a channel name to its allowed rowid set (or
         None for unrestricted). Returns ``(rankings_by_channel,
-        dense_score_by_rowid, primary_dense_pairs, primary_bm25_pairs)``.
+        shared_rankings, dense_score_by_rowid, primary_dense_pairs,
+        primary_bm25_pairs)``. ``shared_rankings`` retains each variant's
+        pre-admission BM25+dense order so a fused caller can compare BM25-only
+        rows across channels without pretending their missing cosine is zero.
 
         Split out of `hybrid_search` so a fused multi-channel pass runs the
         expensive lanes ONCE while still fusing PER CHANNEL. Both halves matter:
@@ -1260,6 +1263,7 @@ class SemanticSearcher:
         )
 
         rankings: dict[str, list[list[int]]] = {name: [] for name in channel_rowids}
+        shared_rankings: list[list[int]] = []
         dense_score_by_rowid: dict[int, float] = {}
         # Capture the original query's lane scores for the paraphrase router.
         # Only set on the FIRST variant — multi-hop decomposition variants
@@ -1300,6 +1304,25 @@ class SemanticSearcher:
                     dense_score_by_rowid.get(rid, sim),
                 )
 
+            # Retain the pre-admission fusion order as the shared rank basis.
+            # Per-channel filtering below is still load-bearing for candidate
+            # access, but its compressed ranks cannot honestly interleave two
+            # channels: removing different rows changes the rank positions.
+            if fusion == 'tm2c2':
+                shared_variant_fused = self._tm2c2_fuse(
+                    dense_pairs, bm25_pairs, alpha=alpha,
+                )
+            else:
+                shared_variant_fused = self._rrf_fuse(
+                    [
+                        [r for r, _ in bm25_pairs],
+                        [r for r, _ in dense_pairs],
+                    ],
+                    k=rrf_k,
+                )
+            if shared_variant_fused:
+                shared_rankings.append(shared_variant_fused)
+
             # Per-channel admission, cut, and fusion off the SHARED lane
             # results — so each channel gets its own `top_n` depth.
             t = time.perf_counter()
@@ -1326,6 +1349,7 @@ class SemanticSearcher:
         _profile_recall('search_fusion', fusion_dt)
         return (
             rankings,
+            shared_rankings,
             dense_score_by_rowid,
             primary_dense_pairs,
             primary_bm25_pairs,
@@ -1441,6 +1465,7 @@ class SemanticSearcher:
         retrieval_top_n = max(top_n, self.chunk_count)
         (
             rankings,
+            shared_variant_rankings,
             dense_score_by_rowid,
             primary_dense_pairs,
             primary_bm25_pairs,
@@ -1543,6 +1568,31 @@ class SemanticSearcher:
             caps_by_channel[channel.name] = cap
             query_skip = query_skip or skip
 
+        # Establish the global hybrid order before channel admission. The
+        # candidate and scoring windows remain per-channel access guarantees,
+        # but their independently compressed ranks cannot interleave channels.
+        # This shared rank is the honest fallback when the cross-encoder does
+        # not score a row, including BM25-only hits with no cosine.
+        shared_hybrid_order = (
+            shared_variant_rankings[0]
+            if len(shared_variant_rankings) == 1
+            else self._rrf_fuse(shared_variant_rankings, k=rrf_k)
+        )
+        candidate_rowids = {
+            rid
+            for channel_fused in fused_by_channel.values()
+            for rid in channel_fused
+        }
+        hybrid_rank_by_rowid = {
+            rid: rank
+            for rank, rid in enumerate(shared_hybrid_order)
+            if rid in candidate_rowids
+        }
+        hybrid_rank_by_chunk = {
+            str(row['id']): hybrid_rank_by_rowid[int(row['rowid'])]
+            for row in self._fetch_rows(list(hybrid_rank_by_rowid))
+        }
+
         non_empty_fused = [
             fused for fused in fused_by_channel.values() if fused
         ]
@@ -1624,6 +1674,9 @@ class SemanticSearcher:
                 foreign_floor=channel.foreign_floor,
             )
             for result in results:
+                hybrid_rank = hybrid_rank_by_chunk.get(result.get('chunk_id'))
+                if hybrid_rank is not None:
+                    result['hybrid_rank'] = hybrid_rank
                 rank = fused_rank_by_chunk.get(result.get('chunk_id'))
                 if rank is not None:
                     result['fused_rank'] = rank
@@ -1700,6 +1753,7 @@ class SemanticSearcher:
 
         (
             _rankings,
+            _shared_rankings,
             dense_score_by_rowid,
             primary_dense_pairs,
             primary_bm25_pairs,

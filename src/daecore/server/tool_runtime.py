@@ -51,24 +51,24 @@ _PROCESS_SESSION_ID = str(uuid.uuid4())
 
 
 def harden_registered_tool_arguments(fastmcp: Any) -> None:
-    """Make every registered FastMCP argument model reject unknown fields."""
+    """Make every registered MCPServer argument model reject unknown fields."""
     manager = getattr(fastmcp, '_tool_manager', None)
     if manager is None:
         return
     tools = getattr(manager, '_tools', None)
     if not isinstance(tools, dict):
-        raise RuntimeError('FastMCP tool registry is unavailable')
+        raise RuntimeError('MCPServer tool registry is unavailable')
     for name, tool in tools.items():
         metadata = getattr(tool, 'fn_metadata', None)
         model = getattr(metadata, 'arg_model', None)
         if model is None:
-            raise RuntimeError(f'FastMCP tool {name!r} has no argument model')
+            raise RuntimeError(f'MCPServer tool {name!r} has no argument model')
         model.model_config['extra'] = 'forbid'
         model.model_rebuild(force=True)
         parameters = model.model_json_schema(by_alias=True)
         if parameters.get('additionalProperties') is not False:
             raise RuntimeError(
-                f'FastMCP tool {name!r} did not reject unknown arguments'
+                f'MCPServer tool {name!r} did not reject unknown arguments'
             )
         tool.parameters = parameters
 
@@ -419,7 +419,9 @@ def _client_id(ctx: Any | None) -> str:
         sess = getattr(ctx, 'session', None)
         if sess is not None:
             params = getattr(sess, 'client_params', None)
-            info = getattr(params, 'clientInfo', None) if params is not None else None
+            info = getattr(params, 'client_info', None) if params is not None else None
+            if info is None and params is not None:
+                info = getattr(params, 'clientInfo', None)
             name = getattr(info, 'name', None) if info is not None else None
             if name:
                 runtime = '-'.join(str(name).lower().split()) or 'unknown'

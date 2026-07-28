@@ -29,7 +29,7 @@ markdown corpus (per daecore.toml [[sources]])
    retrieval.searcher.hybrid_search()  → BM25 + dense → RRF/TM2C2 fusion
        │                                 → optional cross-encoder rerank
        ▼
-   server.py  → FastMCP stdio
+   server.py  → MCPServer stdio
                 + fixed, hand-built recall tools (facet + recency); NO per-source tools
                 + generated-memory write/recall tools
                 + generic brief / health

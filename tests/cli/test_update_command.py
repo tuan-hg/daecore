@@ -375,8 +375,14 @@ class CmdUpdateFlowTests(unittest.TestCase):
                     return reconcile_rc
                 return 0
 
-            def _fake_install(*, target_version, runtime_root, pip_install=None,
-                              flip_current_symlink=None):
+            def _fake_install(
+                *,
+                target_version,
+                runtime_root,
+                pip_install=None,
+                pre_activate=None,
+                flip_current_symlink=None,
+            ):
                 # A persistent idle file exists outside updates, so existence
                 # is not proof of ownership. A second OS-lock acquisition must
                 # contend during the actual install window.
@@ -384,6 +390,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
                 lock_present_during_install.append(contender is None)
                 if contender is not None:
                     contender.release()
+                if pre_activate is not None:
+                    pre_activate(new_venv)
                 return auto_update.InstallOutcome(
                     status='installed',
                     target_dir=new_venv,
@@ -403,6 +411,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up, '_stop_daemon', return_value=True), \
                  mock.patch.object(up, '_update_lock_path', return_value=lock), \
                  mock.patch.object(up, '_accelerated_gpu_package', side_effect=list(gpu_probes)), \
+                 mock.patch(
+                     'daecore.daemon.auto_update.validate_runtime_candidate',
+                 ), \
                  mock.patch.object(up, '_installed_version', return_value='9.9.9'), \
                  mock.patch.object(up, '_write_update_marker') as marker_mock, \
                  mock.patch.object(up, '_reconcile_pending', return_value=False), \
@@ -436,6 +447,23 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # is live without a manual `daecore restart`.
         rc, calls, _, _ = self._run_full(reconcile_rc=0)
         self.assertEqual(rc, 0)
+        self.assertTrue(any(c[-1] == 'restart' for c in calls), calls)
+
+    def test_failed_restart_makes_update_outcome_fail(self):
+        """Installing files is not the same as activating the runtime. When the
+        requested verified restart fails, ``update`` must not return success.
+        """
+        from daecore.cli import exit_codes
+
+        def _fail_restart(cmd):
+            return 1 if cmd and cmd[-1] == 'restart' else None
+
+        rc, calls, _, _ = self._run_full(
+            reconcile_rc=0,
+            run_override=_fail_restart,
+        )
+
+        self.assertEqual(rc, exit_codes.FAILED)
         self.assertTrue(any(c[-1] == 'restart' for c in calls), calls)
 
     def test_no_restart_flag_skips_restart(self):
@@ -499,8 +527,14 @@ class CmdUpdateFlowTests(unittest.TestCase):
             lock = ws / 'update.lock'
             new_venv = ws / 'runtime' / 'daecore-9.9.9+srcAAAAAAAA'
 
-            def _fake_install(*, target_version, runtime_root, pip_install=None,
-                              flip_current_symlink=None):
+            def _fake_install(
+                *,
+                target_version,
+                runtime_root,
+                pip_install=None,
+                pre_activate=None,
+                flip_current_symlink=None,
+            ):
                 install_kwargs['pip_install'] = pip_install
                 return auto_update.InstallOutcome(status='installed', target_dir=new_venv)
 
@@ -541,8 +575,14 @@ class CmdUpdateFlowTests(unittest.TestCase):
             lock = ws / 'update.lock'
             new_venv = ws / 'runtime' / 'daecore-9.9.9'
 
-            def _fake_install(*, target_version, runtime_root, pip_install=None,
-                              flip_current_symlink=None):
+            def _fake_install(
+                *,
+                target_version,
+                runtime_root,
+                pip_install=None,
+                pre_activate=None,
+                flip_current_symlink=None,
+            ):
                 install_kwargs['pip_install'] = pip_install
                 return auto_update.InstallOutcome(status='installed', target_dir=new_venv)
 
@@ -577,8 +617,14 @@ class CmdUpdateFlowTests(unittest.TestCase):
             (target_dir / 'stale.txt').write_text('stale', encoding='utf-8')
             lock = ws / 'update.lock'
 
-            def _fake_install(*, target_version, runtime_root, pip_install=None,
-                              flip_current_symlink=None):
+            def _fake_install(
+                *,
+                target_version,
+                runtime_root,
+                pip_install=None,
+                pre_activate=None,
+                flip_current_symlink=None,
+            ):
                 return auto_update.InstallOutcome(status='installed', target_dir=target_dir)
 
             with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
@@ -818,8 +864,13 @@ class CmdUpdateFlowTests(unittest.TestCase):
         )
         self.assertEqual(rc, 0)
         self.assertTrue(any(
-            c[-3:] == ['--force-reinstall', '--no-deps', 'onnxruntime-directml']
+            c[-2:] == ['install', 'onnxruntime-directml']
             for c in calls), calls)
+        self.assertFalse(any(
+            ('--no-deps' in c or '--force-reinstall' in c)
+            and 'onnxruntime-directml' in c
+            for c in calls
+        ), calls)
 
     def test_surviving_gpu_flavor_is_not_reinstalled(self):
         rc, calls, _, _ = self._run_full(

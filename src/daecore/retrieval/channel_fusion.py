@@ -82,28 +82,33 @@ class FusedSearchResults(dict[str, list[dict]]):
 def _shared_rank(entry: tuple[str, dict]) -> tuple[int, float]:
     """Position in the one relevance order this recall actually established.
 
-    Three tiers, because a recall does not always produce a single comparable
+    Four tiers, because a recall does not always produce a single comparable
     order and pretending otherwise is how `channel` starts ranking results:
 
     0. `fused_rank` — the cross-encoder scored this row in the shared pass.
-    1. dense cosine — no cross-encoder ran (rerank disabled, dense early-exit,
-       query-shape skip, paraphrase route), but the dense lane runs ONCE over
-       the whole index, so its score is comparable across channels by
-       construction. Without this the unscored rows all sorted equal and a
-       stable sort handed the whole budget to whichever channel the caller
-       happened to list first.
-    2. no comparable signal — a lexical-fallback memory channel scores on
-       token overlap plus strength, which shares no scale with a cosine. These
-       sort last rather than being silently ranked against a different unit.
+    1. `hybrid_rank` — the shared BM25+dense fusion order before channel
+       admission. This keeps BM25-only rows comparable when they legitimately
+       have no dense cosine.
+    2. dense cosine — no shared hybrid rank is available (for example the
+       dense-only paraphrase route or a secondary-variant-only row), but the
+       dense lane runs ONCE over the whole index, so its score is comparable
+       across channels by construction.
+    3. no comparable signal — a lexical-fallback memory channel scores on
+       token overlap plus strength, which shares no scale with a cosine or the
+       indexed hybrid order. These sort last rather than being silently ranked
+       against a different unit.
     """
     item = entry[1]
     rank = item.get('fused_rank')
     if rank is not None:
         return (0, float(rank))
+    hybrid_rank = item.get('hybrid_rank')
+    if hybrid_rank is not None:
+        return (1, float(hybrid_rank))
     score = item.get('score')
     if isinstance(score, int | float) and item.get('score_kind') != 'lexical_overlap':
-        return (1, -float(score))
-    return (2, 0.0)
+        return (2, -float(score))
+    return (3, 0.0)
 
 
 def _policy_ranked_pairs(

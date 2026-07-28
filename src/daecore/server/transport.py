@@ -247,17 +247,15 @@ def run_http(host: str = '127.0.0.1', port: int = 7424) -> None:
     """Daemon entry: serve MCP over `streamable-http` on `host:port`.
 
     Pairs with `cmd_serve` (CLI) and the auto-spawn launcher. Localhost
-    bind is enforced by the CLI; this function only flips FastMCP's
-    settings and starts the transport. Idle shutdown is driven by the
+    bind is enforced by the CLI; this function passes the endpoint to
+    MCPServer and starts the transport. Idle shutdown is driven by the
     CLI's watcher thread reading the module globals updated here.
     """
     mod = _server_mod()
-    mod.mcp.settings.host = host
-    mod.mcp.settings.port = port
     _register_idle_tracking_once()
     _register_admin_routes_once()
     _common_boot(start_lifecycle_services=True)
-    mod.mcp.run(transport='streamable-http')
+    mod.mcp.run(transport='streamable-http', host=host, port=port)
 
 
 # ---------------------------------------------------------------------------
@@ -367,7 +365,7 @@ class _MaintenanceAdmissionCache:
 def _register_idle_tracking_once() -> None:
     """Install ASGI middleware that bumps the idle tracker per request.
 
-    FastMCP builds the Starlette app lazily via `streamable_http_app()`;
+    MCPServer builds the Starlette app lazily via `streamable_http_app()`;
     wrapping that builder ensures every reconnect picks up the
     middleware. Stdio mode never calls this — `_last_request_at` stays
     None and the idle-watcher is never started in stdio mode.

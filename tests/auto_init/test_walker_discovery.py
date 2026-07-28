@@ -85,6 +85,26 @@ def test_skips_eval_and_tests_dirs(tmp_path):
     assert "_archive" not in DEFAULT_SKIP_DIRS
 
 
+def test_generic_content_directory_names_are_not_globally_pruned(tmp_path):
+    """A build-tool convention is not proof that every same-named tree is output."""
+    ambiguous = ("coverage", "_build", "Pods", "lcov-report")
+    _seed(
+        tmp_path,
+        {
+            f"docs/{name}/knowledge.md": f"# Human-authored {name} guidance"
+            for name in ambiguous
+        },
+    )
+
+    paths = {candidate.rel_path for candidate in discover_candidates(tmp_path)[0]}
+
+    assert paths == {
+        f"docs/{name}/knowledge.md"
+        for name in ambiguous
+    }
+    assert not (set(ambiguous) & DEFAULT_SKIP_DIRS)
+
+
 def test_excludes_oversize_changelog(tmp_path):
     _seed(tmp_path, {
         "CHANGELOG.md": "x" * (LARGE_CHANGELOG_BYTES + 1),

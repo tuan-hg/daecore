@@ -99,6 +99,18 @@ class OverCapRateTests:
 
 
 class ServerWrapperTests:
+    def test_mcp_v2_client_info_gets_its_own_bucket(self):
+        session = SimpleNamespace(
+            client_params=SimpleNamespace(
+                client_info=SimpleNamespace(name='Codex CLI'),
+            ),
+            _daecore_session_id='session-1',
+        )
+
+        client_id = server_rate_limit._client_id(SimpleNamespace(session=session))
+
+        assert client_id == 'codex-cli:session-1'
+
     def test_wrapper_raises_structured_mcp_error_and_logs_event(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_MCP_RATE_LIMIT_PER_MIN', '1')

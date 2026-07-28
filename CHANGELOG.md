@@ -6,6 +6,24 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: managed runtime updates now validate MCP serving before activation
+  (2026-07-28).** The server uses MCP 2's `MCPServer` and streamable-HTTP
+  contracts throughout, including relay reconnects and install-readiness
+  probes. A side-by-side candidate must import the real server and pass
+  `pip check` before `runtime/current` can move. Accelerated ONNX restoration
+  installs its dependencies without forcing compatible packages to upgrade,
+  and a requested daemon restart that fails now returns a failed update
+  outcome instead of a success receipt.
+
+- **Fixed: direct runtime dependencies are declared directly (2026-07-28).**
+  AnyIO, Starlette, cryptography, Hugging Face Hub, tokenizers, and
+  prompt-toolkit are imported by Daecore itself. They are now explicit
+  dependencies instead of relying on MCP, FastEmbed, or Questionary to keep
+  carrying them transitively. A FastEmbed-native model also repairs a
+  recognized tokenizer file omitted by an older cache snapshot from that
+  model's allow-listed Hugging Face source, then retries loading once; an
+  otherwise valid dependency upgrade no longer strands a stale cache.
+
 - **Changed: `daecore memory map` is now a current-state health dashboard
   (2026-07-28).** The human view leads with projection, scanner, classification,
   and content-integrity status; groups current composition separately from
@@ -20,9 +38,10 @@ Notable changes to Daecore are recorded here. The format follows
   would bridge, so the weakest kept corpus results were evicted for far less
   relevant memory. Selection now has no channel-based exception. Where no
   cross-encoder score exists — rerank disabled, the dense early-exit, a
-  query-shape skip, or a paraphrase-routed query — results are ordered by the
-  global dense score, which is comparable across channels because that lane
-  runs once over the whole index.
+  query-shape skip, or a paraphrase-routed query — indexed results retain the
+  global BM25+dense hybrid order computed before channel admission. A global
+  dense score is the fallback only for candidates that entered through a
+  secondary or paraphrase lane without that hybrid position.
 
 - **Fixed: a just-written memory survives the next recall (2026-07-27).**
   An acknowledged write is not in the index yet, so nothing has scored it, and
@@ -104,11 +123,19 @@ Notable changes to Daecore are recorded here. The format follows
   checkpoints, and coverage HTML each reproduce real documents verbatim, so one
   document could be indexed once per sandbox or saved revision and compete with
   its own original in recall. Vendored payloads for ecosystems beyond
-  `node_modules` (Yarn Berry, pnpm, Bower, CocoaPods, Carthage, Bundler,
-  Terraform/Terragrunt) and the remaining framework build caches are excluded
+  `node_modules` (Yarn Berry, pnpm, Bower, Carthage, Bundler,
+  Terraform/Terragrunt) and unambiguous framework build caches are excluded
   for the same reason `vendor` and `dist` already were. These are discovery
   defaults only: a declared `[[sources]]` entry bypasses the walker, so an
-  operator can still index any of them deliberately.
+  operator can still index any of them deliberately. Generic basenames such
+  as `_build`, `Pods`, `coverage`, and `lcov-report` are not globally pruned:
+  those names can hold real content, so discovery lets admission inspect them
+  instead of silently dropping them by path alone.
+
+- **Fixed: evidence-blob link failures keep the harness error contract
+  (2026-07-28).** Cross-device and other hard-link failures are wrapped as
+  `EvidenceBlobError`, matching the exception callers already handle, while
+  same-name temporary-link collisions still retry.
 
 - **Added: `daecore doctor` reports whether live reindex is actually running
   (2026-07-27).** `[live_reindex] enabled = true` is a request, not a fact —
