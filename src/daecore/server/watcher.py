@@ -5,9 +5,9 @@ file-system event is normalised, debounced, and applied to the SQLite index
 via ``delta_update_for_file``. Events are emitted to a JSONL log for downstream
 consumers.
 
-Lifecycle: started after warmup by ``_start_file_watcher``. Daemon threads;
-die with the process. Auto-restart on crash is handled by ``_watcher_supervisor``,
-which polls the Observer's liveness and emits ``watcher_failed`` if it dies.
+Lifecycle: started after optional warmup by ``_start_file_watcher``. Daemon
+threads die with the process. ``_watcher_supervisor`` detects Observer death
+and emits ``watcher_failed``; the watcher does not self-restart.
 
 State lives in ``daecore.server._state`` so this module and ``server/__init__.py``
 can both read and write it without a circular import.
@@ -30,6 +30,16 @@ from daecore.server import cache as server_cache
 from daecore.server.lifecycle import _get_config
 
 NATIVE_MEMORY_PERIODIC_SYNC_INTERVAL_SECONDS = 24 * 60 * 60
+
+
+def _append_watcher_failed(error: str) -> None:
+    """Record that this process's watcher boot did not produce a live watcher."""
+    _append_reindex_event({
+        'kind': 'watcher_failed',
+        'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0,
+        'error': error,
+        'pid': os.getpid(),
+    })
 
 
 def _append_reindex_event(event: dict) -> None:
@@ -318,10 +328,22 @@ def _apply_watched_event(abs_path: Path) -> None:
         if not admitted:
             return
         config = _get_config()
-        source = _matching_native_memory_source(config, abs_path)
-        if source is not None and _is_native_memory_event_path(config, abs_path):
-            _apply_native_memory_event(abs_path, source)
-            return
+        route = _matching_native_memory_source(config, abs_path)
+        if route is not None:
+            try:
+                from daecore.memory.native_import import (
+                    is_importable_native_memory_file,
+                    refresh_native_memory_source,
+                )
+            except Exception:  # noqa: BLE001 - native routing is best-effort
+                return
+            if is_importable_native_memory_file(route.kind, abs_path):
+                # Refresh only the matched consent unit after debounce. The
+                # hot event filter remains ledger-only, while creates and
+                # deletions still import an up-to-date file population.
+                source = refresh_native_memory_source(route)
+                _apply_native_memory_event(abs_path, source)
+                return
         _apply_delta_event(abs_path)
 
 
@@ -391,13 +413,27 @@ def _consented_native_memory_sources(config: Config) -> list:
         from daecore.memory.native_import import (
             consented_native_memory_sources,
         )
-        return consented_native_memory_sources(project_root=config.repo_root)
+        # Installation-global: the daemon reconciles every consented native
+        # source, not just those under the repo it was started from.
+        del config
+        return consented_native_memory_sources()
     except Exception:  # noqa: BLE001 - native sync is best-effort
         return []
 
 
+def _consented_native_memory_routes(config: Config) -> list:
+    """Read cheap event-routing descriptors from consent, without tree scans."""
+    try:
+        from daecore.memory.native_import import consented_native_memory_routes
+
+        del config
+        return consented_native_memory_routes()
+    except Exception:  # noqa: BLE001 - native event routing is best-effort
+        return []
+
+
 def _matching_native_memory_source(config: Config, path: Path):
-    for source in _consented_native_memory_sources(config):
+    for source in _consented_native_memory_routes(config):
         if _path_within_or_equal(path, source.path):
             return source
     return None
@@ -511,7 +547,7 @@ def _resolve_watch_specs(config: Config) -> list[tuple[Path, bool]]:
     configs = list(ws_map.values()) if ws_map else [config]
     specs: list[tuple[Path, bool]] = list(derive_watch_specs(configs))
     if config.live_reindex.enabled:
-        for source in _consented_native_memory_sources(config):
+        for source in _consented_native_memory_routes(config):
             try:
                 specs.append((Path(source.path).resolve(), True))
             except OSError:
@@ -520,6 +556,36 @@ def _resolve_watch_specs(config: Config) -> list[tuple[Path, bool]]:
     for d, r in specs:
         by_dir[d] = by_dir.get(d, False) or r
     return [(d, r) for d, r in by_dir.items() if d.exists()]
+
+
+def _startup_modified_files(config: Config) -> list[Path]:
+    """Files changed during boot across every corpus config being watched.
+
+    Global mode watches registered workspaces, not the daemon's inert global
+    source list. The synthetic race-window sweep must use the same configs or
+    it reports success while replaying none of those workspaces. One broken
+    workspace stays local to that workspace; it must not suppress replay for
+    the others.
+    """
+    from daecore.retrieval.indexer import files_modified_since_indexed
+
+    ws_map = _workspace_config_map()
+    configs = list(ws_map.values()) if ws_map else [config]
+    modified: dict[str, Path] = {}
+    for workspace_config in configs:
+        try:
+            paths = files_modified_since_indexed(workspace_config)
+        except Exception as exc:  # noqa: BLE001 — boot replay is best-effort per workspace
+            print(
+                'daecore: synthetic mtime sweep skipped one workspace '
+                f'({exc})',
+                file=sys.stderr,
+            )
+            continue
+        for path in paths:
+            resolved = Path(path).resolve()
+            modified[os.path.normcase(str(resolved))] = resolved
+    return sorted(modified.values(), key=lambda path: os.path.normcase(str(path)))
 
 
 def _sync_native_memory_owned(config: Config, *, startup: bool = True) -> None:
@@ -614,11 +680,34 @@ def _start_periodic_native_memory_sync(config: Config) -> None:
     ).start()
 
 
+def _start_native_memory_sync() -> None:
+    """Boot native-memory reconciliation: one startup pass, then a daily loop.
+
+    Deliberately independent of the corpus file watcher. This previously ran at
+    the tail of ``_start_file_watcher``, which put it behind that function's
+    early returns — no ``watchdog`` package, no resolved corpus watch specs, a
+    disabled ``[live_reindex]``, or a failed ``Observer.start()`` each silently
+    took native memory down with it. Mirrored native sources have nothing to do
+    with corpus watching, so a corpus-side problem must not strand them.
+
+    Idempotent and best-effort: never raises into boot.
+    """
+    try:
+        config = _get_config()
+        _sync_native_memory_on_startup(config)
+        _start_periodic_native_memory_sync(config)
+    except Exception as exc:  # noqa: BLE001 — native sync must not fail boot
+        print(
+            f"daecore: native memory sync boot skipped ({exc})",
+            file=sys.stderr,
+        )
+
+
 def _start_file_watcher() -> None:
     """Boot the watchdog Observer. Idempotent.
 
-    Skips silently if ``[live_reindex].enabled = false``, if ``watchdog``
-    isn't installed, or if no source dirs exist on disk yet.
+    Returns quietly only when ``[live_reindex].enabled = false``. Every enabled
+    attempt records either ``watcher_started`` or ``watcher_failed``.
     """
     with _state._watcher_started_lock:
         if _state._watcher_started:
@@ -626,50 +715,80 @@ def _start_file_watcher() -> None:
         config = _get_config()
         if not config.live_reindex.enabled:
             return
+        # Every enabled boot attempt records an outcome. These paths used to
+        # return silently, so a PREVIOUS boot's `watcher_started` stayed the
+        # last lifecycle event and answered for a watcher that no longer
+        # exists — the check reported healthy while nothing was watching.
         try:
             from watchdog.observers import Observer
-        except ImportError:
+        except Exception as exc:  # noqa: BLE001 — a broken import is a boot outcome
             print(
                 "daecore: live reindex requested but the active runtime is "
-                "missing its `watchdog` dependency. Repair it with "
+                "unable to load its `watchdog` dependency. Repair it with "
                 "`daecore update --full`. "
                 "Falling back to manual `refresh_archive` until then.",
                 file=sys.stderr,
             )
+            _append_watcher_failed(
+                f'watchdog dependency could not be loaded: {exc}'
+            )
             return
 
-        specs = _resolve_watch_specs(config)
+        try:
+            specs = _resolve_watch_specs(config)
+        except Exception as exc:  # noqa: BLE001 — record the enabled boot failure
+            _append_watcher_failed(
+                f'watch directories could not be resolved: {exc}'
+            )
+            return
         if not specs:
             print(
                 "daecore: live reindex enabled but no source dirs resolved; "
                 "skipping watcher.",
                 file=sys.stderr,
             )
+            _append_watcher_failed('no source directories resolved to watch')
             return
 
-        observer = Observer()
-        handler = _make_watcher_handler()
+        try:
+            observer = Observer()
+            handler = _make_watcher_handler()
+        except Exception as exc:  # noqa: BLE001 — record the enabled boot failure
+            _append_watcher_failed(
+                f'watcher could not be constructed: {exc}'
+            )
+            return
+        scheduled_specs: list[tuple[Path, bool]] = []
         for path, recursive in specs:
             try:
                 observer.schedule(handler, str(path), recursive=recursive)
-            except OSError as e:
+            except Exception as e:  # noqa: BLE001 — one bad watch must not abort others
                 print(
                     f"daecore live-reindex: cannot watch {path} ({e}); skipping",
                     file=sys.stderr,
                 )
+            else:
+                scheduled_specs.append((path, recursive))
+        if not scheduled_specs:
+            # An observer with no scheduled watches starts cleanly and observes
+            # nothing — indistinguishable from a healthy watcher unless the
+            # count is recorded.
+            print(
+                "daecore live-reindex: no watch could be scheduled; "
+                "live updates disabled this session",
+                file=sys.stderr,
+            )
+            _append_watcher_failed('every watch failed to schedule')
+            return
         try:
             observer.start()
-        except RuntimeError as e:
+        except Exception as e:  # noqa: BLE001 — every failed start is observable
             print(
                 f"daecore live-reindex: Observer.start failed ({e}); "
                 "live updates disabled this session",
                 file=sys.stderr,
             )
-            _append_reindex_event({
-                'kind': 'watcher_failed',
-                'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0,
-                'error': str(e),
-            })
+            _append_watcher_failed(str(e))
             return
 
         _state._watcher_observer = observer
@@ -678,9 +797,15 @@ def _start_file_watcher() -> None:
         # any prior watcher_failed. The watcher does not self-restart after the
         # observer thread dies, so a failure latches until the daemon restarts
         # and re-enters this path.
-        _append_reindex_event({'kind': 'watcher_started'})
+        _append_reindex_event({
+            'kind': 'watcher_started',
+            'pid': os.getpid(),
+            'watch_count': len(scheduled_specs),
+            'requested_watch_count': len(specs),
+        })
         watch_summary = ', '.join(
-            f"{p.name}{' (recursive)' if r else ''}" for p, r in specs
+            f"{p.name}{' (recursive)' if r else ''}"
+            for p, r in scheduled_specs
         )
         print(
             f"daecore: live reindex active (quiet={config.live_reindex.quiet_window_ms}ms "
@@ -689,17 +814,13 @@ def _start_file_watcher() -> None:
             file=sys.stderr,
         )
 
-        _sync_native_memory_on_startup(config)
-        _start_periodic_native_memory_sync(config)
-
         # Synthetic mtime sweep: replay any source-file edits made between
         # warmup completion and Observer.start() as if watchdog had reported
         # them. Without this, an edit landing in that ~ms window is silently
         # lost (the file system event fired before the handler was registered).
         # Enqueue -> debounce -> delta apply, exactly like a live event.
         try:
-            from daecore.retrieval.indexer import files_modified_since_indexed
-            stale_files = files_modified_since_indexed(config)
+            stale_files = _startup_modified_files(config)
             if stale_files:
                 print(
                     f"daecore: replaying {len(stale_files)} edit(s) made between "
@@ -737,11 +858,7 @@ def _watcher_supervisor(observer) -> None:
         "Restart daecore-mcp to resume.",
         file=sys.stderr,
     )
-    _append_reindex_event({
-        'kind': 'watcher_failed',
-        'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0,
-        'error': 'observer thread terminated',
-    })
+    _append_watcher_failed('observer thread terminated')
     with _state._watcher_started_lock:
         _state._watcher_started = False
         _state._watcher_observer = None

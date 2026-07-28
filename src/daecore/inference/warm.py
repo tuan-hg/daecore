@@ -39,7 +39,12 @@ def warm_reranker(model_id: str) -> None:
     _quiet_hub_noise()
     if model_id.startswith('daecore/'):
         from daecore.inference.lora_reranker import make_reranker
-        make_reranker(model_id=model_id)
+        from daecore.inference.providers import rerank_providers
+        # Warm the session shape the searcher actually serves from. Omitting
+        # providers builds a CPU session (LoraOnnxReranker defaults to CPU),
+        # so the GPU-first session the searcher constructs would still pay its
+        # full cold-start cost on the first live query.
+        make_reranker(model_id=model_id, providers=rerank_providers())
         return
 
     from fastembed.rerank.cross_encoder import TextCrossEncoder

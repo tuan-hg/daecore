@@ -381,18 +381,32 @@ _REINDEX_EVENTS = {
     }, {
         'startup': BOOL,
     }),
+    # Both lifecycle events carry `pid`: the last event in the log is only
+    # evidence about the CURRENT watcher if it came from the process now
+    # serving. Without it a previous boot's success answered for a boot that
+    # has since failed to start.
     'watcher_failed': _schema({
         'inserted': INT,
         'deleted': INT,
         'unchanged': INT,
         'chunk_count': INT,
         'error': STR,
+    }, {
+        'pid': INT,
     }),
     'watcher_started': _schema(optional={
         'inserted': INT,
         'deleted': INT,
         'unchanged': INT,
         'chunk_count': INT,
+        'pid': INT,
+        # Watches actually scheduled. An observer can start with zero of them
+        # when every `schedule` call failed, which is a running watcher that
+        # watches nothing.
+        'watch_count': INT,
+        # Requested targets before per-directory scheduling. A lower
+        # `watch_count` is partial coverage, not a healthy start.
+        'requested_watch_count': INT,
     }),
 }
 

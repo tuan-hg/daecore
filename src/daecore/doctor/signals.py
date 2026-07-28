@@ -43,6 +43,7 @@ SignalName = Literal[
     'sqlite-vec',
     'runtime-current',
     'maintenance-fence',
+    'live-reindex-watcher',
     'fs-virtualization',
     'daemon-pidfile',
     'daemon-health',

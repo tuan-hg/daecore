@@ -70,8 +70,12 @@ def test_boot_mutations_finish_before_http_bind_can_accept_maintenance():
     source = (ROOT / "src/daecore/server/transport.py").read_text(encoding="utf-8")
     run_http = inspect.getsource(__import__("daecore.server.transport", fromlist=["run_http"]).run_http)
 
-    assert run_http.index("_common_boot()") < run_http.index("mod.mcp.run(")
-    assert source.index("def _common_boot()") < source.index("def run_http(")
+    assert run_http.index(
+        "_common_boot(start_lifecycle_services=True)"
+    ) < run_http.index("mod.mcp.run(")
+    assert source.index(
+        "def _common_boot(*, start_lifecycle_services: bool = True)"
+    ) < source.index("def run_http(")
 
 
 def test_maintenance_fence_uses_only_public_launcher_control_surface():

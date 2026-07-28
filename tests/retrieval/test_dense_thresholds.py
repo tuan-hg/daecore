@@ -106,10 +106,34 @@ class DenseThresholdWiringTests(unittest.TestCase):
     def test_both_consumers_reference_the_instance_floor(self):
         # Source guard: directly catches a revert of either decision site back
         # to the module constant (which passes every other retrieval test).
-        para_src = inspect.getsource(SemanticSearcher._apply_paraphrase_router)
+        # The early-exit decision now lives in one helper both search paths
+        # call, so the guard follows it there — the invariant is that the
+        # embedder-calibrated instance floor is what the decision reads, not
+        # which function happens to host it.
+        para_src = inspect.getsource(SemanticSearcher._paraphrase_route_fires)
         self.assertIn("self._paraphrase_dense_min", para_src)
-        rerank_src = inspect.getsource(SemanticSearcher._apply_rerank_path)
-        self.assertIn("self._early_exit_threshold", rerank_src)
+        early_exit_src = inspect.getsource(SemanticSearcher._dense_early_exit)
+        self.assertIn("self._early_exit_threshold", early_exit_src)
+
+    def test_both_search_paths_share_one_paraphrase_decision(self):
+        # The router decision reads global lane output, so it belongs to the
+        # query. The fused path discarded those pairs and silently lost the
+        # routing a corpus-only recall still applied.
+        for owner in (
+            SemanticSearcher._apply_paraphrase_router,
+            SemanticSearcher.fused_channel_search,
+        ):
+            self.assertIn("_paraphrase_route_fires", inspect.getsource(owner))
+
+    def test_both_search_paths_share_one_early_exit_decision(self):
+        # A second implementation is how the two paths drift apart: the fused
+        # pass shipped without any early exit at all, so a hopeless query paid
+        # the cross-encoder there while the single-channel path short-circuited.
+        for owner in (
+            SemanticSearcher._apply_rerank_path,
+            SemanticSearcher.fused_channel_search,
+        ):
+            self.assertIn("_dense_early_exit", inspect.getsource(owner))
 
 
 if __name__ == "__main__":

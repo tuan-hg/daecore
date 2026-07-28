@@ -122,6 +122,65 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
     assert report["storage"]["bytes"] > 0
 
 
+def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
+    current = _record(
+        "current",
+        content_types=["mechanism", "trap"],
+        tier=MemoryTier.SHORT,
+        origin=Origin.IMPORTED,
+        origin_subtype="claude",
+        attention=Attention.CANDIDATE,
+        workspace_id=None,
+        metadata={
+            "scanner_flagged": True,
+            "content_budget": {"truncated": True},
+        },
+        created_at=NOW - timedelta(days=1),
+    )
+    retired = _record(
+        "retired",
+        content_type="decision",
+        attention=Attention.DORMANT,
+        current=False,
+        metadata={"scanner_unavailable": True},
+        created_at=NOW - timedelta(days=10),
+    )
+
+    report = memory_inventory_report(_FakeStore([current, retired]), now=NOW)
+
+    # Existing JSON fields retain their lifetime semantics.
+    assert report["by_type"] == {"mechanism": 1, "trap": 1, "decision": 1}
+    assert report["by_attention"] == {"candidate": 1, "dormant": 1}
+    assert report["safety"] == {
+        "flagged": 1,
+        "unavailable": 1,
+        "classification_pending": 2,
+        "legacy_content_truncated": 1,
+    }
+
+    # The additive view is the operational, current-record scope consumed by
+    # the human dashboard.
+    assert report["current"] == {
+        "by_type": {"mechanism": 1, "trap": 1},
+        "by_tier": {"short": 1},
+        "by_attention": {"candidate": 1},
+        "by_origin": {"imported": 1},
+        "by_governance": {"mirrored": 1},
+        "by_workspace": {"(unattributed)": 1},
+        "safety": {
+            "flagged": 1,
+            "unavailable": 0,
+            "classification_pending": 1,
+            "legacy_content_truncated": 1,
+        },
+        "temporal": {
+            "oldest_created_at": "2026-07-13T00:00:00Z",
+            "newest_created_at": "2026-07-13T00:00:00Z",
+            "created_last_7d": 1,
+        },
+    }
+
+
 def test_classification_pending_excludes_a_completely_stamped_record() -> None:
     # The counter must discriminate, not just count rows: a record carrying a
     # complete attributable stamp is not pending a restamp.
@@ -165,6 +224,27 @@ def test_inventory_counts_and_filters_every_multilabel_facet() -> None:
     assert [row["id"] for row in procedure_rows] == ["multi"]
     assert procedure_rows[0]["content_types"] == ["procedure", "trap"]
     assert procedure_rows[0]["content_type"] == "trap"
+
+
+def test_retired_annotations_do_not_hide_untested_current_records() -> None:
+    current = _record("current")
+    retired = _record(
+        "retired",
+        current=False,
+        metadata={
+            "annotations": [
+                {"class": "confirmed", "content": "historical evidence"}
+            ]
+        },
+    )
+
+    report = memory_inventory_report(
+        _FakeStore([current, retired]),
+        now=NOW,
+    )
+
+    assert report["annotations"]["annotated_records"] == 1
+    assert report["annotations"]["unannotated_current"] == 1
 
 
 def test_workspace_buckets_use_registry_display_names(tmp_path: Path) -> None:

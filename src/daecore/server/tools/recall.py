@@ -182,9 +182,12 @@ def _make_facet_recall_tool(
             if cacheable
             else (None, None)
         )
+        expansion_metadata = None
         if cached is not None:
             body, hits, results = cached
+            expansion_metadata = getattr(results, 'expansion_metadata', None)
             memory_items: list[dict] = []
+            memory_degradation_reason = None
             cache_hit = True
             _s._profile_recall('cache_hit')
         else:
@@ -193,42 +196,95 @@ def _make_facet_recall_tool(
             q = _s._embed(query)
             _s._profile_recall('query_embed', (time.perf_counter() - t) * 1000)
             t = time.perf_counter()
-            # The operation facet is a soft OCI signal over a corpus-only pool.
-            results = _s._search_corpus_by_facets(
-                query, q,
-                profile_facet=query_facet,
-                tool_name=tool_name,
-                reconstitute=reconstitute,
-                top_k=max_results,
-                top_n=min(max(max_results * 5, 50), _s._MCP_MAX_RESULTS),
-                dense_threshold=threshold,
-                workspace_ids=workspace_ids,
-                local_workspace_ids=local_workspace_ids,
-                foreign_floor=foreign_floor,
-            )
-            _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
-            memory_items = []
-            if federate_memory:
+            memory_items: list[dict] = []
+            memory_degradation_reason: str | None = None
+            if not federate_memory:
+                # Corpus-only recall: no second channel to fuse with, so the
+                # ordinary single-channel path is already one rerank pass.
+                # The operation facet is a soft OCI signal over a corpus-only pool.
+                results = _s._search_corpus_by_facets(
+                    query, q,
+                    profile_facet=query_facet,
+                    tool_name=tool_name,
+                    reconstitute=reconstitute,
+                    top_k=max_results,
+                    top_n=min(max(max_results * 5, 50), _s._MCP_MAX_RESULTS),
+                    dense_threshold=threshold,
+                    workspace_ids=workspace_ids,
+                    local_workspace_ids=local_workspace_ids,
+                    foreign_floor=foreign_floor,
+                )
+                expansion_metadata = getattr(results, 'expansion_metadata', None)
+                _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
+            else:
+                # Federated recall: corpus and store memory are ranked together
+                # in ONE cross-encoder pass, so both channels land on one
+                # comparable relevance scale and the caller's `max_results` is a
+                # single budget across them rather than a quota each.
+                from daecore.retrieval.channel_fusion import apply_fused_budget
                 from daecore.retrieval.context_composer import retrieve_memory_context
+                results, memory_hits, memory_fused_rank = _s._search_recall_channels(
+                    query, q,
+                    profile_facet=query_facet,
+                    tool_name=tool_name,
+                    reconstitute=reconstitute,
+                    budget=max_results,
+                    dense_threshold=threshold,
+                    workspace_ids=workspace_ids,
+                    local_workspace_ids=local_workspace_ids,
+                    foreign_floor=foreign_floor,
+                    include_candidates=include_candidates,
+                    include_dormant=include_dormant,
+                )
+                expansion_metadata = getattr(results, 'expansion_metadata', None)
+                _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
                 try:
-                    memory_context = retrieve_memory_context(
-                        _s._get_memory_store(),
-                        query,
-                        limit=max_results,
-                        searcher=_s._get_searcher(),
-                        query_embedding=q,
-                        include_candidates=include_candidates,
-                        include_dormant=include_dormant,
-                        include_superseded=include_superseded,
-                    )
-                    # Relevance-only memory federation (membership-monotone):
-                    # the memory channel ranks by relevance like brief, NOT by the
-                    # content_types stamp — an off-facet but relevant note still
-                    # surfaces (labeled with its type). The prior facet gate here
-                    # reproduced, on the memory channel, the corpus stamp's recall loss.
-                    memory_items = list(memory_context.get('items', []))
-                except Exception:  # noqa: BLE001 — memory channel must never break corpus recall
-                    memory_items = []
+                    memory_store = _s._get_memory_store()
+                except Exception:  # noqa: BLE001 — corpus survives an unavailable store
+                    memory_degradation_reason = 'memory_store_unavailable'
+                    memory_store = None
+                if memory_store is not None:
+                    try:
+                        # Retrieval is already done; this applies the
+                        # store-side stages only — lifecycle gating against the
+                        # live record, pending-projection union, predecessor
+                        # hydration. Relevance-only memory federation
+                        # (membership-monotone): the memory channel ranks by
+                        # relevance like brief, NOT by the content_types stamp
+                        # — an off-facet but relevant note still surfaces
+                        # (labeled with its type).
+                        memory_context = retrieve_memory_context(
+                            memory_store,
+                            query,
+                            limit=max_results,
+                            include_candidates=include_candidates,
+                            include_dormant=include_dormant,
+                            include_superseded=include_superseded,
+                            prefetched_hits=memory_hits,
+                            prefetched=True,
+                        )
+                        memory_items = list(memory_context.get('items', []))
+                        if memory_context.get('degraded'):
+                            memory_degradation_reason = str(
+                                memory_context.get('degradation_reason')
+                                or 'memory_retrieval_degraded'
+                            )
+                        for item in memory_items:
+                            rank = memory_fused_rank.get(item.get('memory_id'))
+                            if rank is not None:
+                                item['fused_rank'] = rank
+                    except Exception:  # noqa: BLE001 — memory channel must never break corpus recall
+                        memory_items = []
+                        memory_degradation_reason = 'memory_context_unavailable'
+                # One budget across both channels, cut on the shared relevance
+                # order. Both channels received candidate and scoring access
+                # upstream; neither is owed a delivered result slot.
+                cut = apply_fused_budget(
+                    {'corpus': results, 'memory': memory_items},
+                    budget=max_results,
+                )
+                results = cut['corpus']
+                memory_items = cut['memory']
 
             as_of_note = ''
             if as_of_dt is not None:
@@ -255,6 +311,16 @@ def _make_facet_recall_tool(
                     f"dropped {_drop_c + _drop_m}, expanded {_exp_c + _exp_m} "
                     f"(versions current at that time)._"
                 )
+
+            if federate_memory:
+                # Evidence ranks describe the final delivered section order,
+                # after the shared cut and any historical substitution.
+                for rank, result in enumerate(results, start=1):
+                    evidence = result.get('evidence')
+                    if isinstance(evidence, dict):
+                        result['evidence'] = {**evidence, 'rank': rank}
+                for rank, item in enumerate(memory_items, start=1):
+                    item['rank'] = rank
 
             t = time.perf_counter()
 
@@ -288,6 +354,11 @@ def _make_facet_recall_tool(
                     "\n\ncorpus_workspace_unresolved: no request workspace or "
                     "active workspace could be resolved; the corpus channel "
                     "was empty and the global memory channel remained enabled."
+                )
+            if memory_degradation_reason is not None:
+                body += (
+                    "\n\nmemory_channel_degraded: "
+                    f"{memory_degradation_reason}."
                 )
             if as_of_note:
                 body = body + as_of_note
@@ -325,7 +396,7 @@ def _make_facet_recall_tool(
             agent_runtime=agent_runtime,
             agent_session=agent_session,
             query_facet=query_facet,
-            expansion=getattr(results, 'expansion_metadata', None),
+            expansion=expansion_metadata,
         )
         try:
             from daecore.observability.event_log import append_mcp_event

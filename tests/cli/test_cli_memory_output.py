@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import io
 import json
 import os
 import sys
@@ -575,6 +576,135 @@ def _inventory_report(*, classification_pending=0, legacy_content_truncated=0):
     }
 
 
+def _dashboard_inventory_report():
+    return {
+        "totals": {
+            "total_records": 5,
+            "current_records": 3,
+            "working_records": 2,
+        },
+        # Lifetime fields remain the machine-compatible historical view.
+        "by_type": {"trap": 4, "mechanism": 2, "decision": 1},
+        "by_tier": {"long": 4, "short": 1},
+        "by_attention": {"candidate": 2, "established": 1, "dormant": 2},
+        "by_origin": {"authored": 3, "imported": 2},
+        "by_governance": {"owned": 3, "mirrored": 2},
+        "by_workspace": {"daecore": 4, "(unattributed)": 1},
+        "safety": {
+            "flagged": 2,
+            "unavailable": 1,
+            "classification_pending": 2,
+            "legacy_content_truncated": 2,
+        },
+        "temporal": {
+            "oldest_created_at": "2026-06-01T00:00:00Z",
+            "newest_created_at": "2026-07-20T00:00:00Z",
+            "created_last_7d": 4,
+        },
+        # Human dashboard scope.
+        "current": {
+            "by_type": {"trap": 2, "mechanism": 1},
+            "by_tier": {"long": 2, "short": 1},
+            "by_attention": {"candidate": 2, "dormant": 1},
+            "by_origin": {"authored": 2, "imported": 1},
+            "by_governance": {"owned": 2, "mirrored": 1},
+            "by_workspace": {
+                "workspace-with-a-long-display-name": 2,
+                "(unattributed)": 1,
+            },
+            "safety": {
+                "flagged": 1,
+                "unavailable": 0,
+                "classification_pending": 0,
+                "legacy_content_truncated": 1,
+            },
+            "temporal": {
+                "oldest_created_at": "2026-07-01T00:00:00Z",
+                "newest_created_at": "2026-07-20T00:00:00Z",
+                "created_last_7d": 2,
+            },
+        },
+        "lifecycle": {
+            "current_corrections": 1,
+            "retired_by_correction": 1,
+            "retired_revisions": 2,
+        },
+        "annotations": {
+            "annotated_records": 1,
+            "unannotated_current": 2,
+            "by_class": {"grounded": 1},
+        },
+        "usage": {
+            "recalled": 2,
+            "successfully_used": 1,
+            "validated": 1,
+            "conflicted": 0,
+            "inert": 1,
+        },
+        "projection": {
+            "projectable_records": 2,
+            "indexed_rows": 2,
+            "missing_from_index": 0,
+            "extra_in_index": 0,
+        },
+        "storage": {"name": "store.enc", "bytes": 4096},
+    }
+
+
+def test_inventory_dashboard_leads_with_current_health_and_labels_history(capsys):
+    memory._render_memory_inventory(_dashboard_inventory_report(), stream=sys.stdout)
+
+    out = capsys.readouterr().out
+
+    assert "Memory map" in out
+    assert "Memory inventory" not in out
+    assert "3 current" in out
+    assert "2 working" in out
+    assert "2 retired" in out
+    assert out.index("HEALTH") < out.index("COMPOSITION · CURRENT")
+    assert out.index("COMPOSITION · CURRENT") < out.index("ACTIVITY & HISTORY")
+    assert "1 flagged" in out
+    assert "2 flagged" not in out
+    assert "1 truncated" in out
+    assert "2 legacy truncated" not in out
+    assert "multi-label; counts may overlap" in out
+    assert "Storage" in out
+    assert "\n    Store" not in out
+    assert "\n  Storage" in out
+    assert "\n  Filter records" in out
+
+
+def test_inventory_dashboard_wraps_within_narrow_terminal(monkeypatch):
+    monkeypatch.setattr(memory.term, "term_width", lambda *_args, **_kwargs: 50)
+    stream = io.StringIO()
+
+    memory._render_memory_inventory(_dashboard_inventory_report(), stream=stream)
+
+    lines = stream.getvalue().splitlines()
+    assert max(map(len, lines)) <= 50
+    assert "workspace-with-a-long-display-name" in stream.getvalue()
+    assert "memory map --type trap --limit 20" in stream.getvalue()
+
+
+def test_inventory_dashboard_has_plain_ascii_status_and_bars(monkeypatch):
+    class _AsciiStream(io.StringIO):
+        encoding = "ascii"
+
+    monkeypatch.setattr(memory.term, "term_width", lambda *_args, **_kwargs: 80)
+    stream = _AsciiStream()
+
+    memory._render_memory_inventory(_dashboard_inventory_report(), stream=stream)
+
+    out = stream.getvalue()
+    assert "✓" not in out
+    assert "▲" not in out
+    assert "▮" not in out
+    assert "+ Projection" in out
+    assert "! Safety" in out
+    candidate_line = next(line for line in out.splitlines() if "candidate" in line)
+    assert "############" in candidate_line
+
+
 def test_inventory_restamp_row_names_its_repair_command(capsys):
     # Every actionable inventory row names the verb that repairs it; the
     # Safety row already does, so the restamp row must too.
@@ -598,9 +728,10 @@ def test_inventory_reports_legacy_truncation_as_unrecoverable_only_when_present(
     memory._render_memory_inventory(_inventory_report(), stream=sys.stdout)
     absent = capsys.readouterr().out
 
-    assert "2 legacy truncated" in present
+    assert "Legacy content" in present
+    assert "2 truncated" in present
     assert "no recovery source" in present
-    assert "legacy truncated" not in absent
+    assert "Legacy content" not in absent
 
 
 def test_remember_over_ceiling_is_a_designed_refusal_not_a_crash(monkeypatch, capsys):

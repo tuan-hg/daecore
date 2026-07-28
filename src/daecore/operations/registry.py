@@ -572,7 +572,11 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             idempotency=(
                 Idempotency.READ_ONLY
                 if name in {"health", "daecore_session_token_budget"}
-                else Idempotency.KEYED
+                # Public MCP calls do not accept a caller-stable invocation
+                # key or persist an atomic result ledger. The relay therefore
+                # never replays an ambiguous tools/call, even when the
+                # underlying mutation has content-derived identity.
+                else Idempotency.NON_REPLAYABLE
             ),
         )
 

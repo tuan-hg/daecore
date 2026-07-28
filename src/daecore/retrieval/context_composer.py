@@ -105,6 +105,8 @@ def retrieve_memory_context(
     searcher=None,
     query_embedding=None,
     include_superseded: bool = False,
+    prefetched_hits: list[MemorySearchHit] | None = None,
+    prefetched: bool = False,
 ) -> dict[str, Any]:
     """Retrieve generated-memory candidates and apply context-injection gates.
 
@@ -150,7 +152,25 @@ def retrieve_memory_context(
     raw_hits = None
     ranking_pipeline = 'memory_lexical_fallback'
     degradation_reason: str | None = 'searcher_unavailable'
-    if searcher is not None and query_embedding is not None:
+    if prefetched:
+        # Fused-pass caller: the memory channel was already scored alongside
+        # corpus in ONE cross-encoder pass, so retrieval is done and only the
+        # store-side stages below (lifecycle gating against the live record,
+        # pending-projection union, predecessor hydration, drop accounting)
+        # still have to run. Retrieval must not run again here — a second
+        # ranking of the same query is exactly the duplicated pass fusion
+        # exists to remove.
+        #
+        # `[]` and None mean different things and the caller distinguishes
+        # them, exactly as `hybrid_memory_hits` does on the branch below: an
+        # EMPTY list is a real "nothing relevant", while None says the index
+        # carries no memory rows at all, so the lexical scorer over the store
+        # is the only way records surface (fresh install, isolated store).
+        # Collapsing both to `[]` made that recovery unreachable and reported
+        # the result as a healthy `memory_hybrid` with no degradation.
+        raw_hits = list(prefetched_hits) if prefetched_hits is not None else None
+        degradation_reason = None if raw_hits is not None else 'no_memory_index_rows'
+    elif searcher is not None and query_embedding is not None:
         try:
             from daecore.memory.index_projection import hybrid_memory_hits
             from daecore.retrieval.oci_ranker import OciRankConfig

@@ -741,6 +741,19 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
             'when no marker is present, run `daecore runtime hosts --apply` first.'
         ),
     ),
+    'live-reindex-watcher': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description=(
+            'Run `daecore restart` — the watcher does not self-restart and '
+            'only re-enters its boot path on a daemon start. If doctor still '
+            'reports it after a restart, check the `live-reindex` finding for '
+            'a missing `watchdog` dependency and repair the runtime with '
+            '`daecore update --full`. Restarting the daemon from `--fix` is '
+            'not safe to automate: it interrupts in-flight recalls and any '
+            'background rebuild.'
+        ),
+    ),
     'codex-cli-config-home': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,

@@ -12,6 +12,7 @@ impure shell composes the pure core without re-deriving a divergent copy.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -126,7 +127,7 @@ def test_watcher_resolve_agrees_with_direct_derivation(tmp_path, monkeypatch):
     # Neutralise the impure inputs: no registry, no native-memory sources, and
     # never touch the real home directory.
     monkeypatch.setattr(watcher, "_workspace_config_map", lambda: {})
-    monkeypatch.setattr(watcher, "_consented_native_memory_sources", lambda _cfg: [])
+    monkeypatch.setattr(watcher, "_consented_native_memory_routes", lambda _cfg: [])
 
     docs = tmp_path / "docs"
     docs.mkdir()
@@ -153,3 +154,116 @@ def test_watcher_resolve_agrees_with_direct_derivation(tmp_path, monkeypatch):
     resolved_dirs = {d for d, _r in resolved}
     assert (tmp_path / "ghost").resolve() not in resolved_dirs
     assert docs.resolve() in resolved_dirs
+
+
+def test_native_event_matching_uses_ledger_routes_not_full_discovery(
+    tmp_path,
+    monkeypatch,
+):
+    import daecore.server.watcher as watcher
+
+    source = SimpleNamespace(path=tmp_path / 'native', kind='codex')
+    source.path.mkdir()
+    monkeypatch.setattr(
+        watcher,
+        '_consented_native_memory_routes',
+        lambda _config: [source],
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_consented_native_memory_sources',
+        lambda _config: pytest.fail(
+            'hot event routing must not run recursive source discovery',
+        ),
+    )
+
+    matched = watcher._matching_native_memory_source(
+        SimpleNamespace(),
+        source.path / 'raw_memories.md',
+    )
+
+    assert matched is source
+
+
+def test_debounced_native_event_refreshes_only_the_matched_route(
+    tmp_path,
+    monkeypatch,
+):
+    import daecore.server.watcher as watcher
+    from daecore.memory import native_import
+
+    path = tmp_path / 'native' / 'raw_memories.md'
+    path.parent.mkdir()
+    path.write_text('new memory', encoding='utf-8')
+    route = SimpleNamespace(path=path.parent, kind='codex', files=())
+    refreshed = SimpleNamespace(path=path.parent, kind='codex', files=(path,))
+    applied = []
+
+    monkeypatch.setattr(
+        'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+        lambda *_args, **_kwargs: nullcontext(True),
+    )
+    monkeypatch.setattr(watcher, '_get_config', lambda: SimpleNamespace())
+    monkeypatch.setattr(
+        watcher,
+        '_matching_native_memory_source',
+        lambda _config, _path: route,
+    )
+    monkeypatch.setattr(
+        native_import,
+        'refresh_native_memory_source',
+        lambda source: refreshed if source is route else pytest.fail('wrong route'),
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_apply_native_memory_event',
+        lambda event_path, source: applied.append((event_path, source)),
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_apply_delta_event',
+        lambda _path: pytest.fail('native event must not enter corpus routing'),
+    )
+
+    watcher._apply_watched_event(path)
+
+    assert applied == [(path, refreshed)]
+
+
+def test_startup_mtime_sweep_covers_every_watched_workspace(
+    tmp_path, monkeypatch,
+):
+    """The boot-race replay must span the same configs as the watcher."""
+    import daecore.server.watcher as watcher
+    from daecore.retrieval import indexer
+
+    shared = tmp_path / "shared.md"
+    first = tmp_path / "first.md"
+    second = tmp_path / "second.md"
+    cfg_a = SimpleNamespace(repo_root=tmp_path / "a")
+    cfg_b = SimpleNamespace(repo_root=tmp_path / "b")
+    daemon_cfg = SimpleNamespace(repo_root=tmp_path / "daemon")
+    seen = []
+
+    monkeypatch.setattr(
+        watcher,
+        "_workspace_config_map",
+        lambda: {"ws-a": cfg_a, "ws-b": cfg_b},
+    )
+
+    def _modified(config):
+        seen.append(config)
+        if config is cfg_a:
+            return [first, shared]
+        if config is cfg_b:
+            return [second, shared]
+        raise AssertionError("the daemon config is not a workspace source config")
+
+    monkeypatch.setattr(indexer, "files_modified_since_indexed", _modified)
+
+    assert watcher._startup_modified_files(daemon_cfg) == [
+        first.resolve(),
+        second.resolve(),
+        shared.resolve(),
+    ]
+    assert seen == [cfg_a, cfg_b]

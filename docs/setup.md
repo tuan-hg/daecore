@@ -101,11 +101,13 @@ readable reconciliation passes. An unavailable source directory is retained
 and flagged; it is never treated as deletion. Reappearing unchanged content
 restores the same record and its operator annotations. Pass `--confirm-detected`
 only when you explicitly want the command to consent and import newly detected
-native sources. When
-`[live_reindex].enabled = true`, the daemon also watches already-consented
-native-memory directories and runs the same sync on startup and on
-created/modified/deleted file events. The daemon also runs a periodic
-reconciliation so a missed file event cannot leave a stale mirror indefinitely.
+native sources for the calling project (plus the user-wide Codex source).
+Already-consented sources are still reconciled installation-wide. The daemon
+runs startup and periodic reconciliation independently of corpus live reindex.
+When `[live_reindex].enabled = true`, it additionally watches already-consented
+native-memory directories and runs the same sync on
+created/modified/deleted file events, so a missed event cannot leave a stale
+mirror indefinitely.
 
 Interactive installs show a multi-select before importing newly detected
 sources. Generic `--yes` never answers that materially different selection,

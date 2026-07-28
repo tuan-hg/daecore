@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+import textwrap
 import uuid
 from datetime import UTC
 from pathlib import Path
@@ -1255,7 +1256,10 @@ def cmd_memory_budget(args):
     for tier, detail in report['tiers'].items():
         lines.append(
             f"- {tier}: working={detail['working_count']}/{detail['working_cap']} "
-            f"over={detail['over_working_cap']} bytes={detail['bytes']}"
+            f"over={detail['over_working_cap']} "
+            f"(evictable={detail['evictable_over_working_cap']} "
+            f"protected={detail['protected_over_working_cap']}) "
+            f"bytes={detail['bytes']}"
         )
     data.emit('\n'.join(lines))
     return exit_codes.OK
@@ -1291,6 +1295,7 @@ def cmd_memory_map(args):
     """
     from daecore.memory.inventory import filter_memory_records, memory_inventory_report
 
+    config = _load_config(args)
     store = _memory_store(args)
     filters_requested = bool(
         args.type or args.tier or args.attention or args.workspace
@@ -1299,7 +1304,10 @@ def cmd_memory_map(args):
 
     if not filters_requested:
         ok, report = machine.guard_json_call(
-            lambda: memory_inventory_report(store),
+            lambda: memory_inventory_report(
+                store,
+                index_path=config.index_path,
+            ),
             enabled=args.json,
             schema_version=1,
         )
@@ -1400,98 +1408,503 @@ def _wrap_join(value: str, sep: str, width: int) -> list[str]:
     return lines or ['']
 
 
+def _inventory_evidence_rows(report, *, arrow: str) -> list[tuple[str, str, str]]:
+    """Lifecycle / annotation / usage / projection rows for the inventory.
+
+    Each row is omitted when it carries no signal, so a young store stays as
+    short as it is informative — except `Projection`, which reports even at
+    zero because the number that matters there is the MISMATCH, and a silent
+    row would restore exactly the blind spot this telemetry exists to close.
+    Blocks are tolerant of an older report shape (`.get`) so a stale cached
+    payload renders instead of raising.
+    """
+    rows: list[tuple[str, str, str]] = []
+    life = report.get('lifecycle') or {}
+    ann = report.get('annotations') or {}
+    usage = report.get('usage') or {}
+    proj = report.get('projection') or {}
+
+    if any(life.values()):
+        rows.append((
+            ' ', 'Lifecycle',
+            f"{life.get('current_corrections', 0)} corrections · "
+            f"{life.get('retired_by_correction', 0)} retired by correction · "
+            f"{life.get('retired_revisions', 0)} retired revisions",
+        ))
+    if ann.get('annotated_records') or ann.get('by_class'):
+        by_class = ann.get('by_class') or {}
+        detail = ' · '.join(
+            f'{name} {count}' for name, count in
+            sorted(by_class.items(), key=lambda kv: -kv[1])
+        ) or 'none classified'
+        rows.append((
+            ' ', 'Annotated',
+            f"{ann.get('annotated_records', 0)} records · {detail} · "
+            f"{ann.get('unannotated_current', 0)} untested",
+        ))
+    if any(usage.values()):
+        rows.append((
+            ' ', 'Usage',
+            f"{usage.get('recalled', 0)} recalled · "
+            f"{usage.get('successfully_used', 0)} used · "
+            f"{usage.get('validated', 0)} validated · "
+            f"{usage.get('conflicted', 0)} conflicted · "
+            f"{usage.get('inert', 0)} inert",
+        ))
+    if proj:
+        indexed = proj.get('indexed_rows')
+        missing = proj.get('missing_from_index')
+        extra = proj.get('extra_in_index')
+        if indexed is None:
+            value = f"{proj.get('projectable_records', 0)} projectable · index unavailable"
+        elif missing or extra:
+            # Either direction means the served projection and store disagree.
+            mismatch = ' · '.join([
+                *([f'{missing} MISSING'] if missing else []),
+                *([f'{extra} EXTRA'] if extra else []),
+            ])
+            value = (
+                f"{proj.get('projectable_records', 0)} projectable · "
+                f"{indexed} indexed · {mismatch}"
+                f"   {arrow} daecore refresh"
+            )
+        else:
+            value = f"{proj.get('projectable_records', 0)} projectable · {indexed} indexed"
+        rows.append((' ', 'Projection', value))
+    return rows
+
+
+def _current_inventory_view(report: dict) -> dict:
+    """Return the additive current-record view, with old-report fallback."""
+
+    current = report.get('current')
+    if isinstance(current, dict):
+        return current
+    return {
+        'by_type': report.get('by_type') or {},
+        'by_tier': report.get('by_tier') or {},
+        'by_attention': report.get('by_attention') or {},
+        'by_origin': report.get('by_origin') or {},
+        'by_governance': report.get('by_governance') or {},
+        'by_workspace': report.get('by_workspace') or {},
+        'safety': report.get('safety') or {},
+        'temporal': report.get('temporal') or {},
+    }
+
+
+def _wrap_inventory_value(value: str, *, width: int, separator: str) -> list[str]:
+    """Wrap a separator-delimited value without splitting ordinary items."""
+
+    width = max(1, width)
+    lines: list[str] = []
+    current = ''
+    for item in value.split(separator):
+        candidate = item if not current else current + separator + item
+        if len(candidate) <= width:
+            current = candidate
+            continue
+        if current:
+            lines.append(current)
+            current = ''
+        if len(item) <= width:
+            current = item
+            continue
+        wrapped = textwrap.wrap(
+            item,
+            width=width,
+            break_long_words=True,
+            break_on_hyphens=False,
+        ) or ['']
+        lines.extend(wrapped[:-1])
+        current = wrapped[-1]
+    if current:
+        lines.append(current)
+    return lines or ['']
+
+
+def _append_inventory_row(
+    out: list[str],
+    label: str,
+    value: str,
+    *,
+    stream,
+    width: int,
+    label_width: int,
+    separator: str,
+    mark: str = ' ',
+    mark_styles: tuple[str, ...] = (),
+) -> None:
+    """Append one responsive, aligned dashboard row."""
+
+    has_mark = bool(mark.strip() or mark_styles)
+    raw_prefix = (
+        f'  {mark} {label.ljust(label_width)}  '
+        if has_mark
+        else f'  {label.ljust(label_width)}  '
+    )
+    value_width = max(1, width - len(raw_prefix))
+    longest_item = max(
+        (len(item) for item in value.split(separator)),
+        default=0,
+    )
+    vertical = value_width < 16 or longest_item > value_width
+    styled_mark = (
+        term.style(mark, *mark_styles, stream=stream)
+        if mark_styles
+        else mark
+    )
+    if vertical:
+        out.append(
+            (f'  {styled_mark} ' if has_mark else '  ')
+            + term.style(label, 'dim', stream=stream)
+        )
+        indent = '    '
+        chunks = _wrap_inventory_value(
+            value,
+            width=max(1, width - len(indent)),
+            separator=separator,
+        )
+        out.extend(indent + chunk for chunk in chunks)
+        return
+
+    styled_prefix = (
+        (f'  {styled_mark} ' if has_mark else '  ')
+        + term.style(label.ljust(label_width), 'dim', stream=stream)
+        + '  '
+    )
+    chunks = _wrap_inventory_value(
+        value,
+        width=value_width,
+        separator=separator,
+    )
+    out.append(styled_prefix + chunks[0])
+    continuation = ' ' * len(raw_prefix)
+    out.extend(continuation + chunk for chunk in chunks[1:])
+
+
+def _human_inventory_counts(
+    counts: dict,
+    *,
+    separator: str,
+    residual: str | None = None,
+) -> str:
+    value = _join_counts(counts, residual=residual)
+    return (
+        value
+        .replace('(unattributed)', 'unattributed')
+        .replace(' · ', separator)
+    )
+
+
+def _inventory_health_rows(
+    report: dict,
+    current: dict,
+    *,
+    arrow: str,
+    separator: str,
+) -> list[tuple[str, str, str]]:
+    """Status, label, and value rows for current operational health."""
+
+    rows: list[tuple[str, str, str]] = []
+    projection = report.get('projection') or {}
+    projectable = int(projection.get('projectable_records') or 0)
+    indexed = projection.get('indexed_rows')
+    missing = int(projection.get('missing_from_index') or 0)
+    extra = int(projection.get('extra_in_index') or 0)
+    if indexed is None:
+        rows.append((
+            'warn',
+            'Projection',
+            f'{projectable:,} projectable{separator}index unavailable',
+        ))
+    elif missing or extra:
+        mismatch = [
+            *([f'{missing:,} missing'] if missing else []),
+            *([f'{extra:,} extra'] if extra else []),
+            f'{arrow} daecore refresh',
+        ]
+        rows.append((
+            'warn',
+            'Projection',
+            separator.join([
+                f'{int(indexed):,} / {projectable:,} indexed',
+                *mismatch,
+            ]),
+        ))
+    else:
+        rows.append((
+            'ok',
+            'Projection',
+            f'{int(indexed):,} / {projectable:,} indexed',
+        ))
+
+    safety = current.get('safety') or {}
+    flagged = int(safety.get('flagged') or 0)
+    unavailable = int(safety.get('unavailable') or 0)
+    if flagged or unavailable:
+        details = [
+            *([f'{flagged:,} flagged'] if flagged else []),
+            *([f'{unavailable:,} scans unavailable'] if unavailable else []),
+        ]
+        if flagged:
+            details.append(f'{arrow} memory map --flagged')
+        rows.append(('warn', 'Safety', separator.join(details)))
+    else:
+        rows.append(('ok', 'Safety', 'no scanner flags'))
+
+    pending = int(safety.get('classification_pending') or 0)
+    if pending:
+        rows.append((
+            'warn',
+            'Classification',
+            separator.join([
+                f'{pending:,} restamp pending',
+                f'{arrow} memory reclassify',
+            ]),
+        ))
+    else:
+        rows.append(('ok', 'Classification', 'ready'))
+
+    truncated = int(safety.get('legacy_content_truncated') or 0)
+    if truncated:
+        rows.append((
+            'warn',
+            'Legacy content',
+            separator.join([
+                f'{truncated:,} truncated',
+                'no recovery source',
+            ]),
+        ))
+    return rows
+
+
 def _render_memory_inventory(report, *, stream) -> None:
     totals = report['totals']
-    safety = report['safety']
-    temporal = report['temporal']
     storage = report['storage']
+    current = _current_inventory_view(report)
+    temporal = current.get('temporal') or {}
     uni = term.use_unicode(stream)
     fill = '▮' if uni else '#'
     thin = '▏' if uni else ':'
-    diamond = term.glyph('◆', stream)
     arrow = term.arrow(stream)
-    barw = 14
+    separator = ' · ' if uni else ' | '
+    section_separator = ' · ' if uni else ' / '
+    width = max(24, min(term.term_width(stream), 80))
+    current_count = int(totals.get('current_records') or 0)
+    working_count = int(totals.get('working_records') or 0)
+    total_count = int(totals.get('total_records') or 0)
+    retired_count = max(0, total_count - current_count)
 
-    title = (
-        f"Memory inventory   {totals['current_records']:,} current · "
-        f"{totals['working_records']:,} working · "
-        f"{totals['total_records']:,} total"
+    summary = [f'{current_count:,} current']
+    if working_count != current_count:
+        summary.append(f'{working_count:,} working')
+    summary.append(f'{retired_count:,} retired')
+    summary_text = separator.join(summary)
+    title_text = 'Memory map'
+    if len(title_text) + 3 + len(summary_text) <= width:
+        title_line = (
+            term.style(title_text, 'bold', stream=stream)
+            + ' ' * (width - len(title_text) - len(summary_text))
+            + term.style(summary_text, 'dim', stream=stream)
+        )
+        out = ['', title_line]
+    else:
+        out = [
+            '',
+            term.style(title_text, 'bold', stream=stream),
+            '  ' + term.style(summary_text, 'dim', stream=stream),
+        ]
+
+    out.extend(['', '  ' + term.style('HEALTH', 'bold', stream=stream)])
+    status_glyphs = {
+        'ok': (term.glyph('✓', stream), ('green',)),
+        'warn': (term.glyph('▲', stream), ('yellow',)),
+    }
+    health_rows = _inventory_health_rows(
+        report,
+        current,
+        arrow=arrow,
+        separator=separator,
     )
-    out = ['', term.style(title, 'bold', stream=stream), '']
+    health_label_width = max(len(label) for _kind, label, _value in health_rows)
+    for kind, label, value in health_rows:
+        mark, styles = status_glyphs[kind]
+        _append_inventory_row(
+            out,
+            label,
+            value,
+            stream=stream,
+            width=width,
+            label_width=health_label_width,
+            separator=separator,
+            mark=mark,
+            mark_styles=styles,
+        )
 
-    def _ranked(counts, residual):
-        items = [(k, v) for k, v in (counts or {}).items() if k != residual]
-        items.sort(key=lambda kv: kv[1], reverse=True)
-        if residual is not None and counts and residual in counts:
-            items.append((residual, counts[residual]))
-        return items
-
-    # High-cardinality dimensions render as small horizontal bar charts.
-    for label, counts, residual in (
-        ('By facet', report['by_type'], 'observation'),
-        ('By attention', report['by_attention'], None),
-    ):
-        out.append('  ' + term.style(f'{diamond} {label}', 'dim', stream=stream))
-        items = _ranked(counts, residual)
-        if not items:
-            out.append('      ' + term.style('(none)', 'dim', stream=stream))
-            continue
-        namew = max(len(k) for k, _ in items)
-        countw = max(len(f'{v:,}') for _, v in items)
-        top = max(v for _, v in items)
-        for k, v in items:
-            bar = _inventory_bar(v, top, barw, fill=fill, thin=thin).ljust(barw)
-            out.append(
-                '      ' + k.ljust(namew) + '  '
-                + term.style(bar, 'cyan', stream=stream)
-                + '  ' + f'{v:,}'.rjust(countw)
-            )
-
-    # Low-cardinality dimensions and the store facts render as compact rows: the
-    # dimensions carry the same diamond bullet, the facts are unbulleted so the
-    # distribution and the facts read as two groups.
-    oldest = (temporal['oldest_created_at'] or '')[:10] or '(none)'
-    newest = (temporal['newest_created_at'] or '')[:10] or '(none)'
-    store_name = storage.get('name') or 'store'
-    compact = [
-        (diamond, 'By tier', _join_counts(report['by_tier'])),
-        (diamond, 'By origin', _join_counts(report['by_origin'])),
-        (diamond, 'Governance', _join_counts(report['by_governance'])),
-        (diamond, 'Workspace',
-         _join_counts(report['by_workspace'], residual='(unattributed)')),
-        (' ', 'Safety',
-         f"{safety['flagged']} flagged · {safety['unavailable']} scan unavailable"
-         f"   {arrow} memory map --flagged"),
-        (' ', 'Integrity',
-         f"{safety['classification_pending']} restamp pending"
-         f"   {arrow} memory reclassify"),
-        # Bodies truncated before the exact-content invariant are permanent
-        # loss, not a work queue, so the row appears only where such records
-        # exist.
-        *([
-            (' ', 'Legacy',
-             f"{safety['legacy_content_truncated']} legacy truncated · "
-             'no recovery source'),
-        ] if safety['legacy_content_truncated'] else []),
-        (' ', 'Span',
-         f"oldest {oldest} · newest {newest} · +{temporal['created_last_7d']} in 7d"),
-        (' ', 'Store', f"{store_name} {_human_bytes(storage['bytes'])}"),
+    out.extend([
+        '',
+        '  ' + term.style(
+            f'COMPOSITION{section_separator}CURRENT',
+            'bold',
+            stream=stream,
+        ),
+        '  ' + term.style('Attention', 'dim', stream=stream),
+    ])
+    attention = current.get('by_attention') or {}
+    attention_order = ['candidate', 'established', 'dormant']
+    attention_items = [
+        (name, int(attention[name]))
+        for name in attention_order
+        if attention.get(name)
     ]
-    labelw = max(len(label) for _, label, _ in compact)
-    value_col = 4 + labelw + 2
-    avail = max(24, min(term.term_width(stream), 80) - value_col)
-    prev_bulleted = True
-    for mark, label, value in compact:
-        if prev_bulleted and mark == ' ':
-            out.append('')  # set the store facts apart from the distribution
-        prev_bulleted = mark != ' '
-        head = f'  {mark} ' + term.style(label.ljust(labelw), 'dim', stream=stream) + '  '
-        chunks = _wrap_join(value, ' · ', avail)
-        out.append(head + chunks[0])
-        out.extend(' ' * value_col + chunk for chunk in chunks[1:])
+    attention_items.extend(sorted(
+        (
+            (str(name), int(count))
+            for name, count in attention.items()
+            if name not in attention_order and count
+        ),
+        key=lambda item: item[1],
+        reverse=True,
+    ))
+    if attention_items:
+        name_width = max(len(name) for name, _count in attention_items)
+        count_width = max(len(f'{count:,}') for _name, count in attention_items)
+        fixed_width = 4 + name_width + 2 + 2 + count_width + 2 + 4
+        bar_width = max(4, min(12, width - fixed_width))
+        bar_styles = {
+            'candidate': ('cyan',),
+            'established': ('green',),
+            'dormant': ('dim',),
+        }
+        attention_top = max(count for _name, count in attention_items)
+        for name, count in attention_items:
+            bar = _inventory_bar(
+                count,
+                attention_top,
+                bar_width,
+                fill=fill,
+                thin=thin,
+            ).ljust(bar_width)
+            percent = round(count / current_count * 100) if current_count else 0
+            out.append(
+                '    ' + name.ljust(name_width) + '  '
+                + term.style(
+                    bar,
+                    *bar_styles.get(name, ('cyan',)),
+                    stream=stream,
+                )
+                + '  ' + f'{count:,}'.rjust(count_width)
+                + '  ' + f'{percent:>3}%'
+            )
+    else:
+        out.append('    ' + term.style('(none)', 'dim', stream=stream))
 
+    composition_rows = [
+        (
+            'Facets',
+            separator.join([
+                _human_inventory_counts(
+                    current.get('by_type') or {},
+                    separator=separator,
+                ),
+                'multi-label; counts may overlap',
+            ]),
+        ),
+        (
+            'Workspaces',
+            _human_inventory_counts(
+                current.get('by_workspace') or {},
+                separator=separator,
+                residual='(unattributed)',
+            ),
+        ),
+        (
+            'Ownership',
+            _human_inventory_counts(
+                current.get('by_governance') or {},
+                separator=separator,
+            ),
+        ),
+        (
+            'Retention',
+            _human_inventory_counts(
+                current.get('by_tier') or {},
+                separator=separator,
+            ),
+        ),
+    ]
+    composition_label_width = max(len(label) for label, _value in composition_rows)
+    for label, value in composition_rows:
+        _append_inventory_row(
+            out,
+            label,
+            value,
+            stream=stream,
+            width=width,
+            label_width=composition_label_width,
+            separator=separator,
+        )
+
+    out.extend([
+        '',
+        '  ' + term.style(
+            'ACTIVITY & HISTORY',
+            'bold',
+            stream=stream,
+        ),
+    ])
+    usage = report.get('usage') or {}
+    lifecycle = report.get('lifecycle') or {}
+    newest = (temporal.get('newest_created_at') or '')[:10] or '(none)'
+    activity_rows = [
+        (
+            'Use',
+            separator.join([
+                f"{int(usage.get('recalled') or 0):,} recalled",
+                f"{int(usage.get('successfully_used') or 0):,} used",
+                f"{int(usage.get('validated') or 0):,} validated",
+                f"{int(usage.get('conflicted') or 0):,} conflicted",
+            ]),
+        ),
+        (
+            'Revisions',
+            separator.join([
+                f"{int(lifecycle.get('current_corrections') or 0):,} corrections",
+                f"{int(lifecycle.get('retired_revisions') or retired_count):,} retired",
+            ]),
+        ),
+        (
+            'Recent',
+            separator.join([
+                f"{int(temporal.get('created_last_7d') or 0):,} created in 7d",
+                f'latest {newest}',
+            ]),
+        ),
+        ('Storage', _human_bytes(storage.get('bytes'))),
+    ]
+    activity_label_width = max(len(label) for label, _value in activity_rows)
+    for label, value in activity_rows:
+        _append_inventory_row(
+            out,
+            label,
+            value,
+            stream=stream,
+            width=width,
+            label_width=activity_label_width,
+            separator=separator,
+        )
+
+    out.append('')
+    _append_inventory_row(
+        out,
+        'Filter records',
+        'memory map --type trap --limit 20',
+        stream=stream,
+        width=width,
+        label_width=len('Filter records'),
+        separator=separator,
+    )
     term.block('\n'.join(out), stream=stream)
-    term.block('\n  List records:  memory map --type trap --limit 20', stream=stream)
 
 
 def _render_memory_listing(listing, *, stream) -> None:
@@ -1626,9 +2039,11 @@ def cmd_memory_sync_native(args):
     config = _load_config(args)
 
     def _sync():
+        # Existing consent is installation-level, so one run reconciles every
+        # opted-in source. The importer separately scopes --confirm-detected's
+        # NEW Claude consent to config.repo_root.
         return sync_native_memory_sources(
             config,
-            project_root=config.repo_root,
             confirm_detected=args.confirm_detected,
         )
 

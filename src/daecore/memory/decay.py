@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from daecore.memory.coordinate_runtime import AttentionEvent, apply_attention_event
-from daecore.memory.coordinates import Attention
+from daecore.memory.coordinates import Attention, Governance, governance
 from daecore.memory.schema import MemoryEventType, MemoryRecord, MemoryTier
 from daecore.time_utils import utc_now
 
@@ -15,9 +15,33 @@ DEMOTE_THRESHOLDS = {
 }
 
 
+def fades(record: MemoryRecord) -> bool:
+    """Whether attention/strength decay may act on ``record``.
+
+    Only ``owned`` records fade. For a ``mirrored`` record the external source
+    owns the truth, so its liveness is a fact about that source — present means
+    live, positively-removed means withdrawn — and time-since-recall says
+    nothing about it. Decaying a mirror would let an untouched, still-present
+    source file fall out of the working set, which is the same failure a corpus
+    row could never have: corpus rows carry no strength at all.
+    """
+    return governance(record.origin) is not Governance.MIRRORED
+
+
 def current_strength(record: MemoryRecord, *, now: datetime | None = None) -> float:
+    """Effective strength now, after any time decay this record is subject to.
+
+    Governance-aware for the same reason :func:`fades` is. Gating only the
+    decay sweep left every OTHER reader computing a half-life on mirrors: the
+    lexical fallback ranks on this value and activation writes it back to the
+    record, so an untouched mirror's strength still collapsed toward zero
+    through paths `apply_decay` never touched. A mirror's stored strength IS
+    its current strength.
+    """
     if not record.is_current:
         return 0.0
+    if not fades(record):
+        return max(0.0, min(1.0, record.strength))
     now = now or utc_now()
     anchor = record.last_activated_at or record.created_at
     elapsed_hours = max(0.0, (now - anchor).total_seconds() / 3600.0)
@@ -35,6 +59,7 @@ def apply_decay(store, *, now: datetime | None = None, apply: bool = False) -> d
         decayed = sum(
             1 for record in records
             if record.is_current
+            and fades(record)
             and current_strength(record, now=now) < record.strength
         )
         return {'checked': len(records), 'decayed': decayed, 'applied': False}
@@ -51,7 +76,7 @@ def apply_decay(store, *, now: datetime | None = None, apply: bool = False) -> d
         emitted: dict[str, tuple[MemoryEventType, ...]] = {}
         decayed = 0
         for record in records:
-            if not record.is_current:
+            if not record.is_current or not fades(record):
                 continue
             previous_attention = record.attention
             previous_strength = record.strength

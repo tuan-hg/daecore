@@ -4,7 +4,7 @@ import argparse
 import ast
 from pathlib import Path
 
-from daecore.operations.contract import Authority, Effect
+from daecore.operations.contract import Authority, Effect, Idempotency
 from daecore.operations.registry import (
     BACKGROUND_ENTRYPOINT_OPERATION_TYPES,
     CLI_ENTRYPOINT_OPERATION_TYPES,
@@ -99,6 +99,18 @@ def test_cli_parser_leaf_census_matches_registry() -> None:
 
 def test_live_mcp_tool_census_matches_registry() -> None:
     assert _live_mcp_tools() == set(MCP_ENTRYPOINT_OPERATION_TYPES)
+
+
+def test_public_mcp_idempotency_matches_enforced_replay_contract() -> None:
+    read_only = {"daecore_session_token_budget", "health"}
+    for name, operation_type in MCP_ENTRYPOINT_OPERATION_TYPES.items():
+        descriptor = OPERATION_REGISTRY[operation_type]
+        expected = (
+            Idempotency.READ_ONLY
+            if name in read_only
+            else Idempotency.NON_REPLAYABLE
+        )
+        assert descriptor.idempotency is expected, name
 
 
 def test_background_mutation_census_matches_registry() -> None:

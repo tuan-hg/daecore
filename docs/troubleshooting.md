@@ -99,9 +99,12 @@ is not needed for routine synchronization. The currently served generation
 remains readable until the cold candidate passes verification and the atomic
 pointer flips.
 
-The live-reindex watcher is currently dormant; run refresh explicitly after
-source changes. A running daemon can keep serving the previous generation
-during the build and observes the atomic pointer flip afterward.
+The default-on live-reindex watcher applies observed source-file deltas while
+the daemon is running. `daecore doctor` reports whether the watcher started in
+the current daemon process; run an explicit refresh when it is disabled or
+degraded, or when a full reconciliation is required. A running daemon can keep
+serving the previous generation during a rebuild and observes the atomic
+pointer flip afterward.
 
 ### `daecore refresh` reports `chunks: 0`
 

@@ -79,6 +79,68 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     'eval',
     'tests',
     'test',
+    # Remaining VCS metadata dirs, siblings of `.git` above.
+    '.svn',
+    '.hg',
+    '.bzr',
+    '.jj',
+    # Tool-generated working COPIES of the tree — the same blind spot as the
+    # block above, and equally undecidable for a content gate. A mutation
+    # sandbox (`.stryker-tmp/sandbox-*/`) holds a full copy of the repository,
+    # editor local-history keeps a timestamped copy of every edited file, and
+    # coverage HTML embeds whole annotated sources. Their markdown IS the real
+    # markdown, so no centroid can separate `docs/README.md` from a byte-
+    # identical copy of it: Stage-2 admitting the copy is the CORRECT answer to
+    # the question it was asked, and the defect is that the question reaches it
+    # at all. Left unskipped they also MULTIPLY — one document reappears once
+    # per surviving sandbox or saved revision, competing with its own original.
+    '.stryker-tmp',
+    '.mutmut-cache',
+    '.hypothesis',
+    '.ipynb_checkpoints',
+    '.history',
+    '.vs',
+    '.nyc_output',
+    'htmlcov',
+    'lcov-report',
+    # Vendored third-party payloads. Packages ship their own READMEs and
+    # guides: real prose, but another project's knowledge, and it drowns a
+    # small corpus. Same intent as `node_modules` / `vendor` / `site-packages`
+    # above, extended to the other ecosystems' equivalents. `.terraform` and
+    # `.yarn` are the sharpest cases — both materialize entire upstream
+    # repositories, documentation included.
+    'bower_components',
+    'jspm_packages',
+    '.yarn',
+    '.pnpm-store',
+    'Pods',
+    'Carthage',
+    '.bundle',
+    '.terraform',
+    '.terragrunt-cache',
+    # Framework build/cache outputs, alongside `dist` / `build` / `.next` /
+    # `.nuxt` / `target` / `out` above. `_build` covers Sphinx's generated HTML
+    # as well as Elixir's, and generated docs are the derivative-copy case
+    # again rather than a source of new knowledge.
+    '.turbo',
+    '.parcel-cache',
+    '.svelte-kit',
+    '.angular',
+    '.astro',
+    '.docusaurus',
+    '.vitepress',
+    '.output',
+    '.vercel',
+    '.netlify',
+    '.expo',
+    '.serverless',
+    '.gradle',
+    '.dart_tool',
+    '.stack-work',
+    '_build',
+    '.eggs',
+    '.nox',
+    'storybook-static',
 })
 
 # Cap on directory levels under repo_root the walker will descend.

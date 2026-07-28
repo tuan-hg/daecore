@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.coordinates import Origin
+from daecore.memory.coordinates import Attention, Origin
 from daecore.memory.native_import import (
     CONSENT_SCHEMA_VERSION,
     SOURCE_CLAUDE,
@@ -254,18 +254,17 @@ def test_import_tier_follows_classified_facet_not_declared(tmp_path, monkeypatch
 def test_import_reattributes_prior_claude_records_when_root_registered(
     tmp_path, monkeypatch,
 ):
-    # A record first imported unattributed (no project_root) is REPAIRED in
-    # place — same record, records_updated not a duplicate — when a re-import
-    # resolves the project root to a registered workspace.
+    # A record first imported unattributed is REPAIRED in place — same record,
+    # records_updated not a duplicate — once its root becomes a registered
+    # workspace. The unattributed state comes from importing BEFORE the
+    # workspace is registered: global discovery resolves attribution from the
+    # registry, so a root that is already registered is attributed on the
+    # first import and has nothing left to repair.
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     project = tmp_path / 'Test User' / 'sample-app'
     project.mkdir(parents=True)
-    register_workspace(WorkspaceEntry(
-        workspace_id='ws-sample', display_name='sample-app',
-        root_path=str(project),
-    ))
     claude_memory = (
         fake_home / '.claude' / 'projects' / _claude_project_dir_name(project) / 'memory'
     )
@@ -274,7 +273,15 @@ def test_import_reattributes_prior_claude_records_when_root_registered(
     cfg = _config(tmp_path)
 
     unattributed_source = discover_native_memory_sources(fake_home)[0]
+    assert unattributed_source.workspace_id is None, (
+        'an unregistered root must import unattributed'
+    )
     first = import_native_memory_sources(cfg, [unattributed_source])
+
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-sample', display_name='sample-app',
+        root_path=str(project),
+    ))
     repaired_source = discover_native_memory_sources(fake_home, project_root=project)[0]
     repaired = import_native_memory_sources(cfg, [repaired_source])
 
@@ -307,6 +314,312 @@ def test_import_idempotency_updates_changed_content(tmp_path, monkeypatch):
     assert third.records_updated == 1
     assert len(records) == 1
     assert records[0].content == 'Updated raw memory.'
+
+
+def test_global_discovery_attributes_each_project_to_its_own_workspace(
+    tmp_path, monkeypatch,
+):
+    """A global sweep must not stamp every project with one caller's workspace.
+
+    Attribution came from the passed-in `project_root`, so discovering all
+    projects at once (project_root=None) resolved every source to None and a
+    re-import would strip provenance from records that already had it.
+    """
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    roots = {}
+    for name in ('alpha', 'beta'):
+        root = tmp_path / name
+        root.mkdir()
+        roots[name] = root
+        memory = (fake_home / '.claude' / 'projects'
+                  / _claude_project_dir_name(root) / 'memory')
+        memory.mkdir(parents=True)
+        (memory / 'feedback_rules.md').write_text(f'{name} rule.', encoding='utf-8')
+
+    registry = SimpleNamespace(workspaces=(
+        SimpleNamespace(workspace_id='ws-alpha', root_path=str(roots['alpha'])),
+        SimpleNamespace(workspace_id='ws-beta', root_path=str(roots['beta'])),
+    ))
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry', lambda: registry,
+    )
+
+    sources = [s for s in ni.discover_native_memory_sources(fake_home)
+               if s.kind == SOURCE_CLAUDE]
+
+    by_ws = {s.workspace_id for s in sources}
+    assert by_ws == {'ws-alpha', 'ws-beta'}, (
+        f'each project keeps its own workspace; got {by_ws}'
+    )
+
+
+def test_global_discovery_attributes_nested_projects_by_containment(
+    tmp_path, monkeypatch,
+):
+    """Claude can open a nested project inside one registered workspace."""
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    workspace_root = tmp_path / 'daecore'
+    project_root = workspace_root / 'eval'
+    project_root.mkdir(parents=True)
+    memory = (
+        fake_home / '.claude' / 'projects'
+        / _claude_project_dir_name(project_root) / 'memory'
+    )
+    memory.mkdir(parents=True)
+    (memory / 'feedback_rules.md').write_text('Nested rule.', encoding='utf-8')
+    registry = SimpleNamespace(workspaces=(
+        SimpleNamespace(
+            workspace_id='ws-daecore',
+            root_path=str(workspace_root),
+        ),
+    ))
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry', lambda: registry,
+    )
+
+    sources = [
+        source
+        for source in ni.discover_native_memory_sources(fake_home)
+        if source.kind == SOURCE_CLAUDE
+    ]
+
+    assert [source.workspace_id for source in sources] == ['ws-daecore']
+
+
+def test_global_discovery_leaves_unregistered_projects_unattributed(
+    tmp_path, monkeypatch,
+):
+    """Attribution never invents identity for an unregistered root."""
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    root = tmp_path / 'unregistered'
+    root.mkdir()
+    memory = (fake_home / '.claude' / 'projects'
+              / _claude_project_dir_name(root) / 'memory')
+    memory.mkdir(parents=True)
+    (memory / 'feedback_rules.md').write_text('Rule.', encoding='utf-8')
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry',
+        lambda: SimpleNamespace(workspaces=()),
+    )
+
+    sources = [s for s in ni.discover_native_memory_sources(fake_home)
+               if s.kind == SOURCE_CLAUDE]
+
+    assert [s.workspace_id for s in sources] == [None]
+
+
+def test_consented_source_keeps_last_resolved_workspace_during_registry_failure(
+    tmp_path, monkeypatch,
+):
+    """A best-effort attribution probe must not erase durable provenance."""
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    workspace_root = tmp_path / 'daecore'
+    workspace_root.mkdir()
+    memory = (
+        fake_home / '.claude' / 'projects'
+        / _claude_project_dir_name(workspace_root) / 'memory'
+    )
+    memory.mkdir(parents=True)
+    (memory / 'feedback_rules.md').write_text('Stable rule.', encoding='utf-8')
+    registry = SimpleNamespace(workspaces=(
+        SimpleNamespace(
+            workspace_id='ws-daecore',
+            root_path=str(workspace_root),
+        ),
+    ))
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry', lambda: registry,
+    )
+    source = next(
+        source
+        for source in ni.discover_native_memory_sources(fake_home)
+        if source.kind == SOURCE_CLAUDE
+    )
+    assert source.workspace_id == 'ws-daecore'
+    ni.record_consent(source)
+
+    def _unavailable_registry():
+        raise OSError('registry temporarily unavailable')
+
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry', _unavailable_registry,
+    )
+
+    selected = ni.consented_native_memory_sources(fake_home)
+
+    assert [source.workspace_id for source in selected] == ['ws-daecore']
+
+
+def test_sync_reconciles_every_consented_project_not_just_the_cwd(
+    tmp_path, monkeypatch,
+):
+    """Imported memory is installation-global, so consent is not per-repo."""
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    for name in ('alpha', 'beta'):
+        root = tmp_path / name
+        root.mkdir()
+        memory = (fake_home / '.claude' / 'projects'
+                  / _claude_project_dir_name(root) / 'memory')
+        memory.mkdir(parents=True)
+        (memory / 'feedback_rules.md').write_text(f'{name} rule.', encoding='utf-8')
+    for source in ni.discover_native_memory_sources(fake_home):
+        ni.record_consent(source, enabled=True)
+
+    report = ni.sync_native_memory_sources(_config(tmp_path))
+
+    assert report.sources_selected >= 2, (
+        f'one run must cover both consented projects; got '
+        f'{report.sources_selected}'
+    )
+    contents = {r.content for r in MemoryStore(_config(tmp_path)).list_records()}
+    assert any('alpha' in c for c in contents)
+    assert any('beta' in c for c in contents)
+
+
+def test_confirm_detected_scopes_new_consent_but_keeps_global_reconciliation(
+    tmp_path, monkeypatch,
+):
+    """Explicit discovery is cwd-scoped; established consent is installation-wide."""
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    cfg = _config(tmp_path)
+    cfg.repo_root.mkdir()
+    roots = {
+        'local-new': cfg.repo_root,
+        'foreign-consented': tmp_path / 'foreign-consented',
+        'foreign-new': tmp_path / 'foreign-new',
+    }
+    for label, root in roots.items():
+        root.mkdir(exist_ok=True)
+        memory = (
+            fake_home / '.claude' / 'projects'
+            / _claude_project_dir_name(root) / 'memory'
+        )
+        memory.mkdir(parents=True)
+        (memory / 'feedback_rules.md').write_text(
+            f'{label} rule.', encoding='utf-8',
+        )
+
+    discovered = {
+        source.consent_key: source
+        for source in ni.discover_native_memory_sources(fake_home)
+    }
+    consented_key = (
+        f'imported:{SOURCE_CLAUDE}:'
+        f'{_claude_project_dir_name(roots["foreign-consented"])}'
+    )
+    local_key = (
+        f'imported:{SOURCE_CLAUDE}:'
+        f'{_claude_project_dir_name(roots["local-new"])}'
+    )
+    foreign_new_key = (
+        f'imported:{SOURCE_CLAUDE}:'
+        f'{_claude_project_dir_name(roots["foreign-new"])}'
+    )
+    ni.record_consent(discovered[consented_key], enabled=True)
+
+    report = ni.sync_native_memory_sources(cfg, confirm_detected=True)
+
+    state = ni.consent_state()
+    assert state[consented_key]['enabled'] is True
+    assert state[local_key]['enabled'] is True
+    assert foreign_new_key not in state
+    assert report.sources_selected == 2
+    contents = {r.content for r in MemoryStore(cfg).list_records()}
+    assert any('local-new rule' in content for content in contents)
+    assert any('foreign-consented rule' in content for content in contents)
+    assert not any('foreign-new rule' in content for content in contents)
+
+
+def test_consent_routes_do_not_scan_native_source_trees(tmp_path, monkeypatch):
+    """Per-event routing needs the ledger, not recursive installation discovery."""
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text('Durable note.', encoding='utf-8')
+    source = ni.discover_native_memory_sources(fake_home)[0]
+    ni.record_consent(source)
+    monkeypatch.setattr(
+        ni,
+        '_scan_importable_files',
+        lambda *_args, **_kwargs: pytest.fail(
+            'route lookup must not scan source contents',
+        ),
+    )
+
+    routes = ni.consented_native_memory_routes()
+
+    assert [(route.kind, route.path, route.files) for route in routes] == [
+        (SOURCE_CODEX, codex_memory, ()),
+    ]
+
+
+def test_resync_reestablishes_a_dormant_record_with_an_unchanged_source(
+    tmp_path, monkeypatch,
+):
+    """Seeing the chunk again proves the source is present, so the mirror is live.
+
+    The unchanged fast path used to skip on hash equality alone. That trapped a
+    dormant record permanently: nothing else clears dormancy, and an unchanged
+    file never reaches the rebuild path that re-stamps attention — so the record
+    stayed invisible to every default recall while its source sat on disk.
+    """
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text('Durable note.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    cfg = _config(tmp_path)
+
+    import_native_memory_sources(cfg, [source])
+
+    store = MemoryStore(cfg)
+    record = store.list_records(include_inactive=True)[0]
+    record.attention = Attention.DORMANT
+    store.update_many([record])
+    assert store.get(record.id).attention is Attention.DORMANT
+
+    # Same file, byte-identical, rediscovered exactly as a real re-sync would.
+    resync = import_native_memory_sources(
+        cfg, [discover_native_memory_sources(fake_home)[0]],
+    )
+
+    revived = MemoryStore(cfg).get(record.id)
+    assert revived.attention is not Attention.DORMANT
+    assert revived.content == 'Durable note.'
+    assert resync.skipped_unchanged == 0, (
+        'a dormant record must not be absorbed by the unchanged fast path'
+    )
+
+
+def test_resync_still_skips_an_unchanged_non_dormant_record(tmp_path, monkeypatch):
+    """The dormancy carve-out must not turn every re-sync into a rewrite."""
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text('Durable note.', encoding='utf-8')
+    cfg = _config(tmp_path)
+
+    import_native_memory_sources(cfg, [discover_native_memory_sources(fake_home)[0]])
+    again = import_native_memory_sources(
+        cfg, [discover_native_memory_sources(fake_home)[0]],
+    )
+
+    assert again.skipped_unchanged == 1
+    assert again.records_updated == 0
 
 
 def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch):
@@ -909,3 +1222,64 @@ def test_detach_refuses_plan_drift_and_restores_consent(tmp_path, monkeypatch):
 
     assert consent_state()['imported:codex']['enabled'] is True
     assert len(MemoryStore(cfg).list_records(include_inactive=True)) == 2
+
+
+def test_confirm_detected_never_reattaches_a_detached_source(tmp_path, monkeypatch):
+    """Detaching is an operator decision; sync must not quietly undo it.
+
+    `--confirm-detected` decided "newly detected" against the ENABLED source
+    list, so a detached family — absent from that list but emphatically not
+    undecided — looked new. One global sync then re-consented it and reimported
+    every record the operator had just removed.
+    """
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    root = tmp_path / 'alpha'
+    root.mkdir()
+    memory = (fake_home / '.claude' / 'projects'
+              / _claude_project_dir_name(root) / 'memory')
+    memory.mkdir(parents=True)
+    (memory / 'feedback_rules.md').write_text('alpha rule.', encoding='utf-8')
+    claude = [
+        s for s in ni.discover_native_memory_sources(fake_home)
+        if s.kind == SOURCE_CLAUDE
+    ]
+    assert claude, 'fixture must produce a Claude source'
+    for source in claude:
+        ni.record_consent(source, enabled=True)
+        ni._set_family_consent(source.consent_key, enabled=False)
+
+    report = ni.sync_native_memory_sources(
+        _config(tmp_path), confirm_detected=True,
+    )
+
+    assert report.sources_selected == 0, 'a detached family must stay detached'
+    state = ni.consent_state()
+    for source in claude:
+        assert state[source.consent_key]['enabled'] is False
+    contents = {r.content for r in MemoryStore(_config(tmp_path)).list_records()}
+    assert not any('alpha rule' in c for c in contents)
+
+
+def test_confirm_detected_still_consents_a_genuinely_new_source(tmp_path, monkeypatch):
+    """The verb must keep working for sources the ledger has never seen."""
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    cfg = _config(tmp_path)
+    root = cfg.repo_root
+    root.mkdir()
+    memory = (fake_home / '.claude' / 'projects'
+              / _claude_project_dir_name(root) / 'memory')
+    memory.mkdir(parents=True)
+    (memory / 'feedback_rules.md').write_text('beta rule.', encoding='utf-8')
+    assert not ni.consent_state(), 'ledger starts empty'
+
+    report = ni.sync_native_memory_sources(
+        cfg, confirm_detected=True,
+    )
+
+    assert report.sources_selected >= 1
+    contents = {r.content for r in MemoryStore(cfg).list_records()}
+    assert any('beta rule' in c for c in contents)

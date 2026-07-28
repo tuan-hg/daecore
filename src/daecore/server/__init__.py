@@ -112,6 +112,7 @@ from daecore.server.search import (
     _search_corpus_for_profile,
     _search_corpus_timeline,
     _search_history_merged,
+    _search_recall_channels,
     _search_source,
     _search_timeline_merged,
     _workspace_rowids_for,
@@ -208,6 +209,7 @@ from daecore.server.watcher import (
     _make_watcher_handler,
     _resolve_watch_specs,
     _start_file_watcher,
+    _start_native_memory_sync,
     _start_periodic_native_memory_sync,
     _watcher_supervisor,
     _workspace_config_map,
@@ -525,7 +527,7 @@ _admin_routes_registered = False
 # Re-exported here so existing imports (cli, tests, console-scripts) resolve.
 # ---------------------------------------------------------------------------
 from daecore.server.transport import (  # noqa: E402
-    _background_warmup,
+    _background_boot,
     _build_health_snapshot,
     _common_boot,
     _daecore_version_inline,

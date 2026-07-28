@@ -996,6 +996,74 @@ class CorpusFusedOrderTests(unittest.TestCase):
             self.assertNotIn("composite_score", item)
 
 
+class PrefetchedChannelAvailabilityTests(unittest.TestCase):
+    """A prefetched memory channel must distinguish EMPTY from ABSENT.
+
+    The fused caller supplies hits it already scored. An empty list means the
+    channel ran and nothing was relevant; None means the index carries no
+    projected memory rows, so the lexical scorer over the store is the only
+    way any record surfaces. Collapsing both to "empty" reported a fresh or
+    isolated store as a healthy hybrid result with zero degradation while its
+    records stayed invisible.
+    """
+
+    def _store_with_one_record(self, td, now):
+        store = MemoryStore(_config(Path(td)))
+        store.remember(
+            "Refresh rebuilds a new index generation beside the served one.",
+            tier=MemoryTier.LONG,
+            now=now,
+        )
+        return store
+
+    def test_absent_projection_falls_back_to_the_lexical_scorer(self):
+        now = datetime(2026, 7, 27, tzinfo=UTC)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            store = self._store_with_one_record(td, now)
+
+            context = retrieve_memory_context(
+                store, "index generation refresh", now=now, limit=5,
+                prefetched_hits=None, prefetched=True,
+            )
+
+            self.assertEqual(context["ranking_pipeline"], "memory_lexical_fallback")
+            self.assertEqual(context["degradation_reason"], "no_memory_index_rows")
+            self.assertTrue(context["items"], "store records must still surface")
+
+    def test_empty_prefetch_is_a_real_zero_result_not_a_fallback(self):
+        now = datetime(2026, 7, 27, tzinfo=UTC)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            store = self._store_with_one_record(td, now)
+
+            context = retrieve_memory_context(
+                store, "utterly unrelated vocabulary", now=now, limit=5,
+                prefetched_hits=[], prefetched=True,
+            )
+
+            self.assertEqual(context["ranking_pipeline"], "memory_hybrid")
+            self.assertIsNone(context["degradation_reason"])
+
+    def test_prefetched_hits_are_carried_without_a_second_retrieval(self):
+        now = datetime(2026, 7, 27, tzinfo=UTC)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            store = self._store_with_one_record(td, now)
+            record = store.list_records()[0]
+
+            context = retrieve_memory_context(
+                store, "anything at all", now=now, limit=5,
+                prefetched_hits=[MemorySearchHit(
+                    record=record, score=0.77, reasons=["hybrid=0.7700"],
+                )],
+                prefetched=True,
+            )
+
+            self.assertEqual(context["ranking_pipeline"], "memory_hybrid")
+            self.assertIsNone(context["degradation_reason"])
+            self.assertEqual(
+                [item["memory_id"] for item in context["items"]], [record.id],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
 

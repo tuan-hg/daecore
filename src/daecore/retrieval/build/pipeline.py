@@ -163,6 +163,41 @@ def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> boo
     )
 
 
+def _carry_classifier_anchor(conn, serving) -> None:
+    """Carry the served generation's classifier anchor into the new one.
+
+    ``classifier_version`` records the classifier the STORED DATA was stamped
+    with. Only ``memory reclassify --all`` moves it, and it writes the index
+    and the store together so the reconcile registry can compare them.
+
+    A build publishes a fresh database, so without this the anchor is simply
+    absent from every new generation: the index side reads ``None``, the store
+    side still holds its value, and `_resolve_classifier_fingerprint`'s
+    split-brain rule collapses the mismatch to ``None`` — which can never equal
+    the package version. Every refresh then demands a full store-wide restamp
+    that nothing actually needs, and running that restamp only re-anchors the
+    CURRENT generation, so the next refresh asks again.
+
+    Carrying it forward is deliberate, and writing the LIVE bundle version here
+    would be wrong: that would assert the data had been restamped by this build,
+    silencing the detector exactly when a genuine classifier change means a
+    restamp is due. A build re-stamps corpus facets but never rewrites stored
+    memory records, so the anchor must keep moving only with `reclassify --all`.
+
+    Absent on the serving side (first build, or a generation published before
+    this carry-forward existed) leaves it absent — that reads as drift, which
+    is the safe direction: it asks for a reconcile rather than claiming one.
+    """
+    if serving is None:
+        return
+    try:
+        anchor = storage.get_meta(serving, 'classifier_version')
+    except Exception:  # noqa: BLE001 — a probe failure must not fail the build
+        return
+    if anchor:
+        storage.set_meta(conn, 'classifier_version', anchor)
+
+
 def _project_memories(
     conn,
     *,
@@ -188,7 +223,17 @@ def _project_memories(
         return project_memory_records(
             conn,
             serving=cache_source,
-            record_batches=store.iter_record_batches(batch_size=256),
+            # `include_inactive=True` hands the projector EVERY record and lets
+            # `_projectable` decide — it admits exactly `is_current and not
+            # scanner_flagged`, which is the index's membership contract.
+            # The reader's default drops DORMANT records, and dormancy is an
+            # attention state, not a liveness one: recall exposes dormant rows
+            # through `include_dormant=True`, so filtering them out here left
+            # that flag pointing at rows the index no longer carried. Retired
+            # revisions are still excluded — by `_projectable`, one layer down.
+            record_batches=store.iter_record_batches(
+                include_inactive=True, batch_size=256,
+            ),
             embedder=embedder,
             embedder_factory=lambda: ix.make_embedder(
                 providers=ix._embedder_providers(),
@@ -556,6 +601,7 @@ def run_candidate_pipeline(
                 contract.embedding_sha256,
             )
             storage.set_meta(conn, "facet_semantic_sha256", contract.facet_sha256)
+            _carry_classifier_anchor(conn, serving)
             storage.set_meta(
                 conn,
                 "memory_projection_status",

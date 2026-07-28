@@ -12,6 +12,7 @@ and re-exported from daecore.server.__init__ for test access.
 from __future__ import annotations
 
 import uuid as _uuid_mod
+from dataclasses import dataclass
 from datetime import UTC
 
 from daecore.agentic import attach_evidence
@@ -236,6 +237,65 @@ def _search_source(
     return attach_evidence(raw[:top_k], config, pipeline='hybrid_rerank')
 
 
+@dataclass(frozen=True)
+class _CorpusRecallPolicy:
+    """Shared corpus membership and ranking policy for recall operations."""
+
+    rowids: set[int]
+    top_k: int
+    top_n: int
+    oci_context: object
+    oci_config: object
+    local_workspace_ids: tuple[str, ...] | None
+    foreign_floor: float | None
+
+
+_CORPUS_RECALL_PIPELINE = 'facet_rerank'
+
+
+def _corpus_recall_policy(
+    searcher,
+    config,
+    *,
+    content_types=None,
+    profile_facet=None,
+    tool_name=None,
+    reconstitute: bool,
+    top_k: int,
+    top_n: int,
+    workspace_ids=None,
+    local_workspace_ids=None,
+    foreign_floor=None,
+) -> _CorpusRecallPolicy:
+    """Resolve the corpus policy shared by single- and fused-channel recall."""
+    from daecore.retrieval.oci_ranker import OPERATION_COEFFICIENTS, QueryContext
+
+    rowids = searcher._rowids_for_facets(
+        content_types,
+        corpus_state='live',
+    )
+    workspace_rowids = _workspace_rowids_for(workspace_ids, config)
+    if workspace_rowids is not None:
+        rowids = rowids & workspace_rowids
+    facet = profile_facet or (
+        content_types[0]
+        if content_types and len(content_types) == 1
+        else None
+    )
+    inner_top_k = max(top_k * 3, top_k + 10) if reconstitute else top_k
+    return _CorpusRecallPolicy(
+        rowids=rowids,
+        top_k=inner_top_k,
+        top_n=max(top_n, inner_top_k),
+        oci_context=QueryContext(facet=facet, tool=tool_name),
+        oci_config=searcher._oci_rank_config(
+            per_tool=OPERATION_COEFFICIENTS,
+        ),
+        local_workspace_ids=local_workspace_ids,
+        foreign_floor=foreign_floor,
+    )
+
+
 def _search_corpus_by_facets(
     query_text: str,
     query_embedding,
@@ -271,50 +331,276 @@ def _search_corpus_by_facets(
     """
     import daecore.server as _s
 
-    config = _s._get_config()
-    # Corpus ownership is structural: projected store records carry memory_id.
-    # Only LIVE corpus is recallable as current guidance — sealed/terminal
-    # revisions stay out of every recall channel.
-    facet_rowids = _s._get_searcher()._rowids_for_facets(
-        content_types, corpus_state='live',
-    )
-    if not facet_rowids:
-        return []
-    from daecore.retrieval.oci_ranker import OPERATION_COEFFICIENTS, QueryContext
-
-    # The operation's facet is a soft coordinate (the OCI re-rank weight), not a
-    # membership gate; a single explicit content_type is the diagnostic fallback.
-    facet = profile_facet or (
-        content_types[0]
-        if content_types and len(content_types) == 1
-        else None
-    )
-    inner_top_k = max(top_k * 3, top_k + 10) if reconstitute else top_k
     searcher = _s._get_searcher()
+    config = _s._get_config()
+    policy = _corpus_recall_policy(
+        searcher,
+        config,
+        content_types=content_types,
+        profile_facet=profile_facet,
+        tool_name=tool_name,
+        reconstitute=reconstitute,
+        top_k=top_k,
+        top_n=top_n,
+        workspace_ids=workspace_ids,
+        local_workspace_ids=local_workspace_ids,
+        foreign_floor=foreign_floor,
+    )
+    if not policy.rowids:
+        return []
     raw = searcher.hybrid_search(
         query_text,
         query_embedding,
-        top_k=inner_top_k,
-        top_n=max(top_n, inner_top_k),
+        top_k=policy.top_k,
+        top_n=policy.top_n,
         dense_threshold=dense_threshold,
         fusion=config.fusion.mode,
         alpha=config.fusion.alpha,
         query_variants=_query_variant_pairs(query_text, query_embedding),
-        facet_rowids=facet_rowids,
-        workspace_rowids=_workspace_rowids_for(workspace_ids, config),
-        local_workspace_ids=local_workspace_ids,
-        foreign_floor=foreign_floor,
-        oci_context=QueryContext(facet=facet, tool=tool_name),
-        # Per-op facet weight (lambda) scoped to THIS full-pool operation path
-        # only. The reflex source-profile path keeps the global default, so the
-        # shared `recall_decisions` name cannot cross-contaminate; a null or
-        # non-operation tool_name degrades to the default weight.
-        oci_config=searcher._oci_rank_config(per_tool=OPERATION_COEFFICIENTS),
+        facet_rowids=policy.rowids,
+        local_workspace_ids=policy.local_workspace_ids,
+        foreign_floor=policy.foreign_floor,
+        oci_context=policy.oci_context,
+        oci_config=policy.oci_config,
     )
     if reconstitute:
         from daecore.retrieval.reconstitution import reconstitute_errors_entries
         raw = reconstitute_errors_entries(raw)
-    return attach_evidence(list(raw[:top_k]), config, pipeline='facet_rerank')
+    return attach_evidence(
+        list(raw[:top_k]),
+        config,
+        pipeline=_CORPUS_RECALL_PIPELINE,
+    )
+
+
+def _search_recall_channels(
+    query_text: str,
+    query_embedding,
+    *,
+    profile_facet=None,
+    tool_name=None,
+    reconstitute: bool = False,
+    budget: int,
+    dense_threshold: float,
+    workspace_ids=None,
+    local_workspace_ids=None,
+    foreign_floor=None,
+    include_candidates: bool = True,
+    include_dormant: bool = False,
+):
+    """Rank corpus and store memory for one recall through ONE rerank pass.
+
+    Returns ``(corpus_results, memory_hits, memory_fused_rank)``, where
+    ``memory_hits`` is None when the index carries no projected memory rows at
+    all — absence of the channel, which the composer answers by falling back to
+    the lexical scorer over the store, as distinct from an empty list meaning
+    the channel ran and found nothing. Replaces the
+    pair of independent `hybrid_search` invocations — `_search_corpus_by_facets`
+    plus the memory channel's own call inside `retrieve_memory_context` — that
+    ran the lexical/dense lanes and the cross-encoder once per channel and left
+    the two channels' scores on incomparable scales.
+
+    Each channel keeps its own ranking policy: corpus carries the operation's
+    facet as a soft coordinate weight and the workspace posture; memory ranks on
+    relevance alone (coordinate ranking off, no workspace priors), so its
+    candidates, scores, and order stay workspace-invariant by construction.
+    Store-side lifecycle gating stays downstream in `retrieve_memory_context` —
+    only retrieval moves here.
+    """
+    import daecore.server as _s
+    from daecore.retrieval.channel_fusion import RerankChannel
+
+    config = _s._get_config()
+    searcher = _s._get_searcher()
+    corpus_policy = _corpus_recall_policy(
+        searcher,
+        config,
+        profile_facet=profile_facet,
+        tool_name=tool_name,
+        reconstitute=reconstitute,
+        top_k=budget,
+        top_n=min(max(budget * 5, 50), _MCP_MAX_RESULTS),
+        workspace_ids=workspace_ids,
+        local_workspace_ids=local_workspace_ids,
+        foreign_floor=foreign_floor,
+    )
+    memory_rowids = searcher._rowids_for_memory(
+        include_candidates=include_candidates,
+        include_dormant=include_dormant,
+    )
+
+    from daecore.retrieval.oci_ranker import OciRankConfig
+
+    # The index row can lag the live store by one outbox hop. Preserve the
+    # historical 4x candidate headroom so lifecycle-invalid rows do not occupy
+    # the whole memory pool, while `rerank_top_k=budget` keeps that padding
+    # from recreating the retired 160-pair cross-encoder pass.
+    memory_top_k = max(budget * 4, budget)
+    channels = [
+        RerankChannel(
+            name='corpus',
+            rowids=corpus_policy.rowids,
+            top_k=corpus_policy.top_k,
+            rerank_top_k=budget,
+            dense_threshold=dense_threshold,
+            oci_context=corpus_policy.oci_context,
+            oci_config=corpus_policy.oci_config,
+            local_workspace_ids=corpus_policy.local_workspace_ids,
+            foreign_floor=corpus_policy.foreign_floor,
+        ),
+        RerankChannel(
+            name='memory',
+            rowids=memory_rowids,
+            top_k=memory_top_k,
+            rerank_top_k=budget,
+            # The memory channel carries pure query relevance: no coordinate
+            # policy and no workspace prior, so its order is workspace-invariant.
+            dense_threshold=None,
+            oci_config=OciRankConfig(mode='off'),
+        ),
+    ]
+    ranked = searcher.fused_channel_search(
+        query_text,
+        query_embedding,
+        channels=channels,
+        budget=budget,
+        # Candidate admission must be at least as deep as every channel's
+        # downstream pool. The public result cap does not cap internal
+        # reconstitution/lifecycle headroom.
+        top_n=max(
+            corpus_policy.top_n,
+            memory_top_k,
+        ),
+        fusion=config.fusion.mode,
+        alpha=config.fusion.alpha,
+        query_variants=_query_variant_pairs(query_text, query_embedding),
+    )
+
+    expansion_metadata = getattr(ranked, 'expansion_metadata', None)
+    corpus_results = ranked.get('corpus', [])
+    if reconstitute:
+        from daecore.retrieval.reconstitution import reconstitute_errors_entries
+        corpus_results = reconstitute_errors_entries(corpus_results)
+    corpus_results = attach_evidence(
+        list(corpus_results),
+        config,
+        pipeline=_CORPUS_RECALL_PIPELINE,
+    )
+    # Match ``hybrid_search``'s list contract while carrying the fused pass's
+    # adaptive decision through reconstitution and evidence attachment.
+    from daecore.retrieval.searcher import SearchResults
+    corpus_results = SearchResults(
+        corpus_results,
+        expansion_metadata=expansion_metadata,
+    )
+
+    if not memory_rowids:
+        # Nothing was projected for the memory channel to rank, so the fused
+        # pass says nothing about it. Reporting `[]` here would claim the
+        # channel ran and found nothing relevant, which is what made a fresh
+        # or isolated store look healthy while its records stayed invisible.
+        return corpus_results, None, {}
+    memory_hits, memory_fused_rank = _memory_hits_from_rows(
+        ranked.get('memory', []),
+        query=query_text,
+        limit=budget,
+        include_candidates=include_candidates,
+        include_dormant=include_dormant,
+    )
+    return corpus_results, memory_hits, memory_fused_rank
+
+
+def _memory_hits_from_rows(
+    rows: list[dict],
+    *,
+    query: str,
+    limit: int,
+    include_candidates: bool,
+    include_dormant: bool,
+):
+    """Convert fused memory result rows into store-backed search hits.
+
+    Returns ``(hits, fused_rank_by_memory_id)``. Governance decisions read the
+    STORE copy, never the index row — the projection can lag the record by one
+    outbox hop — so each row is hydrated by id. If any projected row cannot be
+    hydrated, union the live store's lexical recovery path exactly as the
+    pre-fusion ``hybrid_memory_hits`` path did. This recovers records stranded
+    off the served generation without running a second index or reranker pass.
+
+    ``hits`` is None when the store cannot be opened at all. A locked, corrupt,
+    or unprovisioned store is a fact about the memory channel and must never
+    take an otherwise healthy corpus recall down with it — the corpus results
+    are already computed by the time this runs.
+    """
+    import daecore.server as _s
+    from daecore.memory.search import MemorySearchHit
+
+    # No rows to hydrate needs no store. Opening one anyway made a broken store
+    # fail a recall that had nothing to ask of it.
+    if not rows:
+        return [], {}
+    try:
+        store = _s._get_memory_store()
+    except Exception:  # noqa: BLE001 — corpus recall survives a broken store
+        return None, {}
+    hits: list[MemorySearchHit] = []
+    fused_rank: dict[str, int] = {}
+    seen: set[str] = set()
+    missed = False
+    for row in rows:
+        memory_id = row.get('memory_id')
+        if not memory_id:
+            continue
+        try:
+            record = store.get(memory_id)
+        except Exception:  # noqa: BLE001 — one unreadable record is not an outage
+            missed = True
+            continue
+        if record is None:
+            missed = True
+            continue
+        score = float(row.get('score') or 0.0)
+        rank = row.get('fused_rank')
+        if rank is not None:
+            fused_rank[memory_id] = int(rank)
+        hits.append(MemorySearchHit(
+            record=record,
+            score=round(score, 6),
+            reasons=[
+                f'hybrid={score:.4f}',
+                f'tier={record.tier.value}',
+                (
+                    f'facet_confidence={record.facet_confidence:.2f}'
+                    if record.facet_confidence is not None
+                    else 'facet_confidence=null'
+                ),
+            ],
+        ))
+        seen.add(record.id)
+    if missed:
+        from daecore.memory.search import search_memory
+
+        try:
+            recovered = search_memory(
+                store,
+                query,
+                limit=(
+                    None
+                    if not include_candidates
+                    else max(limit * 4, limit)
+                ),
+                include_dormant=include_dormant,
+            )
+            for hit in recovered:
+                if hit.record.id in seen:
+                    continue
+                hits.append(hit)
+                seen.add(hit.record.id)
+        except Exception:
+            # A recovery scan is optional degraded coverage. One unreadable
+            # record or scan must not take the already-ranked corpus down.
+            pass
+    return hits, fused_rank
 
 
 def _order_timeline_hits(

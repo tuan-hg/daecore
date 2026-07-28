@@ -1,0 +1,146 @@
+"""The index must carry every projectable memory record — dormant included.
+
+Dormancy is an ATTENTION state, not a liveness one. Recall exposes dormant rows
+through `include_dormant=True`, so a build that filters them out leaves that
+flag pointing at rows the index no longer carries — a silent capability loss
+that no error surfaces. Retired revisions are the only records the index drops.
+
+The defect this pins lived at the CALL SITE, not in the projector: the store's
+batch reader excludes dormant records by default, so the pipeline received a
+pre-filtered stream and `_projectable` never saw them. Testing the projector
+alone would have stayed green.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import numpy as np
+
+from daecore import storage
+from daecore.memory.coordinates import Attention
+from daecore.memory.schema import MemoryRecord, MemoryTier, memory_id
+from daecore.retrieval.build.memory import _projectable, project_memory_records
+
+DIM = 8
+
+
+def _record(content: str, attention: Attention, *, current: bool = True) -> MemoryRecord:
+    # `is_current` is derived (invalid_at is None and superseded_by is None),
+    # so a retired revision is built by giving it a successor.
+    extra = {} if current else {
+        'superseded_by': memory_id(f'{content} successor'),
+        'superseded_at': datetime(2026, 7, 1, tzinfo=UTC),
+    }
+    return MemoryRecord(
+        id=memory_id(content),
+        content=content,
+        tier=MemoryTier.LONG,
+        attention=attention,
+        content_types=["observation"],
+        **extra,
+    )
+
+
+class _Embedder:
+    def embed(self, texts, *, batch_size, parallel):
+        del batch_size, parallel
+        return iter(np.asarray([0.5] * DIM, dtype=np.float32) for _ in texts)
+
+
+def _indexed_memory_ids(conn) -> set[str]:
+    return {
+        row[0] for row in conn.execute(
+            "SELECT memory_id FROM chunks WHERE memory_id IS NOT NULL"
+        ).fetchall()
+    }
+
+
+def test_projectable_admits_dormant_and_excludes_only_retired_or_flagged():
+    established = _record("established note", Attention.ESTABLISHED)
+    candidate = _record("candidate note", Attention.CANDIDATE)
+    dormant = _record("dormant note", Attention.DORMANT)
+    retired = _record("retired note", Attention.ESTABLISHED, current=False)
+    flagged = _record("flagged note", Attention.ESTABLISHED)
+    flagged.metadata["scanner_flagged"] = True
+
+    kept = {r.id for r in _projectable(
+        [established, candidate, dormant, retired, flagged],
+    )}
+
+    assert dormant.id in kept, 'dormant is an attention state, not a liveness one'
+    assert {established.id, candidate.id} <= kept
+    assert retired.id not in kept
+    assert flagged.id not in kept
+
+
+def test_build_projects_dormant_records_into_the_index(tmp_path):
+    candidate_db = storage.open_db(tmp_path / "candidate.db")
+    storage.init_schema(candidate_db, embed_dim=DIM)
+
+    established = _record("established note", Attention.ESTABLISHED)
+    dormant = _record("dormant note", Attention.DORMANT)
+    retired = _record("retired note", Attention.ESTABLISHED, current=False)
+
+    project_memory_records(
+        candidate_db,
+        serving=None,
+        record_batches=iter([[established, dormant, retired]]),
+        embedder=_Embedder(),
+        embed_batch_size=8,
+        now_epoch=1,
+    )
+
+    indexed = _indexed_memory_ids(candidate_db)
+    assert dormant.id in indexed, (
+        'a dormant record must reach the index or `include_dormant=True` '
+        'recall silently returns nothing for it'
+    )
+    assert established.id in indexed
+    assert retired.id not in indexed
+
+
+def test_pipeline_requests_every_record_from_the_store(monkeypatch):
+    """The call site must not pre-filter — `_projectable` owns membership.
+
+    The store's reader drops dormant records unless `include_inactive=True`;
+    asking for the default stream is exactly how the dormant population went
+    missing from a published generation.
+    """
+    import daecore.memory as memory_pkg
+    from daecore.retrieval.build import pipeline
+
+    seen: dict = {}
+
+    class _Store:
+        def iter_record_batches(self, *, include_inactive=False, batch_size=256):
+            del batch_size
+            seen['include_inactive'] = include_inactive
+            return iter([])
+
+        def close(self):
+            pass
+
+    # `MemoryStore` is imported inside the function, so the patch has to land on
+    # the module it is imported FROM, not on the pipeline module.
+    monkeypatch.setattr(memory_pkg, 'MemoryStore', lambda _cfg: _Store())
+    monkeypatch.setattr(
+        pipeline, 'project_memory_records',
+        lambda *a, **kwargs: list(kwargs['record_batches']) and None,
+    )
+    monkeypatch.setattr(
+        pipeline, '_serving_vectors_compatible', lambda *a, **k: False,
+    )
+
+    pipeline._project_memories(
+        None,
+        serving=None,
+        root_config=object(),
+        contract=object(),
+        embedder=None,
+        now_epoch=1,
+        reuse_inference_artifacts=False,
+    )
+
+    assert seen.get('include_inactive') is True, (
+        'the build must request every record and let `_projectable` filter'
+    )

@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -416,6 +416,17 @@ def consented_native_memory_sources(
             continue
         source = by_key.get(consent_key)
         if source is not None:
+            # Registry attribution is best-effort. A transient read failure (or
+            # an temporarily absent registration) must not turn a successfully
+            # resolved, consented source into unattributed data on the next
+            # automatic sync. Keep the last durable provenance until a newer
+            # non-null resolution supersedes it.
+            prior_workspace = entry.get('workspace_id')
+            if source.workspace_id is None and prior_workspace:
+                source = replace(
+                    source,
+                    workspace_id=str(prior_workspace),
+                )
             out.append(source)
             continue
         source_path = entry.get('source_path')
@@ -435,6 +446,51 @@ def consented_native_memory_sources(
     return out
 
 
+def consented_native_memory_routes() -> list[NativeMemorySource]:
+    """Return enabled source roots from consent without source discovery.
+
+    File-event routing needs only the consent unit's kind and root path. Full
+    discovery recursively scans every native source and consults the workspace
+    registry, so doing it for each filesystem notification is needlessly
+    expensive. These intentionally file-empty descriptors must be refreshed
+    immediately before import.
+    """
+
+    routes: list[NativeMemorySource] = []
+    for consent_key, entry in sorted(consent_state().items()):
+        if entry.get('enabled') is not True:
+            continue
+        kind = str(entry.get('kind') or '')
+        source_path = entry.get('source_path')
+        if kind not in {SOURCE_CLAUDE, SOURCE_CODEX} or not source_path:
+            continue
+        path = Path(str(source_path)).expanduser()
+        try:
+            readable = path.is_dir()
+        except OSError:
+            readable = False
+        routes.append(NativeMemorySource(
+            kind=kind,
+            path=path,
+            files=(),
+            consent_key=consent_key,
+            workspace_id=(
+                str(entry['workspace_id']) if entry.get('workspace_id') else None
+            ),
+            readable=readable,
+        ))
+    return routes
+
+
+def refresh_native_memory_source(
+    source: NativeMemorySource,
+) -> NativeMemorySource:
+    """Refresh one consent route's current files immediately before import."""
+
+    files, readable = _scan_importable_files(source.path, source.kind)
+    return replace(source, files=tuple(files), readable=readable)
+
+
 def sync_native_memory_sources(
     config_or_root: Any,
     *,
@@ -450,24 +506,46 @@ def sync_native_memory_sources(
     are consented and imported as the operator's explicit CLI action.
     """
     cfg = _memory_store_config(config_or_root)
-    root = project_root or getattr(cfg, 'repo_root', None)
+    # Reconciliation is global by default. Generated and imported memory is
+    # installation-global — `workspace_id` is provenance, not a scope — so
+    # every already-consented source remains synchronized regardless of cwd.
+    # Explicit consent is narrower: `--confirm-detected` authorizes newly
+    # discovered Claude memory only for the calling repo. Conflating those
+    # scopes made one project command consent every Claude source on the host.
+    root = Path(project_root) if project_root is not None else None
     discovered = discover_native_memory_sources(
         home_dir,
-        project_root=Path(root) if root is not None else None,
+        project_root=root,
         include_empty=True,
     )
     selected = consented_native_memory_sources(
         home_dir,
-        project_root=Path(root) if root is not None else None,
+        project_root=root,
     )
-    selected_keys = {source.consent_key for source in selected}
     if confirm_detected:
-        for source in discovered:
-            if source.consent_key in selected_keys or not source.files:
+        consent_root = root or Path(cfg.repo_root)
+        confirmable = (
+            discovered
+            if root is not None
+            else discover_native_memory_sources(
+                home_dir,
+                project_root=consent_root,
+                include_empty=True,
+            )
+        )
+        # "Newly detected" is decided against the FULL consent ledger, not the
+        # enabled subset. A detached family is absent from `selected` but is
+        # emphatically not undecided — reading `selected` made every detached
+        # source look new, so one `--confirm-detected` sync re-consented and
+        # reimported exactly what an operator had detached. Re-attaching is a
+        # deliberate act with its own verb; it is never a side effect of sync.
+        known_keys = set(consent_state())
+        for source in confirmable:
+            if source.consent_key in known_keys or not source.files:
                 continue
             record_consent(source, enabled=True)
             selected.append(source)
-            selected_keys.add(source.consent_key)
+            known_keys.add(source.consent_key)
     if not selected:
         return NativeImportReport(
             sources_detected=len(discovered),
@@ -636,6 +714,9 @@ def record_import_complete(source: NativeMemorySource) -> None:
             return
         entry = dict(entry)
         entry['last_indexed_at'] = _utc_now()
+        entry['source_path'] = str(source.path)
+        if source.workspace_id is not None:
+            entry['workspace_id'] = source.workspace_id
         entries[source.consent_key] = entry
         _save_consent_entries(entries)
 
@@ -760,6 +841,11 @@ def _discover_claude_sources(
     expected_project_dir = (
         _encode_claude_project_dir(project_root) if project_root is not None else None
     )
+    # Only needed for the global sweep; skip the registry read when one root
+    # was named, since that root resolves directly below.
+    registered_workspaces = (
+        () if project_root is not None else _claude_project_workspaces()
+    )
     sources: list[NativeMemorySource] = []
     for project_dir in sorted(p for p in projects_root.iterdir() if p.is_dir()):
         if (
@@ -777,7 +863,14 @@ def _discover_claude_sources(
                 kind=SOURCE_CLAUDE,
                 path=memory_dir,
                 files=tuple(files),
-                workspace_id=_workspace_id_for_root(project_root),
+                workspace_id=(
+                    _workspace_id_for_root(project_root)
+                    if project_root is not None
+                    else _workspace_id_for_claude_project(
+                        encoded_project,
+                        registered_workspaces,
+                    )
+                ),
                 consent_key=f'imported:{SOURCE_CLAUDE}:{encoded_project}',
                 readable=readable,
             ))
@@ -1070,9 +1163,17 @@ def _import_chunk(
     record_id = _native_record_id(source, item, chunk)
     existing = store.get(record_id)
     prior = existing
+    # A DORMANT record is deliberately not "unchanged": seeing its chunk again
+    # is positive proof the source is present, and a mirror's liveness follows
+    # its source. Skipping here on hash equality alone traps such a record
+    # forever — nothing else clears dormancy, and an unchanged file never takes
+    # the rebuild path below that would re-stamp attention. Guard on "not
+    # dormant" rather than "is established": imports legitimately sit in
+    # `candidate`, and demanding ESTABLISHED here would rewrite them every sync.
     if (
         existing
         and existing.is_current
+        and existing.attention is not Attention.DORMANT
         and existing.metadata.get('_daecore_content_hash') == content_hash
         and existing.metadata.get('_daecore_chunk_hash') == chunk.chunk_hash
         and existing.workspace_id == source.workspace_id
@@ -1344,6 +1445,90 @@ def _encode_claude_project_dir(project_root: Path) -> str:
     return ''.join('-' if char in {':', '\\', '/', ' '} else char for char in text)
 
 
+def _claude_project_workspaces() -> tuple[tuple[str, Path, str], ...]:
+    """Registered roots prepared for Claude project-dir attribution.
+
+    A global sweep visits every consented project dir at once, so attribution
+    has to follow the dir being scanned rather than one caller-supplied root —
+    resolving against a single root would stamp every project with that root's
+    workspace, or with None when there is no root at all.
+
+    The encoded root is kept beside the real root. Exact matches are cheap;
+    nested projects are verified against real descendants before inheriting a
+    workspace, because Claude's encoding is lossy and a string-prefix match
+    alone can confuse a sibling path with a child path.
+    """
+    try:
+        from daecore.workspace.registry import load_registry
+
+        entries = [
+            (
+                _encode_claude_project_dir(Path(entry.root_path)).lower(),
+                Path(entry.root_path).expanduser().resolve(),
+                entry.workspace_id,
+            )
+            for entry in load_registry().workspaces
+            if entry.root_path
+        ]
+        return tuple(sorted(entries, key=lambda item: len(item[0]), reverse=True))
+    except Exception:  # noqa: BLE001 — attribution is best-effort provenance
+        return ()
+
+
+def _workspace_id_for_claude_project(
+    encoded_project: str,
+    workspaces: tuple[tuple[str, Path, str], ...],
+) -> str | None:
+    """Resolve one encoded Claude project without inventing containment."""
+    target = encoded_project.lower()
+    for encoded_root, root, workspace_id in workspaces:
+        if target == encoded_root:
+            return workspace_id
+        if (
+            target.startswith(f'{encoded_root}-')
+            and _encoded_descendant_exists(root, target)
+        ):
+            return workspace_id
+    return None
+
+
+def _encoded_descendant_exists(root: Path, target: str) -> bool:
+    """Return whether a real descendant of ``root`` has ``target`` encoding.
+
+    Only branches whose encoded path is a prefix of the target are visited, so
+    this does not turn native-memory discovery into a recursive workspace scan.
+    """
+    try:
+        resolved_root = root.resolve()
+    except OSError:
+        return False
+    pending = [resolved_root]
+    seen = {resolved_root}
+    while pending:
+        current = pending.pop()
+        try:
+            children = current.iterdir()
+        except OSError:
+            continue
+        for child in children:
+            try:
+                if not child.is_dir():
+                    continue
+                resolved = child.resolve()
+                resolved.relative_to(resolved_root)
+            except (OSError, ValueError):
+                continue
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            encoded = _encode_claude_project_dir(resolved).lower()
+            if encoded == target:
+                return True
+            if target.startswith(f'{encoded}-'):
+                pending.append(resolved)
+    return False
+
+
 def _workspace_id_for_root(project_root: Path | None) -> str | None:
     """The registered workspace containing ``project_root``, or None.
 
@@ -1461,6 +1646,7 @@ __all__ = [
     'SOURCE_CLAUDE',
     'SOURCE_CODEX',
     'consent_state',
+    'consented_native_memory_routes',
     'consented_native_memory_sources',
     'detach_native_import_family',
     'discover_native_memory_sources',
@@ -1473,6 +1659,7 @@ __all__ = [
     'read_import_tombstones',
     'record_consent',
     'record_import_complete',
+    'refresh_native_memory_source',
     'sync_native_memory_sources',
     'write_import_tombstone',
     'write_import_tombstones_for_records',

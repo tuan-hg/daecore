@@ -122,8 +122,10 @@ def test_memory_cleanup_failure_aborts_candidate_pipeline(monkeypatch, tmp_path:
         def __init__(self, _config):
             pass
 
-        def iter_record_batches(self, *, batch_size):
-            del batch_size
+        def iter_record_batches(self, *, include_inactive=False, batch_size):
+            # Mirrors the real signature: the build asks for every record and
+            # lets `_projectable` decide membership.
+            del include_inactive, batch_size
             return iter(())
 
         def close(self):

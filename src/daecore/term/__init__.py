@@ -449,6 +449,28 @@ def _resume_lifecycle_rail(token) -> None:
         rail._resume_after_output()
 
 
+# Columns the live state row spends on everything EXCEPT the description, so a
+# description sized against this always fits one physical row:
+#
+#   │ ⠋ <description> 12m 34s
+#   ^ ^ ^            ^^      ^
+#   | | |            ||      `- elapsed, up to 7 cells ("12m 34s", `_fmt_secs`)
+#   | | |            |`-------- Rich's inter-column space
+#   | | `--------------------- spinner glyph + its inter-column space
+#   | `----------------------- `│` prefix + its inter-column space
+#   `------------------------- plus the terminal's final cell, which
+#                              `_start_state_line` deliberately leaves unused
+#
+# 1+1 (prefix) + 1+1 (spinner) + 1 (separator) + 7 (clock) + 1 (final cell) = 13.
+#
+# Under-reserving here is not a cosmetic rounding error. The row overflows the
+# real terminal width, the terminal soft-wraps it onto a second physical line,
+# and a one-row Live then erases only the row it believes it drew — so every
+# repaint lands on a NEW line and the spinner scrolls the screen instead of
+# animating in place.
+_LIVE_ROW_CHROME = 13
+
+
 class LifecycleRail:
     """Connected lifecycle register for staged or mutating foreground verbs.
 
@@ -554,7 +576,7 @@ class LifecycleRail:
         body = label
         if detail:
             body += f' {glyph("—", self._s)} {detail}'
-        return _truncate(body, max(12, term_width(self._s) - 6))
+        return _truncate(body, max(1, term_width(self._s) - _LIVE_ROW_CHROME))
 
     def _active_line(self) -> str:
         body = self._display_text()

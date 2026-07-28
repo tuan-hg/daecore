@@ -6,6 +6,183 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: `daecore memory map` is now a current-state health dashboard
+  (2026-07-28).** The human view leads with projection, scanner, classification,
+  and content-integrity status; groups current composition separately from
+  revision history; and uses a responsive, color-optional terminal layout.
+  Existing top-level JSON distributions retain their lifetime semantics, while
+  an additive `current` block exposes the same current-only counts used by the
+  dashboard.
+
+- **Changed: no channel is owed a result slot it did not earn (2026-07-27).**
+  Federated recall reserved up to two delivered slots for a channel that had
+  produced any eligible result. Nothing bounded the rank gap that reservation
+  would bridge, so the weakest kept corpus results were evicted for far less
+  relevant memory. Selection now has no channel-based exception. Where no
+  cross-encoder score exists — rerank disabled, the dense early-exit, a
+  query-shape skip, or a paraphrase-routed query — results are ordered by the
+  global dense score, which is comparable across channels because that lane
+  runs once over the whole index.
+
+- **Fixed: a just-written memory survives the next recall (2026-07-27).**
+  An acknowledged write is not in the index yet, so nothing has scored it, and
+  a relevance-first cut dropped it every time. Rows awaiting projection are now
+  reserved ahead of the cut, newest first. For budgets above one, comparable
+  indexed evidence keeps at least one shared-budget slot, so a projection
+  backlog cannot replace a normal recall with unscored writes.
+
+- **Fixed: `daecore memory sync-native --confirm-detected` no longer reattaches
+  a detached source (2026-07-27).** "Newly detected" was decided against the
+  enabled sources rather than the full consent ledger, so a family an operator
+  had explicitly detached looked new: one sync re-consented it and reimported
+  every record the detach had removed. Detached families are now recognised as
+  decided, and reattaching stays a deliberate act.
+
+- **Fixed: `sync-native --confirm-detected` scopes new Claude consent to the
+  calling project (2026-07-28).** Reconciliation remains installation-wide for
+  sources the operator already consented, but one project command no longer
+  auto-consents every other `~/.claude/projects/*/memory` source on the host.
+
+- **Fixed: an unavailable memory store no longer fails an otherwise healthy
+  recall (2026-07-27).** Hydration opened the generated-memory store before
+  checking whether the fused pass had returned anything for it, so a locked,
+  corrupt, or unprovisioned store aborted a federated recall whose corpus
+  results were already computed. The memory channel now reports itself
+  unavailable and the corpus results are delivered.
+
+- **Fixed: paraphrase routing applies to federated recall (2026-07-27).**
+  The adaptive router reads lane signals captured over the whole index, so its
+  decision belongs to the query. The fused path discarded them, so the routing
+  a corpus-only recall applied was silently lost as soon as a recall included
+  generated memory.
+
+- **Fixed: `daecore doctor` no longer reports a dead watcher as healthy
+  (2026-07-27).** Enabled boot paths that gave up early — a missing `watchdog`
+  dependency, no resolved watch directories, every watch failing to schedule —
+  recorded nothing, so a previous daemon's successful start stayed the latest
+  lifecycle event and answered for a watcher that had never started. Every
+  enabled boot attempt now records an outcome stamped with its process id,
+  requested watch count, and actual scheduled count. The check reports health
+  only for the daemon currently serving and warns on partial source coverage,
+  not only total watcher failure.
+
+- **Fixed: imported memory no longer weakens over time (2026-07-27).**
+  Exempting mirrored records from the decay sweep left every other reader
+  computing a half-life on them: the fallback ranker scored on the decayed
+  value and activation wrote it back. A mirror's liveness belongs to its
+  source, so its stored strength is its current strength.
+
+- **Fixed: merged multi-chunk results no longer lose their place in the ranked
+  order (2026-07-27).** `recall_risks` rebuilds sibling chunks of one incident
+  into a single result. That rebuild dropped the result's position in the shared
+  cross-encoder order, so every merged incident sorted as if it had never been
+  scored — behind every scored result of the other channel. A merged entry now
+  inherits the best position of the chunks it stands for.
+
+- **Fixed: an unavailable memory channel no longer reports as an empty one
+  (2026-07-27).** When the index carries no projected memory rows at all, the
+  fused pass has nothing to rank and says nothing about the store. That was
+  being reported as a healthy retrieval that simply found nothing relevant,
+  which made the fallback to the store's own scorer unreachable — on a fresh or
+  isolated store, records stayed invisible with no degradation notice. Absence
+  and emptiness are now distinct, and absence falls back and says so.
+
+- **Fixed: the keyword query-shape gate no longer inverts under fused recall
+  (2026-07-27).** The gate can elect to leave the fused order untouched for
+  keyword-shaped queries. In the fused pass that decision was handled as though
+  the whole channel fit inside the scoring window, so the cross-encoder scored
+  exactly the candidates the gate had asked it to leave alone — the most
+  expensive possible reading of "skip". The channel now passes through unscored,
+  matching the single-channel path.
+
+- **Fixed: discovery no longer indexes tool-generated copies of the tree
+  (2026-07-27).** Discovery excludes knowledge-shaped test inputs by path
+  because a content gate cannot decide them — a fixture byte-identical to a
+  real document clears any embedding classifier. The same reasoning covers
+  directories that hold whole COPIES of a repository, but they were missing
+  from the skip set: mutation-testing sandboxes, editor local-history, notebook
+  checkpoints, and coverage HTML each reproduce real documents verbatim, so one
+  document could be indexed once per sandbox or saved revision and compete with
+  its own original in recall. Vendored payloads for ecosystems beyond
+  `node_modules` (Yarn Berry, pnpm, Bower, CocoaPods, Carthage, Bundler,
+  Terraform/Terragrunt) and the remaining framework build caches are excluded
+  for the same reason `vendor` and `dist` already were. These are discovery
+  defaults only: a declared `[[sources]]` entry bypasses the walker, so an
+  operator can still index any of them deliberately.
+
+- **Added: `daecore doctor` reports whether live reindex is actually running
+  (2026-07-27).** `[live_reindex] enabled = true` is a request, not a fact —
+  the watcher can fail to boot with no operator-visible signal while the daemon
+  keeps serving reads, leaving corpus edits unindexed under a configuration
+  that claims otherwise. The new `live-reindex-watcher` check reports the last
+  watcher lifecycle event, warns when live reindex is enabled but the watcher
+  has never reported starting or has since failed, and stays quiet when live
+  reindex is honestly disabled.
+
+- **Fixed: the daemon's automatic synchronization actually starts (2026-07-27).**
+  The background boot thread that owns both the live-reindex file watcher and
+  native-memory synchronization was started only when `DAECORE_EAGER_LOAD` was
+  set — a model-preloading preference that defaults off. On a default install
+  neither subsystem ran, so corpus live-reindex and native-memory sync were
+  both inert while reporting themselves enabled. Model warmup remains opt-in
+  under that flag; the watcher and native sync now boot unconditionally.
+  Native-memory sync also no longer runs at the tail of the file-watcher boot,
+  where a missing `watchdog` package, unresolved corpus watch specs, a disabled
+  `[live_reindex]`, or a failed observer start silently took mirrored native
+  memory down with it. The two are now independent. The startup race replay
+  also scans every watched workspace config rather than the daemon's inert
+  global source list, so edits made while a global daemon boots are not missed.
+
+- **Changed: native-memory sync covers every consented source (2026-07-27).**
+  Consent to a Claude or Codex native-memory directory is an installation-level
+  opt-in, and imported memory is installation-global with `workspace_id` as
+  provenance rather than scope. Both `daecore memory sync-native` and the daemon
+  narrowed the sweep to the calling repository, so no single run ever reconciled
+  the whole opted-in set and sources belonging to other projects went unsynced.
+  One run now reconciles all of them, and each project's records keep their own
+  workspace attribution resolved from the registry; a source whose root is not a
+  registered workspace stays unattributed rather than borrowing another's
+  identity.
+
+- **Fixed: imported memory no longer fades out of recall (2026-07-27).**
+  Attention fade (`→ dormant`) is a working-set economy for memory Daecore
+  owns. It was being applied to every record, including imported ones, whose
+  truth is owned by an external source and whose liveness therefore follows
+  that source rather than elapsed time. Both producers — the decay sweep and
+  budget compaction — now act only on owned records. Separately, a re-sync that
+  found an unchanged source file skipped the record on content-hash equality
+  alone, so an already-dormant record could never recover: nothing else clears
+  dormancy, and an unchanged file never takes the rebuild path that re-stamps
+  attention. Seeing a chunk again is positive evidence its source is present,
+  so a re-sync now re-establishes such a record. Installs that imported native
+  memory before this release can restore affected records with `daecore memory
+  sync-native`; unchanged, non-dormant records are still skipped.
+
+- **Fixed: the reranker's documented default matched the code (2026-07-27).**
+  The README described cross-encoder rerank as opt-in. It has shipped default-on
+  (`DAECORE_RERANK_MODE=replace`) since the reranker default changed; runtime
+  recall matches the evaluation pipeline the reported recall@10 came from.
+  Disable it with `DAECORE_RERANK_MODE=off`. Documentation only — no behavior
+  change.
+
+- **Changed: a recall ranks corpus and generated memory in one pass, against
+  one budget (2026-07-27).** The facet recalls (`recall_decisions`,
+  `recall_constraints`, `recall_mechanism`, `recall_procedure`,
+  `recall_risks`) previously ran the full retrieval stack twice — once for
+  corpus and once for generated memory — and returned up to `max_results` from
+  each, scored on two independent scales that were never comparable. Both
+  channels are now scored together by a single cross-encoder pass, so
+  `max_results` is one budget across them and results are selected on shared
+  relevance rather than a fixed quota per channel. A recall therefore returns
+  fewer, better-ranked items. Each channel still gets its own candidate depth
+  and its own scoring window, so the smaller channel cannot be crowded out
+  before relevance is compared. Either channel may still receive zero delivered
+  slots when the other channel is more relevant. Workspace scoping, coordinate
+  ranking, lifecycle gating, and candidate visibility are unchanged. Memory
+  fallback or unavailability is now named explicitly instead of looking like a
+  healthy empty channel.
+  `brief` still uses the previous two-pass path.
+
 - **Added: explicit cold global refresh (2026-07-25).** `daecore refresh
   --all --cold` starts a fresh generation for every registered workspace,
   retires any resumable candidate, and recomputes classifier facets, corpus

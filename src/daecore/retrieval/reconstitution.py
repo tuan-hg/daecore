@@ -34,6 +34,12 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
             groups[key] = {
                 'bullets': {},
                 'best_score': result.get('score'),
+                # Best (lowest) position the group's components reached in the
+                # shared cross-encoder order. A merged entry stands for all of
+                # them, so it inherits the strongest one's rank; dropping the
+                # field entirely made the whole group sort as unscored and land
+                # behind every scored result of the other channel.
+                'best_fused_rank': None,
                 'chunk_id': result.get('chunk_id'),
                 'chunk_ids': [],
                 'qrel_target_id': result.get('qrel_target_id'),
@@ -67,6 +73,11 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
         if title and text.startswith(title + '\n'):
             text = text[len(title) + 1:].lstrip('\n')
         groups[key]['bullets'][label] = text
+        fused_rank = result.get('fused_rank')
+        if fused_rank is not None:
+            best_rank = groups[key]['best_fused_rank']
+            if best_rank is None or int(fused_rank) < best_rank:
+                groups[key]['best_fused_rank'] = int(fused_rank)
         score = result.get('score')
         if isinstance(score, int | float):
             best = groups[key]['best_score']
@@ -87,7 +98,7 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
             if group.get('title')
             else '\n\n'.join(body_parts)
         )
-        merged.append((group_first_rank[key], {
+        merged_result = {
             'text': merged_text,
             'chunk_id': group['chunk_id'],
             'chunk_ids': list(group['chunk_ids']),
@@ -108,7 +119,12 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
             'facet_confidence': group['facet_confidence'],
             'corpus_date': group['corpus_date'],
             'score': group['best_score'],
-        }))
+        }
+        # Absent on the single-channel path, where nothing assigns a fused
+        # rank — stay silent there rather than inventing a null.
+        if group['best_fused_rank'] is not None:
+            merged_result['fused_rank'] = group['best_fused_rank']
+        merged.append((group_first_rank[key], merged_result))
 
     combined = passthrough + merged
     combined.sort(key=lambda item: item[0])

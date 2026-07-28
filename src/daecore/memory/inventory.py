@@ -25,6 +25,10 @@ from pathlib import Path
 from typing import Any
 
 from daecore.memory.coordinates import Attention, governance
+from daecore.memory.correction import (
+    SAC_CORRECTION_PROVENANCE_KEY,
+    annotations_for,
+)
 from daecore.memory.schema import MemoryRecord, has_complete_facet_stamp
 from daecore.time_utils import format_time, utc_now
 
@@ -64,7 +68,66 @@ def count_content_type_memberships(
     )
 
 
-def memory_inventory_report(store, *, now=None) -> dict[str, Any]:
+def _projection_health(
+    projectable_ids: set[str],
+    *,
+    index_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Compare projectable store records against rows in the served index.
+
+    The index is a derived projection: every current, unflagged record belongs
+    in it, dormant included — dormancy is an attention state, not a liveness
+    one, and recall reaches dormant rows through ``include_dormant``.
+
+    Best-effort and genuinely read-only. It opens the served generation through
+    the evidence-probe boundary, which never creates a database, sets writer
+    pragmas, or changes journal mode — an inventory read must not be the reason
+    a served index acquires a WAL. Operational telemetry includes SQLite's
+    committed WAL snapshot so a normal serving daemon does not make the
+    projection signal unavailable.
+
+    An absent or unreadable index reports ``indexed_rows=None`` rather than
+    raising: this is inventory telemetry, and a missing corpus index is a
+    normal memory-only posture, not a fault.
+    """
+    projectable = {str(memory_id) for memory_id in projectable_ids}
+    health: dict[str, Any] = {
+        'projectable_records': len(projectable),
+        'indexed_rows': None,
+        'missing_from_index': None,
+        'extra_in_index': None,
+    }
+    try:
+        from daecore import storage
+        from daecore.storage.index_generations import index_exists
+
+        if index_path is None:
+            from daecore.config import load_config
+            index_path = load_config().index_path
+        if not index_exists(index_path):
+            return health
+        conn = storage.open_db_readonly(index_path, allow_wal=True)
+        try:
+            rows = conn.execute(
+                'SELECT memory_id FROM chunks WHERE memory_id IS NOT NULL'
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 — telemetry must never break `memory map`
+        return health
+    indexed = {str(row[0]) for row in rows if row and row[0] is not None}
+    health['indexed_rows'] = len(indexed)
+    health['missing_from_index'] = len(projectable - indexed)
+    health['extra_in_index'] = len(indexed - projectable)
+    return health
+
+
+def memory_inventory_report(
+    store,
+    *,
+    now=None,
+    index_path: Path | str | None = None,
+) -> dict[str, Any]:
     """Aggregate the live store into a facet/tier/lifecycle/workspace inventory.
 
     One ``store.list_records(include_inactive=True)`` read (same shape as
@@ -83,37 +146,115 @@ def memory_inventory_report(store, *, now=None) -> dict[str, Any]:
     by_origin: Counter[str] = Counter()
     by_governance: Counter[str] = Counter()
     by_workspace: Counter[str] = Counter()
+    current_by_type: Counter[str] = Counter()
+    current_by_tier: Counter[str] = Counter()
+    current_by_attention: Counter[str] = Counter()
+    current_by_origin: Counter[str] = Counter()
+    current_by_governance: Counter[str] = Counter()
+    current_by_workspace: Counter[str] = Counter()
     display = _workspace_display_map()
     flagged = 0
     unavailable = 0
     classification_pending = 0
     legacy_content_truncated = 0
+    current_flagged = 0
+    current_unavailable = 0
+    current_classification_pending = 0
+    current_legacy_content_truncated = 0
     oldest = None
     newest = None
     recent_7d = 0
+    current_oldest = None
+    current_newest = None
+    current_recent_7d = 0
+    retired_records = 0
+    superseding = 0          # current records that corrected a predecessor
+    superseded_out = 0       # revisions retired BY a correction
+    annotation_classes: Counter[str] = Counter()
+    annotated_records = 0
+    annotated_current_records = 0
+    recalled_records = 0
+    used_records = 0
+    validated_records = 0
+    conflicted_records = 0
+    inert_records = 0        # current, never recalled, never used
 
     for record in records:
+        scanner_flagged = record.metadata.get('scanner_flagged') is True
+        scanner_unavailable = record.metadata.get('scanner_unavailable') is True
+        stamp_pending = not has_complete_facet_stamp(
+            record.content_types,
+            record.facet_posteriors,
+            record.classifier_version,
+            record.tau_version,
+        )
+        content_budget = record.metadata.get('content_budget')
+        content_truncated = (
+            isinstance(content_budget, dict)
+            and content_budget.get('truncated') is True
+        )
+        if not record.is_current:
+            retired_records += 1
+            if record.superseded_by:
+                superseded_out += 1
+        else:
+            # A winner is identified by its denormalized correction provenance
+            # (the same O(1) metadata read `correction_summary` performs), not
+            # by a field on the record.
+            if record.metadata.get(SAC_CORRECTION_PROVENANCE_KEY):
+                superseding += 1
+            if record.recall_count:
+                recalled_records += 1
+            if record.successful_use_count:
+                used_records += 1
+            if record.validated_use_count:
+                validated_records += 1
+            if record.conflict_count:
+                conflicted_records += 1
+            if not record.recall_count and not record.successful_use_count:
+                inert_records += 1
+            current_by_type.update(record.content_types)
+            current_by_tier[record.tier.value] += 1
+            current_by_attention[record.attention.value] += 1
+            current_by_origin[record.origin.value] += 1
+            current_by_governance[governance(record.origin).value] += 1
+            current_by_workspace[
+                _workspace_bucket(record.workspace_id, display)
+            ] += 1
+            current_flagged += scanner_flagged
+            current_unavailable += scanner_unavailable
+            current_classification_pending += stamp_pending
+            current_legacy_content_truncated += content_truncated
+            if current_oldest is None or record.created_at < current_oldest:
+                current_oldest = record.created_at
+            if current_newest is None or record.created_at > current_newest:
+                current_newest = record.created_at
+            if (now - record.created_at).days < 7:
+                current_recent_7d += 1
+        # `annotations_for` owns the storage shape; its entries key the class
+        # as 'class'. Reading metadata directly here is what produced an
+        # all-"unclassified" tally against real annotated records.
+        annotations = annotations_for(record)
+        if annotations:
+            annotated_records += 1
+            if record.is_current:
+                annotated_current_records += 1
+            for annotation in annotations:
+                annotation_classes[
+                    str(annotation.get('class') or 'unclassified')
+                ] += 1
         by_tier[record.tier.value] += 1
         by_attention[record.attention.value] += 1
         by_origin[record.origin.value] += 1
         by_governance[governance(record.origin).value] += 1
         by_workspace[_workspace_bucket(record.workspace_id, display)] += 1
-        if record.metadata.get('scanner_flagged') is True:
+        if scanner_flagged:
             flagged += 1
-        if record.metadata.get('scanner_unavailable') is True:
+        if scanner_unavailable:
             unavailable += 1
-        if not has_complete_facet_stamp(
-            record.content_types,
-            record.facet_posteriors,
-            record.classifier_version,
-            record.tau_version,
-        ):
+        if stamp_pending:
             classification_pending += 1
-        content_budget = record.metadata.get('content_budget')
-        if (
-            isinstance(content_budget, dict)
-            and content_budget.get('truncated') is True
-        ):
+        if content_truncated:
             legacy_content_truncated += 1
         if oldest is None or record.created_at < oldest:
             oldest = record.created_at
@@ -123,15 +264,85 @@ def memory_inventory_report(store, *, now=None) -> dict[str, Any]:
             recent_7d += 1
 
     store_bytes, store_name = _resolve_store_size(store)
+    current_records = sum(record.is_current for record in records)
+    projectable_ids = {
+        record.id
+        for record in records
+        if record.is_current
+        and record.metadata.get('scanner_flagged') is not True
+    }
 
     return {
         'totals': {
             'total_records': len(records),
-            'current_records': sum(record.is_current for record in records),
+            'current_records': current_records,
             'working_records': sum(
                 record.is_current and record.attention is not Attention.DORMANT
                 for record in records
             ),
+        },
+        # Lifecycle: how much of the store is a revision of something else.
+        'lifecycle': {
+            'retired_revisions': retired_records,
+            'retired_by_correction': superseded_out,
+            'current_corrections': superseding,
+        },
+        # What has been validated versus contested. Annotations are evidence
+        # ABOUT a record, so an unannotated record is untested, not wrong.
+        'annotations': {
+            'annotated_records': annotated_records,
+            'unannotated_current': max(
+                0,
+                current_records - annotated_current_records,
+            ),
+            'by_class': dict(annotation_classes),
+        },
+        # Which memories earn their place. `inert` is current, never recalled
+        # and never used — the honest denominator for durability claims.
+        'usage': {
+            'recalled': recalled_records,
+            'successfully_used': used_records,
+            'validated': validated_records,
+            'conflicted': conflicted_records,
+            'inert': inert_records,
+        },
+        # Store versus served index. The index is a projection: every current,
+        # unflagged record belongs in it. A mismatch here is the signal that a
+        # published generation silently dropped a population — the telemetry
+        # whose absence let exactly that go unnoticed.
+        'projection': _projection_health(
+            projectable_ids,
+            index_path=index_path,
+        ),
+        # Additive operational view for the human dashboard. Existing top-level
+        # ``by_*`` / ``safety`` / ``temporal`` fields remain lifetime-scoped for
+        # machine-output compatibility.
+        'current': {
+            'by_type': dict(current_by_type),
+            'by_tier': dict(current_by_tier),
+            'by_attention': dict(current_by_attention),
+            'by_origin': dict(current_by_origin),
+            'by_governance': dict(current_by_governance),
+            'by_workspace': dict(current_by_workspace),
+            'safety': {
+                'flagged': current_flagged,
+                'unavailable': current_unavailable,
+                'classification_pending': current_classification_pending,
+                'legacy_content_truncated': current_legacy_content_truncated,
+            },
+            'temporal': {
+                'oldest_created_at': (
+                    format_time(current_oldest)
+                    if current_oldest is not None
+                    else None
+                ),
+                'newest_created_at': (
+                    format_time(current_newest)
+                    if current_newest is not None
+                    else None
+                ),
+                'created_last_7d': current_recent_7d,
+            },
         },
         'by_type': dict(by_type),
         'by_tier': dict(by_tier),

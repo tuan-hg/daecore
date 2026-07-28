@@ -43,8 +43,8 @@ def _server_mod():
 # Boot sequence helpers
 # ---------------------------------------------------------------------------
 
-def _background_warmup() -> None:
-    """Threaded wrapper around `_warmup`.
+def _background_boot(*, start_lifecycle_services: bool = True) -> None:
+    """Optional model warmup, then daemon-owned background sync services.
 
     `_warmup` acquires `_singleton_lock` per critical section (singleton
     init, stale-check flag, swap). The whole body is not wrapped under an
@@ -52,39 +52,58 @@ def _background_warmup() -> None:
     reranker) call `_get_model` which also acquires the lock; an outer
     RLock held by this thread would deadlock the children.
 
-    Boots the live-reindex watcher after warmup completes. Starting the
-    Observer mid-rebuild would queue events against a searcher about to
-    be swapped out — post-warmup start ensures events apply after the swap.
+    Model warmup is a latency optimization and stays opt-in via
+    `DAECORE_EAGER_LOAD`. The watcher and native-memory sync are NOT
+    optimizations — they are the automatic corpus and mirror synchronization
+    services of the singleton HTTP daemon — so that process starts them
+    regardless of eager-load preference. A direct stdio process warms models
+    but never claims these installation-global lifecycle services.
+
+    Watcher start stays after warmup: starting the Observer mid-rebuild
+    would queue events against a searcher about to be swapped out. When
+    warmup is skipped there is no swap to order against, and a
+    background-rebuild still in flight is handled by `_rebuild_lock`.
     """
     from daecore.server.lifecycle import _profile, _warmup
-    from daecore.server.watcher import _start_file_watcher
+    from daecore.server.watcher import (
+        _start_file_watcher,
+        _start_native_memory_sync,
+    )
 
-    t0 = time.perf_counter()
-    try:
-        _warmup()
-        dt = time.perf_counter() - t0
-        _profile('warmup_outer', dt * 1000)
-        print(f"daecore: warmup complete in {dt:.1f}s", file=sys.stderr)
-    except Exception as exc:  # noqa: BLE001 — warmup is best-effort
-        # Log but never fail. First tool call falls back to lazy init.
-        print(f"daecore: warmup skipped ({exc})", file=sys.stderr)
-    # Start the file watcher post-warmup. If a background-rebuild is
-    # still mid-flight, watcher events queue on `_rebuild_lock` and
-    # apply right after the swap — exactly the desired ordering.
-    try:
-        t = time.perf_counter()
-        _start_file_watcher()
-        _profile('file_watcher_start', (time.perf_counter() - t) * 1000)
-    except Exception as exc:  # noqa: BLE001
-        print(f"daecore: file watcher boot failed ({exc})", file=sys.stderr)
+    if bool(envconf.get('DAECORE_EAGER_LOAD')):
+        t0 = time.perf_counter()
+        try:
+            _warmup()
+            dt = time.perf_counter() - t0
+            _profile('warmup_outer', dt * 1000)
+            print(f"daecore: warmup complete in {dt:.1f}s", file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001 — warmup is best-effort
+            # Log but never fail. First tool call falls back to lazy init.
+            print(f"daecore: warmup skipped ({exc})", file=sys.stderr)
+    if start_lifecycle_services:
+        try:
+            t = time.perf_counter()
+            _start_file_watcher()
+            _profile('file_watcher_start', (time.perf_counter() - t) * 1000)
+        except Exception as exc:  # noqa: BLE001
+            print(f"daecore: file watcher boot failed ({exc})", file=sys.stderr)
+        # Sibling to the watcher, never nested inside it: a corpus-watching
+        # failure must not strand mirrored native memory.
+        try:
+            t = time.perf_counter()
+            _start_native_memory_sync()
+            _profile('native_memory_sync_start', (time.perf_counter() - t) * 1000)
+        except Exception as exc:  # noqa: BLE001
+            print(f"daecore: native memory sync boot failed ({exc})", file=sys.stderr)
 
 
-def _common_boot() -> None:
+def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     """Eager-warmup + query-log prune shared by stdio and http entries.
 
-    Centralised so adding a new transport doesn't drift the boot
-    sequence. Warmup runs in a daemon thread because cold ONNX load
-    can exceed the MCP `initialize` deadline.
+    Centralised so adding a new transport doesn't drift the boot sequence.
+    ``start_lifecycle_services`` is true only for the singleton HTTP daemon.
+    Warmup runs in a daemon thread because cold ONNX load can exceed the MCP
+    `initialize` deadline.
     """
     from daecore.security.lock_state import snapshot as _lock_snapshot
 
@@ -112,12 +131,16 @@ def _common_boot() -> None:
     from daecore.observability import query_log
     from daecore.server.lifecycle import _profile
 
-    if bool(envconf.get('DAECORE_EAGER_LOAD')):
-        threading.Thread(
-            target=_background_warmup,
-            name='daecore-warmup',
-            daemon=True,
-        ).start()
+    # Always start the boot thread: it decides internally whether to warm
+    # models. Only the singleton HTTP daemon also owns the file watcher and
+    # native-memory sync; those services never depend on eager-load preference.
+    threading.Thread(
+        target=lambda: _background_boot(
+            start_lifecycle_services=start_lifecycle_services,
+        ),
+        name='daecore-boot',
+        daemon=True,
+    ).start()
     try:
         t = time.perf_counter()
         dropped = query_log.prune_stale()
@@ -216,7 +239,7 @@ def run_stdio() -> None:
         # Never block startup on a lifecycle check failure — fail open.
         print(f"daecore: lifecycle check failed ({exc}); continuing startup", file=sys.stderr)
 
-    _common_boot()
+    _common_boot(start_lifecycle_services=False)
     _server_mod().mcp.run(transport='stdio')
 
 
@@ -233,7 +256,7 @@ def run_http(host: str = '127.0.0.1', port: int = 7424) -> None:
     mod.mcp.settings.port = port
     _register_idle_tracking_once()
     _register_admin_routes_once()
-    _common_boot()
+    _common_boot(start_lifecycle_services=True)
     mod.mcp.run(transport='streamable-http')
 
 

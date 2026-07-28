@@ -8,6 +8,7 @@ import pytest
 
 import daecore.server as server
 from daecore.memory import Attention, MemoryStore, MemoryTier
+from daecore.retrieval.searcher import SearchResults
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 
@@ -57,10 +58,18 @@ def recall_boundary(monkeypatch):
     monkeypatch.setattr(server, "_cache_put", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(server, "_profile_recall", lambda *_args: None)
     monkeypatch.setattr(server, "_embed", lambda _query: [0.1])
+    # Corpus-only recall (include_memory=False) keeps the single-channel path;
+    # a federated recall ranks both channels in one fused pass. Both seams are
+    # stubbed so each test exercises the path its arguments select.
     monkeypatch.setattr(
         server,
         "_search_corpus_by_facets",
         lambda *_args, **_kwargs: [_corpus_item()],
+    )
+    monkeypatch.setattr(
+        server,
+        "_search_recall_channels",
+        lambda *_args, **_kwargs: ([_corpus_item()], [], {}),
     )
     monkeypatch.setattr(
         server,
@@ -147,7 +156,24 @@ def test_memory_failure_degrades_to_corpus_only(recall_boundary, monkeypatch) ->
 
     assert "docs/failure.md" in body
     assert "Generated Memory" not in body
+    assert "memory_channel_degraded: memory_context_unavailable" in body
     assert "ERROR:" not in body
+
+
+def test_unavailable_store_is_visible_while_corpus_survives(
+    recall_boundary, monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        server,
+        "_get_memory_store",
+        lambda: (_ for _ in ()).throw(PermissionError("store lock denied")),
+    )
+
+    body = recall_boundary("deployment failure", threshold=0.0, ctx=None)
+
+    assert "docs/failure.md" in body
+    assert "memory_channel_degraded: memory_store_unavailable" in body
+    assert "store lock denied" not in body
 
 
 def test_include_superseded_reaches_memory_retrieval_without_workspace_filters(
@@ -239,3 +265,151 @@ def test_memory_items_keep_current_content_types_as_labels(tmp_path) -> None:
         assert context["items"][0]["content_types"] == ["trap"]
     finally:
         store.close()
+
+
+def test_absent_memory_projection_is_handed_through_as_absence(
+    recall_boundary, monkeypatch,
+) -> None:
+    """An unavailable memory channel must not read as "nothing relevant".
+
+    `_search_recall_channels` returns None when the index carries no projected
+    memory rows. The recall tool has to pass that through unchanged so the
+    composer can fall back to the store's lexical scorer, rather than flatten
+    it into an empty list and report a healthy hybrid result.
+    """
+    monkeypatch.setattr(
+        server,
+        "_search_recall_channels",
+        lambda *_args, **_kwargs: ([_corpus_item()], None, {}),
+    )
+    seen: dict = {}
+
+    def _capture(*_args, **kwargs):
+        seen.update(kwargs)
+        return {
+            "items": [],
+            "degraded": True,
+            "degradation_reason": "no_memory_index_rows",
+        }
+
+    monkeypatch.setattr(
+        "daecore.retrieval.context_composer.retrieve_memory_context", _capture,
+    )
+
+    body = recall_boundary("deployment failure", threshold=0.0, ctx=None)
+
+    assert seen["prefetched"] is True
+    assert seen["prefetched_hits"] is None
+    assert "memory_channel_degraded: no_memory_index_rows" in body
+
+
+def test_scored_memory_hits_are_handed_through_as_presence(
+    recall_boundary, monkeypatch,
+) -> None:
+    """The ordinary path still says "the channel ran"."""
+    monkeypatch.setattr(
+        server,
+        "_search_recall_channels",
+        lambda *_args, **_kwargs: ([_corpus_item()], [], {}),
+    )
+    seen: dict = {}
+
+    def _capture(*_args, **kwargs):
+        seen.update(kwargs)
+        return {"items": []}
+
+    monkeypatch.setattr(
+        "daecore.retrieval.context_composer.retrieve_memory_context", _capture,
+    )
+
+    recall_boundary("deployment failure", threshold=0.0, ctx=None)
+
+    assert seen["prefetched"] is True
+    assert seen["prefetched_hits"] == []
+
+
+def test_fused_expansion_metadata_reaches_query_log(
+    recall_boundary, monkeypatch,
+) -> None:
+    metadata = {
+        "triggered": True,
+        "triggers": ["low_confidence"],
+        "original_max_results": 5,
+        "expanded_max_results": 8,
+    }
+    corpus = SearchResults([_corpus_item()], expansion_metadata=metadata)
+    monkeypatch.setattr(
+        server,
+        "_search_recall_channels",
+        lambda *_args, **_kwargs: (corpus, [], {}),
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.context_composer.retrieve_memory_context",
+        lambda *_args, **_kwargs: {"items": []},
+    )
+    logged: dict = {}
+    monkeypatch.setattr(
+        "daecore.observability.query_log.append_recall",
+        lambda **kwargs: logged.update(kwargs),
+    )
+
+    recall_boundary("deployment failure", threshold=0.0, max_results=5, ctx=None)
+
+    assert logged["expansion"] == metadata
+
+
+def test_fused_cut_restamps_delivered_section_ranks(
+    recall_boundary, monkeypatch,
+) -> None:
+    """Ranks describe delivered order, not the pre-cut over-fetch pool."""
+    corpus = [
+        {
+            **_corpus_item(),
+            "chunk_id": "c-best",
+            "fused_rank": 0,
+            "evidence": {"rank": 7},
+        },
+        {
+            **_corpus_item(),
+            "chunk_id": "c-later",
+            "fused_rank": 3,
+            "evidence": {"rank": 11},
+        },
+    ]
+    memory = _memory_item(memory_id="mem-best", content_type="trap")
+    memory["rank"] = 9
+    monkeypatch.setattr(
+        server,
+        "_search_recall_channels",
+        lambda *_args, **_kwargs: (corpus, [], {"mem-best": 1}),
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.context_composer.retrieve_memory_context",
+        lambda *_args, **_kwargs: {"items": [memory]},
+    )
+    rendered: dict[str, list[dict]] = {}
+
+    def _capture_corpus(_label, rows):
+        rendered["corpus"] = rows
+        return ["corpus"]
+
+    def _capture_memory(_label, rows):
+        rendered["memory"] = rows
+        return ["memory"]
+
+    monkeypatch.setattr(
+        "daecore.server.formatting.format_simple_results", _capture_corpus,
+    )
+    monkeypatch.setattr(
+        "daecore.server.formatting.format_memory_results", _capture_memory,
+    )
+
+    recall_boundary(
+        "deployment failure",
+        threshold=0.0,
+        max_results=2,
+        ctx=None,
+    )
+
+    assert [row["evidence"]["rank"] for row in rendered["corpus"]] == [1]
+    assert [row["rank"] for row in rendered["memory"]] == [1]

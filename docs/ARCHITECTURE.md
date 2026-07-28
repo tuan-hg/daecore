@@ -232,9 +232,9 @@ re-embeds only chunks whose cache identity changed. The explicit
 facet, corpus-vector, and memory-vector reuse while retaining read-only access
 to the serving generation for identity and data-loss guards. This is not the
 durable paid-label identity: retrieval judgments bind to `qrel_target_id` and
-its source/revision/atom coordinates. Source-file delta machinery remains
-behind the dormant live-reindex watcher; the current CLI synchronization
-surface is `refresh`.
+its source/revision/atom coordinates. When enabled, the daemon's live-reindex
+watcher applies observed source-file deltas; `refresh` remains the explicit
+reconciliation and full-build CLI surface.
 
 `remember` commits the canonical record and a payload-free projection outbox
 entry in one FULL-synchronous SQLCipher transaction. The success response is

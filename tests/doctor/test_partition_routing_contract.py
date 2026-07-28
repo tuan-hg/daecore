@@ -62,6 +62,11 @@ EXPECTED_BUCKET: dict[str, str] = {
     'uninstall-recovery':   'upstream_patch_required',
     'runtime-current':      'upstream_patch_required',
     'maintenance-fence':    'internal_handling',
+    # Whether the watcher is actually RUNNING, as distinct from `live-reindex`
+    # below (whether the `watchdog` dependency is available). Both are healed
+    # by a Daecore-side action — a daemon restart or a runtime repair — so it
+    # shares the upstream bucket with `live-reindex` and `daemon-health`.
+    'live-reindex-watcher': 'upstream_patch_required',
     # --- filesystem isolation ---
     'fs-virtualization':    'operator_hardware_action',
     # --- daemon / MCP wiring ---

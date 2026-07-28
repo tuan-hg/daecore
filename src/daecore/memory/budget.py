@@ -5,7 +5,7 @@ import json
 from typing import Any
 
 from daecore.memory.coordinates import Attention
-from daecore.memory.decay import current_strength
+from daecore.memory.decay import current_strength, fades
 from daecore.memory.schema import MemoryEventType, MemoryTier
 from daecore.memory.synthesis import synthesize_coactivations
 from daecore.time_utils import utc_now
@@ -34,14 +34,25 @@ def memory_budget_report(
             record for record in tier_records
             if record.is_current and record.attention is not Attention.DORMANT
         ]
+        evictable_records = [
+            record for record in working_records if fades(record)
+        ]
         working_cap = int(working_caps.get(tier, DEFAULT_WORKING_CAPS[tier]))
+        overage = max(0, len(working_records) - working_cap)
+        evictable_overage = min(overage, len(evictable_records))
         tier_bytes = sum(_record_bytes(record) for record in tier_records)
         total_bytes += tier_bytes
         tiers[tier.value] = {
             'total_count': len(tier_records),
             'working_count': len(working_records),
+            'evictable_working_count': len(evictable_records),
+            'protected_working_count': (
+                len(working_records) - len(evictable_records)
+            ),
             'working_cap': working_cap,
-            'over_working_cap': max(0, len(working_records) - working_cap),
+            'over_working_cap': overage,
+            'evictable_over_working_cap': evictable_overage,
+            'protected_over_working_cap': overage - evictable_overage,
             'bytes': tier_bytes,
             'attention': {
                 attention.value: sum(
@@ -52,10 +63,14 @@ def memory_budget_report(
             },
             'retired_count': sum(1 for record in tier_records if not record.is_current),
         }
-        overage = max(0, len(working_records) - working_cap)
         if overage:
+            # Evict only what Daecore owns. A mirrored record's liveness belongs
+            # to its source (decay.fades), so it stays in the working count —
+            # it really is occupying the working set — but never becomes an
+            # eviction candidate. Fewer eligible records than `overage` simply
+            # yields a shorter list; it never promotes an ineligible one.
             ranked = sorted(
-                working_records,
+                evictable_records,
                 key=lambda record: (
                     current_strength(record, now=now),
                     record.validated_use_count,

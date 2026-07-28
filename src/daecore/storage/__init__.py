@@ -321,13 +321,18 @@ def open_db_readonly(
     db_path: str | Path,
     *,
     encryption_key: bytes | None = None,
+    allow_wal: bool = False,
 ) -> sqlite3.Connection:
     """Open an existing index for evidence-only reads without disk mutation.
 
     Unlike :func:`open_db`, this boundary never creates a parent/database,
     changes journal mode, sets writer pragmas, or opens a write-capable
     connection. It is intended for planning, applicability, and diagnostic
-    probes that run before operator approval.
+    probes that run before operator approval. By default it refuses a
+    non-empty WAL so forensic evidence cannot silently depend on unsettled
+    sidecars. ``allow_wal=True`` is for live operational telemetry that must
+    read SQLite's committed WAL snapshot; the connection remains URI
+    read-only and ``query_only``.
     """
     from daecore.storage.index_generations import logical_index_base, resolve_index_path
     from daecore.storage.index_key import key_for_open
@@ -340,7 +345,7 @@ def open_db_readonly(
         else resolve_index_path(logical_base)
     ).resolve(strict=False)
     wal_path = Path(f'{resolved}-wal')
-    if wal_path.exists() and wal_path.stat().st_size:
+    if not allow_wal and wal_path.exists() and wal_path.stat().st_size:
         raise sqlite3.OperationalError(
             'read-only evidence probe refused an index with uncheckpointed WAL data'
         )

@@ -75,6 +75,35 @@ def test_open_db_readonly_refuses_uncheckpointed_wal(tmp_path):
     assert not db_path.with_name('index.db-shm').exists()
 
 
+def test_open_db_readonly_can_include_committed_wal_for_live_telemetry(
+    tmp_path, monkeypatch,
+):
+    """Operational telemetry needs the same committed snapshot the daemon sees."""
+    from daecore import storage
+
+    _install_key(monkeypatch, tmp_path / 'home')
+    db_path = tmp_path / 'index.db'
+    writer = storage.open_db(db_path)
+    writer.execute('PRAGMA wal_autocheckpoint=0')
+    writer.execute('CREATE TABLE evidence (value TEXT NOT NULL)')
+    writer.execute('INSERT INTO evidence VALUES (?)', ('committed-in-wal',))
+    writer.commit()
+    wal_path = db_path.with_name('index.db-wal')
+    assert wal_path.exists() and wal_path.stat().st_size > 0
+    monkeypatch.setattr(storage.sqlite_vec, 'load', lambda _conn: None)
+
+    probe = storage.open_db_readonly(db_path, allow_wal=True)
+    try:
+        assert probe.execute('SELECT value FROM evidence').fetchone()[0] == (
+            'committed-in-wal'
+        )
+        with pytest.raises(sqlcipher3.dbapi2.OperationalError):
+            probe.execute('INSERT INTO evidence VALUES (?)', ('mutation',))
+    finally:
+        probe.close()
+        writer.close()
+
+
 def test_open_db_readonly_never_creates_a_missing_parent(tmp_path, monkeypatch):
     from daecore import storage
     from daecore.storage.encrypted import EncryptedDbUnavailable

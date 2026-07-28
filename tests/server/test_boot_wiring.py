@@ -1,0 +1,246 @@
+"""Background boot wiring: what is optional, and what is not.
+
+Model warmup is a latency optimization and stays opt-in via
+`DAECORE_EAGER_LOAD`. The file watcher and native-memory sync are the daemon's
+only automatic corpus and mirror synchronization — they are not optimizations.
+
+Two defects lived here. The whole boot thread was gated on the eager-load flag,
+so a default install started neither subsystem; and native-memory sync ran at
+the tail of `_start_file_watcher`, behind that function's early returns, so any
+corpus-side problem silently stranded mirrored native memory too.
+"""
+from __future__ import annotations
+
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from tests._server_test_helpers import _stub_deps
+
+_stub_deps()
+
+
+class BackgroundBootWiring(unittest.TestCase):
+    def _run_boot(
+        self,
+        *,
+        eager: str | None,
+        watcher_side_effect=None,
+        start_lifecycle_services: bool = True,
+    ):
+        from daecore.server import transport
+
+        calls: list[str] = []
+
+        def _env(name):
+            if name == 'DAECORE_EAGER_LOAD':
+                return bool(eager)
+            return None
+
+        with (
+            patch.object(transport.envconf, 'get', side_effect=_env),
+            patch('daecore.server.lifecycle._warmup',
+                  side_effect=lambda: calls.append('warmup')),
+            patch('daecore.server.lifecycle._profile', lambda *a, **k: None),
+            patch('daecore.server.watcher._start_file_watcher',
+                  side_effect=watcher_side_effect
+                  or (lambda: calls.append('watcher'))),
+            patch('daecore.server.watcher._start_native_memory_sync',
+                  side_effect=lambda: calls.append('native')),
+        ):
+            transport._background_boot(
+                start_lifecycle_services=start_lifecycle_services,
+            )
+        return calls
+
+    def test_watcher_and_native_sync_boot_without_the_eager_load_flag(self):
+        """The regression: a default install started neither subsystem."""
+        calls = self._run_boot(eager=None)
+        self.assertIn('watcher', calls)
+        self.assertIn('native', calls)
+
+    def test_eager_load_still_gates_only_model_warmup(self):
+        self.assertNotIn('warmup', self._run_boot(eager=None))
+        self.assertIn('warmup', self._run_boot(eager='1'))
+
+    def test_native_sync_boots_even_when_the_watcher_fails(self):
+        """Native memory is mirrored state; corpus watching must not strand it."""
+        def _boom():
+            raise RuntimeError('no watchdog / no specs / Observer.start failed')
+
+        calls = self._run_boot(eager=None, watcher_side_effect=_boom)
+        self.assertIn('native', calls)
+
+    def test_non_daemon_boot_never_starts_singleton_lifecycle_services(self):
+        calls = self._run_boot(
+            eager='1',
+            start_lifecycle_services=False,
+        )
+        self.assertEqual(calls, ['warmup'])
+
+    def test_warmup_failure_does_not_prevent_either_subsystem(self):
+        from daecore.server import transport
+
+        calls: list[str] = []
+        with (
+            patch.object(transport.envconf, 'get', return_value=True),
+            patch('daecore.server.lifecycle._warmup',
+                  side_effect=RuntimeError('cold model load failed')),
+            patch('daecore.server.lifecycle._profile', lambda *a, **k: None),
+            patch('daecore.server.watcher._start_file_watcher',
+                  side_effect=lambda: calls.append('watcher')),
+            patch('daecore.server.watcher._start_native_memory_sync',
+                  side_effect=lambda: calls.append('native')),
+        ):
+            transport._background_boot()
+        self.assertEqual(calls, ['watcher', 'native'])
+
+    def test_stdio_and_http_choose_their_process_ownership_explicitly(self):
+        import inspect
+
+        from daecore.server import transport
+
+        self.assertIn(
+            '_common_boot(start_lifecycle_services=False)',
+            inspect.getsource(transport.run_stdio),
+        )
+        self.assertIn(
+            '_common_boot(start_lifecycle_services=True)',
+            inspect.getsource(transport.run_http),
+        )
+
+
+class NativeSyncIsNotNestedInTheWatcher(unittest.TestCase):
+    def test_start_file_watcher_does_not_boot_native_memory_sync(self):
+        """Structural: the two must not be coupled again by a later edit."""
+        import inspect
+
+        from daecore.server import watcher
+
+        body = inspect.getsource(watcher._start_file_watcher)
+        self.assertNotIn('_sync_native_memory_on_startup', body)
+        self.assertNotIn('_start_periodic_native_memory_sync', body)
+
+        own = inspect.getsource(watcher._start_native_memory_sync)
+        self.assertIn('_sync_native_memory_on_startup', own)
+        self.assertIn('_start_periodic_native_memory_sync', own)
+
+
+def test_observer_start_oserror_records_lifecycle_failure(
+    monkeypatch, tmp_path,
+):
+    """Every failed enabled boot must supersede a prior healthy event."""
+    from watchdog import observers
+
+    from daecore.server import watcher
+
+    class _Observer:
+        def schedule(self, *_args, **_kwargs):
+            return None
+
+        def start(self):
+            raise OSError('thread resource unavailable')
+
+    events: list[dict] = []
+    monkeypatch.setattr(observers, 'Observer', _Observer)
+    monkeypatch.setattr(
+        watcher,
+        '_get_config',
+        lambda: SimpleNamespace(
+            live_reindex=SimpleNamespace(enabled=True),
+        ),
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_resolve_watch_specs',
+        lambda _config: [(tmp_path, True)],
+    )
+    monkeypatch.setattr(watcher, '_make_watcher_handler', lambda: object())
+    monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
+    monkeypatch.setattr(watcher._state, '_watcher_started', False)
+
+    watcher._start_file_watcher()
+
+    assert events[-1]['kind'] == 'watcher_failed'
+    assert 'thread resource unavailable' in events[-1]['error']
+
+
+def test_partial_watch_scheduling_records_requested_coverage(
+    monkeypatch, tmp_path,
+):
+    """A started observer must not make a skipped source root invisible."""
+    from watchdog import observers
+
+    from daecore.server import watcher
+
+    watched = tmp_path / 'watched'
+    missed = tmp_path / 'missed'
+    watched.mkdir()
+    missed.mkdir()
+
+    class _Observer:
+        def schedule(self, _handler, path, *, recursive):
+            del recursive
+            if path == str(missed):
+                raise OSError('handle limit')
+
+        def start(self):
+            return None
+
+    class _Thread:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    events: list[dict] = []
+    monkeypatch.setattr(observers, 'Observer', _Observer)
+    monkeypatch.setattr(
+        watcher,
+        '_get_config',
+        lambda: SimpleNamespace(
+            live_reindex=SimpleNamespace(
+                enabled=True,
+                quiet_window_ms=10,
+                max_wait_ms=20,
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_resolve_watch_specs',
+        lambda _config: [(watched, True), (missed, True)],
+    )
+    monkeypatch.setattr(watcher, '_make_watcher_handler', lambda: object())
+    monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
+    monkeypatch.setattr(watcher.threading, 'Thread', _Thread)
+    monkeypatch.setattr(watcher._state, '_watcher_started', False)
+
+    watcher._start_file_watcher()
+
+    assert events[-1]['kind'] == 'watcher_started'
+    assert events[-1]['watch_count'] == 1
+    assert events[-1]['requested_watch_count'] == 2
+
+
+def test_watcher_supervisor_failure_is_bound_to_this_daemon(monkeypatch):
+    from daecore.server import watcher
+
+    class _DeadObserver:
+        @staticmethod
+        def is_alive():
+            return False
+
+    events: list[dict] = []
+    monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
+    monkeypatch.setattr(watcher._state, '_watcher_started', True)
+
+    watcher._watcher_supervisor(_DeadObserver())
+
+    assert events[-1]['kind'] == 'watcher_failed'
+    assert events[-1]['pid'] > 0
+
+
+if __name__ == '__main__':
+    unittest.main()
