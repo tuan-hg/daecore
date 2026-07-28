@@ -23,10 +23,11 @@ All three are tailed by ``daecore doctor`` with ``level >= "error"`` filtering.
 from __future__ import annotations
 
 import json
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from daecore.observability.rotate import append_with_rotation
+from daecore.observability.rotate import append_with_rotation, read_rotated_lines
 from daecore.observability.semconv import runtime_issues_for_path
 
 # Log file names rooted under DAECORE_HOME.
@@ -94,7 +95,19 @@ def append_event(
     if runtime_issues_for_path(path, record):
         return False
     line = json.dumps(record, default=str) + "\n"
-    append_with_rotation(path, line, max_bytes=max_bytes)
+    try:
+        append_with_rotation(path, line, max_bytes=max_bytes)
+    except OSError as exc:
+        # Telemetry must not turn a healthy tool call, daemon transition, or
+        # connection close into an operational failure. Most callers cannot
+        # consume the False return, so stderr keeps the loss operationally
+        # visible without changing their control flow.
+        print(
+            f'daecore event_log: append failed '
+            f'({type(exc).__name__}: {exc})',
+            file=sys.stderr,
+        )
+        return False
     return True
 
 
@@ -119,18 +132,14 @@ def tail_errors(path: Path, n: int = 500) -> list[dict]:
     Parses NDJSON; malformed lines are skipped silently. Returns records
     in file order (oldest to newest within the tail window).
     """
-    if not path.exists():
-        return []
     try:
-        raw = path.read_bytes()
+        rows = read_rotated_lines(path, tail=n, errors='replace')
     except OSError:
         return []
 
-    lines = raw.decode("utf-8", errors="replace").splitlines()
-    tail = lines[-n:] if len(lines) > n else lines
     results: list[dict] = []
     error_rank = _LEVEL_RANK.get("error", 3)
-    for line in tail:
+    for _segment, _line_number, line in rows:
         line = line.strip()
         if not line:
             continue

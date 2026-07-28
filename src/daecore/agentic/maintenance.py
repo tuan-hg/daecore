@@ -58,7 +58,13 @@ def _query_log_summary(limit: int = 500) -> dict[str, Any]:
     recalled_sources: Counter[str] = Counter()
     candidate_entries: list[dict[str, Any]] = []
     for entry in entries:
-        chunks = entry.get('chunks') or []
+        raw_chunks = entry.get('chunks')
+        chunks = [
+            chunk
+            for chunk in (raw_chunks if isinstance(raw_chunks, list) else [])
+            if isinstance(chunk, dict)
+            and chunk.get('shown') != 'computed_only'
+        ]
         for chunk in chunks:
             source = chunk.get('source')
             if source:

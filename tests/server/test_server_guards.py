@@ -84,16 +84,20 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         from daecore.retrieval import indexer
         from daecore.retrieval.indexer import EmptyRebuildError
+        from daecore.storage import index_generations
         with (
             patch.object(
                 indexer,
                 '_build_global_index_leased',
                 side_effect=EmptyRebuildError('empty candidate'),
             ),
-            patch('os.replace') as mock_replace,
+            # Patch the index publication primitive, not process-global
+            # os.replace: unrelated daemon warmup threads may atomically
+            # publish keystore state while this assertion is active.
+            patch.object(index_generations, '_durable_replace') as publish,
         ):
             self.assertFalse(server._background_rebuild_and_swap())
-            mock_replace.assert_not_called()
+            publish.assert_not_called()
 
     def test_zero_chunks_with_override_env_proceeds(self):
         """`DAECORE_ALLOW_EMPTY_REBUILD=1` opts back into the original

@@ -2,8 +2,9 @@
 
 ``build_snapshot`` mirrors the daemon's ``model_residency`` from /health into the
 snapshot (bool-coerced, ``None`` when the daemon is down or predates the field);
-``_fmt_model_residency`` renders it compactly; ``render_snapshot`` adds a
-``model residency`` row for the ``--live`` view.
+``_fmt_model_residency`` renders the three actual inference models compactly;
+``render_snapshot`` separately labels the embedder+searcher readiness flag as
+``recall path``.
 
 Fault models: forgetting to mirror the field (snapshot stays None on a healthy
 daemon); wiring it to the wrong /health key; not bool-coercing; the formatter
@@ -45,11 +46,19 @@ def _with_health(monkeypatch, tmp_path, health):
 
 def test_build_snapshot_mirrors_model_residency_from_health(monkeypatch, tmp_path):
     _with_health(monkeypatch, tmp_path, {
-        'model_residency': {'embedder': True, 'searcher': False, 'write_classifier': True},
+        'model_residency': {
+            'embedder': True,
+            'reranker': False,
+            'searcher': False,
+            'write_classifier': True,
+        },
     })
     snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
     assert snap['model_residency'] == {
-        'embedder': True, 'searcher': False, 'write_classifier': True,
+        'embedder': True,
+        'reranker': False,
+        'searcher': False,
+        'write_classifier': True,
     }
 
 
@@ -57,11 +66,19 @@ def test_build_snapshot_bool_coerces_model_residency(monkeypatch, tmp_path):
     # A defensive daemon or a hand-inspected /health could carry truthy non-bools;
     # the snapshot must present clean booleans.
     _with_health(monkeypatch, tmp_path, {
-        'model_residency': {'embedder': 1, 'searcher': 0, 'write_classifier': None},
+        'model_residency': {
+            'embedder': 1,
+            'reranker': 'yes',
+            'searcher': 0,
+            'write_classifier': None,
+        },
     })
     snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
     assert snap['model_residency'] == {
-        'embedder': True, 'searcher': False, 'write_classifier': False,
+        'embedder': True,
+        'reranker': True,
+        'searcher': False,
+        'write_classifier': False,
     }
 
 
@@ -83,20 +100,50 @@ def test_fmt_model_residency_placeholder_for_none():
 
 
 def test_fmt_model_residency_all_cold():
-    out = _fmt_model_residency({'embedder': False, 'searcher': False, 'write_classifier': False})
+    out = _fmt_model_residency({
+        'embedder': False,
+        'reranker': False,
+        'searcher': True,
+        'write_classifier': False,
+    })
     assert out == '0/3 (all cold)'
 
 
 def test_fmt_model_residency_all_warm():
-    out = _fmt_model_residency({'embedder': True, 'searcher': True, 'write_classifier': True})
+    out = _fmt_model_residency({
+        'embedder': True,
+        'reranker': True,
+        'searcher': True,
+        'write_classifier': True,
+    })
     assert out == '3/3 (all warm)'
 
 
 def test_fmt_model_residency_partial_names_warm_models():
-    out = _fmt_model_residency({'embedder': True, 'searcher': True, 'write_classifier': False})
-    assert out == '2/3 (embedder, searcher)'
-    out2 = _fmt_model_residency({'embedder': False, 'searcher': False, 'write_classifier': True})
-    assert out2 == '1/3 (write-classifier)'
+    out = _fmt_model_residency({
+        'embedder': True,
+        'reranker': False,
+        'searcher': True,
+        'write_classifier': True,
+    })
+    assert out == '2/3 (embedder, write-classifier)'
+    out2 = _fmt_model_residency({
+        'embedder': False,
+        'reranker': True,
+        'searcher': True,
+        'write_classifier': False,
+    })
+    assert out2 == '1/3 (reranker)'
+
+
+def test_fmt_model_residency_does_not_count_searcher_as_a_model():
+    out = _fmt_model_residency({
+        'embedder': False,
+        'reranker': False,
+        'searcher': True,
+        'write_classifier': False,
+    })
+    assert out == '0/3 (all cold)'
 
 
 def _render_to_text(snapshot) -> str:
@@ -109,7 +156,15 @@ def _render_to_text(snapshot) -> str:
 
 def test_render_snapshot_includes_model_residency_row(tmp_path):
     snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
-    snap['model_residency'] = {'embedder': True, 'searcher': False, 'write_classifier': False}
+    snap['models_warm'] = True
+    snap['model_residency'] = {
+        'embedder': True,
+        'reranker': False,
+        'searcher': True,
+        'write_classifier': False,
+    }
     out = _render_to_text(snap)
+    assert 'recall path' in out
+    assert 'ready' in out
     assert 'model residency' in out
     assert '1/3 (embedder)' in out

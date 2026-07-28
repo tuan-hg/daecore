@@ -49,7 +49,7 @@ from daecore.memory.schema import (
     validate_memory_content,
 )
 from daecore.memory.store import MemoryStore, StoreNotProvisionedError
-from daecore.observability.rotate import append_with_rotation as _rotate_append
+from daecore.observability.rotate import read_rotated_lines, serialized_path
 from daecore.paths import home
 
 if TYPE_CHECKING:
@@ -724,11 +724,9 @@ def record_import_complete(source: NativeMemorySource) -> None:
 def read_import_tombstones() -> list[dict[str, Any]]:
     """Read import tombstones from ``~/.daecore/import_tombstones.jsonl``."""
     path = _import_tombstone_path()
-    if not path.exists():
-        return []
     records: list[dict[str, Any]] = []
     try:
-        for line in path.read_text(encoding='utf-8').splitlines():
+        for _segment, _line_number, line in read_rotated_lines(path):
             line = line.strip()
             if not line:
                 continue
@@ -814,10 +812,18 @@ def _append_import_tombstones(entries: list[dict[str, Any]]) -> int:
         if not additions:
             return 0
         path.parent.mkdir(parents=True, exist_ok=True)
-        _rotate_append(
-            path,
-            ''.join(json.dumps(entry, sort_keys=True) + '\n' for entry in additions),
-        )
+        # These are authoritative deletion fences, not disposable telemetry:
+        # rotating old rows away would allow forgotten imported content to
+        # reappear. Preserve any historical rolls on reads, but append the
+        # durable active ledger without retention loss going forward.
+        with serialized_path(path):
+            with path.open('a', encoding='utf-8') as handle:
+                handle.write(
+                    ''.join(
+                        json.dumps(entry, sort_keys=True) + '\n'
+                        for entry in additions
+                    ),
+                )
         return len(additions)
 
 

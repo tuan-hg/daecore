@@ -18,6 +18,35 @@ from daecore.server.tool_runtime import mcp_tool_guard
 logger = logging.getLogger(__name__)
 
 
+def _memory_telemetry_row(
+    item: dict,
+    *,
+    pipeline: str | None,
+    score_kind: str | None,
+    degradation_reason: str | None,
+    shown: str,
+    drop_reason: str | None = None,
+) -> dict:
+    """Content-free query-log row for a generated-memory disposition."""
+    row = {
+        'chunk_id': item.get('memory_id') or '',
+        'memory_id': item.get('memory_id') or '',
+        'source': 'generated_memory',
+        'source_path': 'generated_memory',
+        'section_path': item.get('tier'),
+        'score': item.get('score'),
+        'rank': item.get('rank') if shown == 'delivered' else None,
+        'ranking_pipeline': item.get('ranking_pipeline') or pipeline,
+        'score_kind': item.get('score_kind') or score_kind,
+        'degradation_reason': degradation_reason,
+        'pending_projection': item.get('pending_projection'),
+        'shown': shown,
+    }
+    if drop_reason is not None:
+        row['drop_reason'] = drop_reason
+    return row
+
+
 def _workspace_attribution_label(workspace_id: str | None) -> str:
     """Human label for a write's origin-workspace attribution.
 
@@ -242,36 +271,28 @@ def recall_memory(
     # retrieval.
     _pipeline = memory_context.get('ranking_pipeline')
     _degradation = memory_context.get('degradation_reason')
+    _score_kind = memory_context.get('score_kind')
     log_results = [
-        {
-            'chunk_id': item.get('memory_id') or '',
-            'memory_id': item.get('memory_id') or '',
-            'source': 'generated_memory',
-            'source_path': 'generated_memory',
-            'section_path': item.get('tier'),
-            'score': item.get('score'),
-            'rank': item.get('rank'),
-            'ranking_pipeline': _pipeline,
-            'score_kind': item.get('score_kind'),
-            'degradation_reason': _degradation,
-            'pending_projection': item.get('pending_projection'),
-            'shown': 'delivered',
-        }
+        _memory_telemetry_row(
+            item,
+            pipeline=_pipeline,
+            score_kind=_score_kind,
+            degradation_reason=_degradation,
+            shown='delivered',
+        )
         for item in items
     ]
     log_results.extend(
-        {
-            'chunk_id': drop.get('memory_id') or '',
-            'memory_id': drop.get('memory_id') or '',
-            'source': 'generated_memory',
-            'source_path': 'generated_memory',
-            'score': None,
-            'ranking_pipeline': _pipeline,
-            'degradation_reason': _degradation,
-            'drop_reason': drop.get('drop_reason'),
-            'shown': 'computed_only',
-        }
+        _memory_telemetry_row(
+            drop,
+            pipeline=_pipeline,
+            score_kind=_score_kind,
+            degradation_reason=_degradation,
+            shown='computed_only',
+            drop_reason=str(drop.get('drop_reason') or 'not_delivered'),
+        )
         for drop in memory_context.get('dropped') or []
+        if isinstance(drop, dict)
     )
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
     query_log.append_recall(
@@ -283,6 +304,28 @@ def recall_memory(
         max_results=max_results,
         agent_runtime=agent_runtime,
         agent_session=agent_session,
+        channel_status={
+            'corpus': {
+                'attempted': False,
+                'delivered_rows': 0,
+                'computed_only_rows': 0,
+                'degraded': False,
+            },
+            'memory': {
+                'attempted': True,
+                'delivered_rows': len(items),
+                'computed_only_rows': sum(
+                    row.get('shown') == 'computed_only'
+                    for row in log_results
+                ),
+                'degraded': bool(memory_context.get('degraded')),
+                **(
+                    {'degradation_reason': str(_degradation)}
+                    if _degradation
+                    else {}
+                ),
+            },
+        },
     )
     memory_count = len(items)
     summary = _s._format_retrieval_summary(
@@ -577,6 +620,11 @@ def brief(
     except (OSError, MemoryStoreWriteError) as exc:
         memory_context = {
             'items': [],
+            'ranking_pipeline': None,
+            'score_kind': None,
+            'degraded': True,
+            'degradation_reason': 'memory_store_unavailable',
+            'dropped': [],
             'filtered_total': 1,
             'filtered_reasons': {
                 'memory_store_unavailable': f'{exc.__class__.__name__}: {exc}',
@@ -650,10 +698,11 @@ def brief(
             )
         if as_of_note:
             body = body + as_of_note
-    all_results = [*corpus_results, *memory_context['items']]
     total_hits = len(bundle['items'])
-    corpus_count = len(bundle['sections'][0]['items'])
-    memory_count = len(bundle['sections'][1]['items'])
+    delivered_corpus = list(bundle['sections'][0]['items'])
+    delivered_memory = list(bundle['sections'][1]['items'])
+    corpus_count = len(delivered_corpus)
+    memory_count = len(delivered_memory)
     filtered_memory_count = int(memory_context.get('filtered_total', 0))
     found_total = len(corpus_results) + len(memory_context.get('items', [])) + filtered_memory_count
     if source_profile is None:
@@ -687,15 +736,112 @@ def brief(
     cache_hit = False
     elapsed_ms = (time.perf_counter() - t0) * 1000
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+    delivered_corpus_ids = {
+        str(item.get('chunk_id') or '')
+        for item in delivered_corpus
+        if item.get('chunk_id')
+    }
+    delivered_memory_ids = {
+        str(item.get('memory_id') or '')
+        for item in delivered_memory
+        if item.get('memory_id')
+    }
+    log_results = [
+        {**item, 'shown': 'delivered'}
+        for item in delivered_corpus
+    ]
+    corpus_dropped = [
+        {**item, 'shown': 'computed_only', 'drop_reason': 'context_budget'}
+        for item in corpus_results
+        if (
+            item.get('chunk_id')
+            and str(item.get('chunk_id')) not in delivered_corpus_ids
+        )
+    ]
+    log_results.extend(corpus_dropped)
+    memory_pipeline = memory_context.get('ranking_pipeline')
+    memory_score_kind = memory_context.get('score_kind')
+    memory_degradation = memory_context.get('degradation_reason')
+    log_results.extend(
+        _memory_telemetry_row(
+            item,
+            pipeline=memory_pipeline,
+            score_kind=memory_score_kind,
+            degradation_reason=memory_degradation,
+            shown='delivered',
+        )
+        for item in delivered_memory
+    )
+    seen_memory_drops: set[str] = set()
+    for item in memory_context.get('items') or []:
+        memory_id = str(item.get('memory_id') or '')
+        if (
+            not memory_id
+            or memory_id in delivered_memory_ids
+            or memory_id in seen_memory_drops
+        ):
+            continue
+        seen_memory_drops.add(memory_id)
+        log_results.append(_memory_telemetry_row(
+            item,
+            pipeline=memory_pipeline,
+            score_kind=memory_score_kind,
+            degradation_reason=memory_degradation,
+            shown='computed_only',
+            drop_reason='context_budget',
+        ))
+    for drop in memory_context.get('dropped') or []:
+        if not isinstance(drop, dict):
+            continue
+        memory_id = str(drop.get('memory_id') or '')
+        if (
+            not memory_id
+            or memory_id in delivered_memory_ids
+            or memory_id in seen_memory_drops
+        ):
+            continue
+        seen_memory_drops.add(memory_id)
+        log_results.append(_memory_telemetry_row(
+            drop,
+            pipeline=memory_pipeline,
+            score_kind=memory_score_kind,
+            degradation_reason=memory_degradation,
+            shown='computed_only',
+            drop_reason=str(drop.get('drop_reason') or 'not_delivered'),
+        ))
     query_log.append_recall(
         tool='brief',
         query=query,
-        results=all_results or [],
+        results=log_results,
         duration_ms=elapsed_ms,
         cache_hit=cache_hit,
-        max_results=max_corpus,
+        max_results=max_corpus + max_memory,
         agent_runtime=agent_runtime,
         agent_session=agent_session,
+        channel_status={
+            'corpus': {
+                'attempted': True,
+                'delivered_rows': corpus_count,
+                'computed_only_rows': len(corpus_dropped),
+                'degraded': corpus_selection.state == 'unresolved',
+                **(
+                    {'degradation_reason': 'corpus_workspace_unresolved'}
+                    if corpus_selection.state == 'unresolved'
+                    else {}
+                ),
+            },
+            'memory': {
+                'attempted': True,
+                'delivered_rows': memory_count,
+                'computed_only_rows': len(seen_memory_drops),
+                'degraded': bool(memory_context.get('degraded')),
+                **(
+                    {'degradation_reason': str(memory_degradation)}
+                    if memory_degradation
+                    else {}
+                ),
+            },
+        },
     )
     if output_format == 'json':
         return body

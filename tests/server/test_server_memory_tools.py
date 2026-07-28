@@ -617,6 +617,82 @@ class BriefBudgetTests(unittest.TestCase):
         self.assertEqual(fake_search.call_args.kwargs['top_k'], 8)
         self.assertEqual(fake_search.call_args.kwargs['top_n'], 32)
 
+    def test_brief_query_log_records_only_rendered_rows_as_delivered(self):
+        from unittest.mock import patch
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        server._cache_clear()
+        corpus = [
+            {
+                'chunk_id': 'c-shown',
+                'source': 'docs',
+                'source_path': 'shown.md',
+                'text': 'shown corpus',
+                'score': 0.9,
+            },
+            {
+                'chunk_id': 'c-cut',
+                'source': 'docs',
+                'source_path': 'cut.md',
+                'text': 'cut corpus',
+                'score': 0.8,
+            },
+        ]
+        memory_context = {
+            'items': [
+                {
+                    'memory_id': 'm-shown',
+                    'tier': 'long',
+                    'text': 'shown memory',
+                    'score': 0.7,
+                    'rank': 1,
+                },
+                {
+                    'memory_id': 'm-cut',
+                    'tier': 'long',
+                    'text': 'cut memory',
+                    'score': 0.6,
+                    'rank': 2,
+                },
+            ],
+            'ranking_pipeline': 'memory_hybrid',
+            'score_kind': 'hybrid_fused',
+            'degraded': False,
+            'degradation_reason': None,
+            'dropped': [
+                {'memory_id': 'm-filtered', 'drop_reason': 'candidate_filtered'},
+            ],
+            'filtered_total': 1,
+            'filtered_reasons': {'candidate_filtered': 1},
+        }
+        logged = {}
+        with patch.object(server, '_search_corpus', return_value=corpus), \
+             patch.object(server, '_embed', return_value=[0.0] * 8), \
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=memory_context), \
+             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch('daecore.observability.query_log.append_recall',
+                   side_effect=lambda **kwargs: logged.update(kwargs)):
+            server.brief('q', max_corpus=1, max_memory=1)
+
+        rows = {
+            row.get('memory_id') or row.get('chunk_id'): row
+            for row in logged['results']
+        }
+        assert rows['c-shown']['shown'] == 'delivered'
+        assert rows['c-cut']['shown'] == 'computed_only'
+        assert rows['m-shown']['shown'] == 'delivered'
+        assert rows['m-cut']['shown'] == 'computed_only'
+        assert rows['m-filtered']['drop_reason'] == 'candidate_filtered'
+        assert logged['max_results'] == 2
+        assert logged['channel_status']['corpus']['delivered_rows'] == 1
+        assert logged['channel_status']['memory'] == {
+            'attempted': True,
+            'delivered_rows': 1,
+            'computed_only_rows': 2,
+            'degraded': False,
+        }
+
     def test_reflex_actionable_source_profile_excludes_handoffs(self):
         from unittest.mock import patch
         server, _ = _load_server_with_config(

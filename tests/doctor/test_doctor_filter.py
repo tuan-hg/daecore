@@ -317,6 +317,27 @@ def test_latching_error_beyond_tail_window_stays_visible(tmp_path, monkeypatch):
     assert "watcher_failed" in finding.message
 
 
+def test_latching_error_in_rotated_segment_stays_visible(tmp_path, monkeypatch):
+    _write_events(tmp_path / "reindex_events.jsonl.1", [
+        {"kind": "watcher_failed", "error": "observer thread terminated"},
+    ])
+    _write_events(tmp_path / "reindex_events.jsonl", [
+        {
+            "kind": "modified",
+            "source_path": "docs/a.md",
+            "inserted": 1,
+            "deleted": 0,
+            "unchanged": 0,
+            "chunk_count": 1,
+        },
+    ])
+
+    finding = _check(tmp_path, monkeypatch)
+
+    assert finding.status == "WARN"
+    assert "watcher_failed" in finding.message
+
+
 def test_latching_recovery_beyond_tail_window_clears(tmp_path, monkeypatch):
     """Recovery is matched over the full log too: an old failure cleared by an
     old recovery (both beyond the tail) stays silent."""

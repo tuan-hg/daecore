@@ -26,25 +26,25 @@ _LIFECYCLE = ('watcher_started', 'watcher_failed')
 def _last_lifecycle_event(*, pid: int | None = None) -> dict | None:
     """Most recent watcher lifecycle event, optionally from one process."""
     from daecore.observability import query_log
+    from daecore.observability.rotate import read_rotated_lines
 
     try:
         path = query_log.reindex_log_path()
-        if not path.exists():
-            return None
         last = None
-        with path.open('r', encoding='utf-8') as handle:
-            for line in handle:
-                if not any(name in line for name in _LIFECYCLE):
-                    continue  # cheap prefilter; the log is large
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if (
-                    event.get('kind') in _LIFECYCLE
-                    and (pid is None or event.get('pid') == pid)
-                ):
-                    last = event
+        for _segment, _line_number, line in read_rotated_lines(path):
+            if not any(name in line for name in _LIFECYCLE):
+                continue  # cheap prefilter; the log is large
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if (
+                event.get('kind') in _LIFECYCLE
+                and (pid is None or event.get('pid') == pid)
+            ):
+                last = event
         return last
     except OSError:
         return None

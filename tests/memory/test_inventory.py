@@ -181,6 +181,48 @@ def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
     }
 
 
+def test_usage_separates_counter_volume_from_record_reach_and_retained_history() -> None:
+    current = _record("current")
+    current.recall_count = 7
+    current.successful_use_count = 2
+    current.validated_use_count = 1
+    current.conflict_count = 3
+    retired = _record("retired", current=False)
+    retired.recall_count = 11
+    retired.conflict_count = 4
+
+    usage = memory_inventory_report(
+        _FakeStore([current, retired]),
+        now=NOW,
+    )["usage"]
+
+    # The compatibility fields remain record counts. Explicit scopes prevent
+    # callers from mistaking record reach for event/counter volume.
+    assert usage["recalled"] == 1
+    assert usage["current"] == {
+        "recalled_records": 1,
+        "recall_count_total": 7,
+        "successfully_used_records": 1,
+        "successful_use_count_total": 2,
+        "validated_records": 1,
+        "validated_use_count_total": 1,
+        "conflicted_records": 1,
+        "conflict_count_total": 3,
+        "inert_records": 0,
+    }
+    assert usage["retained"] == {
+        "records": 2,
+        "recalled_records": 2,
+        "recall_count_total": 18,
+        "successfully_used_records": 1,
+        "successful_use_count_total": 2,
+        "validated_records": 1,
+        "validated_use_count_total": 1,
+        "conflicted_records": 2,
+        "conflict_count_total": 7,
+    }
+
+
 def test_classification_pending_excludes_a_completely_stamped_record() -> None:
     # The counter must discriminate, not just count rows: a record carrying a
     # complete attributable stamp is not pending a restamp.

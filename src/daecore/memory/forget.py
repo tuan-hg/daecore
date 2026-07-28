@@ -23,6 +23,7 @@ from daecore.memory.schema import (
     utc_now,
 )
 from daecore.memory.store import MemoryStore
+from daecore.observability.rotate import serialized_path
 from daecore.observability.semconv import validate_event_record
 from daecore.paths import home as default_home
 
@@ -156,10 +157,11 @@ def _append_archon_event(
     }
     if validate_event_record('archon', event, file=path.name):
         return
-    with path.open('a', encoding='utf-8', newline='\n') as fh:
-        fh.write(json.dumps(event, sort_keys=True) + '\n')
-        fh.flush()
-        os.fsync(fh.fileno())
+    with serialized_path(path):
+        with path.open('a', encoding='utf-8', newline='\n') as fh:
+            fh.write(json.dumps(event, sort_keys=True) + '\n')
+            fh.flush()
+            os.fsync(fh.fileno())
 
 
 def _resolve_workspace_selector(token: str) -> str:

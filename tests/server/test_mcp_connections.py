@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from daecore.observability import mcp_connections
 
@@ -125,3 +127,36 @@ def test_opening_connection_prunes_existing_dead_rows(monkeypatch, tmp_path):
     assert set(state['active']) == {'conn-3'}
     assert state['recent'][-1]['connection_id'] == 'stale-1'
     assert state['recent'][-1]['reason'] == 'launcher_pid_dead'
+
+
+def test_concurrent_connection_updates_do_not_lose_state(monkeypatch, tmp_path):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(mcp_connections, '_pid_alive', lambda _pid: True)
+    original_read = mcp_connections._read_json
+    rendezvous = threading.Barrier(2)
+
+    def _synchronised_read(path):
+        state = original_read(path)
+        try:
+            rendezvous.wait(timeout=0.2)
+        except threading.BrokenBarrierError:
+            pass
+        return state
+
+    monkeypatch.setattr(mcp_connections, '_read_json', _synchronised_read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(
+                mcp_connections.record_connection_opened,
+                f'conn-{index}',
+                url='http://127.0.0.1:7424/mcp',
+                launcher_pid=1234 + index,
+            )
+            for index in range(2)
+        ]
+        for future in futures:
+            future.result(timeout=5)
+
+    state = mcp_connections.read_state()
+    assert set(state['active']) == {'conn-0', 'conn-1'}
+    assert not list(tmp_path.glob('mcp_connections.json.*.tmp'))

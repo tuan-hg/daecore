@@ -177,6 +177,33 @@ class SearchHistoryMergedTests(unittest.TestCase):
     def test_empty_both_surfaces_returns_empty(self):
         self.assertEqual(self._call([], []), [])
 
+    def test_surface_failures_are_exposed_to_telemetry(self):
+        from daecore.server.search import _search_history_merged
+
+        status = {}
+        with (
+            patch(
+                'daecore.server.search._recent_memory_items',
+                side_effect=OSError('store unavailable'),
+            ),
+            patch(
+                'daecore.server.search._recent_corpus_items',
+                side_effect=OSError('index unavailable'),
+            ),
+        ):
+            result = _search_history_merged(
+                25,
+                telemetry_status=status,
+            )
+
+        self.assertEqual(result, [])
+        self.assertEqual(status, {
+            'memory_degraded': True,
+            'memory_degradation_reason': 'memory_store_unavailable',
+            'corpus_degraded': True,
+            'corpus_degradation_reason': 'corpus_index_unavailable',
+        })
+
 
 # ---------------------------------------------------------------------------
 # _recent_memory_items: derived/flagged exclusion + updated_at ordering

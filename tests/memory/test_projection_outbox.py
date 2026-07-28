@@ -364,6 +364,34 @@ def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
     assert pending[0].last_error is None
 
 
+def test_idle_outbox_poll_does_not_admit_or_trace_an_operation(monkeypatch) -> None:
+    """An empty 300ms poll is not a background execution."""
+    from daecore.store.outbox import OutboxDrainer
+
+    class EmptyBackend:
+        def pending_projection(self, *, limit=None, max_attempts=None):
+            assert limit == 1
+            assert max_attempts is not None
+            return []
+
+    drainer = OutboxDrainer(
+        EmptyBackend(),
+        project=lambda _record: None,
+        remove=lambda _record_id: None,
+        start=False,
+    )
+
+    def unexpected_scope(_name):
+        raise AssertionError('idle polling must not enter an operation scope')
+
+    monkeypatch.setattr(
+        'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+        unexpected_scope,
+    )
+
+    assert drainer._drain_if_pending() == 0
+
+
 @pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_snapshot_replacement_rebuilds_outbox_from_current_records(tmp_path) -> None:
     backend = _backend(tmp_path)

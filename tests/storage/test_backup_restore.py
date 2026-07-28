@@ -490,6 +490,7 @@ def test_restore_refuses_unsafe_destination_before_creating_rollback(
 
     assert calls
     assert sorted(path.name for path in system_home.iterdir()) == [
+        '.daemon_events.jsonl.lock',
         'daemon.lock',
         'daemon_events.jsonl',
     ]

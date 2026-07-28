@@ -253,6 +253,39 @@ def test_crash_log_pointer_is_real(crash_home, monkeypatch, capsys):
     assert 'cli-crash.log' in err
 
 
+def test_crash_log_redacts_positional_arguments_and_uses_serialized_rotation(
+    crash_home, monkeypatch,
+):
+    captured = {}
+
+    def _capture(path, payload, **kwargs):
+        captured['path'] = path
+        captured['payload'] = payload
+        captured['kwargs'] = kwargs
+
+    monkeypatch.setattr(
+        'daecore.observability.rotate.append_with_rotation',
+        _capture,
+    )
+    monkeypatch.setattr(
+        sys,
+        'argv',
+        ['daecore', 'remember', 'private durable content', '--debug'],
+    )
+
+    try:
+        raise RuntimeError('boom')
+    except RuntimeError as exc:
+        pointer = _parser._write_crash_log(exc)
+
+    assert pointer == str(crash_home / 'cli-crash.log')
+    assert captured['path'] == crash_home / 'cli-crash.log'
+    assert 'command: remember' in captured['payload']
+    assert '--debug' in captured['payload']
+    assert 'private durable content' not in captured['payload']
+    assert 'Traceback' in captured['payload']
+
+
 def test_debug_env_prints_traceback(crash_home, monkeypatch, capsys):
     monkeypatch.setenv('DAECORE_DEBUG', '1')
 

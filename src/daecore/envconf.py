@@ -366,8 +366,11 @@ _REGISTRY: dict[str, EnvVar] = {
         'Skip rebuild during warmup (debug)', OwnerCategory.SEARCH,
     ),
     'DAECORE_EAGER_LOAD': EnvVar(
-        'DAECORE_EAGER_LOAD', bool, False,
-        'Pre-load models at startup instead of lazy', OwnerCategory.SEARCH,
+        'DAECORE_EAGER_LOAD', bool, True,
+        'Initialize and prime recall models during background daemon startup '
+        'instead of charging first use; sessions remain warm for the daemon '
+        'lifetime. Set to false to use lazy loading',
+        OwnerCategory.SEARCH,
     ),
 
     # === LoRA bundles (opt-in; modules dormant) ===

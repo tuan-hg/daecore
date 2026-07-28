@@ -184,17 +184,38 @@ class OutboxDrainer:
                     )
         return completed
 
-    def _run(self) -> None:
+    def _has_pending_work(self) -> bool:
+        """Cheaply distinguish an idle poll from a background execution.
+
+        A failed probe deliberately returns ``True`` so the real drain runs
+        inside its operation scope and emits normal failure telemetry if the
+        backend read is still broken there.
+        """
+        try:
+            return bool(self.backend.pending_projection(
+                limit=1,
+                max_attempts=MAX_PROJECTION_ATTEMPTS,
+            ))
+        except Exception:  # noqa: BLE001 - preserve traced failure behavior
+            return True
+
+    def _drain_if_pending(self) -> int:
+        """Drain one batch only when an eligible obligation exists."""
+        if not self._has_pending_work():
+            return 0
+
         from daecore.daemon.maintenance.quiescence import background_mutation_unit
 
+        with background_mutation_unit("projection-outbox") as admitted:
+            return self.drain_once() if admitted else 0
+
+    def _run(self) -> None:
         while not self._stop.is_set():
             self._wake.wait(self.poll_seconds)
             self._wake.clear()
             if self._stop.is_set():
                 break
-            with background_mutation_unit("projection-outbox") as admitted:
-                if admitted:
-                    self.drain_once()
+            self._drain_if_pending()
 
 
 __all__ = [

@@ -175,6 +175,44 @@ class TestWarmupSkipRebuildEnvconfBool(unittest.TestCase):
             finally:
                 self._stop_all(patchers)
 
+    def test_warmup_primes_eager_reranker_with_real_inference(self):
+        """Eager warmup executes the model after embedder warmup has settled."""
+        import tempfile
+        import threading
+        import time
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            index_file = tmp / "daecore.index"
+            index_file.write_text("fake")
+
+            patchers, mocks = self._patch_all_heavy(tmp)
+            try:
+                cfg_mock = _make_config(tmp)
+                cfg_mock.index_path = str(index_file)
+                self._configure_mocks(mocks, cfg_mock)
+                mocks[4].return_value = ('replace', True)
+                searcher_mock = mocks[3].return_value
+                embed_finished = threading.Event()
+                prime_observations = []
+
+                def finish_embed(_text):
+                    # Keep the parallel init window open long enough to prove
+                    # reranker inference is not competing with embed inference.
+                    time.sleep(0.05)
+                    embed_finished.set()
+
+                mocks[6].side_effect = finish_embed
+                searcher_mock._warm_reranker.side_effect = (
+                    lambda: prime_observations.append(embed_finished.is_set())
+                )
+
+                lifecycle._warmup()
+
+                searcher_mock._warm_reranker.assert_called_once_with()
+                self.assertEqual(prime_observations, [True])
+            finally:
+                self._stop_all(patchers)
+
 
 if __name__ == "__main__":
     unittest.main()

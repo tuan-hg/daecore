@@ -90,8 +90,9 @@ def test_search_history_threads_cwd_to_both_channel_builders(monkeypatch):
 
     seen = {}
 
-    def probe_corpus(max_results, *, request_cwd=None):
+    def probe_corpus(max_results, *, request_cwd=None, strict=False):
         seen['corpus_cwd'] = request_cwd
+        seen['corpus_strict'] = strict
         return []
 
     def probe_memory(
@@ -100,9 +101,11 @@ def test_search_history_threads_cwd_to_both_channel_builders(monkeypatch):
         include_candidates=True,
         include_dormant=False,
         request_cwd=None,
+        strict=False,
     ):
         seen['memory_cwd'] = request_cwd
         seen['include_candidates'] = include_candidates
+        seen['memory_strict'] = strict
         return []
 
     monkeypatch.setattr(search_mod, '_recent_corpus_items', probe_corpus)
@@ -110,6 +113,8 @@ def test_search_history_threads_cwd_to_both_channel_builders(monkeypatch):
     search_mod._search_history_merged(5, request_cwd='C:/repo/alpha')
     assert seen == {
         'corpus_cwd': 'C:/repo/alpha',
+        'corpus_strict': True,
         'memory_cwd': 'C:/repo/alpha',
         'include_candidates': True,
+        'memory_strict': True,
     }

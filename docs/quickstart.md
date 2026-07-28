@@ -244,6 +244,15 @@ requests; the next client call respawns it transparently via the
 launcher. Localhost-bind is enforced unless `--allow-remote` —
 Daecore has no auth/CSRF and exposes the full write surface.
 
+Recall models warm by default during background daemon startup. Daecore
+initializes the embedder and reranker and executes a synthetic reranker batch
+so provider first-run work is normally paid before the first recall. The
+sessions then remain warm for the daemon's full idle-timeout lifetime. Set
+`DAECORE_EAGER_LOAD=0` in the MCP host environment before the daemon starts to
+prefer lazy loading on a memory-constrained machine or an installation that
+rarely performs recall. Warmup remains best-effort and does not block daemon
+health readiness.
+
 Env overrides on the launcher side:
 
 | Env | Default | Effect |

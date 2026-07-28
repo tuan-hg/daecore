@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from daecore.observability.event_log import append_mcp_event
+from daecore.observability.rotate import serialized_path
 from daecore.paths import home
 
 _STATE_FILE = 'mcp_connections.json'
@@ -97,17 +99,27 @@ def record_connection_closed(
 def read_state() -> dict[str, Any]:
     """Read the best-effort connection state file."""
     path = state_path()
-    state = _normalise_state(_read_json(path))
-    if _prune_dead_active(state):
-        _write_json(path, state)
-    return state
+    if not path.exists():
+        return _normalise_state({})
+    try:
+        with serialized_path(path):
+            state = _normalise_state(_read_json(path))
+            if _prune_dead_active(state):
+                _write_json(path, state)
+            return state
+    except OSError:
+        return _normalise_state(_read_json(path))
 
 
 def _mutate_state(mutator) -> None:
     path = state_path()
-    state = _normalise_state(_read_json(path))
-    mutator(state)
-    _write_json(path, state)
+    try:
+        with serialized_path(path):
+            state = _normalise_state(_read_json(path))
+            mutator(state)
+            _write_json(path, state)
+    except OSError:
+        pass
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -119,13 +131,26 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    tmp_path: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + '.tmp')
-        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding='utf-8')
-        tmp.replace(path)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f'.{path.name}-',
+            suffix='.tmp',
+            dir=str(path.parent),
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        tmp_path.write_text(
+            json.dumps(payload, indent=2, sort_keys=True),
+            encoding='utf-8',
+        )
+        os.replace(tmp_path, path)
     except OSError:
         pass
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _normalise_state(raw: dict[str, Any]) -> dict[str, Any]:

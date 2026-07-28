@@ -467,17 +467,31 @@ def _event_log_errors(n_lines: int = 500) -> list[dict]:
     root = home()
     now = datetime.now(UTC)
     results: list[dict] = []
+    from daecore.observability.rotate import read_rotated_lines, rotated_log_paths
+
     for fname in (_MCP_EVENTS, _DAEMON_EVENTS, _REINDEX_EVENTS):
         path = root / fname
-        if not path.exists():
+        if not rotated_log_paths(path):
             continue
-        file_mtime = _path_mtime_utc(path)
         try:
-            lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+            rows = read_rotated_lines(path, errors='replace')
         except OSError:
             continue
+        lines = [raw for _segment, _line_number, raw in rows]
+        file_mtime = max(
+            (
+                mtime
+                for mtime in (_path_mtime_utc(segment) for segment, _n, _raw in rows)
+                if mtime is not None
+            ),
+            default=None,
+        )
         results.extend(_unresolved_latching(lines, fname, file_mtime))
-        results.extend(_unresolved_transient(lines[-n_lines:], fname, file_mtime, now=now))
+        tail = [
+            (raw, _path_mtime_utc(segment))
+            for segment, _line_number, raw in rows[-n_lines:]
+        ]
+        results.extend(_unresolved_transient(tail, fname, now=now))
     return results
 
 
@@ -525,7 +539,7 @@ def _unresolved_latching(lines: list[str], fname: str, file_mtime: datetime | No
 
 
 def _unresolved_transient(
-    lines: list[str], fname: str, file_mtime: datetime | None, *, now: datetime,
+    lines: list[tuple[str, datetime | None]], fname: str, *, now: datetime,
 ) -> list[dict]:
     """Transient + unrecognised error rows from the tail window.
 
@@ -534,7 +548,7 @@ def _unresolved_transient(
     the recency window; unrecognised error kinds always stay visible.
     """
     unresolved: list[dict] = []
-    for raw in lines:
+    for raw, file_mtime in lines:
         try:
             row = json.loads(raw)
         except json.JSONDecodeError:
@@ -605,19 +619,20 @@ def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> DoctorFinding:
         _MCP_EVENTS = 'mcp_events.jsonl'
 
     path = home() / _MCP_EVENTS
-    if not path.exists():
+    from daecore.observability.rotate import read_rotated_lines, rotated_log_paths
+
+    if not rotated_log_paths(path):
         return DoctorFinding('mcp-rate-limit', 'OK', 'no mcp_events.jsonl')
 
     try:
-        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+        lines = read_rotated_lines(path, tail=n_lines, errors='replace')
     except OSError as exc:
         return DoctorFinding('mcp-rate-limit', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
 
     total = 0
     rate_limited = 0
-    file_mtime = _path_mtime_utc(path)
     now = datetime.now(UTC)
-    for line in lines[-n_lines:]:
+    for segment, _line_number, line in lines:
         line = line.strip()
         if not line:
             continue
@@ -625,9 +640,12 @@ def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> DoctorFinding:
             obj = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if not isinstance(obj, dict):
+            continue
         kind = obj.get('kind')
         if kind not in {'read_audit', 'rate_limited'}:
             continue
+        file_mtime = _path_mtime_utc(segment)
         if file_mtime is not None:
             obj['_file_mtime'] = file_mtime
         if not _is_current_actionable_event(obj, now=now):

@@ -83,7 +83,12 @@ def _patches(snapshot, *, skip):
 _ALIVE = {
     'alive': True, 'host': '127.0.0.1', 'port': 7424,
     'accelerator': {'label': 'CUDA'}, 'models_warm': True, 'idle_countdown_sec': 120,
-    'model_residency': {'embedder': True, 'searcher': True, 'write_classifier': False},
+    'model_residency': {
+        'embedder': True,
+        'reranker': False,
+        'searcher': True,
+        'write_classifier': True,
+    },
 }
 _DOWN = {
     'alive': False, 'host': None, 'port': None, 'accelerator': None,
@@ -105,7 +110,10 @@ def test_json_residency_object_present_no_schema_bump(monkeypatch):
     assert code == exit_codes.OK
     assert obj['schema_version'] == 1  # additive change must NOT bump the envelope
     assert obj['residency']['model_residency'] == {
-        'embedder': True, 'searcher': True, 'write_classifier': False,
+        'embedder': True,
+        'reranker': False,
+        'searcher': True,
+        'write_classifier': True,
     }
     assert obj['residency']['skip'] is None
 
@@ -144,8 +152,10 @@ def test_text_shows_model_residency_row(monkeypatch):
     with p1, p2, p3:
         code, out = _run_text(_args(json=False))
     assert code == exit_codes.OK
+    assert 'recall path' in out
+    assert 'ready' in out
     assert 'model residency' in out
-    assert '2/3 (embedder, searcher)' in out
+    assert '2/3 (embedder, write-classifier)' in out
 
 
 def test_text_skip_notice_rendered_only_when_record_present(monkeypatch):

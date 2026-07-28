@@ -99,6 +99,24 @@ class Scheduler:
             state.setdefault('tasks', {})[task_name] = ts
             self._write_state(state)
 
+    def has_overdue(self, now: float | None = None) -> bool:
+        """Return whether at least one registered task is due.
+
+        This is a cheap preflight for daemon polling. It deliberately does not
+        reserve work; :meth:`replay_overdue` remains the atomic authority that
+        marks tasks before callbacks. A second scheduler can win the race after
+        this check, in which case the later replay safely returns no work.
+        """
+        now = now if now is not None else time.time()
+        with self._lock:
+            state = self._read_state_locked()
+            tasks_state = state.get('tasks', {})
+            return any(
+                tasks_state.get(name) is None
+                or (now - float(tasks_state[name])) >= interval
+                for name, (interval, _callback) in self._registered.items()
+            )
+
     def replay_overdue(self, now: float | None = None) -> list[str]:
         """Fire any registered task whose `(now - last_run) >= interval`.
 

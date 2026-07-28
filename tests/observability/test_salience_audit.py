@@ -103,16 +103,62 @@ class SalienceAuditTests:
         assert log.read_text(encoding='utf-8') == ''
 
     def test_read_entries_newest_first(self, tmp_path, monkeypatch) -> None:
-        self._log(tmp_path, monkeypatch)
+        log = self._log(tmp_path, monkeypatch)
         salience_audit.append_decision(decision='skip')
         salience_audit.append_decision(decision='nudge')
         salience_audit.append_decision(decision='fire')
+        roll = log.with_suffix('.jsonl.1')
+        roll.write_text(
+            json.dumps({
+                'ts': '2026-01-01T00:00:00.000Z',
+                'decision': 'skip',
+                'top_score': None,
+                'token_cost': 0,
+                'fired': 0,
+                'reasons': ['historical'],
+            }) + '\n',
+            encoding='utf-8',
+        )
         entries = salience_audit.read_entries(limit=2)
         assert len(entries) == 2
         # newest-first by ts; all three share ~ms granularity, so assert the set
         # is a prefix of the reversed insertion order is not robust — instead
         # assert the limit holds and entries are valid decisions.
         assert all(e['decision'] in {'fire', 'nudge', 'skip'} for e in entries)
+
+        all_entries = salience_audit.read_entries()
+        assert any(e.get('reasons') == ['historical'] for e in all_entries)
+
+    def test_read_entries_skips_non_object_json(self, tmp_path, monkeypatch) -> None:
+        log = self._log(tmp_path, monkeypatch)
+        log.write_text(
+            '[]\n'
+            + json.dumps({
+                'ts': '2026-07-28T00:00:00.000Z',
+                'decision': 'skip',
+                'top_score': None,
+                'token_cost': 0,
+                'fired': 0,
+                'reasons': [],
+            })
+            + '\n',
+            encoding='utf-8',
+        )
+
+        entries = salience_audit.read_entries()
+
+        assert len(entries) == 1
+        assert entries[0]['decision'] == 'skip'
+
+    def test_truncate_removes_rotated_segments(self, tmp_path, monkeypatch) -> None:
+        log = self._log(tmp_path, monkeypatch)
+        roll = log.with_suffix('.jsonl.1')
+        roll.write_text('{}\n', encoding='utf-8')
+        log.write_text('{}\n', encoding='utf-8')
+
+        assert salience_audit.truncate() is True
+        assert log.read_text(encoding='utf-8') == ''
+        assert not roll.exists()
 
     def test_corpus_workspace_unresolved_recorded_when_true(self, tmp_path, monkeypatch) -> None:
         log = self._log(tmp_path, monkeypatch)

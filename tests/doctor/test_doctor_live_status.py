@@ -255,6 +255,25 @@ class LastUpdateTests:
         assert snap['last_update'] is not None
         assert snap['last_update']['target_version'] == '0.2.0'
 
+    def test_reads_update_event_from_rotated_segment(self, tmp_path):
+        (tmp_path / 'daemon_events.jsonl.1').write_text(
+            json.dumps({
+                'kind': 'update.installed',
+                'target_version': '0.2.0',
+                'timestamp': 't1',
+            }) + '\n',
+            encoding='utf-8',
+        )
+        (tmp_path / 'daemon_events.jsonl').write_text(
+            json.dumps({'kind': 'operation.completed', 'timestamp': 't2'}) + '\n',
+            encoding='utf-8',
+        )
+
+        snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
+
+        assert snap['last_update'] is not None
+        assert snap['last_update']['target_version'] == '0.2.0'
+
     def test_no_update_events_yields_none(self, tmp_path):
         snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
         assert snap['last_update'] is None

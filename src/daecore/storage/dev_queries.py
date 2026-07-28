@@ -62,6 +62,12 @@ def seed_demo_queries(
     vary ``cache_hit`` and ``duration_ms`` so the dashboard ribbons show
     realistic variance.
     """
+    # This dev-only storage helper is invoked by the operator-plane CLI.
+    # Keep observability wiring lazy so the storage package does not acquire a
+    # module-level dependency on the higher observability layer.
+    from daecore.observability.query_log import QUERY_RESULT_SCHEMA_VERSION
+    from daecore.observability.rotate import append_with_rotation
+
     if not index_exists(index_path):
         return SeedDemoResult(
             status='no_index',
@@ -125,55 +131,75 @@ def seed_demo_queries(
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
     now = datetime.now(UTC)
-    written = 0
-    with open(log_path, 'a', encoding='utf-8') as f:
-        for i in range(count):
-            tool, q = rng.choice(samples)
-            # Spread over last 7 days, weighted toward recent so the
-            # 7d Coverage heatmap has a realistic taper.
-            hours_back = rng.choices(
-                [rng.uniform(0, 6), rng.uniform(6, 48), rng.uniform(48, 168)],
-                weights=[5, 3, 2],
-            )[0]
-            ts_dt = now - timedelta(hours=hours_back)
-            iso_ts = (
-                ts_dt.strftime('%Y-%m-%dT%H:%M:%S.')
-                + f'{ts_dt.microsecond // 1000:03d}Z'
+    serialized_entries: list[str] = []
+    for i in range(count):
+        tool, q = rng.choice(samples)
+        # Spread over last 7 days, weighted toward recent so the
+        # 7d Coverage heatmap has a realistic taper.
+        hours_back = rng.choices(
+            [rng.uniform(0, 6), rng.uniform(6, 48), rng.uniform(48, 168)],
+            weights=[5, 3, 2],
+        )[0]
+        ts_dt = now - timedelta(hours=hours_back)
+        iso_ts = (
+            ts_dt.strftime('%Y-%m-%dT%H:%M:%S.')
+            + f'{ts_dt.microsecond // 1000:03d}Z'
+        )
+        entry_id = (
+            f'q-{ts_dt.strftime("%Y-%m-%dT%H%M%S-%f")}-demo{i}'
+        )
+        n_results = rng.randint(2, 5)
+        picked = rng.sample(chunks, min(n_results, len(chunks)))
+        entry_chunks = []
+        for rank, c in enumerate(picked):
+            score = round(rng.uniform(0.55, 0.95) - rank * 0.05, 4)
+            entry_chunks.append(
+                {
+                    'chunk_id': c['id'],
+                    'source': c['source'],
+                    'source_path': c['source_path'],
+                    'section_path': c['section_path'],
+                    'score': score,
+                    'score_layers': {'final': score},
+                    'shown': 'delivered',
+                }
             )
-            entry_id = (
-                f'q-{ts_dt.strftime("%Y-%m-%dT%H%M%S-%f")}-demo{i}'
-            )
-            n_results = rng.randint(2, 5)
-            picked = rng.sample(chunks, min(n_results, len(chunks)))
-            entry_chunks = []
-            for rank, c in enumerate(picked):
-                score = round(rng.uniform(0.55, 0.95) - rank * 0.05, 4)
-                entry_chunks.append(
-                    {
-                        'chunk_id': c['id'],
-                        'source': c['source'],
-                        'source_path': c['source_path'],
-                        'section_path': c['section_path'],
-                        'score': score,
-                        'score_layers': {'final': score},
-                    }
-                )
-            entry = {
-                'id': entry_id,
-                'ts': iso_ts,
-                'tool': tool,
-                'query': q,
-                'chunk_count': len(entry_chunks),
-                'duration_ms': rng.choice([18, 31, 42, 67, 89, 124, 203]),
-                'cache_hit': rng.random() < 0.25,
-                'chunks': entry_chunks,
-            }
-            f.write(json.dumps(entry, ensure_ascii=False, separators=(',', ':')))
-            f.write('\n')
-            written += 1
+        entry = {
+            'id': entry_id,
+            'ts': iso_ts,
+            'result_schema_version': QUERY_RESULT_SCHEMA_VERSION,
+            'tool': tool,
+            'query': q,
+            'chunk_count': len(entry_chunks),
+            'duration_ms': rng.choice([18, 31, 42, 67, 89, 124, 203]),
+            'cache_hit': rng.random() < 0.25,
+            'chunks': entry_chunks,
+            'channel_status': {
+                'corpus': {
+                    'attempted': True,
+                    'delivered_rows': len(entry_chunks),
+                    'computed_only_rows': 0,
+                    'degraded': False,
+                },
+                'memory': {
+                    'attempted': False,
+                    'delivered_rows': 0,
+                    'computed_only_rows': 0,
+                    'degraded': False,
+                },
+            },
+        }
+        serialized_entries.append(
+            json.dumps(entry, ensure_ascii=False, separators=(',', ':')) + '\n'
+        )
+    if serialized_entries:
+        # Demo seeding shares the production writer's logical-log lock and
+        # rotation contract. A direct append can tear a live query stream when
+        # the daemon records a recall at the same time.
+        append_with_rotation(log_path, ''.join(serialized_entries))
 
     return SeedDemoResult(
         status='seeded',
-        written=written,
+        written=len(serialized_entries),
         detail=f'from {len(chunks)} chunks → {log_path}',
     )

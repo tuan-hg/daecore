@@ -78,6 +78,20 @@ def test_started_by_the_serving_daemon_is_ok(reindex_log):
     assert '3 watched' in finding.message
 
 
+def test_started_event_in_rotated_segment_still_answers_for_daemon(reindex_log):
+    _write(reindex_log.with_suffix('.jsonl.1'), [
+        {'kind': 'watcher_started', 'pid': DAEMON_PID, 'watch_count': 3},
+    ])
+    _write(reindex_log, [
+        {'kind': 'modified', 'source_path': 'docs/a.md'},
+    ])
+
+    finding = _check_live_reindex_watcher(_config(True))
+
+    assert finding.status == 'OK'
+    assert '3 watched' in finding.message
+
+
 def test_last_lifecycle_event_wins_over_an_earlier_start(reindex_log):
     _write(reindex_log, [
         {'kind': 'watcher_started', 'pid': DAEMON_PID, 'watch_count': 2},
@@ -175,6 +189,21 @@ def test_a_corrupt_line_does_not_break_the_check(reindex_log):
         + '\n',
         encoding='utf-8',
     )
+    assert _check_live_reindex_watcher(_config(True)).status == 'OK'
+
+
+def test_non_object_json_does_not_break_the_check(reindex_log):
+    reindex_log.write_text(
+        '[]\n'
+        + json.dumps({
+            'kind': 'watcher_started',
+            'pid': DAEMON_PID,
+            'watch_count': 1,
+        })
+        + '\n',
+        encoding='utf-8',
+    )
+
     assert _check_live_reindex_watcher(_config(True)).status == 'OK'
 
 

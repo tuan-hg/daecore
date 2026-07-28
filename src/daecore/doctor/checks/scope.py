@@ -152,18 +152,19 @@ def _check_read_audit_rate(n_lines: int = 1000) -> DoctorFinding:
         return DoctorFinding('read-audit-rate', 'SKIP', 'observability module not available')
 
     path = _daecore_home() / _MCP_EVENTS
-    if not path.exists():
+    from daecore.observability.rotate import read_rotated_lines, rotated_log_paths
+
+    if not rotated_log_paths(path):
         return DoctorFinding('read-audit-rate', 'OK', 'no mcp_events.jsonl')
 
     buckets: dict[str, int] = {}
     try:
-        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+        lines = read_rotated_lines(path, tail=n_lines, errors='replace')
     except OSError as exc:
         return DoctorFinding('read-audit-rate', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
 
-    file_mtime = _path_mtime_utc(path)
     now = datetime.now(UTC)
-    for line in lines[-n_lines:]:
+    for segment, _line_number, line in lines:
         line = line.strip()
         if not line:
             continue
@@ -171,8 +172,11 @@ def _check_read_audit_rate(n_lines: int = 1000) -> DoctorFinding:
             obj = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if not isinstance(obj, dict):
+            continue
         if obj.get('kind') != 'read_audit':
             continue
+        file_mtime = _path_mtime_utc(segment)
         if file_mtime is not None:
             obj['_file_mtime'] = file_mtime
         if not _is_current_actionable_event(obj, now=now):

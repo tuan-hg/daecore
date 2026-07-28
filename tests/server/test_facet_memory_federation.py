@@ -168,12 +168,24 @@ def test_unavailable_store_is_visible_while_corpus_survives(
         "_get_memory_store",
         lambda: (_ for _ in ()).throw(PermissionError("store lock denied")),
     )
+    logged: dict = {}
+    monkeypatch.setattr(
+        "daecore.observability.query_log.append_recall",
+        lambda **kwargs: logged.update(kwargs),
+    )
 
     body = recall_boundary("deployment failure", threshold=0.0, ctx=None)
 
     assert "docs/failure.md" in body
     assert "memory_channel_degraded: memory_store_unavailable" in body
     assert "store lock denied" not in body
+    assert logged["channel_status"]["memory"] == {
+        "attempted": True,
+        "delivered_rows": 0,
+        "computed_only_rows": 0,
+        "degraded": True,
+        "degradation_reason": "memory_store_unavailable",
+    }
 
 
 def test_include_superseded_reaches_memory_retrieval_without_workspace_filters(
@@ -356,6 +368,106 @@ def test_fused_expansion_metadata_reaches_query_log(
     recall_boundary("deployment failure", threshold=0.0, max_results=5, ctx=None)
 
     assert logged["expansion"] == metadata
+
+
+def test_federated_query_log_records_memory_delivery_and_drop_dispositions(
+    recall_boundary, monkeypatch,
+) -> None:
+    corpus = [{**_corpus_item(), "chunk_id": "corpus", "fused_rank": 0}]
+    memory_kept = _memory_item(memory_id="mem-kept", content_type="trap")
+    memory_cut = _memory_item(memory_id="mem-cut", content_type="trap")
+    monkeypatch.setattr(
+        server,
+        "_search_recall_channels",
+        lambda *_args, **_kwargs: (
+            corpus,
+            [],
+            {
+                "mem-kept": {"fused_rank": 1},
+                "mem-cut": {"fused_rank": 2},
+            },
+        ),
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.context_composer.retrieve_memory_context",
+        lambda *_args, **_kwargs: {
+            "items": [memory_kept, memory_cut],
+            "ranking_pipeline": "memory_hybrid",
+            "degradation_reason": None,
+            "dropped": [
+                {"memory_id": "mem-filtered", "drop_reason": "candidate_filtered"},
+            ],
+        },
+    )
+    logged: dict = {}
+    monkeypatch.setattr(
+        "daecore.observability.query_log.append_recall",
+        lambda **kwargs: logged.update(kwargs),
+    )
+
+    recall_boundary("deployment failure", threshold=0.0, max_results=2, ctx=None)
+
+    memory_rows = {
+        row["memory_id"]: row
+        for row in logged["results"]
+        if row.get("memory_id")
+    }
+    assert memory_rows["mem-kept"]["shown"] == "delivered"
+    assert memory_rows["mem-kept"]["rank"] == 1
+    assert memory_rows["mem-cut"]["shown"] == "computed_only"
+    assert memory_rows["mem-cut"]["drop_reason"] == "shared_budget"
+    assert memory_rows["mem-filtered"]["shown"] == "computed_only"
+    assert memory_rows["mem-filtered"]["drop_reason"] == "candidate_filtered"
+    corpus_rows = {
+        row.get("chunk_id") or row.get("id"): row
+        for row in logged["results"]
+        if not row.get("memory_id")
+    }
+    assert corpus_rows["corpus"]["shown"] == "delivered"
+    assert logged["channel_status"]["corpus"] == {
+        "attempted": True,
+        "delivered_rows": 1,
+        "computed_only_rows": 0,
+        "degraded": False,
+    }
+
+
+def test_federated_query_log_records_corpus_shared_budget_cuts(
+    recall_boundary, monkeypatch,
+) -> None:
+    kept = {**_corpus_item(), "chunk_id": "corpus-kept", "fused_rank": 0}
+    cut = {**_corpus_item(), "chunk_id": "corpus-cut", "fused_rank": 2}
+    memory = _memory_item(memory_id="mem-kept", content_type="trap")
+    monkeypatch.setattr(
+        server,
+        "_search_recall_channels",
+        lambda *_args, **_kwargs: (
+            [kept, cut],
+            [],
+            {"mem-kept": {"fused_rank": 1}},
+        ),
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.context_composer.retrieve_memory_context",
+        lambda *_args, **_kwargs: {"items": [memory]},
+    )
+    logged: dict = {}
+    monkeypatch.setattr(
+        "daecore.observability.query_log.append_recall",
+        lambda **kwargs: logged.update(kwargs),
+    )
+
+    recall_boundary("deployment failure", threshold=0.0, max_results=2, ctx=None)
+
+    corpus_rows = {
+        row.get("chunk_id") or row.get("id"): row
+        for row in logged["results"]
+        if not row.get("memory_id")
+    }
+    assert corpus_rows["corpus-kept"]["shown"] == "delivered"
+    assert corpus_rows["corpus-cut"]["shown"] == "computed_only"
+    assert corpus_rows["corpus-cut"]["drop_reason"] == "shared_budget"
+    assert logged["channel_status"]["corpus"]["computed_only_rows"] == 1
 
 
 def test_fused_cut_restamps_delivered_section_ranks(

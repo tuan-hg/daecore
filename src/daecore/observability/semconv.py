@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore.observability.rotate import read_rotated_lines, rotated_log_paths
 from daecore.time_utils import parse_time
 
 SEMCONV_VERSION = 1
@@ -15,6 +16,9 @@ SEMCONV_VERSION = 1
 # Older persisted rows remain readable without allowing the retired names back
 # onto the live write path.
 LEGACY_UPGRADE_HISTORY_CUTOFF = datetime(2026, 7, 9, 1, 17, 57, tzinfo=UTC)
+LEGACY_NATIVE_PRUNE_HISTORY_CUTOFF = datetime(
+    2026, 7, 24, 14, 26, 22, tzinfo=UTC,
+)
 
 _LEVELS = {'debug', 'info', 'warn', 'error'}
 
@@ -29,6 +33,7 @@ STR = FieldSpec('str')
 NULLABLE_STR = FieldSpec('str', allow_none=True)
 INT = FieldSpec('int')
 NUMBER = FieldSpec('number')
+NULLABLE_NUMBER = FieldSpec('number', allow_none=True)
 BOOL = FieldSpec('bool')
 LIST = FieldSpec('list')
 DICT = FieldSpec('dict')
@@ -463,6 +468,17 @@ _ARCHON_EVENTS = {
     }),
 }
 
+_LEGACY_NATIVE_PRUNE_EVENT = _schema({
+    'level': STR,
+    'timestamp': STR,
+    'source_kind': STR,
+    'source_path': STR,
+    'source_consent_key': STR,
+    'record_count': INT,
+    'record_ids': LIST,
+    'retention_days': INT,
+})
+
 LOG_SCHEMAS: dict[str, LogSchema] = {
     'mcp_events': LogSchema(
         filename='mcp_events.jsonl',
@@ -495,10 +511,12 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
             'chunks': LIST,
         },
         base_optional={
+            'result_schema_version': INT,
             'max_results': INT,
             'agent_runtime': STR,
             'agent_session': STR,
             'expansion': DICT,
+            'channel_status': DICT,
             # Resolved query facet for facet-routed recalls (recall_decisions /
             # _constraints / _mechanism / _procedure / _risks); absent on
             # composer / non-facet calls. Feeds the routing report's facet-fire
@@ -509,6 +527,31 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
         events={'query_recorded': _schema()},
         event_field=None,
         synthetic_event='query_recorded',
+    ),
+    'salience_decisions': LogSchema(
+        filename='salience_decisions.jsonl',
+        base_required={
+            'ts': STR,
+            'decision': STR,
+            'top_score': NULLABLE_NUMBER,
+            'token_cost': INT,
+            'fired': INT,
+            'reasons': LIST,
+        },
+        base_optional={
+            'fired_facets': LIST,
+            'fired_standings': LIST,
+            'fired_record_ids': LIST,
+            'duration_ms': INT,
+            'session': STR,
+            'zone': STR,
+            'channel': STR,
+            'corpus_workspace_unresolved': BOOL,
+            'monitor_candidates': LIST,
+        },
+        events={'salience_decision': _schema()},
+        event_field=None,
+        synthetic_event='salience_decision',
     ),
     'archon': LogSchema(
         filename='archon.jsonl',
@@ -565,6 +608,7 @@ def _validate_event_record(
     file: str | None,
     line: int | None,
     schema_event_name: str | None = None,
+    schema_event_override: EventSchema | None = None,
 ) -> list[EventValidationIssue]:
     schema = LOG_SCHEMAS.get(log_name)
     event_timestamp = _event_timestamp(record)
@@ -601,6 +645,21 @@ def _validate_event_record(
             field='level',
             event_timestamp=event_timestamp,
         ))
+    if (
+        log_name == 'salience_decisions'
+        and isinstance(record.get('decision'), str)
+        and record['decision'] not in {'fire', 'nudge', 'skip'}
+    ):
+        issues.append(_issue(
+            log_name,
+            'invalid_value',
+            "field 'decision' must be one of ['fire', 'nudge', 'skip']",
+            file,
+            line,
+            event_name=event_name,
+            field='decision',
+            event_timestamp=event_timestamp,
+        ))
     if event_name is None:
         issues.append(_issue(
             log_name,
@@ -612,7 +671,7 @@ def _validate_event_record(
         ))
         return issues
     effective_event_name = schema_event_name or event_name
-    if effective_event_name not in schema.events:
+    if schema_event_override is None and effective_event_name not in schema.events:
         issues.append(_issue(
             log_name,
             'unknown_event_name',
@@ -624,7 +683,7 @@ def _validate_event_record(
         ))
         return issues
 
-    event_schema = schema.events[effective_event_name]
+    event_schema = schema_event_override or schema.events[effective_event_name]
     issues.extend(_validate_fields(
         log_name,
         record,
@@ -635,6 +694,14 @@ def _validate_event_record(
         event_name=event_name,
         event_timestamp=event_timestamp,
     ))
+    if log_name == 'queries':
+        issues.extend(_validate_query_record_semantics(
+            record,
+            file=file,
+            line=line,
+            event_name=event_name,
+            event_timestamp=event_timestamp,
+        ))
     return issues
 
 
@@ -645,11 +712,12 @@ def verify_event_logs(home: Path | str) -> EventVerificationReport:
     records_checked = 0
     for log_name, schema in LOG_SCHEMAS.items():
         path = root / schema.filename
-        if not path.exists():
+        segments = rotated_log_paths(path)
+        if not segments:
             continue
-        files_checked += 1
+        files_checked += len(segments)
         try:
-            lines = path.read_text(encoding='utf-8').splitlines()
+            lines = read_rotated_lines(path)
         except OSError as exc:
             issues.append(_issue(
                 log_name,
@@ -659,7 +727,7 @@ def verify_event_logs(home: Path | str) -> EventVerificationReport:
                 None,
             ))
             continue
-        for line_number, raw_line in enumerate(lines, start=1):
+        for segment, line_number, raw_line in lines:
             line_text = raw_line.strip()
             if not line_text:
                 continue
@@ -671,7 +739,7 @@ def verify_event_logs(home: Path | str) -> EventVerificationReport:
                     log_name,
                     'invalid_json',
                     f'invalid JSON: {exc}',
-                    schema.filename,
+                    segment.name,
                     line_number,
                 ))
                 continue
@@ -680,14 +748,14 @@ def verify_event_logs(home: Path | str) -> EventVerificationReport:
                     log_name,
                     'invalid_record_type',
                     'event record must be a JSON object',
-                    schema.filename,
+                    segment.name,
                     line_number,
                 ))
                 continue
             issues.extend(_validate_persisted_event_record(
                 log_name,
                 row,
-                file=schema.filename,
+                file=segment.name,
                 line=line_number,
             ))
     return EventVerificationReport(
@@ -707,12 +775,14 @@ def _validate_persisted_event_record(
     line: int | None,
 ) -> list[EventValidationIssue]:
     schema_event_name = _legacy_upgrade_schema_name(log_name, record)
+    schema_event_override = _legacy_event_schema(log_name, record)
     return _validate_event_record(
         log_name,
         record,
         file=file,
         line=line,
         schema_event_name=schema_event_name,
+        schema_event_override=schema_event_override,
     )
 
 
@@ -732,6 +802,18 @@ def _legacy_upgrade_schema_name(
     if event_time is None or event_time >= LEGACY_UPGRADE_HISTORY_CUTOFF:
         return None
     return schema_event_name
+
+
+def _legacy_event_schema(
+    log_name: str,
+    record: dict[str, Any],
+) -> EventSchema | None:
+    if log_name != 'archon' or record.get('kind') != 'native_memory_pruned':
+        return None
+    event_time = parse_time(record.get('created_at') or record.get('timestamp'))
+    if event_time is None or event_time >= LEGACY_NATIVE_PRUNE_HISTORY_CUTOFF:
+        return None
+    return _LEGACY_NATIVE_PRUNE_EVENT
 
 
 def _event_timestamp(record: dict[str, Any]) -> str | None:
@@ -820,6 +902,162 @@ def _matches_spec(value: Any, spec: FieldSpec) -> bool:
     if spec.kind == 'dict':
         return isinstance(value, dict)
     return False
+
+
+def _validate_query_record_semantics(
+    record: dict[str, Any],
+    *,
+    file: str | None,
+    line: int | None,
+    event_name: str | None,
+    event_timestamp: str | None,
+) -> list[EventValidationIssue]:
+    """Validate the completeness claim carried by query schema v2.
+
+    Version 2 means every delivered channel and every computed-only row is
+    represented. Count mismatches would make coverage, weak-recall mining, and
+    the memory dashboard confidently wrong, so they are semantic errors rather
+    than tolerated analytics drift.
+    """
+    version = record.get('result_schema_version')
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version < 2
+    ):
+        return []
+
+    issues: list[EventValidationIssue] = []
+
+    def add(code: str, message: str, *, field_name: str | None = None) -> None:
+        issues.append(_issue(
+            'queries',
+            code,
+            message,
+            file,
+            line,
+            event_name=event_name,
+            field=field_name,
+            event_timestamp=event_timestamp,
+        ))
+
+    chunks = record.get('chunks')
+    if not isinstance(chunks, list):
+        return issues
+
+    delivered_by_channel = {'corpus': 0, 'memory': 0}
+    computed_by_channel = {'corpus': 0, 'memory': 0}
+    for index, chunk in enumerate(chunks):
+        field_name = f'chunks[{index}]'
+        if not isinstance(chunk, dict):
+            add(
+                'invalid_type',
+                f"field '{field_name}' must be dict",
+                field_name=field_name,
+            )
+            continue
+        shown = chunk.get('shown')
+        if shown not in {'delivered', 'computed_only'}:
+            add(
+                'invalid_value',
+                f"field '{field_name}.shown' must be 'delivered' or "
+                "'computed_only'",
+                field_name=f'{field_name}.shown',
+            )
+            continue
+        channel = (
+            'memory'
+            if isinstance(chunk.get('memory_id'), str)
+            or chunk.get('source') == 'generated_memory'
+            else 'corpus'
+        )
+        target = (
+            computed_by_channel
+            if shown == 'computed_only'
+            else delivered_by_channel
+        )
+        target[channel] += 1
+
+    delivered_total = sum(delivered_by_channel.values())
+    if record.get('chunk_count') != delivered_total:
+        add(
+            'count_mismatch',
+            "field 'chunk_count' must equal the number of delivered chunks",
+            field_name='chunk_count',
+        )
+
+    status = record.get('channel_status')
+    if not isinstance(status, dict):
+        add(
+            'missing_field',
+            "query schema v2 requires field 'channel_status'",
+            field_name='channel_status',
+        )
+        return issues
+
+    for channel in ('corpus', 'memory'):
+        channel_status = status.get(channel)
+        field_name = f'channel_status.{channel}'
+        if not isinstance(channel_status, dict):
+            add(
+                'missing_field',
+                f"query schema v2 requires field '{field_name}'",
+                field_name=field_name,
+            )
+            continue
+        for count_field, observed in (
+            ('delivered_rows', delivered_by_channel[channel]),
+            ('computed_only_rows', computed_by_channel[channel]),
+        ):
+            value = channel_status.get(count_field)
+            count_name = f'{field_name}.{count_field}'
+            if (
+                not isinstance(value, int)
+                or isinstance(value, bool)
+                or value < 0
+            ):
+                add(
+                    'invalid_type',
+                    f"field '{count_name}' must be a non-negative int",
+                    field_name=count_name,
+                )
+            elif value != observed:
+                add(
+                    'count_mismatch',
+                    f"field '{count_name}' does not match logged chunks",
+                    field_name=count_name,
+                )
+        attempted = channel_status.get('attempted')
+        if not isinstance(attempted, bool):
+            add(
+                'invalid_type',
+                f"field '{field_name}.attempted' must be bool",
+                field_name=f'{field_name}.attempted',
+            )
+        elif not attempted and (
+            delivered_by_channel[channel] or computed_by_channel[channel]
+        ):
+            add(
+                'invalid_value',
+                f"field '{field_name}.attempted' cannot be false when rows "
+                'exist',
+                field_name=f'{field_name}.attempted',
+            )
+        degraded = channel_status.get('degraded')
+        if not isinstance(degraded, bool):
+            add(
+                'invalid_type',
+                f"field '{field_name}.degraded' must be bool",
+                field_name=f'{field_name}.degraded',
+            )
+        reason = channel_status.get('degradation_reason')
+        if reason is not None and not isinstance(reason, str):
+            add(
+                'invalid_type',
+                f"field '{field_name}.degradation_reason' must be str",
+                field_name=f'{field_name}.degradation_reason',
+            )
+    return issues
 
 
 def _issue(

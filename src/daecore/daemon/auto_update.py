@@ -947,11 +947,11 @@ def read_update_history(
     if events_path is None:
         from daecore.paths import home
         events_path = home() / 'daemon_events.jsonl'
-    if not events_path.exists():
-        return []
+    from daecore.observability.rotate import read_rotated_lines
+
     records: list[dict] = []
     try:
-        for raw_line in events_path.read_text(encoding='utf-8').splitlines():
+        for _segment, _line_number, raw_line in read_rotated_lines(events_path):
             line = raw_line.strip()
             if not line:
                 continue

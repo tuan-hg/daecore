@@ -8,16 +8,15 @@ analysis is therefore mode-agnostic and label-free: it reports what
 coordinate ranking changed on real traffic, not how much better it is (that
 claim belongs to labeled evaluation).
 
-Effectiveness needs a USAGE signal, and none exists per-result in the system
-(lifecycle RECALLED events fire on return, not use; the adoption ledger is
-session-level counters). The engagement join builds one from evidence already
-logged: when a LATER query in the same session carries a distinctive phrase
-from a returned chunk's content, the agent demonstrably engaged with that
-result. Engaged results' ranks under both orderings then answer the
-effectiveness question — do the results agents pursue sit higher under
-coordinate ranking? Memory writes (``remember`` payloads against the store)
-are the designed second engagement source; they join through the same
-``_shingles`` machinery.
+Effectiveness needs a USAGE signal, and none exists per delivered result in
+the system. Generated-memory recall counters are legacy reinforcement
+telemetry and read-only delivery no longer mutates them; the adoption ledger
+holds session-level counters. The engagement join therefore builds a proxy
+from evidence already logged: when a LATER query in the same session carries
+a distinctive phrase from a delivered chunk's content, the agent demonstrably
+engaged with that result. Engaged results' ranks under both orderings then
+answer the effectiveness question — do the results agents pursue sit higher
+under coordinate ranking?
 """
 from __future__ import annotations
 
@@ -45,6 +44,17 @@ def _parse_ts(value: Any) -> datetime | None:
         return None
 
 
+def _delivered_chunks(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    chunks = entry.get('chunks')
+    if not isinstance(chunks, list):
+        return []
+    return [
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, dict) and chunk.get('shown') != 'computed_only'
+    ]
+
+
 def join_engagement(
     entries: list[dict[str, Any]],
     content_for_chunk_ids: Callable[[set[str]], dict[str, str]],
@@ -69,7 +79,7 @@ def join_engagement(
 
     chunk_ids: set[str] = set()
     for _ts, entry in dated:
-        for chunk in entry.get('chunks') or []:
+        for chunk in _delivered_chunks(entry):
             if (chunk.get('score_layers') or {}).get('oci'):
                 cid = chunk.get('chunk_id')
                 if cid:
@@ -82,7 +92,7 @@ def join_engagement(
     queries_with_engagement = 0
 
     for idx, (ts, entry) in enumerate(dated):
-        chunks = entry.get('chunks') or []
+        chunks = _delivered_chunks(entry)
         views = [(_row_view(c), c.get('chunk_id')) for c in chunks]
         views = [(v, cid) for v, cid in views if v is not None and cid in contents]
         if len(views) < 2:
@@ -239,7 +249,7 @@ def analyze_entries(entries: list[dict[str, Any]]) -> dict[str, Any]:
         'per_tool': defaultdict(lambda: {'queries': 0, 'reordered': 0}),
     }
     for entry in entries:
-        q = _analyze_query(entry.get('chunks') or [])
+        q = _analyze_query(_delivered_chunks(entry))
         if q is None:
             continue
         stats['with_layers'] += 1

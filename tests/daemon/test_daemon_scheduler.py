@@ -283,6 +283,25 @@ class CallbackErrorTests:
 
 
 class DaemonCommandSchedulerWiringTests:
+    def test_idle_scheduler_poll_does_not_enter_operation_scope(
+        self, monkeypatch, tmp_path,
+    ):
+        from daecore.cli.daemon_commands import _replay_scheduler_if_due
+
+        scheduler = Scheduler(tmp_path / 'state.json')
+        scheduler.register('task', 3600.0, lambda: None)
+        scheduler.mark_run('task')
+
+        def unexpected_scope(_name):
+            raise AssertionError('idle scheduler poll is not an execution')
+
+        monkeypatch.setattr(
+            'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+            unexpected_scope,
+        )
+
+        assert _replay_scheduler_if_due(scheduler) == []
+
     def test_start_scheduler_skips_when_auto_update_disabled(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore.cli import daemon_commands

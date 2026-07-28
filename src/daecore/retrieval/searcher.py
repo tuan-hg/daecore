@@ -288,6 +288,11 @@ class SemanticSearcher:
         self._reranker_model = reranker_model
         self.conn: sqlite3.Connection | None = None
         self._reranker = None
+        # True only after one successful inference, not merely session
+        # construction. DirectML can defer substantial graph/provider work to
+        # the first run, so object residency alone is not a truthful warmth
+        # signal.
+        self._reranker_warmed = False
         self._reranker_init_attempted = False
         self._reranker_failed_at: float | None = None
         self._drift: storage.DriftReport | None = None
@@ -527,6 +532,7 @@ class SemanticSearcher:
                 providers=rerank_providers(),
                 model_id=self._effective_reranker_model(),
             )
+            self._reranker_warmed = False
             self._reranker_failed_at = None
         except Exception as e:
             # Log once instead of swallowing silently. Without the log,
@@ -540,7 +546,44 @@ class SemanticSearcher:
                 file=_sys.stderr,
             )
             self._reranker = None
+            self._reranker_warmed = False
             self._reranker_failed_at = _time.monotonic()
+
+    def _warm_reranker(self) -> bool:
+        """Initialize and execute one representative reranker batch.
+
+        Session construction is not enough on accelerator providers that defer
+        graph compilation or kernel setup until the first inference. A
+        16-pair synthetic batch matches the default runtime batch shape without
+        touching corpus or memory content. Warmup is best-effort: a failed
+        probe stays visibly cold and the ordinary recall path can retry.
+        """
+        self._init_reranker()
+        if self._reranker is None:
+            self._reranker_warmed = False
+            return False
+        passages = [
+            'Warmup context passage for local retrieval inference.'
+            for _ in range(16)
+        ]
+        try:
+            scores = list(self._reranker.rerank(
+                'warmup retrieval query',
+                passages,
+                batch_size=16,
+            ))
+        except Exception as exc:  # noqa: BLE001 — warmup remains fail-soft
+            import sys as _sys
+
+            self._reranker_warmed = False
+            print(
+                f'daecore: reranker warmup probe failed '
+                f'({type(exc).__name__}: {exc}); first recall may be cold',
+                file=_sys.stderr,
+            )
+            return False
+        self._reranker_warmed = len(scores) == len(passages)
+        return self._reranker_warmed
 
     # ------------------------------------------------------------------
     # Retrieval primitives — return ordered lists of chunk rowids
@@ -779,6 +822,7 @@ class SemanticSearcher:
         # silently dropping candidates by zip-truncation.
         if len(scores) != len(passages):
             return None, {}
+        self._reranker_warmed = True
         return dict(zip(kept_rowids, scores, strict=True)), chunk_ids
 
     @staticmethod

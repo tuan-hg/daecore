@@ -168,8 +168,8 @@ def memory_inventory_report(
     current_newest = None
     current_recent_7d = 0
     retired_records = 0
-    superseding = 0          # current records that corrected a predecessor
-    superseded_out = 0       # revisions retired BY a correction
+    superseding = 0          # current records carrying correction provenance
+    superseded_out = 0       # retired revisions linked to a successor
     annotation_classes: Counter[str] = Counter()
     annotated_records = 0
     annotated_current_records = 0
@@ -178,8 +178,33 @@ def memory_inventory_report(
     validated_records = 0
     conflicted_records = 0
     inert_records = 0        # current, never recalled, never used
+    current_recall_count_total = 0
+    current_successful_use_count_total = 0
+    current_validated_use_count_total = 0
+    current_conflict_count_total = 0
+    retained_recalled_records = 0
+    retained_used_records = 0
+    retained_validated_records = 0
+    retained_conflicted_records = 0
+    retained_recall_count_total = 0
+    retained_successful_use_count_total = 0
+    retained_validated_use_count_total = 0
+    retained_conflict_count_total = 0
 
     for record in records:
+        retained_recall_count_total += record.recall_count
+        retained_successful_use_count_total += record.successful_use_count
+        retained_validated_use_count_total += record.validated_use_count
+        retained_conflict_count_total += record.conflict_count
+        if record.recall_count:
+            retained_recalled_records += 1
+        if record.successful_use_count:
+            retained_used_records += 1
+        if record.validated_use_count:
+            retained_validated_records += 1
+        if record.conflict_count:
+            retained_conflicted_records += 1
+
         scanner_flagged = record.metadata.get('scanner_flagged') is True
         scanner_unavailable = record.metadata.get('scanner_unavailable') is True
         stamp_pending = not has_complete_facet_stamp(
@@ -203,6 +228,10 @@ def memory_inventory_report(
             # by a field on the record.
             if record.metadata.get(SAC_CORRECTION_PROVENANCE_KEY):
                 superseding += 1
+            current_recall_count_total += record.recall_count
+            current_successful_use_count_total += record.successful_use_count
+            current_validated_use_count_total += record.validated_use_count
+            current_conflict_count_total += record.conflict_count
             if record.recall_count:
                 recalled_records += 1
             if record.successful_use_count:
@@ -284,8 +313,12 @@ def memory_inventory_report(
         # Lifecycle: how much of the store is a revision of something else.
         'lifecycle': {
             'retired_revisions': retired_records,
+            # Compatibility names remain additive until callers have moved to
+            # the explicit relationship/provenance terminology below.
             'retired_by_correction': superseded_out,
             'current_corrections': superseding,
+            'retired_with_successor': superseded_out,
+            'current_correction_results': superseding,
         },
         # What has been validated versus contested. Annotations are evidence
         # ABOUT a record, so an unannotated record is untested, not wrong.
@@ -297,14 +330,38 @@ def memory_inventory_report(
             ),
             'by_class': dict(annotation_classes),
         },
-        # Which memories earn their place. `inert` is current, never recalled
-        # and never used — the honest denominator for durability claims.
+        # Stored record counters, not complete retrieval traffic. Recall tools
+        # are read-only, and corpus chunks live outside this generated-memory
+        # store. Flat fields retain their historical current-record-count
+        # contract; explicit scopes separate reach from counter volume.
         'usage': {
             'recalled': recalled_records,
             'successfully_used': used_records,
             'validated': validated_records,
             'conflicted': conflicted_records,
             'inert': inert_records,
+            'current': {
+                'recalled_records': recalled_records,
+                'recall_count_total': current_recall_count_total,
+                'successfully_used_records': used_records,
+                'successful_use_count_total': current_successful_use_count_total,
+                'validated_records': validated_records,
+                'validated_use_count_total': current_validated_use_count_total,
+                'conflicted_records': conflicted_records,
+                'conflict_count_total': current_conflict_count_total,
+                'inert_records': inert_records,
+            },
+            'retained': {
+                'records': len(records),
+                'recalled_records': retained_recalled_records,
+                'recall_count_total': retained_recall_count_total,
+                'successfully_used_records': retained_used_records,
+                'successful_use_count_total': retained_successful_use_count_total,
+                'validated_records': retained_validated_records,
+                'validated_use_count_total': retained_validated_use_count_total,
+                'conflicted_records': retained_conflicted_records,
+                'conflict_count_total': retained_conflict_count_total,
+            },
         },
         # Store versus served index. The index is a projection: every current,
         # unflagged record belongs in it. A mismatch here is the signal that a

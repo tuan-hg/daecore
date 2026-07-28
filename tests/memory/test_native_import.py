@@ -30,6 +30,7 @@ from daecore.memory.native_import import (
     import_native_memory_sources,
     list_native_import_families,
     plan_native_import_detach,
+    read_import_tombstones,
     record_consent,
     sync_native_memory_sources,
     write_import_tombstone,
@@ -804,6 +805,27 @@ def test_import_tombstone_skips_same_content_but_allows_edited_file(tmp_path, mo
     assert imported.records_imported == 1
     assert len(records) == 1
     assert records[0].content == 'Curator edited raw memory.'
+
+
+def test_import_tombstone_reader_preserves_historical_rolls(tmp_path, monkeypatch):
+    _wire_home(monkeypatch, tmp_path)
+    path = tmp_path / 'home' / '.daecore' / 'import_tombstones.jsonl'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    historical = {
+        'source_path': 'C:/old.md',
+        'content_hash': 'sha256:old',
+    }
+    current = {
+        'source_path': 'C:/new.md',
+        'content_hash': 'sha256:new',
+    }
+    path.with_suffix('.jsonl.1').write_text(
+        json.dumps(historical) + '\n',
+        encoding='utf-8',
+    )
+    path.write_text(json.dumps(current) + '\n', encoding='utf-8')
+
+    assert read_import_tombstones() == [historical, current]
 
 
 def test_scanner_flagged_import_is_admitted_with_metadata(tmp_path, monkeypatch):

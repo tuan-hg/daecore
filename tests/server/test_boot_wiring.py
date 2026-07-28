@@ -1,8 +1,9 @@
 """Background boot wiring: what is optional, and what is not.
 
-Model warmup is a latency optimization and stays opt-in via
-`DAECORE_EAGER_LOAD`. The file watcher and native-memory sync are the daemon's
-only automatic corpus and mirror synchronization — they are not optimizations.
+Model warmup is enabled by default and can be disabled via
+`DAECORE_EAGER_LOAD=0`. The file watcher and native-memory sync are the
+daemon's only automatic corpus and mirror synchronization — they are not
+optimizations.
 
 Two defects lived here. The whole boot thread was gated on the eager-load flag,
 so a default install started neither subsystem; and native-memory sync ran at
@@ -11,6 +12,7 @@ corpus-side problem silently stranded mirrored native memory too.
 """
 from __future__ import annotations
 
+import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -31,14 +33,8 @@ class BackgroundBootWiring(unittest.TestCase):
         from daecore.server import transport
 
         calls: list[str] = []
-
-        def _env(name):
-            if name == 'DAECORE_EAGER_LOAD':
-                return bool(eager)
-            return None
-
         with (
-            patch.object(transport.envconf, 'get', side_effect=_env),
+            patch.dict(os.environ, {}, clear=False),
             patch('daecore.server.lifecycle._warmup',
                   side_effect=lambda: calls.append('warmup')),
             patch('daecore.server.lifecycle._profile', lambda *a, **k: None),
@@ -48,19 +44,24 @@ class BackgroundBootWiring(unittest.TestCase):
             patch('daecore.server.watcher._start_native_memory_sync',
                   side_effect=lambda: calls.append('native')),
         ):
+            if eager is None:
+                os.environ.pop('DAECORE_EAGER_LOAD', None)
+            else:
+                os.environ['DAECORE_EAGER_LOAD'] = eager
             transport._background_boot(
                 start_lifecycle_services=start_lifecycle_services,
             )
         return calls
 
-    def test_watcher_and_native_sync_boot_without_the_eager_load_flag(self):
-        """The regression: a default install started neither subsystem."""
-        calls = self._run_boot(eager=None)
+    def test_watcher_and_native_sync_boot_when_eager_loading_is_disabled(self):
+        """Model-residency preference never gates synchronization services."""
+        calls = self._run_boot(eager='0')
         self.assertIn('watcher', calls)
         self.assertIn('native', calls)
 
-    def test_eager_load_still_gates_only_model_warmup(self):
-        self.assertNotIn('warmup', self._run_boot(eager=None))
+    def test_eager_load_defaults_on_and_supports_explicit_opt_out(self):
+        self.assertIn('warmup', self._run_boot(eager=None))
+        self.assertNotIn('warmup', self._run_boot(eager='0'))
         self.assertIn('warmup', self._run_boot(eager='1'))
 
     def test_native_sync_boots_even_when_the_watcher_fails(self):
@@ -68,7 +69,7 @@ class BackgroundBootWiring(unittest.TestCase):
         def _boom():
             raise RuntimeError('no watchdog / no specs / Observer.start failed')
 
-        calls = self._run_boot(eager=None, watcher_side_effect=_boom)
+        calls = self._run_boot(eager='0', watcher_side_effect=_boom)
         self.assertIn('native', calls)
 
     def test_non_daemon_boot_never_starts_singleton_lifecycle_services(self):

@@ -486,10 +486,23 @@ def _write_project_jsonls(
 
 
 def _write_archon_log(daecore_home: Path, dest_path: Path) -> None:
-    """Copy the current content-free audit log into a portable archive."""
+    """Copy the logical content-free audit history into a portable archive."""
+
+    from daecore.observability.rotate import rotated_log_paths, serialized_path
 
     source = daecore_home / 'archon.jsonl'
-    dest_path.write_bytes(source.read_bytes() if source.is_file() else b'')
+    segments = rotated_log_paths(source)
+    if not segments:
+        dest_path.write_bytes(b'')
+        return
+    with serialized_path(source):
+        payload = b''
+        for segment in rotated_log_paths(source):
+            segment_bytes = segment.read_bytes()
+            if payload and segment_bytes and not payload.endswith((b'\n', b'\r')):
+                payload += b'\n'
+            payload += segment_bytes
+    dest_path.write_bytes(payload)
 
 
 def _enumerate_projects(daecore_home: Path) -> Iterable[tuple[str, Path]]:

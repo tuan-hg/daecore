@@ -1294,6 +1294,7 @@ def cmd_memory_map(args):
     daecore.memory.inventory's module docstring.
     """
     from daecore.memory.inventory import filter_memory_records, memory_inventory_report
+    from daecore.observability.query_log import summarize_retrieval_activity
 
     config = _load_config(args)
     store = _memory_store(args)
@@ -1303,11 +1304,16 @@ def cmd_memory_map(args):
     )
 
     if not filters_requested:
-        ok, report = machine.guard_json_call(
-            lambda: memory_inventory_report(
+        def _build_dashboard_report():
+            report = memory_inventory_report(
                 store,
                 index_path=config.index_path,
-            ),
+            )
+            report['retrieval_activity'] = summarize_retrieval_activity()
+            return report
+
+        ok, report = machine.guard_json_call(
+            _build_dashboard_report,
             enabled=args.json,
             schema_version=1,
         )
@@ -1381,6 +1387,11 @@ def _human_bytes(size) -> str:
     return f'{value:.1f} GB'
 
 
+def _counted(count: int, singular: str, plural: str | None = None) -> str:
+    noun = singular if count == 1 else (plural or singular + 's')
+    return f'{count:,} {noun}'
+
+
 def _inventory_bar(count: int, top: int, width: int, *, fill: str, thin: str) -> str:
     """A proportional bar of ``count/top`` of ``width`` cells. A nonzero bucket
     that rounds below one cell renders a single thin mark so it stays visible."""
@@ -1425,11 +1436,23 @@ def _inventory_evidence_rows(report, *, arrow: str) -> list[tuple[str, str, str]
     proj = report.get('projection') or {}
 
     if any(life.values()):
+        correction_results = int(
+            life.get(
+                'current_correction_results',
+                life.get('current_corrections', 0),
+            ) or 0
+        )
+        linked_revisions = int(
+            life.get(
+                'retired_with_successor',
+                life.get('retired_by_correction', 0),
+            ) or 0
+        )
         rows.append((
             ' ', 'Lifecycle',
-            f"{life.get('current_corrections', 0)} corrections · "
-            f"{life.get('retired_by_correction', 0)} retired by correction · "
-            f"{life.get('retired_revisions', 0)} retired revisions",
+            f"{_counted(int(life.get('retired_revisions', 0) or 0), 'retired revision')} total · "
+            f"{linked_revisions:,} linked to replacements · "
+            f"{_counted(correction_results, 'current record with correction provenance', 'current records with correction provenance')}",
         ))
     if ann.get('annotated_records') or ann.get('by_class'):
         by_class = ann.get('by_class') or {}
@@ -1442,10 +1465,22 @@ def _inventory_evidence_rows(report, *, arrow: str) -> list[tuple[str, str, str]
             f"{ann.get('annotated_records', 0)} records · {detail} · "
             f"{ann.get('unannotated_current', 0)} untested",
         ))
-    if any(usage.values()):
+    current_usage = usage.get('current')
+    retained_usage = usage.get('retained')
+    if isinstance(current_usage, dict) and isinstance(retained_usage, dict):
         rows.append((
             ' ', 'Usage',
-            f"{usage.get('recalled', 0)} recalled · "
+            f"{int(current_usage.get('recall_count_total') or 0):,} on current records · "
+            f"{int(retained_usage.get('recall_count_total') or 0):,} across retained history · "
+            f"{int(current_usage.get('recalled_records') or 0):,} current records reached · "
+            f"{int(current_usage.get('inert_records') or 0):,} inert",
+        ))
+    elif any(value for value in usage.values() if not isinstance(value, dict)):
+        # Old reports expose record reach only; label it as such rather than
+        # implying that it is a count of recall-tool events.
+        rows.append((
+            ' ', 'Usage',
+            f"{usage.get('recalled', 0)} current records recalled · "
             f"{usage.get('successfully_used', 0)} used · "
             f"{usage.get('validated', 0)} validated · "
             f"{usage.get('conflicted', 0)} conflicted · "
@@ -1845,6 +1880,130 @@ def _render_memory_inventory(report, *, stream) -> None:
             separator=separator,
         )
 
+    retrieval = report.get('retrieval_activity') or {}
+    out.extend([
+        '',
+        '  ' + term.style('RECENT RETRIEVAL', 'bold', stream=stream),
+    ])
+    if not retrieval.get('available'):
+        collection_note = (
+            'collection disabled'
+            if retrieval.get('collection_enabled') is False
+            else 'no retained query log'
+        )
+        _append_inventory_row(
+            out,
+            'Window',
+            collection_note,
+            stream=stream,
+            width=width,
+            label_width=len('Generated memory'),
+            separator=separator,
+        )
+    else:
+        retrieval_days = int(retrieval.get('window_days') or 0)
+        retrieval_calls = int(retrieval.get('calls') or 0)
+        oldest_retrieval = str(retrieval.get('oldest_ts') or '')[:10]
+        newest_retrieval = str(retrieval.get('newest_ts') or '')[:10]
+        date_span = (
+            f'{oldest_retrieval} to {newest_retrieval}'
+            if oldest_retrieval and newest_retrieval
+            else 'no dated calls'
+        )
+        memory_retrieval = retrieval.get('generated_memory') or {}
+        complete_calls = int(
+            retrieval.get('complete_disposition_calls') or 0
+        )
+        legacy_calls = int(retrieval.get('legacy_incomplete_calls') or 0)
+        retrieval_rows = [
+            (
+                'Window',
+                separator.join([
+                    f'last {retrieval_days:,}d',
+                    _counted(retrieval_calls, 'call'),
+                    date_span,
+                ]),
+            ),
+            (
+                'Generated memory',
+                separator.join([
+                    f"{int(memory_retrieval.get('delivered_rows') or 0):,} "
+                    'delivered memory rows',
+                    f"{int(memory_retrieval.get('distinct_delivered_records') or 0):,} "
+                    'distinct records',
+                    f"{int(memory_retrieval.get('calls_with_delivered_rows') or 0):,} calls",
+                ]),
+            ),
+            (
+                'Dispositions',
+                separator.join([
+                    f"{int(memory_retrieval.get('computed_only_rows') or 0):,} "
+                    'computed-only',
+                    f"{int(memory_retrieval.get('legacy_unlabeled_rows') or 0):,} "
+                    'legacy unlabeled',
+                ]),
+            ),
+            (
+                'Coverage',
+                separator.join([
+                    f'{complete_calls:,} / {retrieval_calls:,} calls log all delivered channels',
+                    f'{legacy_calls:,} legacy calls may omit federated memory',
+                ]),
+            ),
+        ]
+        if retrieval.get('collection_enabled') is False:
+            retrieval_rows.append((
+                'Collection',
+                'disabled now; retained history shown',
+            ))
+        invalid_rows = int(retrieval.get('invalid_rows') or 0)
+        undated_calls = int(retrieval.get('undated_calls') or 0)
+        if invalid_rows or undated_calls:
+            retrieval_rows.append((
+                'Telemetry health',
+                separator.join([
+                    *([f'{invalid_rows:,} malformed rows'] if invalid_rows else []),
+                    *([f'{undated_calls:,} undated calls'] if undated_calls else []),
+                    f'{arrow} daecore verify events',
+                ]),
+            ))
+        channel_health = retrieval.get('channel_health') or {}
+        memory_attempts = int(
+            channel_health.get('memory_attempted_calls') or 0
+        )
+        corpus_attempts = int(
+            channel_health.get('corpus_attempted_calls') or 0
+        )
+        if memory_attempts or corpus_attempts:
+            health_parts = []
+            if memory_attempts:
+                health_parts.append(
+                    f"{int(channel_health.get('memory_degraded_calls') or 0):,} / "
+                    f'{memory_attempts:,} memory attempts degraded'
+                )
+            if corpus_attempts:
+                health_parts.append(
+                    f"{int(channel_health.get('corpus_degraded_calls') or 0):,} / "
+                    f'{corpus_attempts:,} corpus attempts degraded'
+                )
+            retrieval_rows.append((
+                'Channel health',
+                separator.join(health_parts),
+            ))
+        retrieval_label_width = max(
+            len(label) for label, _value in retrieval_rows
+        )
+        for label, value in retrieval_rows:
+            _append_inventory_row(
+                out,
+                label,
+                value,
+                stream=stream,
+                width=width,
+                label_width=retrieval_label_width,
+                separator=separator,
+            )
+
     out.extend([
         '',
         '  ' + term.style(
@@ -1855,22 +2014,86 @@ def _render_memory_inventory(report, *, stream) -> None:
     ])
     usage = report.get('usage') or {}
     lifecycle = report.get('lifecycle') or {}
+    current_usage = usage.get('current') or {}
+    retained_usage = usage.get('retained') or {}
+    has_explicit_usage_scopes = (
+        isinstance(current_usage, dict)
+        and bool(current_usage)
+        and isinstance(retained_usage, dict)
+        and bool(retained_usage)
+    )
     newest = (temporal.get('newest_created_at') or '')[:10] or '(none)'
-    activity_rows = [
-        (
-            'Use',
+    correction_results = int(
+        lifecycle.get(
+            'current_correction_results',
+            lifecycle.get('current_corrections', 0),
+        ) or 0
+    )
+    linked_revisions = int(
+        lifecycle.get(
+            'retired_with_successor',
+            lifecycle.get('retired_by_correction', 0),
+        ) or 0
+    )
+    activity_rows: list[tuple[str, str]] = []
+    if has_explicit_usage_scopes:
+        retained_records = int(
+            retained_usage.get('records')
+            or totals.get('total_records')
+            or 0
+        )
+        activity_rows.extend([
+            (
+                'Scope',
+                'legacy generated-memory reinforcement counters; not recall calls',
+            ),
+            (
+                'Recall counters',
+                separator.join([
+                    f"{int(current_usage.get('recall_count_total') or 0):,} on current records",
+                    f"{int(retained_usage.get('recall_count_total') or 0):,} across retained history",
+                ]),
+            ),
+            (
+                'Counter reach',
+                separator.join([
+                    f"{int(current_usage.get('recalled_records') or 0):,} / "
+                    f"{current_count:,} current",
+                    f"{int(retained_usage.get('recalled_records') or 0):,} / "
+                    f"{retained_records:,} retained",
+                ]),
+            ),
+            (
+                'Feedback',
+                separator.join([
+                    f"{int(retained_usage.get('successful_use_count_total') or 0):,} used",
+                    f"{int(retained_usage.get('validated_use_count_total') or 0):,} validated",
+                    f"{int(retained_usage.get('conflict_count_total') or 0):,} conflicts",
+                    'retained counters',
+                ]),
+            ),
+        ])
+    elif any(value for value in usage.values() if not isinstance(value, dict)):
+        activity_rows.append((
+            'Record reach',
             separator.join([
                 f"{int(usage.get('recalled') or 0):,} recalled",
                 f"{int(usage.get('successfully_used') or 0):,} used",
                 f"{int(usage.get('validated') or 0):,} validated",
                 f"{int(usage.get('conflicted') or 0):,} conflicted",
             ]),
-        ),
+        ))
+    activity_rows.extend([
         (
             'Revisions',
             separator.join([
-                f"{int(lifecycle.get('current_corrections') or 0):,} corrections",
-                f"{int(lifecycle.get('retired_revisions') or retired_count):,} retired",
+                f"{int(lifecycle.get('retired_revisions') or retired_count):,} retired total",
+                f"{linked_revisions:,} linked to replacements",
+                _counted(
+                    correction_results,
+                    'current record with correction provenance',
+                    'current records with correction provenance',
+                ),
             ]),
         ),
         (
@@ -1881,7 +2104,7 @@ def _render_memory_inventory(report, *, stream) -> None:
             ]),
         ),
         ('Storage', _human_bytes(storage.get('bytes'))),
-    ]
+    ])
     activity_label_width = max(len(label) for label, _value in activity_rows)
     for label, value in activity_rows:
         _append_inventory_row(

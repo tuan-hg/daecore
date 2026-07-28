@@ -594,6 +594,21 @@ class PortableEncryptedExportTests(unittest.TestCase):
             archon_data = tar.extractfile('archon.jsonl').read()
         self.assertEqual(archon_data, event)
 
+    def test_export_includes_rotated_archon_history(self) -> None:
+        older = b'{"kind":"older"}\n'
+        current = b'{"kind":"current"}\n'
+        (self._home / 'archon.jsonl.1').write_bytes(older)
+        (self._home / 'archon.jsonl').write_bytes(current)
+
+        args = self._build_args()
+        with _patched_resolve(self.MASTER_KEY):
+            rc = self._run_export(args)
+        self.assertEqual(rc, 0)
+
+        with tarfile.open(self._archive_path(), 'r:gz') as tar:
+            archon_data = tar.extractfile('archon.jsonl').read()
+        self.assertEqual(archon_data, older + current)
+
     def test_export_includes_conversations_by_default(self) -> None:
         """Conversations are included in portable exports by default."""
         args = self._build_args()

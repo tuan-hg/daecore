@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore.memory.store import MemoryStore
+from daecore.observability.rotate import serialized_path
 from daecore.observability.semconv import validate_event_record
 from daecore.paths import home as default_home
 
@@ -100,10 +101,11 @@ def write_inspection_audit(
     if validate_event_record('archon', event, file=log_path.name):
         return log_path
     line = json.dumps(event, sort_keys=True) + '\n'
-    with log_path.open('a', encoding='utf-8', newline='\n') as fh:
-        fh.write(line)
-        fh.flush()
-        os.fsync(fh.fileno())
+    with serialized_path(log_path):
+        with log_path.open('a', encoding='utf-8', newline='\n') as fh:
+            fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
     return log_path
 
 

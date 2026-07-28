@@ -793,6 +793,7 @@ def _search_timeline_merged(
     include_candidates: bool = True,
     include_dormant: bool = False,
     request_cwd: str | None = None,
+    telemetry_status: dict[str, object] | None = None,
 ) -> list[dict]:
     """Unified timeline: corpus `corpus_date` hits + memory bi-temporal records.
 
@@ -825,6 +826,14 @@ def _search_timeline_merged(
         )
     except Exception:  # noqa: BLE001 — memory is best-effort; degrade to corpus-only
         memory_items = []
+        if telemetry_status is not None:
+            telemetry_status['memory_degraded'] = True
+            telemetry_status['memory_degradation_reason'] = (
+                'memory_store_unavailable'
+            )
+    else:
+        if telemetry_status is not None:
+            telemetry_status['memory_degraded'] = False
     return _order_timeline_hits(
         corpus + memory_items,
         since=since,
@@ -970,6 +979,8 @@ def _recent_corpus_items(
     searcher = _s._get_searcher()
     conn = getattr(searcher, 'conn', None)
     if conn is None:
+        if strict:
+            raise RuntimeError('corpus index is unavailable')
         return []
     config = _s._get_config()
     if workspace_ref is None:
@@ -1090,6 +1101,7 @@ def _search_history_merged(
     include_candidates: bool = True,
     include_dormant: bool = False,
     request_cwd: str | None = None,
+    telemetry_status: dict[str, object] | None = None,
 ) -> list[dict]:
     """Most-recently-modified items across corpus + written + imported memory.
 
@@ -1100,17 +1112,46 @@ def _search_history_merged(
     freshly-built index the result is memory-only, which is acceptable and
     never errors.
     """
-    items = [
-        it for it in (
-            _recent_memory_items(
-                max_results,
-                include_candidates=include_candidates,
-                include_dormant=include_dormant,
-                request_cwd=request_cwd,
-            )
-            + _recent_corpus_items(max_results, request_cwd=request_cwd)
+    try:
+        memory_items = _recent_memory_items(
+            max_results,
+            include_candidates=include_candidates,
+            include_dormant=include_dormant,
+            request_cwd=request_cwd,
+            strict=True,
         )
-        if it.get('last_modified')
+    except Exception:  # noqa: BLE001 — public history is best-effort
+        memory_items = []
+        if telemetry_status is not None:
+            telemetry_status['memory_degraded'] = True
+            telemetry_status['memory_degradation_reason'] = (
+                'memory_store_unavailable'
+            )
+    else:
+        if telemetry_status is not None:
+            telemetry_status['memory_degraded'] = False
+
+    try:
+        corpus_items = _recent_corpus_items(
+            max_results,
+            request_cwd=request_cwd,
+            strict=True,
+        )
+    except Exception:  # noqa: BLE001 — public history is best-effort
+        corpus_items = []
+        if telemetry_status is not None:
+            telemetry_status['corpus_degraded'] = True
+            telemetry_status['corpus_degradation_reason'] = (
+                'corpus_index_unavailable'
+            )
+    else:
+        if telemetry_status is not None:
+            telemetry_status['corpus_degraded'] = False
+
+    items = [
+        item
+        for item in memory_items + corpus_items
+        if item.get('last_modified')
     ]
     items.sort(
         key=lambda it: (it['last_modified'], it.get('evidence_ref') or it.get('title') or ''),

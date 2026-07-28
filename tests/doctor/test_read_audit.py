@@ -124,6 +124,33 @@ def test_doctor_surfaces_read_audit_rate_anomaly(tmp_path, monkeypatch):
     assert "101" in msg
 
 
+def test_doctor_read_audit_window_crosses_rotation(tmp_path, monkeypatch):
+    """A just-rotated read-audit spike remains visible to doctor."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    ts = datetime.now(UTC).replace(second=0, microsecond=0).isoformat()
+    rows = [
+        {
+            "timestamp": ts,
+            "kind": "read_audit",
+            "level": "info",
+            "seq": i,
+        }
+        for i in range(101)
+    ]
+    (tmp_path / "mcp_events.jsonl.1").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    (tmp_path / "mcp_events.jsonl").write_text("", encoding="utf-8")
+
+    from daecore.doctor.checks import _check_read_audit_rate
+
+    finding = _check_read_audit_rate()
+
+    assert finding.status == "INFO"
+    assert "101" in finding.message
+
+
 def test_doctor_ignores_stale_read_audit_rate_anomaly(tmp_path, monkeypatch):
     """Historical read_audit spikes do not produce default doctor INFO noise."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
@@ -165,6 +192,32 @@ def test_doctor_surfaces_mcp_rate_limit_anomaly(tmp_path, monkeypatch):
     assert "mcp_rate_limit_rate_anomaly" in msg
 
 
+def test_doctor_rate_limit_window_crosses_rotation(tmp_path, monkeypatch):
+    """A just-rotated anomaly remains inside the recent event window."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    now = datetime.now(UTC).isoformat()
+    rows = [
+        {"timestamp": now, "kind": "read_audit", "level": "info"}
+        for _ in range(90)
+    ]
+    rows.extend(
+        {"timestamp": now, "kind": "rate_limited", "level": "warn"}
+        for _ in range(10)
+    )
+    (tmp_path / "mcp_events.jsonl.1").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    (tmp_path / "mcp_events.jsonl").write_text("", encoding="utf-8")
+
+    from daecore.doctor.checks import _check_mcp_rate_limit_anomaly
+
+    finding = _check_mcp_rate_limit_anomaly()
+
+    assert finding.status == "WARN"
+    assert "10/100" in finding.message
+
+
 def test_doctor_ignores_stale_mcp_rate_limit_anomaly(tmp_path, monkeypatch):
     """Historical rate-limit bursts do not keep default doctor warning."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
@@ -185,6 +238,27 @@ def test_doctor_ignores_stale_mcp_rate_limit_anomaly(tmp_path, monkeypatch):
     assert name == "mcp-rate-limit"
     assert status == "OK"
     assert "no current MCP" in msg
+
+
+def test_doctor_rate_checks_skip_non_object_json(tmp_path, monkeypatch):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    path = tmp_path / "mcp_events.jsonl"
+    path.write_text(
+        '[]\n'
+        + json.dumps({
+            "timestamp": datetime.now(UTC).isoformat(),
+            "kind": "read_audit",
+            "level": "info",
+        })
+        + "\n",
+        encoding="utf-8",
+    )
+
+    from daecore.doctor.checks import _check_mcp_rate_limit_anomaly
+    from daecore.doctor.checks.scope import _check_read_audit_rate
+
+    assert _check_mcp_rate_limit_anomaly().status == "OK"
+    assert _check_read_audit_rate().status == "OK"
 
 
 import pytest  # noqa: E402

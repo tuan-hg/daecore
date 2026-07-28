@@ -87,6 +87,16 @@ class TestAnalyzeEntries:
         assert stats['per_tool']['recall_constraints']['reordered'] == 0
         assert stats['per_tool']['recall_mechanism']['reordered'] == 1
 
+    def test_computed_only_rows_are_not_analyzed_as_delivered_results(self):
+        delivered = _chunk(0, 1.0)
+        dropped = _chunk(1, 0.9)
+        dropped['shown'] = 'computed_only'
+
+        stats = analyze_entries([_entry([delivered, dropped])])
+
+        assert stats['total_queries'] == 1
+        assert stats['with_layers'] == 0
+
 
 class TestEngagementJoin:
     CONTENT = {
@@ -173,6 +183,16 @@ class TestEngagementJoin:
         entries[0].pop('ts')
         engagement = join_engagement(entries, lambda ids: self.CONTENT)
         assert engagement['entries_missing_ts'] == 1
+        assert engagement['engaged_results'] == 0
+
+    def test_computed_only_result_cannot_manufacture_engagement(self):
+        entries = self._entries(
+            'tell me more about the shared hmac sha256 utility helper',
+        )
+        entries[0]['chunks'][2]['shown'] = 'computed_only'
+
+        engagement = join_engagement(entries, lambda ids: self.CONTENT)
+
         assert engagement['engaged_results'] == 0
 
     def test_render_guard_when_rank_data_unavailable(self):

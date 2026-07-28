@@ -557,7 +557,11 @@ def cmd_status(args):
         _d_accel = _snap.get('accelerator') or {}
         _d_accel_label = _d_accel.get('label') or 'CPU'
         _d_models_warm = _snap.get('models_warm')
-        _d_models_str = 'warm' if _d_models_warm else ('cold' if _d_models_warm is not None else '-')
+        _d_models_str = (
+            'ready'
+            if _d_models_warm
+            else ('cold' if _d_models_warm is not None else '-')
+        )
         _d_countdown = _snap.get('idle_countdown_sec')
         _d_locked = _snap.get('locked') or {}
         _maintenance = _snap.get('maintenance')
@@ -686,7 +690,10 @@ def cmd_status(args):
             ('state', 'running', ('green',)),
             ('bind', f'{_d_host}:{_d_port}'),
             ('accelerator', _d_accel_label),
-            ('models', _d_models_str),
+            # ``models_warm`` is the compatibility name for the
+            # embedder+searcher readiness predicate. Model-by-model residency
+            # is rendered separately and includes the lazily loaded reranker.
+            ('recall path', _d_models_str),
             ('model residency', _fmt_model_residency(_d_model_residency)),
             ('idle shutdown in', _dfmt(_d_countdown)),
             (
@@ -1519,6 +1526,17 @@ def _start_heartbeat(last_seen_path: Path, cadence_sec: int = 60, stop_event=Non
     t.start()
 
 
+def _replay_scheduler_if_due(scheduler) -> list[str]:
+    """Run due scheduler work without tracing an idle cadence poll."""
+    if not scheduler.has_overdue():
+        return []
+
+    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+
+    with background_mutation_unit("daemon-scheduler") as admitted:
+        return scheduler.replay_overdue() if admitted else []
+
+
 def _start_scheduler(
     *,
     config=None,
@@ -1669,12 +1687,7 @@ def _start_scheduler(
             _admitted_task('coactivation-synthesis', _synthesis_task),
         )
 
-    def _replay_overdue() -> None:
-        with background_mutation_unit("daemon-scheduler") as admitted:
-            if admitted:
-                scheduler.replay_overdue()
-
-    _replay_overdue()
+    _replay_scheduler_if_due(scheduler)
 
     _loop_cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
 
@@ -1685,7 +1698,7 @@ def _start_scheduler(
             _time.sleep(_loop_cadence)
             if stop_event is not None and stop_event.is_set():
                 return
-            _replay_overdue()
+            _replay_scheduler_if_due(scheduler)
 
     t = _threading.Thread(target=_loop, name='daecore-scheduler', daemon=True)
     t.start()
@@ -1840,6 +1853,17 @@ def _write_reconciler_snapshot(home, registry):
         tmp.replace(target)
     except OSError:
         pass
+
+
+def _drain_archon_bus_if_pending(bus) -> int:
+    """Drain queued Archon events without tracing empty one-second polls."""
+    if bus.pending_count <= 0:
+        return 0
+
+    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+
+    with background_mutation_unit("archon-bus-drain") as admitted:
+        return bus.drain() if admitted else 0
 
 
 def _start_reconciler_loop(
@@ -2096,16 +2120,12 @@ def _start_reconciler_loop(
         Drain cadence is shorter than the reconciler cadence so events
         flow within ~1s of publish on a healthy daemon.
         """
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
-
         drain_interval = 1.0
         while True:
             if stop_event is not None and stop_event.is_set():
                 return
             try:
-                with background_mutation_unit("archon-bus-drain") as admitted:
-                    if admitted:
-                        bus.drain()
+                _drain_archon_bus_if_pending(bus)
             except Exception:
                 # Subscriber crashes are absorbed inside drain itself
                 # (per ArchonBus.drain contract); a thrown exception

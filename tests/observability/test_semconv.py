@@ -30,6 +30,7 @@ def test_registry_covers_current_event_surfaces() -> None:
     } <= known_event_names('daemon_events')
     assert 'native_memory_sync' in known_event_names('reindex_events')
     assert is_known_event('queries', 'query_recorded')
+    assert is_known_event('salience_decisions', 'salience_decision')
     # The adoption ledger is a keyed materialized summary, not an event log.
     assert 'adoption_ledger' not in LOG_SCHEMAS
 
@@ -91,10 +92,32 @@ def test_append_reindex_event_wrapper_uses_semconv(tmp_path, monkeypatch) -> Non
         chunk_count=0,
         error='observer thread terminated',
     ) is True
-
     rows = _rows(tmp_path / 'reindex_events.jsonl')
     assert rows[0]['kind'] == 'watcher_failed'
 
+
+def test_event_log_write_failure_is_best_effort(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    from daecore.observability import event_log
+
+    def _fail(*_args, **_kwargs):
+        raise OSError('disk unavailable')
+
+    monkeypatch.setattr(event_log, 'append_with_rotation', _fail)
+
+    assert event_log.append_event(
+        tmp_path / 'mcp_events.jsonl',
+        'read_audit',
+        'info',
+        tool='recall_risks',
+        records_read=0,
+        scores=[],
+        scope={},
+        requester='test',
+        duration_ms=1.0,
+    ) is False
+    assert 'event_log: append failed' in capsys.readouterr().err
 
 def test_query_log_validates_entries_before_append(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
@@ -117,6 +140,102 @@ def test_query_log_validates_entries_before_append(tmp_path, monkeypatch) -> Non
     rows = _rows(tmp_path / 'queries.jsonl')
     assert rows[0]['tool'] == 'prepare_brief'
     assert rows[0]['chunks'] == []
+    assert 'result_schema_version' not in rows[0]
+
+
+def test_query_schema_v2_requires_consistent_channel_dispositions() -> None:
+    from daecore.observability.semconv import validate_event_record
+
+    valid = {
+        'id': 'q-1',
+        'ts': '2026-07-28T00:00:00.000Z',
+        'result_schema_version': 2,
+        'tool': 'recall_risks',
+        'query': 'deployment failure',
+        'chunk_count': 2,
+        'duration_ms': 1,
+        'cache_hit': False,
+        'chunks': [
+            {
+                'chunk_id': 'c1',
+                'source': 'docs',
+                'shown': 'delivered',
+            },
+            {
+                'chunk_id': 'm1',
+                'memory_id': 'm1',
+                'source': 'generated_memory',
+                'shown': 'delivered',
+            },
+            {
+                'chunk_id': 'm2',
+                'memory_id': 'm2',
+                'source': 'generated_memory',
+                'shown': 'computed_only',
+            },
+        ],
+        'channel_status': {
+            'corpus': {
+                'attempted': True,
+                'delivered_rows': 1,
+                'computed_only_rows': 0,
+                'degraded': False,
+            },
+            'memory': {
+                'attempted': True,
+                'delivered_rows': 1,
+                'computed_only_rows': 1,
+                'degraded': False,
+            },
+        },
+    }
+
+    assert validate_event_record('queries', valid) == []
+
+    invalid = {
+        **valid,
+        'chunk_count': 3,
+        'channel_status': {
+            **valid['channel_status'],
+            'memory': {
+                **valid['channel_status']['memory'],
+                'computed_only_rows': 0,
+            },
+        },
+    }
+    assert [
+        (issue.code, issue.field)
+        for issue in validate_event_record('queries', invalid)
+    ] == [
+        ('count_mismatch', 'chunk_count'),
+        ('count_mismatch', 'channel_status.memory.computed_only_rows'),
+    ]
+
+
+def test_query_schema_v2_rejects_missing_channel_status_and_ambiguous_rows() -> None:
+    from daecore.observability.semconv import validate_event_record
+
+    issues = validate_event_record('queries', {
+        'id': 'q-1',
+        'ts': '2026-07-28T00:00:00.000Z',
+        'result_schema_version': 2,
+        'tool': 'recall_memory',
+        'query': 'deployment failure',
+        'chunk_count': 1,
+        'duration_ms': 1,
+        'cache_hit': False,
+        'chunks': [{
+            'chunk_id': 'm1',
+            'memory_id': 'm1',
+            'source': 'generated_memory',
+        }],
+    })
+
+    assert [(issue.code, issue.field) for issue in issues] == [
+        ('invalid_value', 'chunks[0].shown'),
+        ('count_mismatch', 'chunk_count'),
+        ('missing_field', 'channel_status'),
+    ]
 
 
 def test_verify_event_logs_reports_unknown_and_invalid_rows(tmp_path) -> None:
@@ -155,6 +274,108 @@ def test_verify_event_logs_reports_unknown_and_invalid_rows(tmp_path) -> None:
         'mcp_events.jsonl',
         'queries.jsonl',
     }
+
+
+def test_verify_event_logs_checks_rotated_segments(tmp_path) -> None:
+    from daecore.observability.semconv import verify_event_logs
+
+    (tmp_path / 'mcp_events.jsonl').write_text(
+        json.dumps({
+            'timestamp': '2026-07-28T00:00:01Z',
+            'kind': 'read_audit',
+            'level': 'info',
+        }) + '\n',
+        encoding='utf-8',
+    )
+    (tmp_path / 'mcp_events.jsonl.1').write_text(
+        '{not-json}\n',
+        encoding='utf-8',
+    )
+
+    report = verify_event_logs(tmp_path)
+
+    assert report.files_checked == 2
+    assert report.records_checked == 2
+    assert [(issue.code, issue.file, issue.line) for issue in report.issues] == [
+        ('invalid_json', 'mcp_events.jsonl.1', 1),
+    ]
+
+
+def test_verify_event_logs_validates_salience_decisions(tmp_path) -> None:
+    from daecore.observability.semconv import verify_event_logs
+
+    (tmp_path / 'salience_decisions.jsonl').write_text(
+        '\n'.join([
+            json.dumps({
+                'ts': '2026-07-28T00:00:00.000Z',
+                'decision': 'fire',
+                'top_score': 0.8,
+                'token_cost': 42,
+                'fired': 1,
+                'reasons': [],
+            }),
+            json.dumps({
+                'ts': '2026-07-28T00:00:01.000Z',
+                'decision': 'fire',
+                'top_score': 0.7,
+                'token_cost': 'forty-two',
+                'fired': 1,
+                'reasons': [],
+            }),
+            json.dumps({
+                'ts': '2026-07-28T00:00:02.000Z',
+                'decision': 'launched',
+                'top_score': 0.7,
+                'token_cost': 42,
+                'fired': 1,
+                'reasons': [],
+            }),
+        ]) + '\n',
+        encoding='utf-8',
+    )
+
+    report = verify_event_logs(tmp_path)
+
+    assert report.records_checked == 3
+    assert [(issue.code, issue.field) for issue in report.issues] == [
+        ('invalid_type', 'token_cost'),
+        ('invalid_value', 'decision'),
+    ]
+
+
+def test_retired_native_prune_event_is_tolerated_only_as_history(tmp_path) -> None:
+    from daecore.observability.semconv import verify_event_logs
+
+    def _row(created_at: str) -> dict:
+        return {
+            'schema_version': 1,
+            'kind': 'native_memory_pruned',
+            'created_at': created_at,
+            'timestamp': created_at,
+            'level': 'info',
+            'source_kind': 'codex',
+            'source_path': 'C:/example',
+            'source_consent_key': 'imported:codex',
+            'record_count': 2,
+            'record_ids': ['m1', 'm2'],
+            'retention_days': 3,
+        }
+
+    (tmp_path / 'archon.jsonl').write_text(
+        '\n'.join([
+            json.dumps(_row('2026-05-27T03:00:47Z')),
+            json.dumps(_row('2026-07-25T03:00:47Z')),
+        ]) + '\n',
+        encoding='utf-8',
+    )
+
+    report = verify_event_logs(tmp_path)
+
+    assert [
+        (issue.code, issue.event_timestamp)
+        for issue in report.issues
+        if issue.event_name == 'native_memory_pruned'
+    ] == [('unknown_event_name', '2026-07-25T03:00:47Z')]
 
 
 def test_runtime_validation_rejects_retired_upgrade_name_even_before_cutover() -> None:

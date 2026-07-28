@@ -990,6 +990,35 @@ class UpdateHistoryTests:
         assert len(history) == 2
         assert [r['target_version'] for r in history] == ['0.5.0', '0.4.0']
 
+    def test_read_update_history_includes_rotated_generations(
+        self, tmp_path, monkeypatch,
+    ):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        older = {
+            'kind': 'update.installed',
+            'target_version': '0.2.0',
+            'timestamp': '2026-07-27T00:00:00+00:00',
+        }
+        newer = {
+            'kind': 'update.rollback',
+            'target_version': '0.1.0',
+            'timestamp': '2026-07-28T00:00:00+00:00',
+        }
+        (tmp_path / 'daemon_events.jsonl.1').write_text(
+            json.dumps(older) + '\n',
+            encoding='utf-8',
+        )
+        (tmp_path / 'daemon_events.jsonl').write_text(
+            json.dumps(newer) + '\n',
+            encoding='utf-8',
+        )
+
+        from daecore.daemon.auto_update import read_update_history
+
+        assert [
+            row['target_version'] for row in read_update_history()
+        ] == ['0.1.0', '0.2.0']
+
     def test_read_update_history_missing_log_returns_empty(self, tmp_path, monkeypatch):
         """No installs ever happened → history is empty, no crash."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

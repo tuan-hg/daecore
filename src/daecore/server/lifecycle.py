@@ -77,13 +77,11 @@ def _resolve_rerank_eager() -> tuple[str, bool]:
     the reranker.
 
     Returns ``(mode, eager)`` where ``mode`` is the lowercased env value
-    (empty string when unset) and ``eager`` is True only for the modes the
-    recall path actually consumes (``'replace'`` / ``'merge'`` per
-    ``searcher.py``). Default-off: paired bootstrap on n=309 shows rerank ==
-    hybrid at K>=10, and eager reranker load costs ~7 minutes cold on
-    Windows + DirectML while a concurrent recall's ``_embed`` blocks on
-    shared compute. Skipping the eager load lets the first reranked recall
-    lazy-load via ``searcher._init_reranker`` at point of use.
+    (empty string when unset) and ``eager`` is True only when the recall path
+    consumes the cross-encoder (``'replace'``). ``DAECORE_EAGER_LOAD`` decides
+    whether startup invokes warmup at all. An explicit eager-load opt-out or a
+    best-effort warmup failure leaves the first reranked recall to initialize
+    the model through ``searcher._init_reranker`` at point of use.
     """
     mode = envconf.get('DAECORE_RERANK_MODE').lower()
     return mode, mode == 'replace'
@@ -751,9 +749,9 @@ def _warmup() -> None:
         rerank_eager=rerank_eager, rerank_mode=rerank_mode or 'off',
     )
 
-    # Parallel ONNX init: embedder warmup || reranker init (when eager).
-    # Independent loads, no shared state. Cuts warmup from sum-of-loads
-    # to max-of-loads when both run.
+    # Parallel ONNX init: embedder warmup || reranker session construction
+    # (when eager). The reranker inference probe runs only after both threads
+    # settle so two accelerator executions do not compete during startup.
     embed_err: list[BaseException] = []
     rerank_err: list[BaseException] = []
     embed_dt: list[float] = [0.0]
@@ -789,9 +787,27 @@ def _warmup() -> None:
     t_rerank.start()
     t_embed.join()
     t_rerank.join()
+    parallel_dt = (time.perf_counter() - t_parallel) * 1000
+
+    rerank_prime_dt = 0.0
+    if rerank_eager and searcher is not None and not rerank_err:
+        t0 = time.perf_counter()
+        try:
+            # Constructing an ONNX session is not sufficient on providers
+            # that defer graph/kernel work to first inference. Execute a
+            # synthetic representative batch after embedder warmup so eager
+            # load removes the first-real-recall penalty without competing
+            # accelerator work.
+            searcher._warm_reranker()
+        except BaseException as e:  # noqa: BLE001
+            rerank_err.append(e)
+        rerank_prime_dt = (time.perf_counter() - t0) * 1000
+
     _profile('embedder_warmup', embed_dt[0])
-    _profile('reranker_warmup', rerank_dt[0])
-    _profile('parallel_block', (time.perf_counter() - t_parallel) * 1000)
+    _profile('reranker_init', rerank_dt[0])
+    _profile('parallel_block', parallel_dt)
+    _profile('reranker_prime', rerank_prime_dt)
+    _profile('reranker_warmup', rerank_dt[0] + rerank_prime_dt)
 
     if embed_err:
         # Embedder is on the critical path; lazy retry on first tool call.
@@ -901,7 +917,7 @@ def _kick_off_first_build_locked(config) -> None:
 def _start_background_first_build(config) -> None:
     """Warmup (eager) entry: acquire ``_rebuild_lock`` then kick off the build.
 
-    The lazy/default path runs the same kick-off from inside ``_get_searcher``
+    The lazy/opt-out path runs the same kick-off from inside ``_get_searcher``
     (already holding ``_rebuild_lock``), so the async first build engages
     regardless of ``DAECORE_EAGER_LOAD``.
     """

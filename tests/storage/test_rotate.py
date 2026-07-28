@@ -1,6 +1,8 @@
 """Item 7 — FIFO log rotation helper."""
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -9,7 +11,10 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.observability.rotate import append_with_rotation  # noqa: E402
+from daecore.observability.rotate import (  # noqa: E402
+    append_with_rotation,
+    rotated_log_paths,
+)
 
 
 class RotateOnSizeTests:
@@ -77,3 +82,48 @@ class AppendAfterRotateTests:
         append_with_rotation(log, 'first\n', max_bytes=1024, max_rolls=3)
         assert log.read_text(encoding='utf-8') == 'first\n'
         assert not log.with_suffix(log.suffix + '.1').exists()
+
+
+def test_rotated_log_paths_are_oldest_to_active(tmp_path):
+    log = tmp_path / 'events.jsonl'
+    log.write_text('active\n', encoding='utf-8')
+    log.with_suffix('.jsonl.1').write_text('newer\n', encoding='utf-8')
+    log.with_suffix('.jsonl.3').write_text('oldest\n', encoding='utf-8')
+
+    assert rotated_log_paths(log) == (
+        log.with_suffix('.jsonl.3'),
+        log.with_suffix('.jsonl.1'),
+        log,
+    )
+
+
+def test_cross_process_rotation_preserves_whole_json_lines(tmp_path):
+    """Rotation plus append is one cross-process critical section."""
+    log = tmp_path / 'events.jsonl'
+    worker = (
+        "import json,sys;"
+        "from pathlib import Path;"
+        "from daecore.observability.rotate import append_with_rotation;"
+        "p=Path(sys.argv[1]);start=int(sys.argv[2]);"
+        "[(append_with_rotation("
+        "p,json.dumps({'n':start+i},separators=(',',':'))+'\\n',"
+        "max_bytes=256,max_rolls=80)) for i in range(40)]"
+    )
+    processes = [
+        subprocess.Popen(
+            [sys.executable, '-c', worker, str(log), str(worker_id * 1000)],
+            cwd=ROOT,
+        )
+        for worker_id in range(4)
+    ]
+    assert [proc.wait(timeout=30) for proc in processes] == [0, 0, 0, 0]
+
+    rows = []
+    for path in rotated_log_paths(log, max_rolls=80):
+        rows.extend(
+            json.loads(line)
+            for line in path.read_text(encoding='utf-8').splitlines()
+            if line.strip()
+        )
+    assert len(rows) == 160
+    assert len({row['n'] for row in rows}) == 160

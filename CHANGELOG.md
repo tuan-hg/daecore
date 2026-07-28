@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: recall models warm by default during daemon startup
+  (2026-07-28).** `DAECORE_EAGER_LOAD` now defaults to true, so the embedder
+  and reranker sessions initialize and the reranker runs a synthetic prime in
+  the background before ordinary recall. This avoids charging provider
+  initialization to the first recall while keeping daemon health readiness
+  non-blocking. Set `DAECORE_EAGER_LOAD=0` to retain lazy loading; locked
+  startup remains content-blind, and a failed best-effort warmup still falls
+  back to initialization at first use.
+
 - **Fixed: managed runtime updates now validate MCP serving before activation
   (2026-07-28).** The server uses MCP 2's `MCPServer` and streamable-HTTP
   contracts throughout, including relay reconnects and install-readiness
@@ -149,10 +158,11 @@ Notable changes to Daecore are recorded here. The format follows
 - **Fixed: the daemon's automatic synchronization actually starts (2026-07-27).**
   The background boot thread that owns both the live-reindex file watcher and
   native-memory synchronization was started only when `DAECORE_EAGER_LOAD` was
-  set — a model-preloading preference that defaults off. On a default install
-  neither subsystem ran, so corpus live-reindex and native-memory sync were
-  both inert while reporting themselves enabled. Model warmup remains opt-in
-  under that flag; the watcher and native sync now boot unconditionally.
+  set, coupling synchronization to a model-preloading preference. With warmup
+  disabled, neither subsystem ran, so corpus live-reindex and native-memory
+  sync were both inert while reporting themselves enabled. Model warmup
+  remains independently controlled by that flag; the watcher and native sync
+  now boot unconditionally.
   Native-memory sync also no longer runs at the tail of the file-watcher boot,
   where a missing `watchdog` package, unresolved corpus watch specs, a disabled
   `[live_reindex]`, or a failed observer start silently took mirrored native

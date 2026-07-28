@@ -628,6 +628,8 @@ def _dashboard_inventory_report():
             "current_corrections": 1,
             "retired_by_correction": 1,
             "retired_revisions": 2,
+            "current_correction_results": 1,
+            "retired_with_successor": 1,
         },
         "annotations": {
             "annotated_records": 1,
@@ -640,12 +642,57 @@ def _dashboard_inventory_report():
             "validated": 1,
             "conflicted": 0,
             "inert": 1,
+            "current": {
+                "recalled_records": 2,
+                "recall_count_total": 8,
+                "successfully_used_records": 1,
+                "successful_use_count_total": 1,
+                "validated_records": 1,
+                "validated_use_count_total": 1,
+                "conflicted_records": 0,
+                "conflict_count_total": 0,
+                "inert_records": 1,
+            },
+            "retained": {
+                "records": 5,
+                "recalled_records": 4,
+                "recall_count_total": 15,
+                "successfully_used_records": 2,
+                "successful_use_count_total": 3,
+                "validated_records": 1,
+                "validated_use_count_total": 2,
+                "conflicted_records": 1,
+                "conflict_count_total": 1,
+            },
         },
         "projection": {
             "projectable_records": 2,
             "indexed_rows": 2,
             "missing_from_index": 0,
             "extra_in_index": 0,
+        },
+        "retrieval_activity": {
+            "available": True,
+            "window_days": 30,
+            "calls": 12,
+            "oldest_ts": "2026-07-01T00:00:00.000Z",
+            "newest_ts": "2026-07-28T00:00:00.000Z",
+            "complete_disposition_calls": 3,
+            "legacy_incomplete_calls": 9,
+            "generated_memory": {
+                "delivered_rows": 18,
+                "computed_only_rows": 4,
+                "legacy_unlabeled_rows": 7,
+                "distinct_delivered_records": 6,
+                "calls_with_delivered_rows": 8,
+            },
+            "corpus": {"delivered_rows": 31},
+            "channel_health": {
+                "memory_attempted_calls": 3,
+                "memory_degraded_calls": 1,
+                "corpus_attempted_calls": 3,
+                "corpus_degraded_calls": 0,
+            },
         },
         "storage": {"name": "store.enc", "bytes": 4096},
     }
@@ -668,6 +715,22 @@ def test_inventory_dashboard_leads_with_current_health_and_labels_history(capsys
     assert "1 truncated" in out
     assert "2 legacy truncated" not in out
     assert "multi-label; counts may overlap" in out
+    assert "8 on current records" in out
+    assert "15 across retained history" in out
+    assert "2 / 3 current" in out
+    assert "4 / 5 retained" in out
+    assert "not recall calls" in " ".join(out.split())
+    assert "2 retired total" in out
+    assert "1 linked to replacements" in out
+    assert "1 current record with correction provenance" in out
+    assert "RECENT RETRIEVAL" in out
+    assert "12 calls" in out
+    assert "18 delivered memory rows" in out
+    assert "6 distinct records" in out
+    assert "3 / 12 calls log all delivered channels" in out
+    assert "9 legacy calls may omit federated memory" in out
+    assert "1 / 3 memory attempts degraded" in out
+    assert "0 / 3 corpus attempts degraded" in out
     assert "Storage" in out
     assert "\n    Store" not in out
     assert "\n  Storage" in out

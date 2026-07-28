@@ -155,8 +155,14 @@ class TestSeedDemoQueriesShape:
             entry = json.loads(line)
             assert set(entry) >= {
                 'id', 'ts', 'tool', 'query', 'chunk_count', 'duration_ms',
-                'cache_hit', 'chunks',
+                'cache_hit', 'chunks', 'result_schema_version',
+                'channel_status',
             }
+            assert entry['result_schema_version'] == 2
+            assert entry['channel_status']['corpus']['delivered_rows'] == len(
+                entry['chunks'],
+            )
+            assert entry['channel_status']['memory']['attempted'] is False
             assert entry['id'].startswith('q-')
             assert entry['chunk_count'] == len(entry['chunks'])
             for chunk in entry['chunks']:
@@ -165,3 +171,4 @@ class TestSeedDemoQueriesShape:
                     'score', 'score_layers',
                 }
                 assert 'final' in chunk['score_layers']
+                assert chunk['shown'] == 'delivered'

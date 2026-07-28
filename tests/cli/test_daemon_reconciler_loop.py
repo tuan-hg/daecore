@@ -406,6 +406,38 @@ class StartReconcilerLoopTests(unittest.TestCase):
         )
 
 
+class DrainArchonBusTests(unittest.TestCase):
+    def test_idle_poll_does_not_admit_or_trace_an_operation(self) -> None:
+        from daecore.archon.bus import ArchonBus
+        from daecore.cli.daemon_commands import _drain_archon_bus_if_pending
+
+        bus = ArchonBus()
+        with patch(
+            'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+        ) as mutation_unit:
+            self.assertEqual(_drain_archon_bus_if_pending(bus), 0)
+
+        mutation_unit.assert_not_called()
+
+    def test_pending_events_are_drained_inside_the_operation_boundary(self) -> None:
+        from daecore.archon.bus import ArchonBus, EventType, LayerId, event
+        from daecore.cli.daemon_commands import _drain_archon_bus_if_pending
+
+        bus = ArchonBus()
+        received: list = []
+        bus.subscribe(received.append)
+        bus.publish(event(layer=LayerId.ARCHON, event_type=EventType.METRIC))
+
+        with patch(
+            'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+        ) as mutation_unit:
+            mutation_unit.return_value.__enter__.return_value = True
+            self.assertEqual(_drain_archon_bus_if_pending(bus), 1)
+
+        mutation_unit.assert_called_once_with('archon-bus-drain')
+        self.assertEqual(len(received), 1)
+
+
 class WriteReconcilerSnapshotTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-snapshot-test-'))

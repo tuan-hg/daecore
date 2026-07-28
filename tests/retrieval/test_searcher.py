@@ -772,6 +772,44 @@ class ParaphraseRouterTests(unittest.TestCase):
             os.environ.pop('DAECORE_PARAPHRASE_ROUTE', None)
 
 
+class RerankerWarmupTests(unittest.TestCase):
+    def test_warm_reranker_executes_representative_batch(self):
+        s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+        calls = []
+
+        class _Stub:
+            def rerank(self, query, passages, batch_size=16):
+                passages = list(passages)
+                calls.append((query, passages, batch_size))
+                return [0.0] * len(passages)
+
+        s._reranker = _Stub()
+        s._reranker_warmed = False
+        s._init_reranker = lambda: None
+
+        self.assertTrue(s._warm_reranker())
+        self.assertTrue(s._reranker_warmed)
+        self.assertEqual(len(calls), 1)
+        query, passages, batch_size = calls[0]
+        self.assertEqual(query, 'warmup retrieval query')
+        self.assertEqual(len(passages), 16)
+        self.assertEqual(batch_size, 16)
+
+    def test_warm_reranker_failure_stays_cold_and_fail_soft(self):
+        s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+
+        class _Broken:
+            def rerank(self, query, passages, batch_size=16):
+                raise RuntimeError('probe failed')
+
+        s._reranker = _Broken()
+        s._reranker_warmed = False
+        s._init_reranker = lambda: None
+
+        self.assertFalse(s._warm_reranker())
+        self.assertFalse(s._reranker_warmed)
+
+
 class RerankReplaceModeTests(unittest.TestCase):
     """`_rerank` writes the cross-encoder order over the fused order
     (replace semantics). The earlier `DAECORE_RERANK_MODE=merge` path
@@ -784,6 +822,7 @@ class RerankReplaceModeTests(unittest.TestCase):
         s.conn = object()
         s._reranker_init_attempted = True
         s._reranker_failed_at = None
+        s._reranker_warmed = False
 
         class _Stub:
             def rerank(self, _q, passages):
@@ -799,6 +838,7 @@ class RerankReplaceModeTests(unittest.TestCase):
         s = self._searcher_with_stub_reranker({'p10': 0.1, 'p20': 0.5, 'p30': 0.9})
         out = s._rerank('q', [10, 20, 30])
         self.assertEqual(out, [30, 20, 10])
+        self.assertTrue(s._reranker_warmed)
 
     def test_disable_short_circuits_rerank(self):
         import os

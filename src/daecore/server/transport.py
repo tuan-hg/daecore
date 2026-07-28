@@ -52,12 +52,13 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
     reranker) call `_get_model` which also acquires the lock; an outer
     RLock held by this thread would deadlock the children.
 
-    Model warmup is a latency optimization and stays opt-in via
-    `DAECORE_EAGER_LOAD`. The watcher and native-memory sync are NOT
+    Model warmup is a default-on latency optimization with an explicit
+    `DAECORE_EAGER_LOAD=0` opt-out. The watcher and native-memory sync are NOT
     optimizations — they are the automatic corpus and mirror synchronization
     services of the singleton HTTP daemon — so that process starts them
-    regardless of eager-load preference. A direct stdio process warms models
-    but never claims these installation-global lifecycle services.
+    regardless of eager-load preference. A direct stdio process follows the
+    same warmup preference but never claims these installation-global
+    lifecycle services.
 
     Watcher start stays after warmup: starting the Observer mid-rebuild
     would queue events against a searcher about to be swapped out. When
@@ -1057,8 +1058,8 @@ def _build_health_snapshot() -> dict:
     except Exception:  # noqa: BLE001
         models_warm = False
 
-    # Per-model residency booleans — purely explanatory visibility for the status
-    # and doctor surfaces. These must NEVER feed a resource budget: the
+    # Component residency booleans — purely explanatory visibility for the
+    # status and doctor surfaces. These must NEVER feed a resource budget: the
     # free-memory probe (daecore.operations.resource_posture) is the sole
     # authority on whether a build fits. Read WITHOUT _state._singleton_lock: that
     # lock is held across the multi-second model/store construction in
@@ -1069,9 +1070,14 @@ def _build_health_snapshot() -> dict:
     try:
         from daecore.server import _state as _residency_state
         _embedder_resident = _residency_state._model is not None
-        _searcher_resident = _residency_state._searcher is not None
+        _searcher = _residency_state._searcher
+        _searcher_resident = _searcher is not None
+        _reranker_resident = (
+            _searcher is not None
+            and bool(getattr(_searcher, '_reranker_warmed', False))
+        )
     except Exception:  # noqa: BLE001 — /health must stay serializable if state is broken
-        _embedder_resident = _searcher_resident = False
+        _embedder_resident = _reranker_resident = _searcher_resident = False
     try:
         from daecore.memory import engine as _mem_engine
         _write_classifier_resident = bool(_mem_engine._write_classifier_loaded)
@@ -1079,6 +1085,12 @@ def _build_health_snapshot() -> dict:
         _write_classifier_resident = False
     model_residency = {
         'embedder': _embedder_resident,
+        # The reranker is owned by SemanticSearcher but initializes and primes
+        # independently. A resident session alone cannot claim warmth because
+        # DirectML can defer material work until first inference.
+        'reranker': _reranker_resident,
+        # Compatibility/readiness component. It is not counted as an inference
+        # model by the human formatter.
         'searcher': _searcher_resident,
         'write_classifier': _write_classifier_resident,
     }

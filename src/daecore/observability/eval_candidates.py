@@ -19,11 +19,19 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from daecore import envconf
-from daecore.observability.rotate import append_with_rotation as _rotate_append
+from daecore.observability.rotate import (
+    DEFAULT_MAX_BYTES,
+    DEFAULT_MAX_ROLLS,
+    _append_with_rotation_locked,
+    read_rotated_lines,
+    rotated_log_paths,
+    serialized_path,
+)
 
 DEFAULT_EVAL_CANDIDATE_FILENAME: str = 'eval_candidates.jsonl'
 EVAL_CANDIDATE_SCHEMA_VERSION: int = 1
@@ -58,10 +66,16 @@ def maybe_append_eval_candidate(entry: dict[str, Any]) -> None:
     try:
         path = eval_candidate_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        if _update_existing_eval_candidate(path, candidate):
-            return
-        line = json.dumps(candidate, ensure_ascii=False, separators=(',', ':')) + '\n'
-        _rotate_append(path, line)
+        with serialized_path(path):
+            if _update_existing_eval_candidate(path, candidate):
+                return
+            line = json.dumps(candidate, ensure_ascii=False, separators=(',', ':')) + '\n'
+            _append_with_rotation_locked(
+                path,
+                line,
+                max_bytes=DEFAULT_MAX_BYTES,
+                max_rolls=DEFAULT_MAX_ROLLS,
+            )
     except OSError as e:
         print(
             f'daecore eval candidates: append failed ({type(e).__name__}: {e})',
@@ -82,26 +96,31 @@ def read_eval_candidates(
     recall.
     """
     path = eval_candidate_path()
-    if not path.exists():
+    if not rotated_log_paths(path):
         return [], 0
 
     matched: list[dict[str, Any]] = []
     total = 0
     try:
-        with path.open(encoding='utf-8') as f:
-            for raw in f:
-                try:
-                    entry = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                if state is not None and entry.get('state') != state:
-                    continue
-                total += 1
-                matched.append(entry)
+        rows = read_rotated_lines(path)
     except OSError:
         return [], 0
+    for _segment, _line_number, raw in rows:
+        try:
+            entry = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if state is not None and entry.get('state') != state:
+            continue
+        total += 1
+        matched.append(entry)
 
-    matched.sort(key=lambda e: str(e.get('ts') or ''), reverse=True)
+    matched.sort(
+        key=lambda entry: str(entry.get('last_seen') or entry.get('ts') or ''),
+        reverse=True,
+    )
     end = offset + limit if limit is not None else len(matched)
     return matched[offset:end], total
 
@@ -110,9 +129,17 @@ def _build_eval_candidate(entry: dict[str, Any]) -> dict[str, Any] | None:
     query = str(entry.get('query') or '').strip()
     if len(query) < 3:
         return None
-    chunks = entry.get('chunks') or []
-    if not isinstance(chunks, list):
+    all_chunks = entry.get('chunks') or []
+    if not isinstance(all_chunks, list):
         return None
+    # Candidate quality is about what the caller received. Computed-only rows
+    # remain in the query log for forensic drop accounting, but they cannot
+    # fill K, raise the top score, or appear as returned evidence.
+    chunks = [
+        chunk
+        for chunk in all_chunks
+        if isinstance(chunk, dict) and chunk.get('shown') != 'computed_only'
+    ]
 
     signals = _weak_recall_signals(entry, chunks)
     if not signals:
@@ -143,7 +170,7 @@ def _build_eval_candidate(entry: dict[str, Any]) -> dict[str, Any] | None:
         'tool': entry.get('tool'),
         'agent_runtime': entry.get('agent_runtime'),
         'agent_session': entry.get('agent_session'),
-        'chunk_count': int(entry.get('chunk_count') or len(chunks)),
+        'chunk_count': len(chunks),
         'max_results': entry.get('max_results'),
         'duration_ms': entry.get('duration_ms'),
         'cache_hit': bool(entry.get('cache_hit')),
@@ -228,53 +255,69 @@ def _candidate_fingerprint(*, tool: str, normalized_query: str, reasons: list[st
 
 
 def _update_existing_eval_candidate(path: Path, candidate: dict[str, Any]) -> bool:
-    if not path.exists():
+    """Update one matching generation while the caller holds the path lock."""
+    segments = rotated_log_paths(path, newest_first=True)
+    if not segments:
         return False
-    changed = False
-    lines: list[str] = []
-    try:
-        with path.open(encoding='utf-8') as f:
-            for raw in f:
-                try:
-                    obj = json.loads(raw)
-                except json.JSONDecodeError:
-                    lines.append(raw.rstrip('\n'))
-                    continue
-                if obj.get('fingerprint') == candidate['fingerprint']:
-                    obj['occurrence_count'] = _safe_int(obj.get('occurrence_count')) or 1
-                    obj['occurrence_count'] += 1
-                    obj.setdefault('first_seen', obj.get('ts'))
-                    obj['last_seen'] = candidate.get('ts')
-                    obj['last_query_log_id'] = candidate.get('query_log_id')
-                    obj['latest_returned_chunks'] = candidate.get('returned_chunks', [])[:10]
-                    obj['confidence'] = max(
-                        _safe_float(obj.get('confidence')) or 0.0,
-                        _safe_float(candidate.get('confidence')) or 0.0,
-                    )
-                    existing_reasons = {
-                        signal.get('reason')
-                        for signal in obj.get('signals', [])
-                        if isinstance(signal, dict)
-                    }
-                    for signal in candidate.get('signals', []):
-                        if isinstance(signal, dict) and signal.get('reason') not in existing_reasons:
-                            obj.setdefault('signals', []).append(signal)
-                    changed = True
-                lines.append(json.dumps(obj, ensure_ascii=False, separators=(',', ':')))
-    except OSError:
-        return False
-    if not changed:
-        return False
-    try:
-        tmp_path = path.with_name(f'.{path.name}.tmp')
-        with tmp_path.open('w', encoding='utf-8') as f:
-            for line in lines:
-                f.write(line)
-                f.write('\n')
-        tmp_path.replace(path)
-    except OSError:
-        return False
-    return True
+    for segment in segments:
+        changed = False
+        lines: list[str] = []
+        try:
+            with segment.open(encoding='utf-8') as handle:
+                for raw in handle:
+                    try:
+                        obj = json.loads(raw)
+                    except json.JSONDecodeError:
+                        lines.append(raw.rstrip('\r\n'))
+                        continue
+                    if not isinstance(obj, dict):
+                        lines.append(raw.rstrip('\r\n'))
+                        continue
+                    if obj.get('fingerprint') == candidate['fingerprint']:
+                        obj['occurrence_count'] = _safe_int(obj.get('occurrence_count')) or 1
+                        obj['occurrence_count'] += 1
+                        obj.setdefault('first_seen', obj.get('ts'))
+                        obj['last_seen'] = candidate.get('ts')
+                        obj['last_query_log_id'] = candidate.get('query_log_id')
+                        obj['latest_returned_chunks'] = candidate.get('returned_chunks', [])[:10]
+                        obj['confidence'] = max(
+                            _safe_float(obj.get('confidence')) or 0.0,
+                            _safe_float(candidate.get('confidence')) or 0.0,
+                        )
+                        existing_reasons = {
+                            signal.get('reason')
+                            for signal in obj.get('signals', [])
+                            if isinstance(signal, dict)
+                        }
+                        for signal in candidate.get('signals', []):
+                            if (
+                                isinstance(signal, dict)
+                                and signal.get('reason') not in existing_reasons
+                            ):
+                                obj.setdefault('signals', []).append(signal)
+                        changed = True
+                    lines.append(json.dumps(obj, ensure_ascii=False, separators=(',', ':')))
+        except OSError:
+            continue
+        if not changed:
+            continue
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f'.{segment.name}-',
+            suffix='.tmp',
+            dir=str(segment.parent),
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            with tmp_path.open('w', encoding='utf-8') as handle:
+                for line in lines:
+                    handle.write(line)
+                    handle.write('\n')
+            os.replace(tmp_path, segment)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return True
+    return False
 
 
 def _safe_float(value: Any) -> float | None:

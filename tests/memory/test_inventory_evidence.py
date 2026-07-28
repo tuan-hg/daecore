@@ -94,12 +94,43 @@ def test_an_older_report_shape_renders_instead_of_raising():
 
 def test_lifecycle_and_usage_surface_their_counts():
     rows = _rows({
-        'lifecycle': {'retired_revisions': 211, 'retired_by_correction': 209,
-                      'current_corrections': 21},
+        'lifecycle': {
+            'retired_revisions': 211,
+            'retired_by_correction': 209,
+            'current_corrections': 21,
+            'retired_with_successor': 209,
+            'current_correction_results': 21,
+        },
         'usage': {'recalled': 567, 'successfully_used': 0, 'validated': 0,
-                  'conflicted': 1, 'inert': 623},
+                  'conflicted': 1, 'inert': 623,
+                  'current': {
+                      'recalled_records': 567,
+                      'recall_count_total': 19160,
+                      'successfully_used_records': 0,
+                      'successful_use_count_total': 0,
+                      'validated_records': 0,
+                      'validated_use_count_total': 0,
+                      'conflicted_records': 1,
+                      'conflict_count_total': 2,
+                      'inert_records': 623,
+                  },
+                  'retained': {
+                      'records': 1878,
+                      'recalled_records': 599,
+                      'recall_count_total': 46660,
+                      'successfully_used_records': 0,
+                      'successful_use_count_total': 0,
+                      'validated_records': 0,
+                      'validated_use_count_total': 0,
+                      'conflicted_records': 5,
+                      'conflict_count_total': 6,
+                  }},
     })
-    assert '21 corrections' in rows['Lifecycle']
+    assert '21 current records with correction provenance' in rows['Lifecycle']
+    assert '209 linked to replacements' in rows['Lifecycle']
+    assert '19,160 on current records' in rows['Usage']
+    assert '46,660 across retained history' in rows['Usage']
+    assert '567 / 1,240 current records' not in rows['Usage']
     assert '623 inert' in rows['Usage']
 
 

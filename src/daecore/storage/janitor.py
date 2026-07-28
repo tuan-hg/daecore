@@ -3,8 +3,9 @@
 System principle: every temporary or backup artifact daecore writes is
 either reusable or auto-pruned, so the home directory stays fresh without
 accreting outdated files. Telemetry/event logs are the deliberate
-exception -- they are kept forever by operator decision and are never a
-target of any policy in this module.
+exception: their owning subsystem applies its own bounded rotation,
+time-window retention, or durable-ledger policy, and the artifact janitor
+never second-guesses that policy.
 
 Two-phase design mirrors ``daecore.memory.forget``'s plan/execute split:
 ``plan_prune`` is a pure, read-only walk of ``home`` that returns the list
@@ -158,7 +159,7 @@ class PruneAction:
 # ---------------------------------------------------------------------------
 
 _NEVER_TOUCH_NAMES = frozenset({
-    # Telemetry/event logs -- kept forever by operator decision.
+    # Telemetry/event logs -- retention belongs to the owning subsystem.
     'queries.jsonl',
     'archon.jsonl',
     'forget_operations.jsonl',
@@ -722,6 +723,8 @@ def execute_prune(actions: Sequence[PruneAction], *, audit_path: Path | None = N
 
 
 def _append_audit_line(audit_path: Path, action: PruneAction) -> None:
+    from daecore.observability.rotate import serialized_path
+
     audit_path.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps({
         'ts': time.time(),
@@ -730,10 +733,11 @@ def _append_audit_line(audit_path: Path, action: PruneAction) -> None:
         'reason': action.reason,
         'bytes': action.bytes,
     }, sort_keys=True) + '\n'
-    with audit_path.open('a', encoding='utf-8') as fh:
-        fh.write(line)
-        fh.flush()
-        os.fsync(fh.fileno())
+    with serialized_path(audit_path):
+        with audit_path.open('a', encoding='utf-8') as fh:
+            fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
 
 
 __all__ = ['PruneAction', 'plan_prune', 'execute_prune']

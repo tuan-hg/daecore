@@ -58,6 +58,12 @@ from typing import Any
 
 from daecore import envconf
 from daecore.observability.rotate import append_with_rotation as _rotate_append
+from daecore.observability.rotate import (
+    read_rotated_lines,
+    rotated_log_paths,
+    truncate_rotated_log,
+)
+from daecore.observability.semconv import validate_event_record
 
 DEFAULT_LOG_FILENAME: str = 'salience_decisions.jsonl'
 _VALID_DECISIONS = frozenset({'fire', 'nudge', 'skip'})
@@ -135,6 +141,18 @@ def append_decision(
             entry['monitor_candidates'] = [dict(c) for c in monitor_candidates]
         path = log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        issues = validate_event_record(
+            'salience_decisions',
+            entry,
+            file=path.name,
+        )
+        if issues:
+            print(
+                f'daecore salience_audit: dropped invalid decision '
+                f'({issues[0].message})',
+                file=sys.stderr,
+            )
+            return False
         line = json.dumps(entry, ensure_ascii=False, separators=(',', ':')) + '\n'
         _rotate_append(path, line)
         return True
@@ -149,22 +167,24 @@ def append_decision(
 def read_entries(*, limit: int | None = None) -> list[dict[str, Any]]:
     """Read audit entries newest-first. Tolerant of malformed lines (skipped)."""
     path = log_path()
-    if not path.exists():
+    if not rotated_log_paths(path):
         return []
     out: list[dict[str, Any]] = []
     try:
-        with open(path, encoding='utf-8') as f:
-            for raw_line in f:
-                line = raw_line.strip()
-                if not line:
-                    continue
-                try:
-                    out.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
+        rows = read_rotated_lines(path)
     except OSError:
         return []
-    out.sort(key=lambda e: e.get('ts', ''), reverse=True)
+    for _segment, _line_number, raw_line in rows:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(entry, dict):
+            out.append(entry)
+    out.sort(key=lambda entry: str(entry.get('ts') or ''), reverse=True)
     return out[:limit] if limit is not None else out
 
 
@@ -172,9 +192,7 @@ def truncate() -> bool:
     """Empty the audit log. Returns True if cleared (or absent), False on error."""
     path = log_path()
     try:
-        if path.exists():
-            with open(path, 'w', encoding='utf-8'):
-                pass
+        truncate_rotated_log(path)
         return True
     except OSError as e:
         print(

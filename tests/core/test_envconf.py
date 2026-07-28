@@ -89,6 +89,10 @@ class UnknownEnvVarsTests(unittest.TestCase):
 
 
 class DaemonDefaultsTests(unittest.TestCase):
+    def test_eager_model_loading_defaults_on(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(envconf.get('DAECORE_EAGER_LOAD'))
+
     def test_spawn_timeout_default_is_60(self):
         # ONNX cold start can take 30-60s; 15s was insufficient on Windows+OneDrive.
         self.assertEqual(envconf.REGISTRY['DAECORE_SPAWN_TIMEOUT'].default, 60)

@@ -80,8 +80,46 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
             self.assertIn('sess_options=resident_session_options()', src, rel)
 
     def test_fastembed_gets_thread_cap(self) -> None:
-        src = self._source('daecore/retrieval/indexer.py')
-        self.assertIn('threads=resident_intra_op_threads()', src)
+        from daecore.retrieval import indexer
+
+        captured = {}
+        sentinel = object()
+
+        class _FakeTextEmbedding:
+            def __new__(cls, model_id, **kwargs):
+                captured['model_id'] = model_id
+                captured.update(kwargs)
+                return sentinel
+
+        with (
+            mock.patch('fastembed.TextEmbedding', _FakeTextEmbedding),
+            mock.patch(
+                'daecore.inference.model_registry.register_embed_model',
+                return_value=None,
+            ),
+            mock.patch(
+                'daecore.inference.providers.resident_intra_op_threads',
+                return_value=3,
+            ),
+            mock.patch.object(indexer.storage, '_check_model_allowed'),
+            mock.patch.object(
+                indexer,
+                '_maybe_cap_dml_batch',
+                side_effect=lambda value, *_args, **_kwargs: value,
+            ),
+            mock.patch.object(
+                indexer,
+                '_maybe_cap_cpu_batch',
+                side_effect=lambda value, *_args, **_kwargs: value,
+            ),
+        ):
+            result = indexer.make_embedder(
+                providers=['CPUExecutionProvider'],
+                model_id='Alibaba-NLP/gte-modernbert-base',
+            )
+
+        self.assertIs(result, sentinel)
+        self.assertEqual(captured['threads'], 3)
 
     def test_no_bare_session_options_remain_in_inference(self) -> None:
         # A new `ort.SessionOptions()` outside providers.py is a smell: it

@@ -109,6 +109,105 @@ _FACET_TOOL_INTENT: dict[str, str] = {
 }
 
 
+def _memory_query_log_row(
+    item: dict,
+    *,
+    pipeline: str | None,
+    degradation_reason: str | None,
+    shown: str,
+    drop_reason: str | None = None,
+) -> dict:
+    """Content-free query-log projection for one memory-channel disposition."""
+    row = {
+        'chunk_id': item.get('memory_id') or '',
+        'memory_id': item.get('memory_id') or '',
+        'source': 'generated_memory',
+        'source_path': 'generated_memory',
+        'section_path': item.get('tier'),
+        'score': item.get('score'),
+        'rank': item.get('rank') if shown == 'delivered' else None,
+        'ranking_pipeline': item.get('ranking_pipeline') or pipeline,
+        'score_kind': item.get('score_kind'),
+        'degradation_reason': degradation_reason,
+        'pending_projection': item.get('pending_projection'),
+        'shown': shown,
+    }
+    if drop_reason is not None:
+        row['drop_reason'] = drop_reason
+    return row
+
+
+def _corpus_query_log_row(
+    item: dict,
+    *,
+    shown: str,
+    drop_reason: str | None = None,
+) -> dict:
+    """Query-log projection for one corpus-channel disposition."""
+    row = {**item, 'shown': shown}
+    if drop_reason is not None:
+        row['drop_reason'] = drop_reason
+    return row
+
+
+def _corpus_row_identity(item: dict) -> str:
+    """Stable identity for comparing an over-fetch pool with a delivered cut."""
+    return str(item.get('chunk_id') or item.get('id') or '')
+
+
+def _merged_channel_status(
+    results: list[dict],
+    *,
+    corpus_workspace_unresolved: bool,
+    retrieval_status: dict[str, object] | None = None,
+) -> dict:
+    """Channel delivery counts for timeline/history merged-result tools."""
+    retrieval_status = retrieval_status or {}
+    memory_rows = sum(
+        bool(item.get('memory_id')) or item.get('source') == 'generated_memory'
+        for item in results
+        if isinstance(item, dict)
+    )
+    corpus_rows = len(results) - memory_rows
+    corpus_degraded = (
+        corpus_workspace_unresolved
+        or retrieval_status.get('corpus_degraded') is True
+    )
+    corpus_degradation_reason = (
+        'corpus_workspace_unresolved'
+        if corpus_workspace_unresolved
+        else retrieval_status.get('corpus_degradation_reason')
+    )
+    memory_degraded = retrieval_status.get('memory_degraded') is True
+    memory_degradation_reason = retrieval_status.get(
+        'memory_degradation_reason',
+    )
+    return {
+        'corpus': {
+            'attempted': True,
+            'delivered_rows': corpus_rows,
+            'computed_only_rows': 0,
+            'degraded': corpus_degraded,
+            **(
+                {'degradation_reason': str(corpus_degradation_reason)}
+                if corpus_degradation_reason
+                else {}
+            ),
+        },
+        'memory': {
+            'attempted': True,
+            'delivered_rows': memory_rows,
+            'computed_only_rows': 0,
+            'degraded': memory_degraded,
+            **(
+                {'degradation_reason': str(memory_degradation_reason)}
+                if memory_degradation_reason
+                else {}
+            ),
+        },
+    }
+
+
 def _make_facet_recall_tool(
     tool_name: str,
     content_types: list[str] | None = None,
@@ -183,6 +282,10 @@ def _make_facet_recall_tool(
             else (None, None)
         )
         expansion_metadata = None
+        memory_log_dropped: list[dict] = []
+        corpus_log_dropped: list[dict] = []
+        memory_log_pipeline: str | None = None
+        memory_log_degradation: str | None = None
         if cached is not None:
             body, hits, results = cached
             expansion_metadata = getattr(results, 'expansion_metadata', None)
@@ -242,6 +345,7 @@ def _make_facet_recall_tool(
                     memory_store = _s._get_memory_store()
                 except Exception:  # noqa: BLE001 — corpus survives an unavailable store
                     memory_degradation_reason = 'memory_store_unavailable'
+                    memory_log_degradation = memory_degradation_reason
                     memory_store = None
                 if memory_store is not None:
                     try:
@@ -264,6 +368,15 @@ def _make_facet_recall_tool(
                             prefetched=True,
                         )
                         memory_items = list(memory_context.get('items', []))
+                        memory_log_pipeline = memory_context.get('ranking_pipeline')
+                        memory_log_degradation = memory_context.get(
+                            'degradation_reason',
+                        )
+                        memory_log_dropped.extend(
+                            dict(drop)
+                            for drop in memory_context.get('dropped') or []
+                            if isinstance(drop, dict)
+                        )
                         if memory_context.get('degraded'):
                             memory_degradation_reason = str(
                                 memory_context.get('degradation_reason')
@@ -276,18 +389,56 @@ def _make_facet_recall_tool(
                                     {},
                                 ),
                             )
+                        pre_cut_memory = list(memory_items)
                     except Exception:  # noqa: BLE001 — memory channel must never break corpus recall
                         memory_items = []
                         memory_degradation_reason = 'memory_context_unavailable'
+                        memory_log_degradation = memory_degradation_reason
+                        pre_cut_memory = []
+                else:
+                    pre_cut_memory = []
                 # One budget across both channels, cut on the shared relevance
                 # order. Both channels received candidate and scoring access
                 # upstream; neither is owed a delivered result slot.
+                pre_cut_corpus = list(results)
                 cut = apply_fused_budget(
                     {'corpus': results, 'memory': memory_items},
                     budget=max_results,
                 )
                 results = cut['corpus']
                 memory_items = cut['memory']
+                delivered_corpus_ids = {
+                    _corpus_row_identity(item)
+                    for item in results
+                    if _corpus_row_identity(item)
+                }
+                corpus_log_dropped.extend(
+                    {
+                        **item,
+                        'drop_reason': 'shared_budget',
+                    }
+                    for item in pre_cut_corpus
+                    if (
+                        _corpus_row_identity(item)
+                        and _corpus_row_identity(item) not in delivered_corpus_ids
+                    )
+                )
+                delivered_after_cut = {
+                    item.get('memory_id')
+                    for item in memory_items
+                    if item.get('memory_id')
+                }
+                memory_log_dropped.extend(
+                    {
+                        **item,
+                        'drop_reason': 'shared_budget',
+                    }
+                    for item in pre_cut_memory
+                    if (
+                        item.get('memory_id')
+                        and item.get('memory_id') not in delivered_after_cut
+                    )
+                )
 
             as_of_note = ''
             if as_of_dt is not None:
@@ -304,10 +455,27 @@ def _make_facet_recall_tool(
                 )
                 _sub_m = _drop_m = _exp_m = 0
                 if federate_memory:
+                    pre_as_of_memory = list(memory_items)
                     memory_items, _sub_m, _drop_m, _exp_m = resolve_history(
                         memory_items, query, as_of_dt, _as_of_store,
                         limit=max_results,
                         include_candidates=include_candidates,
+                    )
+                    delivered_as_of = {
+                        item.get('memory_id')
+                        for item in memory_items
+                        if item.get('memory_id')
+                    }
+                    memory_log_dropped.extend(
+                        {
+                            **item,
+                            'drop_reason': 'as_of_time_filter',
+                        }
+                        for item in pre_as_of_memory
+                        if (
+                            item.get('memory_id')
+                            and item.get('memory_id') not in delivered_as_of
+                        )
                     )
                 as_of_note = (
                     f"\n\n_as_of {as_of}: substituted {_sub_c + _sub_m}, "
@@ -389,10 +557,106 @@ def _make_facet_recall_tool(
             retrieved=hits,
         )
         _s._profile_recall('total', elapsed_ms)
+        query_log_results = [
+            _corpus_query_log_row(result, shown='delivered')
+            for result in (results or [])
+        ]
+        delivered_corpus_ids = {
+            _corpus_row_identity(result)
+            for result in (results or [])
+            if _corpus_row_identity(result)
+        }
+        seen_corpus_dropped: set[str] = set()
+        for drop in corpus_log_dropped:
+            chunk_id = _corpus_row_identity(drop)
+            if (
+                not chunk_id
+                or chunk_id in delivered_corpus_ids
+                or chunk_id in seen_corpus_dropped
+            ):
+                continue
+            seen_corpus_dropped.add(chunk_id)
+            query_log_results.append(
+                _corpus_query_log_row(
+                    drop,
+                    shown='computed_only',
+                    drop_reason=str(drop.get('drop_reason') or 'not_delivered'),
+                ),
+            )
+        if federate_memory:
+            delivered_memory_ids = {
+                item.get('memory_id')
+                for item in memory_items
+                if item.get('memory_id')
+            }
+            query_log_results.extend(
+                _memory_query_log_row(
+                    item,
+                    pipeline=memory_log_pipeline,
+                    degradation_reason=memory_log_degradation,
+                    shown='delivered',
+                )
+                for item in memory_items
+            )
+            seen_dropped: set[str] = set()
+            for drop in memory_log_dropped:
+                memory_id = str(drop.get('memory_id') or '')
+                if (
+                    not memory_id
+                    or memory_id in delivered_memory_ids
+                    or memory_id in seen_dropped
+                ):
+                    continue
+                seen_dropped.add(memory_id)
+                query_log_results.append(
+                    _memory_query_log_row(
+                        drop,
+                        pipeline=memory_log_pipeline,
+                        degradation_reason=memory_log_degradation,
+                        shown='computed_only',
+                        drop_reason=str(
+                            drop.get('drop_reason') or 'not_delivered',
+                        ),
+                    ),
+                )
+        channel_status = {
+            'corpus': {
+                'attempted': True,
+                'delivered_rows': len(results or []),
+                'computed_only_rows': len(seen_corpus_dropped),
+                'degraded': workspace_ids.state == 'unresolved',
+                **(
+                    {'degradation_reason': 'corpus_workspace_unresolved'}
+                    if workspace_ids.state == 'unresolved'
+                    else {}
+                ),
+            },
+            'memory': {
+                'attempted': federate_memory,
+                'delivered_rows': sum(
+                    1
+                    for row in query_log_results
+                    if row.get('memory_id')
+                    and row.get('shown') != 'computed_only'
+                ),
+                'computed_only_rows': sum(
+                    1
+                    for row in query_log_results
+                    if row.get('memory_id')
+                    and row.get('shown') == 'computed_only'
+                ),
+                'degraded': bool(memory_degradation_reason),
+                **(
+                    {'degradation_reason': memory_degradation_reason}
+                    if memory_degradation_reason
+                    else {}
+                ),
+            },
+        }
         query_log.append_recall(
             tool=tool_name,
             query=query,
-            results=results or [],
+            results=query_log_results,
             duration_ms=elapsed_ms,
             cache_hit=cache_hit,
             max_results=max_results,
@@ -400,6 +664,7 @@ def _make_facet_recall_tool(
             agent_session=agent_session,
             query_facet=query_facet,
             expansion=expansion_metadata,
+            channel_status=channel_status,
         )
         try:
             from daecore.observability.event_log import append_mcp_event
@@ -409,9 +674,10 @@ def _make_facet_recall_tool(
                 "memory_membership": "installation_global",
             }
             _top_scores = [
-                r.get("score") for r in (results or [])[:5]
+                r.get("score") for r in query_log_results
+                if r.get("shown") != "computed_only"
                 if r.get("score") is not None
-            ]
+            ][:5]
             append_mcp_event(
                 "read_audit",
                 "info",
@@ -532,6 +798,7 @@ def _make_timeline_recall_tool():
         corpus_selection, _local_ws, _foreign_floor = _s._resolve_scoping(
             _s._get_config(), None, cwd=request_cwd,
         )
+        retrieval_status: dict[str, object] = {}
         results = _s._search_timeline_merged(
             query, q,
             since=since,
@@ -546,6 +813,7 @@ def _make_timeline_recall_tool():
             # Containment resolves from THIS request's cwd, never the shared
             # active pointer another concurrent session may have set.
             request_cwd=request_cwd,
+            telemetry_status=retrieval_status,
         )
         _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
         as_of_note = ''
@@ -613,6 +881,13 @@ def _make_timeline_recall_tool():
             agent_session=agent_session,
             query_facet=query_facet,
             expansion=getattr(results, 'expansion_metadata', None),
+            channel_status=_merged_channel_status(
+                list(results or []),
+                corpus_workspace_unresolved=(
+                    corpus_selection.state == 'unresolved'
+                ),
+                retrieval_status=retrieval_status,
+            ),
         )
         try:
             from daecore.observability.event_log import append_mcp_event
@@ -710,11 +985,13 @@ def _make_history_recall_tool():
         t = time.perf_counter()
         # Containment resolves from THIS request's cwd, never the shared
         # active pointer another concurrent session may have set.
+        retrieval_status: dict[str, object] = {}
         results = _s._search_history_merged(
             _s._HISTORY_MAX_RESULTS,
             include_candidates=include_candidates,
             include_dormant=include_dormant,
             request_cwd=request_cwd,
+            telemetry_status=retrieval_status,
         )
         _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
         t = time.perf_counter()
@@ -762,6 +1039,13 @@ def _make_history_recall_tool():
             agent_session=agent_session,
             query_facet=None,
             expansion=None,
+            channel_status=_merged_channel_status(
+                list(results or []),
+                corpus_workspace_unresolved=(
+                    corpus_selection.state == 'unresolved'
+                ),
+                retrieval_status=retrieval_status,
+            ),
         )
         try:
             from daecore.observability.event_log import append_mcp_event
