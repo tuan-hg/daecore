@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import threading
-import uuid
 from typing import Any
 
 try:
@@ -28,12 +27,15 @@ except ImportError:  # pragma: no cover - exercised only under lightweight test 
             self.error = error
 
 from daecore.mcp.rate_limit import DEFAULT_CALLS_PER_MINUTE, RateLimiter
+from daecore.server.attribution import (
+    _PROCESS_SESSION_ID,  # noqa: F401 — shared ctx-less identity, one per process
+    extract_agent_attribution,
+)
 
 RATE_LIMIT_ERROR_CODE = -32029
 
 _LIMITER_LOCK = threading.Lock()
 _LIMITERS: dict[int, RateLimiter] = {}
-_PROCESS_SESSION_ID = str(uuid.uuid4())
 
 
 def check_mcp_rate_limit(
@@ -100,26 +102,15 @@ def _limiter_for(limit: int) -> RateLimiter:
 
 
 def _client_id(ctx: Any | None) -> str:
-    runtime = 'unknown'
-    session = _PROCESS_SESSION_ID
-    if ctx is not None:
-        sess = getattr(ctx, 'session', None)
-        if sess is not None:
-            params = getattr(sess, 'client_params', None)
-            info = getattr(params, 'client_info', None) if params is not None else None
-            if info is None and params is not None:
-                info = getattr(params, 'clientInfo', None)
-            name = getattr(info, 'name', None) if info is not None else None
-            if name:
-                runtime = '-'.join(str(name).lower().split()) or 'unknown'
-            existing = getattr(sess, '_daecore_session_id', None)
-            if existing is None:
-                existing = str(uuid.uuid4())
-                try:
-                    sess._daecore_session_id = existing
-                except Exception:  # noqa: BLE001
-                    existing = session
-            session = existing
+    """Stable rate-limit identity: ``runtime:session``.
+
+    ``session`` follows the identity precedence in ``server.attribution``
+    (relay episode -> legacy connection scratch -> ``unattributed_session`` ->
+    process id), so buckets survive across requests instead of fragmenting
+    per call. All ``unattributed_session`` callers of one runtime deliberately
+    share one conservative bucket.
+    """
+    runtime, session = extract_agent_attribution(ctx)
     return f'{runtime}:{session}'
 
 

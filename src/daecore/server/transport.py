@@ -132,6 +132,17 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     from daecore.observability import query_log
     from daecore.server.lifecycle import _profile
 
+    # Arm the cold-model admission gate for recall-class tools. Daemon serve
+    # paths only: from here a cold singleton means a real multi-second ONNX
+    # load that must never run inside a tool deadline (the post-timeout
+    # watchdog would hard-exit the daemon mid-load and loop the next call
+    # into the same fate). CLI/direct/test callers never arm it.
+    try:
+        from daecore.server.tool_runtime import enable_warm_admission_gate
+        enable_warm_admission_gate()
+    except Exception as exc:  # noqa: BLE001 — availability gate is optional
+        print(f"daecore: warm admission gate not armed ({exc})", file=sys.stderr)
+
     # Always start the boot thread: it decides internally whether to warm
     # models. Only the singleton HTTP daemon also owns the file watcher and
     # native-memory sync; those services never depend on eager-load preference.

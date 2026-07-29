@@ -11,13 +11,19 @@ and re-exported from daecore.server.__init__ for test access.
 """
 from __future__ import annotations
 
-import uuid as _uuid_mod
 from dataclasses import dataclass
 from datetime import UTC
 
 from daecore.agentic import attach_evidence
 from daecore.retrieval.reconstitution import (
     reconstitute_errors_entries as _reconstitute_errors_entries,
+)
+from daecore.server.attribution import (
+    _PROCESS_SESSION_ID,  # noqa: F401 — re-exported via daecore.server
+    _UNKNOWN_RUNTIME,  # noqa: F401 — re-exported via daecore.server
+)
+from daecore.server.attribution import (
+    extract_agent_attribution as _shared_extract_agent_attribution,
 )
 from daecore.server.scoping import (
     CorpusWorkspaceSelection,
@@ -33,13 +39,6 @@ from daecore.server.scoping import (
 _MCP_MAX_RESULTS = 100
 _MCP_MAX_QUERY_CHARS = 4000
 _MCP_DEFAULT_THRESHOLD = 0.20
-_UNKNOWN_RUNTIME = 'unknown'
-
-# Process-lifetime session id used when a tool is invoked without an MCP
-# Context (CLI invocation, eager warmup probe, tests). Generated once at
-# import; repeated ctx-less calls within one process share it. Distinct
-# CLI processes still get distinct ids.
-_PROCESS_SESSION_ID = str(_uuid_mod.uuid4())
 
 
 def _clamp_query(query) -> str:
@@ -76,50 +75,13 @@ def _clamp_max_results(max_results, default: int = 20) -> int:
 def _extract_agent_attribution(ctx) -> tuple[str, str]:
     """Return (agent_runtime, agent_session) from an MCP Context.
 
-    Reads `client_info.name` from the MCP `initialize` handshake. The runtime
-    name is normalised (`name.lower().strip()`, whitespace -> `-`) so
-    `Claude Code`, `claude-code`, and `Claude  Code` collapse to
-    `claude-code`.
-
-    `agent_session` is the per-connection session id, stamped once on the
-    MCP `ServerSession` instance via `_daecore_session_id` so subsequent
-    calls within the same connection return the same id.
-
-    Returns (`'unknown'`, _PROCESS_SESSION_ID) when ctx is None / session
-    is None / client info is absent. The process-lifetime id keeps repeated
-    ctx-less calls in one process attributable to one session.
+    Delegates to ``daecore.server.attribution`` — the single owner of the
+    identity precedence (relay episode -> legacy connection scratch ->
+    ``unattributed_session`` -> process id). The runtime name is the
+    normalised ``client_info.name`` from the handshake or per-request client
+    identity.
     """
-    runtime = _UNKNOWN_RUNTIME
-    if ctx is not None:
-        sess = getattr(ctx, 'session', None)
-        if sess is not None:
-            try:
-                params = sess.client_params
-            except AttributeError:
-                params = None
-            if params is not None:
-                info = getattr(params, 'client_info', None)
-                if info is None:
-                    # Read-tolerance for MCP v1-shaped test doubles and older
-                    # clients that expose the wire alias as an attribute.
-                    info = getattr(params, 'clientInfo', None)
-                name = getattr(info, 'name', None) if info is not None else None
-                if name:
-                    runtime = '-'.join(str(name).lower().split()) or _UNKNOWN_RUNTIME
-            session_id = getattr(sess, '_daecore_session_id', None)
-            if session_id is None:
-                session_id = str(_uuid_mod.uuid4())
-                try:
-                    sess._daecore_session_id = session_id
-                except Exception:
-                    # Some session objects forbid attribute setting; fall
-                    # back to the process-lifetime id so the field stays
-                    # stable across calls within one process.
-                    session_id = _PROCESS_SESSION_ID
-            return runtime, session_id
-    # ctx unavailable (CLI invocation, eager warmup probe, tests). Use the
-    # process-lifetime id so multiple ctx-less calls share one session.
-    return runtime, _PROCESS_SESSION_ID
+    return _shared_extract_agent_attribution(ctx)
 
 
 def _extract_request_cwd(ctx) -> str | None:

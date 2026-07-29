@@ -29,6 +29,12 @@ resolves the precedence (env > config > default)."""
 
 WINDOW_SEC: float = 60.0
 
+# Stale-key sweep trigger. Entries within a bucket are pruned on every check,
+# but the KEYS were never deleted, so a long-lived daemon accumulated one
+# bucket per (client, tool) ever seen. Swept lazily once the dict grows past
+# this bound; live buckets (newest entry still inside the window) survive.
+EVICTION_THRESHOLD: int = 512
+
 
 @dataclass
 class RateLimitDecision:
@@ -82,6 +88,13 @@ class RateLimiter:
         now = now if now is not None else time.monotonic()
         window_start = now - WINDOW_SEC
         with self._lock:
+            if len(self._buckets) > EVICTION_THRESHOLD:
+                stale = [
+                    k for k, entries in self._buckets.items()
+                    if not entries or entries[-1] <= window_start
+                ]
+                for k in stale:
+                    del self._buckets[k]
             key = (client_id, tool_name)
             bucket = self._buckets.setdefault(key, [])
             # Prune entries that have aged out of the window.

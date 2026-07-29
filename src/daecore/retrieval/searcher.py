@@ -574,16 +574,36 @@ class SemanticSearcher:
             ))
         except Exception as exc:  # noqa: BLE001 — warmup remains fail-soft
             import sys as _sys
+            import time as _time
 
+            # A session whose representative probe failed must not stay
+            # installed: `_rerank` invokes any non-None session, so the next
+            # recall would pay the deferred first-inference work inline — the
+            # exact cold cost warmup exists to absorb. Tear down into the
+            # failed/backoff state (`_init_reranker` owns the retry), which
+            # also reads as "serve fusion-only" to the warm-admission gate.
+            self._reranker = None
             self._reranker_warmed = False
+            self._reranker_failed_at = _time.monotonic()
             print(
                 f'daecore: reranker warmup probe failed '
-                f'({type(exc).__name__}: {exc}); first recall may be cold',
+                f'({type(exc).__name__}: {exc}); serving fusion-only until '
+                f'the reranker retry succeeds',
                 file=_sys.stderr,
             )
             return False
-        self._reranker_warmed = len(scores) == len(passages)
-        return self._reranker_warmed
+        if len(scores) == len(passages):
+            self._reranker_warmed = True
+            return True
+        # A wrong-shape probe result is a failed probe: same teardown, same
+        # backoff, so the warm-admission gate cannot wedge on a session that
+        # will never report warm.
+        import time as _time
+
+        self._reranker = None
+        self._reranker_warmed = False
+        self._reranker_failed_at = _time.monotonic()
+        return False
 
     # ------------------------------------------------------------------
     # Retrieval primitives — return ordered lists of chunk rowids

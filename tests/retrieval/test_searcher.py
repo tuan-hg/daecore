@@ -795,7 +795,11 @@ class RerankerWarmupTests(unittest.TestCase):
         self.assertEqual(len(passages), 16)
         self.assertEqual(batch_size, 16)
 
-    def test_warm_reranker_failure_stays_cold_and_fail_soft(self):
+    def test_warm_reranker_failure_tears_down_into_backoff(self):
+        """A session whose probe failed must not stay installed: `_rerank`
+        invokes any non-None session, so the next recall would pay the
+        deferred first-inference work inline. The failed/backoff state also
+        reads as serve-fusion-only to the warm-admission gate."""
         s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
 
         class _Broken:
@@ -804,10 +808,30 @@ class RerankerWarmupTests(unittest.TestCase):
 
         s._reranker = _Broken()
         s._reranker_warmed = False
+        s._reranker_failed_at = None
         s._init_reranker = lambda: None
 
         self.assertFalse(s._warm_reranker())
         self.assertFalse(s._reranker_warmed)
+        self.assertIsNone(s._reranker)
+        self.assertIsNotNone(s._reranker_failed_at)
+
+    def test_warm_reranker_wrong_shape_probe_is_a_failed_probe(self):
+        s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+
+        class _Truncated:
+            def rerank(self, query, passages, batch_size=16):
+                return [0.0]  # wrong shape: one score for sixteen passages
+
+        s._reranker = _Truncated()
+        s._reranker_warmed = False
+        s._reranker_failed_at = None
+        s._init_reranker = lambda: None
+
+        self.assertFalse(s._warm_reranker())
+        self.assertFalse(s._reranker_warmed)
+        self.assertIsNone(s._reranker)
+        self.assertIsNotNone(s._reranker_failed_at)
 
 
 class RerankReplaceModeTests(unittest.TestCase):

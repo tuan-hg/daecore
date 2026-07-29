@@ -1052,6 +1052,58 @@ def _exit_if_lifecycle_disabled() -> None:
     raise SystemExit(0)
 
 
+_BOOT_LOG_ROTATE_BYTES = 1_000_000
+
+
+def _daemon_boot_log_path() -> Path:
+    return _daecore_home() / "daemon-boot.log"
+
+
+def _open_daemon_boot_log(cmd: list[str]):
+    """Open the shared daemon boot log for a spawned daemon's stderr, or None.
+
+    Boot failures used to be unobservable: the daemon's stderr went to
+    DEVNULL, so an import error, a bind failure, a native crash, or an
+    external process kill left no artifact anywhere — faulthandler,
+    atexit, and the CLI crash handler all live inside the process and
+    cannot record a death the process does not get to handle. Appending
+    stderr to a bounded shared log makes a dead spawn diagnosable after
+    the fact.
+
+    Best-effort by design: any failure returns None and the caller falls
+    back to DEVNULL — observability must never block a spawn. Rotation
+    keeps one ``.1`` backup once the log passes the size cap; a failed
+    rotation (Windows holds the file locked while a live daemon still
+    owns the handle) degrades to appending in place. Concurrent spawns
+    append to the same log; each starts with its own header line.
+    """
+    path = _daemon_boot_log_path()
+    try:
+        try:
+            if path.stat().st_size > _BOOT_LOG_ROTATE_BYTES:
+                os.replace(path, path.with_name(path.name + ".1"))
+        except OSError:
+            pass
+        handle = open(path, "ab")
+    except OSError:
+        return None
+    try:
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        handle.write(
+            f"--- spawn {stamp} spawner_pid={os.getpid()} cmd={cmd}\n".encode(
+                "utf-8", "replace",
+            )
+        )
+        handle.flush()
+    except OSError:
+        try:
+            handle.close()
+        except OSError:
+            pass
+        return None
+    return handle
+
+
 def _spawn_daemon_detached(
     host: str,
     port: int,
@@ -1060,8 +1112,10 @@ def _spawn_daemon_detached(
 ):
     """Spawn `daecore serve` as a detached background process.
 
-    Stdio handles are redirected to DEVNULL so the daemon never
-    inherits the stdio MCP transport this launcher is about to use.
+    Stdin/stdout are redirected to DEVNULL so the daemon never inherits
+    the stdio MCP transport this launcher is about to use; stderr is
+    appended to the shared daemon boot log so a spawn that dies before
+    (or after) binding leaves a diagnosable artifact.
     Windows uses DETACHED_PROCESS + CREATE_NEW_PROCESS_GROUP so the
     daemon survives the launcher's exit and Ctrl+C doesn't propagate;
     POSIX uses `start_new_session` for the same effect. The launcher's
@@ -1098,10 +1152,11 @@ def _spawn_daemon_detached(
 
         spawn_env[INSTALL_TRANSACTION_ENV_VAR] = install_transaction_id
 
+    boot_log = _open_daemon_boot_log(cmd)
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
+        "stderr": boot_log if boot_log is not None else subprocess.DEVNULL,
         "close_fds": True,
         "cwd": os.getcwd(),
         "env": spawn_env,
@@ -1115,7 +1170,14 @@ def _spawn_daemon_detached(
     else:
         kwargs["start_new_session"] = True
 
-    subprocess.Popen(cmd, **kwargs)
+    try:
+        subprocess.Popen(cmd, **kwargs)
+    finally:
+        if boot_log is not None:
+            try:
+                boot_log.close()
+            except OSError:
+                pass
 
 
 def _acquire_spawn_lock(timeout_sec: float = 5.0) -> int | None:

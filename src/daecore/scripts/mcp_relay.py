@@ -89,6 +89,7 @@ import os
 import socket
 import sys
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -104,6 +105,22 @@ RELAY_PROTOCOL_VERSION = 1
 # (it normally replays the host's captured initialize verbatim).
 _MCP_PROTOCOL_VERSION = "2025-06-18"
 
+# Modern (sessionless) MCP era. The SDK server era-routes on the
+# ``MCP-Protocol-Version`` HTTP header: this value selects the 2026-07-28
+# stateless path (no initialize, no ``Mcp-Session-Id``); handshake-era values
+# (or no header) land on the legacy session transport.
+_MODERN_MCP_PROTOCOL_VERSION = "2026-07-28"
+_ERA_MODERN = "modern"
+_ERA_LEGACY = "legacy"
+_DISCOVER_ID_PREFIX = "daecore-relay-discover-"
+
+
+def _relay_era_override() -> str | None:
+    """``DAECORE_RELAY_ERA``: ``legacy`` pins the handshake path, ``modern``
+    pins the 2026 envelope with no fallback; anything else -> auto-probe."""
+    raw = os.environ.get("DAECORE_RELAY_ERA", "").strip().lower()
+    return raw if raw in (_ERA_MODERN, _ERA_LEGACY) else None
+
 _DEFAULT_HOST = "127.0.0.1"
 _DEFAULT_PORT = 7424
 
@@ -113,13 +130,21 @@ _DEFAULT_PORT = 7424
 # own workspace -- the per-request signal that lets the shared-singleton daemon
 # resolve the active workspace REQUEST-SCOPED instead of from one global pointer
 # file that the two sessions would otherwise clobber. Stamped onto each
-# forwarded request as ``params._meta.cwd`` (see _stamp_launch_cwd). Stdlib-only
-# (a plain string) -- importing daecore to resolve this would re-lock the native
-# .pyd, defeating the whole point of keeping this stdlib-only.
+# forwarded request as ``params._meta.cwd`` (see _stamp_transport_meta).
+# Stdlib-only (a plain string) -- importing daecore to resolve this would
+# re-lock the native .pyd, defeating the whole point of keeping this
+# stdlib-only.
 try:
     _LAUNCH_CWD: str | None = str(Path.cwd().resolve())
 except OSError:
     _LAUNCH_CWD = None
+
+# One connection episode per host<->relay attachment. Minted at import (the
+# relay process IS the attachment), survives daemon swaps, dies with the
+# relay. Stamped as ``params._meta['daecore/episode']`` so the daemon can
+# attribute telemetry and rate limiting to one stable logical session
+# instead of the SDK's per-request session proxy. Stdlib uuid only.
+_EPISODE = str(uuid.uuid4())
 
 
 # --------------------------------------------------------------------------- #
@@ -153,6 +178,47 @@ def _native_lifecycle_disabled() -> bool:
 
 def _pidfile_path() -> Path:
     return _daecore_home() / "daemon.pid"
+
+
+_BOOT_LOG_ROTATE_BYTES = 1_000_000
+
+
+def _open_daemon_boot_log(cmd: list[str]):
+    """Open the shared daemon boot log for a spawned daemon's stderr, or None.
+
+    Stdlib-only mirror of ``mcp_launcher._open_daemon_boot_log``: a spawn
+    whose stderr goes to DEVNULL dies invisibly (faulthandler, atexit,
+    and the CLI crash handler all live inside the process and cannot
+    record a death the process does not get to handle), so the relay
+    appends daemon stderr to the same bounded log the launcher uses.
+    Best-effort: any failure returns None and the caller falls back to
+    DEVNULL; a failed rotation degrades to appending in place.
+    """
+    path = _daecore_home() / "daemon-boot.log"
+    try:
+        try:
+            if path.stat().st_size > _BOOT_LOG_ROTATE_BYTES:
+                os.replace(path, path.with_name(path.name + ".1"))
+        except OSError:
+            pass
+        handle = open(path, "ab")
+    except OSError:
+        return None
+    try:
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        handle.write(
+            f"--- spawn {stamp} spawner_pid={os.getpid()} cmd={cmd}\n".encode(
+                "utf-8", "replace",
+            )
+        )
+        handle.flush()
+    except OSError:
+        try:
+            handle.close()
+        except OSError:
+            pass
+        return None
+    return handle
 
 
 def _update_lock_path() -> Path:
@@ -499,27 +565,80 @@ def _parse_response_body(body: str, content_type: str) -> list[dict]:
     return [obj] if isinstance(obj, dict) else []
 
 
+# Method -> params key whose value is mirrored as the ``Mcp-Name`` header.
+# Mirrors the SDK's shared client-emit / server-validate table so both ends
+# agree on the field by construction (``resources/read`` names by ``uri``).
+_NAME_BEARING_METHODS = {
+    "tools/call": "name",
+    "prompts/get": "name",
+    "resources/read": "uri",
+}
+
+
+def _header_value_safe(value: str) -> bool:
+    """True when a host-controlled string can ride an HTTP header unmangled.
+
+    ``http.client`` rejects CR/LF in a header value with ``ValueError``
+    (header-injection guard) and encodes values latin-1 (``UnicodeEncodeError``
+    above U+00FF); neither is in the transport's except-contract, so unsafe
+    values must never reach ``urlopen``. Printable ASCII covers every
+    legitimate tool/prompt name and resource URI.
+    """
+    return all(31 < ord(ch) < 127 for ch in value)
+
+
+def _era_headers(payload: dict, *, session_id: str | None, era: str) -> dict:
+    """Era-correct HTTP headers for one JSON-RPC POST.
+
+    Modern (2026-07-28): the SDK era-routes on ``MCP-Protocol-Version`` and
+    the spec requires ``Mcp-Method`` (+ ``Mcp-Name`` for named calls); no
+    session header exists in that era. Legacy: ``Mcp-Session-Id`` affinity.
+    A value that cannot ride a header is skipped (the daemon then rejects the
+    request with a structured error frame instead of the relay crashing in
+    ``http.client``); ``_forward_request_modern`` pre-empts that case with an
+    invalid-params answer before the POST.
+    """
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    if era == _ERA_MODERN:
+        headers["MCP-Protocol-Version"] = _MODERN_MCP_PROTOCOL_VERSION
+        method = payload.get("method")
+        if isinstance(method, str) and method and _header_value_safe(method):
+            headers["Mcp-Method"] = method
+        params = payload.get("params")
+        name_key = _NAME_BEARING_METHODS.get(method) if isinstance(method, str) else None
+        name = params.get(name_key) if name_key and isinstance(params, dict) else None
+        if isinstance(name, str) and name and _header_value_safe(name):
+            headers["Mcp-Name"] = name
+    elif session_id:
+        headers["Mcp-Session-Id"] = session_id
+    return headers
+
+
 def _post_jsonrpc(
     url: str,
     payload: dict,
     *,
     session_id: str | None,
     timeout: float,
+    era: str = _ERA_LEGACY,
 ) -> tuple[list[dict], str | None]:
     """POST one JSON-RPC frame; return ``(response_frames, session_id)``.
 
     ``response_frames`` is the list of JSON-RPC objects the daemon returned for
     this request (empty for a notification, which the daemon answers 202 with no
-    body). Raises ``_SessionTerminated`` on HTTP 404 (stale session after a
-    daemon swap) and ``_DaemonUnreachable`` on a transport failure.
+    body). ``era`` selects the header envelope (legacy session affinity vs the
+    2026 sessionless headers) and the meaning of HTTP 404: legacy 404 is a
+    terminated session (``_SessionTerminated``); modern 404 is the SDK's
+    METHOD_NOT_FOUND status and carries a JSON-RPC error body, which is
+    delivered like any other answer -- only a BODYLESS modern 404 (the endpoint
+    changed shape, e.g. swapped to a legacy daemon) raises
+    ``_SessionTerminated``. ``_DaemonUnreachable`` on a transport failure.
     """
     data = json.dumps(payload).encode("utf-8")
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-    }
-    if session_id:
-        headers["Mcp-Session-Id"] = session_id
+    headers = _era_headers(payload, session_id=session_id, era=era)
     request = Request(url, data=data, headers=headers, method="POST")
     try:
         with urlopen(request, timeout=timeout) as response:  # noqa: S310 - localhost daemon
@@ -528,15 +647,20 @@ def _post_jsonrpc(
             content_type = response.headers.get("Content-Type", "")
             raw = response.read()
     except HTTPError as exc:
-        if exc.code == 404:
-            raise _SessionTerminated() from exc
-        # Other HTTP errors still carry a JSON-RPC body in many cases; surface
-        # the frames so an error reply reaches the host instead of a silent stall.
         try:
             body = exc.read().decode("utf-8", errors="replace")
         except Exception:  # noqa: BLE001
             body = ""
-        return _parse_response_body(body, exc.headers.get("Content-Type", "")), session_id
+        error_frames = _parse_response_body(body, exc.headers.get("Content-Type", ""))
+        if exc.code == 404:
+            if era == _ERA_MODERN and error_frames:
+                # METHOD_NOT_FOUND in the sessionless era: the daemon's real
+                # answer for a method the 2026 surface does not define.
+                return error_frames, session_id
+            raise _SessionTerminated() from exc
+        # Other HTTP errors still carry a JSON-RPC body in many cases; surface
+        # the frames so an error reply reaches the host instead of a silent stall.
+        return error_frames, session_id
     except (URLError, TimeoutError, OSError) as exc:
         raise _DaemonUnreachable(
             str(exc), never_sent=_is_connection_refused(exc),
@@ -668,21 +792,49 @@ def _settle_retry(out, state: _RelayState, frame: dict) -> None:
         _write_frame(out, _retry_me_error(rid))
 
 
-def _stamp_launch_cwd(frame: dict, cwd: str | None = _LAUNCH_CWD) -> dict:
-    """Stamp the relay's launch cwd into a host->daemon REQUEST's ``params._meta``.
+def _deliver_responses(out, state: _RelayState, frame: dict, frames: list) -> None:
+    """Relay the daemon's response frames and NEVER leave a request hanging.
 
-    The daemon reads ``params._meta.cwd`` (surfaced as ``ctx.request_context
-    .meta`` by the MCP server, ``RequestParams.Meta`` allows extra keys) to
-    resolve the active workspace per request -- the per-request cwd propagation's
-    transport-only half. Mutates ``frame`` in place and returns it.
+    A bodyless HTTP error, a malformed 2xx body, or a 202 answered to a
+    request all yield zero correlated frames from ``_post_jsonrpc``; without
+    a backstop the host's pending id would wait forever — the silent stall
+    the relay exists to prevent. When the inbound frame is a request and no
+    response carried its id, settle it with retry-me. Notifications (no id)
+    legitimately produce no frames and get no backstop.
+    """
+    rid = _frame_id(frame)
+    answered = rid is None
+    for response in frames:
+        _write_frame(out, response)
+        state.settle(_frame_id(response))
+        if not answered and _frame_id(response) == rid:
+            answered = True
+    if not answered:
+        state.settle(rid)
+        _write_frame(out, _retry_me_error(rid))
+
+
+def _stamp_transport_meta(
+    frame: dict,
+    cwd: str | None = _LAUNCH_CWD,
+    episode: str | None = _EPISODE,
+) -> dict:
+    """Stamp relay transport metadata into a host->daemon REQUEST's ``params._meta``.
+
+    Two keys: ``cwd`` (the relay's launch directory; the daemon resolves the
+    active workspace per request from it) and ``daecore/episode`` (the
+    relay-minted connection episode; the daemon uses it as the stable
+    ``agent_session`` identity). Both surface daemon-side as
+    ``ctx.request_context.meta`` extras (``RequestParams.Meta`` allows extra
+    keys). Mutates ``frame`` in place and returns it.
 
     Stamps REQUESTS only (a frame with both ``method`` and ``id``); notifications
     and responses carry no params the daemon scopes on. ``_meta`` is MERGED, never
     replaced, so a host-supplied ``_meta`` (e.g. ``progressToken``) is preserved.
-    No-op when no launch cwd was resolvable. Pure stdlib (a string + dict insert)
+    No-op when neither value is available. Pure stdlib (strings + dict inserts)
     -- it must stay import-free to keep the relay native-free.
     """
-    if not cwd or not _is_request(frame):
+    if not _is_request(frame) or (not cwd and not episode):
         return frame
     params = frame.get("params")
     if not isinstance(params, dict):
@@ -692,13 +844,110 @@ def _stamp_launch_cwd(frame: dict, cwd: str | None = _LAUNCH_CWD) -> dict:
     if not isinstance(meta, dict):
         meta = {}
         params["_meta"] = meta
-    meta["cwd"] = cwd
+    if cwd:
+        meta["cwd"] = cwd
+    if episode:
+        meta["daecore/episode"] = episode
+    return frame
+
+
+def _client_identity_from_state(state: _RelayState) -> tuple[dict, dict]:
+    """The (clientInfo, clientCapabilities) pair for modern ``_meta`` stamps.
+
+    Sourced from the host's captured initialize so the daemon sees the true
+    runtime; a synthesized relay identity covers frames sent before any
+    handshake was observed (the era probe, a cold re-attach).
+    """
+    init = state.initialize_request if state is not None else None
+    params = init.get("params") if isinstance(init, dict) else None
+    info = params.get("clientInfo") if isinstance(params, dict) else None
+    caps = params.get("capabilities") if isinstance(params, dict) else None
+    if not isinstance(info, dict):
+        info = {"name": "daecore-relay", "version": str(RELAY_PROTOCOL_VERSION)}
+    if not isinstance(caps, dict):
+        caps = {}
+    return info, caps
+
+
+def _stamp_modern_meta(frame: dict, state: _RelayState) -> dict:
+    """Stamp the 2026-era request envelope into ``params._meta``.
+
+    Version, client identity, and capabilities ride ``_meta`` per request in
+    the sessionless era (``io.modelcontextprotocol/*`` keys). ``setdefault``
+    so a host that someday speaks 2026 natively wins. Requests only.
+    """
+    if not _is_request(frame):
+        return frame
+    params = frame.get("params")
+    if not isinstance(params, dict):
+        params = {}
+        frame["params"] = params
+    meta = params.get("_meta")
+    if not isinstance(meta, dict):
+        meta = {}
+        params["_meta"] = meta
+    meta.setdefault(
+        "io.modelcontextprotocol/protocolVersion", _MODERN_MCP_PROTOCOL_VERSION,
+    )
+    info, caps = _client_identity_from_state(state)
+    meta.setdefault("io.modelcontextprotocol/clientInfo", info)
+    meta.setdefault("io.modelcontextprotocol/clientCapabilities", caps)
     return frame
 
 
 # --------------------------------------------------------------------------- #
 # Reconnect.
 # --------------------------------------------------------------------------- #
+
+def _probe_era(url: str, state: _RelayState, session: dict) -> None:
+    """Resolve the daemon's era once per attachment/generation.
+
+    ``server/discover`` doubles as the probe and the capability cache: a
+    modern daemon answers it sessionless (SDK era-routing on the version
+    header); anything else — legacy daemon, error frame, terminated, HTTP
+    error — degrades to the legacy handshake path. ``DAECORE_RELAY_ERA``
+    pins either era; forced-modern stays modern even when the probe fails so
+    an operator surfaces the real error instead of a silent fallback.
+    """
+    override = _relay_era_override()
+    if override == _ERA_LEGACY:
+        session["era"] = _ERA_LEGACY
+        session["discover"] = None
+        return
+    seq = int(session.get("discover_seq", 0))
+    session["discover_seq"] = seq + 1
+    frame = {
+        "jsonrpc": "2.0",
+        "id": f"{_DISCOVER_ID_PREFIX}{seq}",
+        "method": "server/discover",
+        "params": {},
+    }
+    _stamp_modern_meta(frame, state)
+    _stamp_transport_meta(frame)
+    try:
+        frames, _sid = _post_jsonrpc(
+            url, frame, session_id=None, timeout=session["timeout"],
+            era=_ERA_MODERN,
+        )
+    except (_SessionTerminated, _DaemonUnreachable):
+        session["era"] = _ERA_MODERN if override == _ERA_MODERN else _ERA_LEGACY
+        session["discover"] = None
+        return
+    result = next(
+        (f.get("result") for f in frames
+         if _frame_id(f) == frame["id"] and isinstance(f.get("result"), dict)),
+        None,
+    )
+    if result is not None:
+        session["era"] = _ERA_MODERN
+        session["discover"] = result
+    elif override == _ERA_MODERN:
+        session["era"] = _ERA_MODERN
+        session["discover"] = None
+    else:
+        session["era"] = _ERA_LEGACY
+        session["discover"] = None
+
 
 def _reinitialize(
     url: str, state: _RelayState, timeout: float,
@@ -732,6 +981,81 @@ def _reinitialize(
     return session_id, init_response
 
 
+def _initialize_result_from_discover(discover: dict | None, host_init: dict | None) -> dict:
+    """Translate a cached ``server/discover`` result into the legacy
+    ``InitializeResult`` the stdio host expects.
+
+    The host keeps its own era: ``protocolVersion`` echoes what it asked for.
+    ``tools.listChanged`` is True because the RELAY emits the post-swap
+    re-list nudge; ``subscribe`` and the other ``listChanged`` flags are False
+    because nothing upstream delivers them (capability truth).
+    """
+    params = host_init.get("params") if isinstance(host_init, dict) else None
+    requested = params.get("protocolVersion") if isinstance(params, dict) else None
+    if not isinstance(requested, str) or not requested:
+        requested = _MCP_PROTOCOL_VERSION
+    discover = discover if isinstance(discover, dict) else {}
+    dcaps = discover.get("capabilities")
+    dcaps = dcaps if isinstance(dcaps, dict) else {}
+    caps: dict = {"tools": {"listChanged": True}}
+    if "prompts" in dcaps:
+        caps["prompts"] = {"listChanged": False}
+    if "resources" in dcaps:
+        caps["resources"] = {"subscribe": False, "listChanged": False}
+    # The 2026 DiscoverResult carries no serverInfo field; the runner stamps
+    # the server's identity into the result's ``_meta`` instead.
+    dmeta = discover.get("_meta")
+    server_info = (
+        dmeta.get("io.modelcontextprotocol/serverInfo")
+        if isinstance(dmeta, dict) else None
+    )
+    if not isinstance(server_info, dict):
+        server_info = {"name": "daecore", "version": "0"}
+    result = {
+        "protocolVersion": requested,
+        "capabilities": caps,
+        "serverInfo": server_info,
+    }
+    instructions = discover.get("instructions")
+    if isinstance(instructions, str):
+        result["instructions"] = instructions
+    return result
+
+
+def _reattach(url: str, state: _RelayState, session: dict) -> tuple[str | None, dict | None]:
+    """Era-aware (re)attachment to a possibly new daemon.
+
+    Probes the era first (a swap may upgrade OR downgrade the daemon), then:
+    modern -> refresh the discover cache and synthesize the init answer for a
+    died-mid-handshake host (no upstream handshake exists to replay);
+    legacy -> the existing captured-initialize replay. Returns
+    ``(session_id, init_response_frame)`` -- the ``_reinitialize`` contract.
+    A modern attachment with NO discover cache (forced-modern against an
+    unreachable/legacy endpoint) synthesizes nothing: a fabricated handshake
+    would hide the failure and strip the server's real capabilities and
+    instructions for the whole session.
+    """
+    _probe_era(url, state, session)
+    # The probe attached to whatever daemon answers NOW; record its generation
+    # so swap detection compares against THIS attachment. (Modern attachments
+    # return session_id=None below, which _set_session_id deliberately leaves
+    # out of generation bookkeeping.)
+    session["daemon_generation"] = _daemon_generation_from_pidfile(url)
+    if session.get("era") == _ERA_MODERN:
+        init_response = None
+        if (state.initialize_request is not None
+                and session.get("discover") is not None):
+            init_response = {
+                "jsonrpc": "2.0",
+                "id": _frame_id(state.initialize_request),
+                "result": _initialize_result_from_discover(
+                    session.get("discover"), state.initialize_request,
+                ),
+            }
+        return None, init_response
+    return _reinitialize(url, state, session["timeout"])
+
+
 def _refresh_session_timeout(session: dict) -> None:
     """Re-resolve the relay read timeout from the (now-current) pidfile after a
     daemon swap, unless the caller pinned an explicit timeout.
@@ -749,45 +1073,55 @@ def _refresh_session_timeout(session: dict) -> None:
 
 
 def _set_session_id(session: dict, url: str, session_id: str | None) -> None:
-    """Update session affinity and remember the daemon generation behind it."""
+    """Update legacy session affinity and remember the daemon generation behind it.
+
+    ``session_id`` is None for every modern-era attachment (the 2026 era has no
+    session): generation bookkeeping for those is owned by the attach paths
+    (``_preflight_attach`` / ``_reattach``), so a None here must NOT clear the
+    just-recorded generation -- wiping it would blind swap detection for the
+    next frame.
+    """
     old_session_id = session.get("id")
     session["id"] = session_id
     if session_id is None:
-        session["daemon_generation"] = None
         return
     if session_id != old_session_id or session.get("daemon_generation") is None:
         session["daemon_generation"] = _daemon_generation_from_pidfile(url)
 
 
-def _session_generation_changed(url: str, session: dict) -> bool:
-    """True when the active session id belongs to an older pidfile generation."""
-    if not session.get("id"):
-        return False
-    recorded = session.get("daemon_generation")
-    if recorded is None:
-        return False
-    current = _daemon_generation_from_pidfile(url)
-    return current is not None and current != recorded
-
-
-def _preflight_reinitialize_if_generation_changed(
+def _preflight_attach(
     url: str,
     frame: dict,
     state: _RelayState,
     session: dict,
     out,
 ) -> None:
-    """Refresh a stale session before posting ``frame`` to the daemon.
+    """Resolve the era on first use and refresh a stale attachment.
 
-    This is the safe case: the pidfile changed before this frame left the relay,
-    so no tool has run yet and there is no at-most-once replay risk.
+    Runs BEFORE the frame is posted, so there is no at-most-once replay risk.
+    First frame of a relay lifetime: probe the era. Pidfile-generation change:
+    re-probe (the swapped daemon may speak a DIFFERENT era, including a
+    downgrade) and, in the legacy era, re-handshake; either way nudge a tool
+    re-list so the host reconciles a possibly different surface.
     """
+    if session.get("era") is None:
+        _probe_era(url, state, session)
+        session["daemon_generation"] = _daemon_generation_from_pidfile(url)
+        return
+    current = _daemon_generation_from_pidfile(url)
+    recorded = session.get("daemon_generation")
+    if recorded is None:
+        session["daemon_generation"] = current
+        return
+    if current is None or current == recorded:
+        return
+    session["daemon_generation"] = current
     method = _frame_method(frame)
-    if method is None or method == "initialize" or state.initialize_request is None:
+    if method is None or method == "initialize":
+        session["era"] = None
+        _probe_era(url, state, session)
         return
-    if not _session_generation_changed(url, session):
-        return
-    session_id, _init_response = _reinitialize(url, state, session["timeout"])
+    session_id, _init_response = _reattach(url, state, session)
     _set_session_id(session, url, session_id)
     _refresh_session_timeout(session)
     _write_frame(out, _list_changed_notification())
@@ -842,13 +1176,17 @@ def _forward_request(
     posted, the relay re-handshakes first so this frame is sent only once under
     a fresh session.
     """
-    # Stamp the launch cwd BEFORE observe_downstream records the frame, so the
-    # cwd rides along on the reconnect replay too (observe_downstream stores the
-    # same dict reference into state.pending / initialize_request).
-    _stamp_launch_cwd(frame)
+    # Stamp transport meta (cwd + episode) BEFORE observe_downstream records
+    # the frame, so both ride along on the reconnect replay too
+    # (observe_downstream stores the same dict reference into state.pending /
+    # initialize_request).
+    _stamp_transport_meta(frame)
     state.observe_downstream(frame)
     is_notification = _is_notification(frame)
-    _preflight_reinitialize_if_generation_changed(url, frame, state, session, out)
+    _preflight_attach(url, frame, state, session, out)
+    if session.get("era") == _ERA_MODERN:
+        _forward_request_modern(url, frame, state, session, out)
+        return
     try:
         frames, new_session = _post_jsonrpc(
             url, frame, session_id=session["id"], timeout=session["timeout"],
@@ -881,9 +1219,97 @@ def _forward_request(
     else:
         _set_session_id(session, url, new_session)
 
-    for response in frames:
-        _write_frame(out, response)
-        state.settle(_frame_id(response))
+    _deliver_responses(out, state, frame, frames)
+
+
+def _forward_request_modern(
+    url: str,
+    frame: dict,
+    state: _RelayState,
+    session: dict,
+    out,
+) -> None:
+    """Forward one host frame under the 2026 sessionless era.
+
+    Era translation happens here: ``initialize`` is answered locally from the
+    cached ``server/discover`` result (the modern era has no handshake to
+    forward) -- or failed back with retry-me when no discover result exists,
+    so a forced-modern start against an unreachable daemon surfaces instead
+    of fabricating a handshake. ``ping`` is answered locally (the 2026
+    surface does not define it; the daemon would answer METHOD_NOT_FOUND).
+    ALL notifications are dropped: the 2026 protocol defines no
+    client->server notifications over HTTP, so POSTing one only draws a
+    malformed-request ``id: null`` error frame the host never asked for --
+    and the daemon has no cancellation handling for ``notifications/cancelled``
+    either way. Everything else posts with the modern envelope and no session
+    affinity. ``_DaemonUnreachable`` propagates unchanged so run_relay's
+    recovery path applies.
+    """
+    method = _frame_method(frame)
+    if method == "initialize":
+        if session.get("discover") is None:
+            # Forced-modern start (or a probe that raced a booting daemon):
+            # one refresh attempt so the synthesized answer carries real
+            # capabilities/instructions when the daemon is reachable.
+            _probe_era(url, state, session)
+        if session.get("discover") is None:
+            _settle_retry(out, state, frame)
+            return
+        rid = _frame_id(frame)
+        state.settle(rid)
+        _write_frame(out, {
+            "jsonrpc": "2.0", "id": rid,
+            "result": _initialize_result_from_discover(
+                session.get("discover"), frame,
+            ),
+        })
+        return
+    if _is_notification(frame):
+        return
+    if method == "ping":
+        rid = _frame_id(frame)
+        state.settle(rid)
+        _write_frame(out, {"jsonrpc": "2.0", "id": rid, "result": {}})
+        return
+    name_key = _NAME_BEARING_METHODS.get(method) if isinstance(method, str) else None
+    if name_key:
+        params = frame.get("params")
+        value = params.get(name_key) if isinstance(params, dict) else None
+        if isinstance(value, str) and value and not _header_value_safe(value):
+            # The value must ride the Mcp-Name header verbatim; an unsendable
+            # value can never succeed, so answer honestly instead of letting
+            # http.client raise inside the POST and the host loop on retry-me.
+            rid = _frame_id(frame)
+            state.settle(rid)
+            _write_frame(out, {
+                "jsonrpc": "2.0", "id": rid,
+                "error": {
+                    "code": -32602,
+                    "message": (
+                        f"request {name_key!r} value contains characters that "
+                        "cannot be sent as an HTTP header (Mcp-Name); the "
+                        "call cannot succeed as issued"
+                    ),
+                },
+            })
+            return
+    _stamp_modern_meta(frame, state)
+    try:
+        frames, _sid = _post_jsonrpc(
+            url, frame, session_id=None,
+            timeout=session["timeout"], era=_ERA_MODERN,
+        )
+    except _SessionTerminated:
+        # A BODYLESS 404 in the modern era means the endpoint behind this URL
+        # changed shape (e.g. swapped to a legacy daemon) -- a modern daemon's
+        # METHOD_NOT_FOUND 404 carries a JSON-RPC body and is delivered as a
+        # normal answer by _post_jsonrpc. Re-resolve on the next frame; fail
+        # this one back honestly.
+        session["era"] = None
+        session["discover"] = None
+        _settle_retry(out, state, frame)
+        return
+    _deliver_responses(out, state, frame, frames)
 
 
 def _recover_unreachable_daemon(
@@ -951,7 +1377,7 @@ def _recover_unreachable_daemon(
     # only protocol reads and tools/call frames whose connection was refused before
     # any POST left the relay.
     try:
-        session_id, init_response = _reinitialize(url, state, session["timeout"])
+        session_id, init_response = _reattach(url, state, session)
         _set_session_id(session, url, session_id)
     except (_SessionTerminated, _DaemonUnreachable):
         # Daemon died in the probe->reinit window. Fail the frame back with
@@ -971,14 +1397,18 @@ def _recover_unreachable_daemon(
             # where the first call would otherwise ALWAYS fail back. A timeout or
             # reset leaves never_sent=False, so a maybe-applied call still fails
             # back below.
+            era = session.get("era") or _ERA_LEGACY
+            if era == _ERA_MODERN:
+                _stamp_modern_meta(frame, state)
             try:
                 frames, new_session = _post_jsonrpc(
-                    url, frame, session_id=session["id"], timeout=session["timeout"],
+                    url, frame,
+                    session_id=None if era == _ERA_MODERN else session["id"],
+                    timeout=session["timeout"], era=era,
                 )
-                _set_session_id(session, url, new_session)
-                for response in frames:
-                    _write_frame(out, response)
-                    state.settle(_frame_id(response))
+                if era != _ERA_MODERN:
+                    _set_session_id(session, url, new_session)
+                _deliver_responses(out, state, frame, frames)
                 return
             except (_SessionTerminated, _DaemonUnreachable):
                 if request_id is not None:
@@ -1001,15 +1431,19 @@ def _recover_unreachable_daemon(
             state.settle(request_id)
             _write_frame(out, _retry_me_error(request_id))
         return
-    # Replay-safe protocol read: re-drive in-band under the fresh session.
+    # Replay-safe protocol read: re-drive in-band under the fresh attachment.
+    era = session.get("era") or _ERA_LEGACY
+    if era == _ERA_MODERN:
+        _stamp_modern_meta(frame, state)
     try:
         frames, new_session = _post_jsonrpc(
-            url, frame, session_id=session["id"], timeout=session["timeout"],
+            url, frame,
+            session_id=None if era == _ERA_MODERN else session["id"],
+            timeout=session["timeout"], era=era,
         )
-        _set_session_id(session, url, new_session)
-        for response in frames:
-            _write_frame(out, response)
-            state.settle(_frame_id(response))
+        if era != _ERA_MODERN:
+            _set_session_id(session, url, new_session)
+        _deliver_responses(out, state, frame, frames)
     except (_SessionTerminated, _DaemonUnreachable):
         if request_id is not None:
             state.settle(request_id)
@@ -1077,6 +1511,10 @@ def run_relay(
         "timeout": timeout,
         "explicit_timeout": _explicit_timeout,
         "daemon_generation": None,
+        # Era state: an env pin seeds it directly; None means auto-probe on
+        # the first frame (server/discover doubles as probe + capability cache).
+        "era": _relay_era_override(),
+        "discover": None,
     }
     for raw_line in in_stream:
         line = raw_line.strip()
@@ -1555,10 +1993,11 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     if prefix is None:
         return False
     cmd = [*prefix, "serve", "--host", host, "--port", str(port)]
+    boot_log = _open_daemon_boot_log(cmd)
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
+        "stderr": boot_log if boot_log is not None else subprocess.DEVNULL,
         "close_fds": True,
     }
     if os.name == "nt":
@@ -1572,6 +2011,12 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
         subprocess.Popen(cmd, **kwargs)
     except OSError:
         return False
+    finally:
+        if boot_log is not None:
+            try:
+                boot_log.close()
+            except OSError:
+                pass
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if _tcp_alive(host, port, timeout=1.0):

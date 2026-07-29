@@ -1379,3 +1379,79 @@ def test_run_proxy_tears_down_cleanly_when_daemon_dies_mid_connection(monkeypatc
     assert closed, "no close telemetry recorded"
     assert closed[0]["reason"] == "daemon_unreachable"
     assert closed[0]["level"] == "warn"
+
+
+# --------------------------------------------------------------------------- #
+# Daemon boot log: spawned-daemon stderr must leave a post-mortem artifact.
+# --------------------------------------------------------------------------- #
+
+
+def test_boot_log_writes_spawn_header(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    (tmp_path / "home").mkdir(parents=True, exist_ok=True)
+
+    handle = launcher._open_daemon_boot_log(["py", "-m", "daecore.cli", "serve"])
+    assert handle is not None
+    handle.close()
+
+    text = launcher._daemon_boot_log_path().read_text(encoding="utf-8")
+    assert text.startswith("--- spawn ")
+    assert "daecore.cli" in text
+    assert f"spawner_pid={os.getpid()}" in text
+
+
+def test_boot_log_rotates_past_cap_keeping_one_backup(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    log = launcher._daemon_boot_log_path()
+    log.write_bytes(b"x" * (launcher._BOOT_LOG_ROTATE_BYTES + 1))
+
+    handle = launcher._open_daemon_boot_log(["cmd"])
+    assert handle is not None
+    handle.close()
+
+    backup = log.with_name(log.name + ".1")
+    assert backup.stat().st_size == launcher._BOOT_LOG_ROTATE_BYTES + 1
+    assert log.stat().st_size < 1024  # fresh log holds only the header
+
+
+def test_boot_log_unopenable_falls_back_to_none(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    # A directory at the log path makes open() fail on every platform.
+    launcher._daemon_boot_log_path().mkdir()
+
+    assert launcher._open_daemon_boot_log(["cmd"]) is None
+
+
+def test_spawn_daemon_detached_sends_stderr_to_boot_log(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    (tmp_path / "home").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(
+        "daecore.daemon.spawn_guard.daemon_spawn_refusal",
+        lambda **_kwargs: None,
+    )
+
+    captured: dict = {}
+
+    def fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["stderr"] = kwargs["stderr"]
+        # The child would inherit the descriptor here; the parent-side handle
+        # must still be open at spawn time.
+        assert not kwargs["stderr"].closed
+        return None
+
+    monkeypatch.setattr(launcher.subprocess, "Popen", fake_popen)
+
+    assert launcher._spawn_daemon_detached("127.0.0.1", 7424) is None
+
+    stderr = captured["stderr"]
+    assert stderr is not launcher.subprocess.DEVNULL
+    assert Path(stderr.name) == launcher._daemon_boot_log_path()
+    assert stderr.closed, "parent must release its boot-log handle after spawn"
+    text = launcher._daemon_boot_log_path().read_text(encoding="utf-8")
+    assert text.startswith("--- spawn ")
+    assert "serve" in text

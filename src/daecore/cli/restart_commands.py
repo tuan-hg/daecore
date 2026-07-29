@@ -147,7 +147,10 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             step.stop('fail', detail='never became healthy')
             term.step(
                 'fail', 'replacement daemon did not become healthy',
-                detail=f'{host}:{port}; re-run `daecore restart` after checking the daemon log',
+                detail=(
+                    f'{host}:{port}; check ~/.daecore/daemon-boot.log for the '
+                    'spawn failure, then re-run `daecore restart`'
+                ),
                 stream=sys.stderr,
             )
             return exit_codes.FAILED

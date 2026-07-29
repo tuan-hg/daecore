@@ -22,6 +22,7 @@ if str(SRC) not in sys.path:
 
 from daecore.mcp.rate_limit import (  # noqa: E402
     DEFAULT_CALLS_PER_MINUTE,
+    EVICTION_THRESHOLD,
     RateLimiter,
 )
 from daecore.server import rate_limit as server_rate_limit  # noqa: E402
@@ -136,3 +137,36 @@ class ServerWrapperTests:
         server_rate_limit.check_mcp_rate_limit('prepare_brief', None, config=cfg)
         with pytest.raises(server_rate_limit.McpError):
             server_rate_limit.check_mcp_rate_limit('prepare_brief', None, config=cfg)
+
+
+class BucketLifecycleTests:
+    """Stable client keys revisit one bucket; stale keys are swept."""
+
+    def test_same_stable_client_revisits_one_bucket_and_caps(self):
+        limiter = RateLimiter(calls_per_minute=3)
+        for i in range(3):
+            assert limiter.check(
+                'claude-code:ep-1', 'recall_decisions', now=100.0 + i,
+            ).allowed
+        decision = limiter.check('claude-code:ep-1', 'recall_decisions', now=103.0)
+        assert not decision.allowed
+        assert decision.retry_after_ms > 0
+        assert len(limiter._buckets) == 1
+
+    def test_stale_buckets_evicted_beyond_threshold(self):
+        limiter = RateLimiter(calls_per_minute=60)
+        for i in range(EVICTION_THRESHOLD + 88):
+            limiter.check(f'runtime:ep-{i}', 'recall_decisions', now=1000.0)
+        assert len(limiter._buckets) == EVICTION_THRESHOLD + 88
+        # Past the window, the next check sweeps every aged-out key.
+        limiter.check('runtime:fresh', 'recall_decisions', now=1120.0)
+        assert len(limiter._buckets) == 1
+        assert ('runtime:fresh', 'recall_decisions') in limiter._buckets
+
+    def test_eviction_keeps_live_buckets(self):
+        limiter = RateLimiter(calls_per_minute=60)
+        limiter.check('runtime:live', 'recall_decisions', now=1100.0)
+        for i in range(EVICTION_THRESHOLD + 88):
+            limiter.check(f'runtime:ep-{i}', 'recall_decisions', now=1000.0)
+        limiter.check('runtime:fresh', 'recall_decisions', now=1120.0)
+        assert ('runtime:live', 'recall_decisions') in limiter._buckets

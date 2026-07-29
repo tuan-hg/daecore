@@ -6,6 +6,62 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: spawned daemons log stderr to `~/.daecore/daemon-boot.log`
+  (2026-07-29).** Detached daemon spawns previously discarded stderr, so a
+  daemon that died before serving — an import error, a bind failure, a
+  native crash, or an external process kill — left no artifact anywhere:
+  in-process recorders (faulthandler, atexit, the CLI crash handler)
+  cannot capture a death the process does not get to handle. Both spawn
+  surfaces (the launcher's detached spawn and the stdio relay's cold-start
+  spawn) now append the daemon's stderr to a shared boot log with a
+  per-spawn header, rotated past ~1 MB with one backup. Logging is
+  best-effort and never blocks a spawn; the restart failure message now
+  points at the log.
+
+- **Fixed: cold-model recalls refuse fast with a retryable warming error
+  instead of timing out and restarting the daemon (2026-07-28).** A recall
+  admitted while a model was still loading paid the cold load inside the
+  tool deadline; under CPU contention the load exceeded the deadline, the
+  post-timeout watchdog hard-exited the daemon mid-load, and the next call
+  found a cold daemon again — a restart loop in which no recall succeeded.
+  Recall-class tools on a serving daemon now return a structured retryable
+  "models warming" error while the recall path or reranker is cold, the
+  refusal itself starts the background warm-up (which now also primes the
+  reranker), and the caller's retry lands warm — or served without rerank
+  until the prime completes. The deadline and grace remain configurable via
+  `DAECORE_MCP_TOOL_TIMEOUT_SEC` and `DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC`.
+
+- **Changed: the stdio relay auto-negotiates the MCP 2026-07-28 sessionless
+  protocol with the daemon (2026-07-28).** The relay probes `server/discover`
+  once per daemon generation: a modern daemon is spoken to with the 2026
+  wire contract (per-request protocol headers and `_meta` identity, no
+  session affinity, host `initialize` answered locally), while older daemons
+  keep the legacy handshake path unchanged. A daemon swap no longer requires
+  a session re-handshake on the modern path, and the at-most-once posture
+  for `tools/call` is unchanged in both eras. Era translation is complete:
+  resource reads carry their spec naming header, `ping` and protocol-era
+  differences are answered or absorbed by the relay, method-not-found
+  answers pass through instead of resetting the attachment, and the
+  synthesized handshake reports the daemon's real identity — or an honest
+  failure when no modern daemon is reachable. `DAECORE_RELAY_ERA=legacy|modern`
+  pins either behavior.
+
+- **Fixed: MCP client identity is a stable connection episode instead of a
+  per-request id (2026-07-28).** The MCP Python SDK v2 constructs a fresh
+  per-request session object, which silently made every tool call look like
+  a new client: per-client rate limiting never engaged and session-scoped
+  telemetry fragmented. The relay now stamps a connection episode onto each
+  forwarded request, and the server derives client identity from it (falling
+  back to per-connection state for direct handshake clients, and to a
+  conservative shared identity otherwise). Rate-limit buckets are also
+  evicted once stale instead of accumulating for the daemon's lifetime.
+
+- **Changed: list results carry cache freshness hints and capability
+  advertisement matches delivery (2026-07-28).** `tools/list`,
+  `prompts/list`, and `resources/list` return a five-minute private cache
+  TTL, and the server no longer advertises subscription capabilities on the
+  sessionless protocol that it does not deliver.
+
 - **Changed: recall models warm by default during daemon startup
   (2026-07-28).** `DAECORE_EAGER_LOAD` now defaults to true, so the embedder
   and reranker sessions initialize and the reranker runs a synthetic prime in
@@ -16,9 +72,9 @@ Notable changes to Daecore are recorded here. The format follows
   back to initialization at first use.
 
 - **Fixed: managed runtime updates now validate MCP serving before activation
-  (2026-07-28).** The server uses MCP 2's `MCPServer` and streamable-HTTP
-  contracts throughout, including relay reconnects and install-readiness
-  probes. A side-by-side candidate must import the real server and pass
+  (2026-07-28).** The server uses the MCP Python SDK v2's `MCPServer` and
+  streamable-HTTP contracts throughout, including relay reconnects and
+  install-readiness probes. A side-by-side candidate must import the real server and pass
   `pip check` before `runtime/current` can move. Accelerated ONNX restoration
   installs its dependencies without forcing compatible packages to upgrade,
   and a requested daemon restart that fails now returns a failed update

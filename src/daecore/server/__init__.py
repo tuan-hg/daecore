@@ -10,10 +10,21 @@ Pipeline: BM25 + dense -> RRF/TM2C2 fusion, with optional cross-encoder rerank.
 # ruff: noqa: E402,F401
 from __future__ import annotations
 
+import sys
 import threading
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
+
+try:
+    from mcp.server.caching import CacheHint
+except ImportError:  # pragma: no cover - exercised only under lightweight test stubs
+    from dataclasses import dataclass as _dataclass
+
+    @_dataclass(frozen=True)
+    class CacheHint:  # type: ignore[no-redef]
+        ttl_ms: int = 0
+        scope: str = 'private'
 
 from daecore import storage
 from daecore.config import Config
@@ -250,7 +261,48 @@ def _build_instructions(config: Config) -> str:
 # module-load (it initialises the server's search config).
 _INSTRUCTIONS = _build_instructions(_get_config())
 
-mcp = MCPServer('daecore', instructions=_INSTRUCTIONS)
+# Freshness hints for the static list surfaces (2026-07-28 CacheableResult).
+# The tool/prompt/resource surfaces change only on a daemon swap; the relay
+# nudges legacy hosts with list_changed, and 5 minutes bounds modern clients
+# that poll. Private scope: a localhost daemon has no shared intermediary.
+_CACHE_HINTS = {
+    'tools/list': CacheHint(ttl_ms=300_000, scope='private'),
+    'prompts/list': CacheHint(ttl_ms=300_000, scope='private'),
+    'resources/list': CacheHint(ttl_ms=300_000, scope='private'),
+}
+
+mcp = MCPServer('daecore', instructions=_INSTRUCTIONS, cache_hints=_CACHE_HINTS)
+
+
+def _suppress_undelivered_capabilities(server) -> str:
+    """Stop advertising change-delivery the daemon never emits.
+
+    MCPServer auto-registers ``subscriptions/listen``; the SDK's modern
+    capability branch then derives ``subscribe``/``listChanged`` = True from
+    that registration alone. Daecore emits no server-initiated notifications,
+    and a long-lived listen stream would pin the in-flight counter — idle
+    shutdown and drain would never complete. Removing the handler makes
+    ``server/discover`` honest AND turns listen POSTs into method-not-found.
+    Falls back to leaving advertisement wrong (with a stderr note) if the SDK
+    seam moves; the capability-truth test then fails loudly in CI.
+    """
+    low = getattr(server, '_lowlevel_server', None) or getattr(server, '_mcp_server', None)
+    if low is None:
+        # No lowlevel server at all (test stubs / exotic embeddings): nothing
+        # is advertised, so there is nothing to suppress. Stay quiet.
+        return 'unavailable'
+    handlers = getattr(low, '_request_handlers', None)
+    if isinstance(handlers, dict) and handlers.pop('subscriptions/listen', None) is not None:
+        return 'listen-removed'
+    print(
+        'daecore: could not suppress subscriptions/listen advertisement '
+        '(SDK seam moved); server/discover overstates capabilities',
+        file=sys.stderr,
+    )
+    return 'unavailable'
+
+
+_CAPABILITY_TRUTH_MECHANISM = _suppress_undelivered_capabilities(mcp)
 register_agentic_prompts(mcp)
 
 

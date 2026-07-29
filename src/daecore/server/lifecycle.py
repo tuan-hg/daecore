@@ -594,6 +594,49 @@ def _recall_path_is_warm() -> bool:
         return _state._model is not None and _state._searcher is not None
 
 
+def _content_serving_cold() -> str | None:
+    """Name the cold component blocking sub-deadline recall serving, or None.
+
+    The admission counterpart of :func:`_recall_path_is_warm`, read by the MCP
+    tool guard (``tool_runtime._assert_content_path_warm``): while a component
+    is cold, a recall admitted onto the request path pays that component's
+    cold ONNX load inside the tool deadline. Under CPU contention the load can
+    exceed the deadline, and the post-timeout watchdog then hard-exits the
+    daemon MID-LOAD — discarding the partial warm-up, so the next call finds
+    a cold daemon again and the cycle repeats. Refusing fast instead keeps
+    the daemon alive while warm-up proceeds off the request path.
+
+    Components:
+      - ``'recall-path'``: the embedder/searcher singletons are not published.
+      - ``'reranker'``: rerank is enabled and the session is neither primed
+        nor in the failed/backoff state. This covers BOTH the
+        construct-inline hazard (no init attempt yet) and the first-inference
+        hazard: a constructed-but-unprimed session is invoked by ``_rerank``,
+        and on accelerator providers the first inference pays the deferred
+        graph/kernel work — the same multi-second cost as construction.
+        A FAILED reranker (``_reranker_failed_at`` set) admits recall: the
+        search path serves fusion-only (its designed fallback) and
+        ``_init_reranker``'s own backoff governs the retry.
+
+    Never loads anything itself (None checks + attribute reads only), and any
+    introspection surprise reads as warm — this feeds an availability gate,
+    not a security gate.
+    """
+    with _state._singleton_lock:
+        model = _state._model
+        searcher = _state._searcher
+    if model is None or searcher is None:
+        return 'recall-path'
+    try:
+        if (searcher._rerank_requested()
+                and not searcher._reranker_warmed
+                and searcher._reranker_failed_at is None):
+            return 'reranker'
+    except Exception:  # noqa: BLE001 — availability gate; unknown state reads warm
+        return None
+    return None
+
+
 def _get_salience_engine():
     """Lazily build the daemon's singleton ``SalienceEngine``.
 
@@ -661,8 +704,15 @@ def _start_salience_warm() -> None:
 
     def _warm():
         try:
-            _get_searcher()
+            searcher = _get_searcher()
             _get_model()
+            # Prime the reranker off the request path too: the warm-admission
+            # gate refuses recalls while the session is neither primed nor
+            # failed, so this thread owns construction AND the prime. A
+            # failed prime tears down into the failed/backoff state, which
+            # the gate reads as serve-fusion-only.
+            if searcher is not None and searcher._rerank_requested():
+                searcher._warm_reranker()
         except Exception as exc:  # noqa: BLE001 — warmth is best-effort
             # Reset the single-start guard so a later cold skip can retry — a
             # transient warm failure must not strand salience in legacy-only

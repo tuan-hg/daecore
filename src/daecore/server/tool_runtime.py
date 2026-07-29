@@ -11,7 +11,6 @@ import functools
 import os
 import threading
 import time
-import uuid
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -32,6 +31,11 @@ except ImportError:  # pragma: no cover - exercised only under lightweight test 
             super().__init__(error.message)
             self.error = error
 
+from daecore.server.attribution import (  # noqa: E402
+    _PROCESS_SESSION_ID,  # noqa: F401 — shared ctx-less identity, one per process
+    extract_agent_attribution,
+)
+
 _T = TypeVar('_T')
 
 MCP_TOOL_TIMEOUT_ERROR_CODE = -32030
@@ -40,6 +44,7 @@ MCP_TOOL_CONFIG_ERROR_CODE = -32032
 MCP_TOOL_STORE_LOCKED_ERROR_CODE = -32033
 MCP_TOOL_MAINTENANCE_ERROR_CODE = -32035
 MCP_TOOL_OPERATION_REFUSED_ERROR_CODE = -32036
+MCP_TOOL_WARMING_ERROR_CODE = -32037
 MCP_TOOL_TIMEOUT_HARD_EXIT_CODE = 124
 _DEFAULT_TIMEOUT_SEC = 30.0
 _DEFAULT_TIMEOUT_HARD_EXIT_SEC = 5.0
@@ -47,7 +52,18 @@ _MAX_ACTIVE_TIMED_WORKERS = 4
 
 _ACTIVE_LOCK = threading.Lock()
 _ACTIVE_TIMED_WORKERS = 0
-_PROCESS_SESSION_ID = str(uuid.uuid4())
+
+# Armed ONLY by the daemon serve path (transport._common_boot). CLI, direct
+# in-process, and test callers run tools against stubbed or fast-loading
+# state where a cold singleton is not a multi-second ONNX load, so the gate
+# must never fire for them.
+_WARM_GATE_ENABLED = False
+
+
+def enable_warm_admission_gate() -> None:
+    """Arm the cold-model admission gate for recall-class tools."""
+    global _WARM_GATE_ENABLED
+    _WARM_GATE_ENABLED = True
 
 
 def harden_registered_tool_arguments(fastmcp: Any) -> None:
@@ -174,6 +190,51 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
         )) from exc
 
 
+def _assert_content_path_warm(tool_name: str) -> None:
+    """Refuse fast (retryable) instead of admitting a recall into a cold load.
+
+    A cold ONNX load inside the tool deadline can exceed it under CPU
+    contention; the post-timeout watchdog then hard-exits the daemon mid-load,
+    discarding the partial warm-up — the next call finds a cold daemon again
+    and the cycle repeats without a single recall ever succeeding. Refusing
+    fast keeps the daemon alive, moves the load off the request path
+    (the refusal itself kicks the background warm), and hands the caller an
+    honest retry signal instead of a 30-second failure.
+
+    Fail-OPEN on every introspection error: this is an availability gate, not
+    a security gate (contrast ``_assert_recall_breach_gate``) — an
+    undecidable warm state must degrade to today's behavior, never block
+    recall.
+    """
+    if not _WARM_GATE_ENABLED:
+        return
+    cold_component = None
+    try:
+        from daecore.server.lifecycle import (
+            _content_serving_cold,
+            _start_salience_warm,
+        )
+        cold_component = _content_serving_cold()
+        if cold_component is None:
+            return
+        _start_salience_warm()
+    except Exception:  # noqa: BLE001 — fail-open availability gate
+        return
+    raise McpError(ErrorData(
+        code=MCP_TOOL_WARMING_ERROR_CODE,
+        message=(
+            f'{tool_name}: models are warming ({cold_component} cold); '
+            'retry shortly — warm-up continues in the background'
+        ),
+        data={
+            'models_warming': True,
+            'cold_component': cold_component,
+            'retryable': True,
+            'retry_after_sec': 5,
+        },
+    ))
+
+
 def _dispatch_autonomous_forget_sweep() -> None:
     """Fire a throttled due-forget sweep off the MCP request path.
 
@@ -269,6 +330,7 @@ def run_mcp_tool(
                     _assert_tool_store_unlocked(tool_name)
                     if breach_check:
                         _assert_recall_breach_gate(tool_name)
+                        _assert_content_path_warm(tool_name)
                     import daecore.server as _server
                     from daecore.storage.fs_safety import (
                         ensure_active_config_filesystems,
@@ -413,26 +475,8 @@ def _extract_ctx(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any | None:
 
 
 def _client_id(ctx: Any | None) -> str:
-    runtime = 'unknown'
-    session = _PROCESS_SESSION_ID
-    if ctx is not None:
-        sess = getattr(ctx, 'session', None)
-        if sess is not None:
-            params = getattr(sess, 'client_params', None)
-            info = getattr(params, 'client_info', None) if params is not None else None
-            if info is None and params is not None:
-                info = getattr(params, 'clientInfo', None)
-            name = getattr(info, 'name', None) if info is not None else None
-            if name:
-                runtime = '-'.join(str(name).lower().split()) or 'unknown'
-            existing = getattr(sess, '_daecore_session_id', None)
-            if existing is None:
-                existing = str(uuid.uuid4())
-                try:
-                    sess._daecore_session_id = existing
-                except Exception:  # noqa: BLE001
-                    existing = session
-            session = existing
+    """Stable telemetry identity: ``runtime:session`` (see server.attribution)."""
+    runtime, session = extract_agent_attribution(ctx)
     return f'{runtime}:{session}'
 
 
