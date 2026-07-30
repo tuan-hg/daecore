@@ -1,0 +1,141 @@
+"""Frozen eval→daecore surface guards.
+
+``test_eval_import_surface_resolves``: every (module, name) that public eval
+code binds from daecore — harvested live from real import nodes AND import
+statements inside code-string payloads — must resolve by executing the REAL
+import statement in a clean, home-isolated subprocess. Parent-attribute
+``hasattr`` is deliberately not the oracle: lazy package facades make
+``from pkg import submodule`` succeed where the parent attribute is absent
+until the submodule import runs.
+
+``test_provenance_register_is_current``: full-path ``src/daecore/...py``
+literals in public eval code are source-identity contracts — eval hashes those
+files (or checks ``__file__`` against them) as implementation provenance.
+Moving executed code out of a registered file keeps imports green while the
+recorded hash stops binding the code that ran. Any refactor slice touching a
+registered file requires the campaign-quiescence gate. If this test fails, a
+hash contract was added or removed: update the register AND the owning plan
+gate consciously — never by reflex.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+from tests.architecture import _census
+
+# Top-level distributions that are optional extras: absent under CI's
+# [dev,lora] install (scipy ships via [eval]); strict when installed locally.
+KNOWN_OPTIONAL_TOPLEVEL = frozenset({'scipy'})
+
+# Auto section: derivable full-path literals (kept exactly equal to the live
+# harvest so drift is loud).
+AUTO_PROVENANCE_REGISTER = frozenset({
+    'src/daecore/admission.py',
+    'src/daecore/admission/prototypes.py',
+    'src/daecore/config/__init__.py',
+    'src/daecore/config/loader.py',
+    'src/daecore/config/schema.py',
+    'src/daecore/parsers/__init__.py',
+    'src/daecore/parsers/auto.py',
+    'src/daecore/parsers/builtin.py',
+    'src/daecore/parsers/induced_rules.py',
+    'src/daecore/parsers/inducer.py',
+    'src/daecore/parsers/span_classifier.py',
+    'src/daecore/parsers/span_postprocess.py',
+    'src/daecore/retrieval/indexer.py',
+    'src/daecore/retrieval/projection.py',
+    'src/daecore/storage/schema.py',
+})
+
+# Manual section: composed (non-literal) source-identity references that the
+# path-literal harvest cannot see, each with its citation.
+MANUAL_PROVENANCE_REGISTER = frozenset({
+    # eval/scripts/facet_routing/throughput_probe.py — binds the literal
+    # comprehension_classifier.py path, checks runtime.__file__ against it,
+    # and hashes the file before and after execution.
+    'src/daecore/inference/comprehension_classifier.py',
+})
+
+PROVENANCE_REGISTER = AUTO_PROVENANCE_REGISTER | MANUAL_PROVENANCE_REGISTER
+
+
+def test_provenance_register_is_current():
+    derived = _census.harvest_provenance_path_literals()
+    assert derived == AUTO_PROVENANCE_REGISTER, (
+        'source-identity provenance contracts drifted.\n'
+        f'new (add to register + plan gate): {sorted(derived - AUTO_PROVENANCE_REGISTER)}\n'
+        f'gone (remove consciously): {sorted(AUTO_PROVENANCE_REGISTER - derived)}'
+    )
+
+
+def _probe_source(pairs) -> str:
+    lines = [
+        'import json, sys',
+        'failures = []',
+    ]
+    for module, name in pairs:
+        stmt = f'from {module} import {name}' if name else f'import {module}'
+        lines += [
+            'try:',
+            f'    {stmt}',
+            'except BaseException as exc:',
+            '    failures.append({'
+            f'"stmt": {stmt!r}, '
+            '"error": f"{type(exc).__name__}: {exc}"})',
+        ]
+    lines.append('json.dump(failures, sys.stdout)')
+    return '\n'.join(lines)
+
+
+def test_eval_import_surface_resolves(tmp_path):
+    pairs, unparseable = _census.harvest_daecore_bindings()
+    assert not unparseable, f'unparseable public eval files: {unparseable}'
+    assert pairs, 'harvest returned nothing — census broken, not surface empty'
+
+    home = tmp_path / 'probe-home'
+    control = tmp_path / 'probe-control'
+    env = {
+        key: os.environ[key]
+        for key in ('SystemRoot', 'PATH', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP')
+        if key in os.environ
+    }
+    env.update({
+        'PYTHONPATH': str(_census.REPO / 'src'),
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'PYTHONIOENCODING': 'utf-8',
+        'HOME': str(home),
+        'USERPROFILE': str(home),
+        'DAECORE_HOME': str(home / '.daecore'),
+        'LOCALAPPDATA': str(control / 'local-app-data'),
+        'XDG_STATE_HOME': str(control / 'xdg-state'),
+        'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK': '1',
+    })
+    # A file, not ``-c``: 200+ generated statements exceed the Windows
+    # command-line length limit (WinError 206).
+    probe = tmp_path / 'probe.py'
+    probe.write_text(_probe_source(sorted(pairs)), encoding='utf-8')
+    result = subprocess.run(
+        [sys.executable, str(probe)],
+        capture_output=True, text=True, timeout=300,
+        cwd=str(_census.REPO), env=env,
+    )
+    assert result.returncode == 0, (
+        f'probe interpreter died: rc={result.returncode}\n{result.stderr[-2000:]}'
+    )
+    failures = json.loads(result.stdout)
+
+    def _optional(failure) -> bool:
+        error = failure['error']
+        if 'No module named' not in error:
+            return False
+        missing = error.split("No module named", 1)[1].strip(" '\"").split('.')[0].strip("'\"")
+        return missing in KNOWN_OPTIONAL_TOPLEVEL
+
+    hard = [f for f in failures if not _optional(f)]
+    assert not hard, (
+        'eval-bound daecore names failed to resolve (frozen surface broken):\n'
+        + '\n'.join(f"  {f['stmt']}  ->  {f['error']}" for f in hard)
+    )

@@ -608,6 +608,35 @@ def _daecore_env_isolation(tmp_path):
             os.environ[k] = v
 
 
+@pytest.fixture(autouse=True)
+def _disarm_mcp_tool_watchdog(_daecore_env_isolation, monkeypatch):
+    """Zero the MCP tool deadline so no in-process test arms the watchdog.
+
+    ``mcp_tool_guard`` resolves the deadline per call; at ``<= 0`` it runs the
+    tool body inline — no worker thread, no ``daecore-timeout-hard-exit-*``
+    watchdog whose ``os._exit(124)`` would kill the whole pytest session with
+    no report. Timeout-behavior tests set their own value via monkeypatch,
+    which applies after this fixture and wins.
+    """
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
+
+
+@pytest.fixture(autouse=True)
+def _no_abandoned_index_writers(_daecore_env_isolation):
+    """Charge abandoned index writers to the test that abandoned them.
+
+    Depends on ``_daecore_env_isolation`` so this teardown runs BEFORE the
+    environment restore: server workers resolve home paths late, so a worker
+    abandoned by this test must finish inside the sandbox it was spawned
+    under, never against the restored environment or a later test's sandbox.
+    """
+    from tests._server_test_helpers import quiesce_abandoned_index_writers
+
+    quiesce_abandoned_index_writers()
+    yield
+    quiesce_abandoned_index_writers()
+
+
 _visited_test_files: set[str] = set()
 
 

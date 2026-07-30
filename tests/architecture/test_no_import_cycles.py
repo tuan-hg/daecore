@@ -1,0 +1,85 @@
+"""Module-level import-cycle ratchet over src/daecore.
+
+Granularity: module-level runtime edges only (typing-only and function-level
+lazy imports excluded — known lazy cycles exist by design, e.g. storage→setup
+and setup→doctor→setup, and are invisible at this granularity on purpose).
+
+Three module-level strongly connected components exist today and are
+deliberate, order-dependent designs:
+- the root/memory/observability ring (package assembly),
+- the CLI package (``cli/__init__`` interleaves imports with registration on
+  purpose; every command module imports back through ``daecore.cli``),
+- the server ring (tools resolve patchable helpers through
+  ``daecore.server`` at call time).
+
+The ratchet: a current component must stay within one baseline component.
+A NEW cycle, or an existing component absorbing new modules, fails — growing
+a cycle is a conscious decision taken in the slice that causes it, with this
+baseline updated in the same change.
+"""
+from __future__ import annotations
+
+from tests.architecture import _census
+
+BASELINE_COMPONENTS = (
+    frozenset({
+        'daecore',
+        'daecore.memory.engine',
+        'daecore.memory.store',
+        'daecore.observability',
+        'daecore.observability.eval_candidates',
+        'daecore.observability.query_log',
+    }),
+    frozenset({
+        'daecore.cli',
+        'daecore.cli.absorb_commands',
+        'daecore.cli.align_commands',
+        'daecore.cli.approval',
+        'daecore.cli.archon_commands',
+        'daecore.cli.backup_commands',
+        'daecore.cli.context_binding_commands',
+        'daecore.cli.daemon_commands',
+        'daecore.cli.discover_commands',
+        'daecore.cli.event_commands',
+        'daecore.cli.forget_commands',
+        'daecore.cli.info_commands',
+        'daecore.cli.inspect_commands',
+        'daecore.cli.maintenance_commands',
+        'daecore.cli.memory_commands',
+        'daecore.cli.native_import_commands',
+        'daecore.cli.parser',
+        'daecore.cli.portable_commands',
+        'daecore.cli.prune_commands',
+        'daecore.cli.reconcile_commands',
+        'daecore.cli.relocate_commands',
+        'daecore.cli.restart_commands',
+        'daecore.cli.retrieval_commands',
+        'daecore.cli.setup_commands',
+        'daecore.cli.ui_commands',
+        'daecore.cli.update_commands',
+        'daecore.cli.use_commands',
+        'daecore.cli.verify_commands',
+    }),
+    frozenset({
+        'daecore.server',
+        'daecore.server.lifecycle',
+        'daecore.server.tools.admin',
+        'daecore.server.tools.correction',
+        'daecore.server.tools.memory',
+        'daecore.server.watcher',
+    }),
+)
+
+
+def test_no_new_module_level_cycles():
+    graph = _census.module_level_import_graph()
+    components = _census.strongly_connected_components(graph)
+    escaped = [
+        sorted(component)
+        for component in components
+        if not any(component <= baseline for baseline in BASELINE_COMPONENTS)
+    ]
+    assert not escaped, (
+        'new module-level import cycle (or an existing one grew) — decide it '
+        f'consciously and update the baseline in the same slice:\n{escaped}'
+    )
