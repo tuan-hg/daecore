@@ -390,6 +390,302 @@ def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
     assert released == [True]
 
 
+def _stop_helper_seams(
+    monkeypatch,
+    tmp_path,
+    *,
+    tcp_alive=True,
+    pid=4242,
+    terminate_ok=True,
+    tcp_down_ok=True,
+    process_exit_ok=True,
+):
+    """Wire `_stop_daemon_for_lifecycle`'s launcher seams; return the call log."""
+    from daecore.daemon import lifecycle_gate
+    from daecore.scripts import mcp_launcher
+
+    calls: dict = {'tcp_down': []}
+    lease = SimpleNamespace(release=lambda: calls.setdefault('released', True))
+    monkeypatch.setattr(
+        lifecycle_gate,
+        "acquire_lifecycle_lease",
+        lambda *_args, **_kwargs: SimpleNamespace(lease=lease, decision=None),
+    )
+    monkeypatch.setattr(
+        mcp_launcher,
+        "_resolve_daemon_url",
+        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+    )
+    monkeypatch.setattr(
+        mcp_launcher, "_tcp_alive", lambda *_args, **_kwargs: tcp_alive
+    )
+    monkeypatch.setattr(
+        mcp_launcher, "_read_daemon_health", lambda *_args: {"service": "daecore"}
+    )
+    monkeypatch.setattr(mcp_launcher, "_health_claims_daecore", lambda _health: True)
+    monkeypatch.setattr(mcp_launcher, "_pidfile_claims_daemon", lambda *_args: True)
+    monkeypatch.setattr(mcp_launcher, "_request_daemon_replace", lambda *_args: True)
+    monkeypatch.setattr(mcp_launcher, "_pidfile_daemon_pid", lambda *_args: pid)
+    monkeypatch.setattr(mcp_launcher, "_terminate_pid", lambda _pid: terminate_ok)
+    monkeypatch.setattr(
+        mcp_launcher,
+        "_wait_for_tcp_down",
+        lambda *args: (calls['tcp_down'].append(args), tcp_down_ok)[1],
+    )
+    monkeypatch.setattr(
+        mcp_launcher,
+        "_wait_for_process_down",
+        lambda *args: (calls.setdefault('process_down', []).append(args),
+                       process_exit_ok)[1],
+    )
+    monkeypatch.setattr(mcp_launcher, "_pidfile_path", lambda: tmp_path / "daemon.pid")
+    return calls
+
+
+def test_stop_helper_accepts_a_down_port_when_terminate_was_unconfirmed(
+    tmp_path, monkeypatch,
+):
+    # The reported incident: TerminateProcess was issued, the loaded host did
+    # not surface the exit inside the poll budget, and the daemon died moments
+    # later. The endpoint is the contract an operator can observe, so a port
+    # that reached the stopped state — with the process exit then CONFIRMED
+    # under its own budget — is a successful stop, reported honestly as
+    # slow-to-exit rather than as a failure.
+    (tmp_path / "daemon.pid").write_text("{}", encoding="utf-8")
+    calls = _stop_helper_seams(monkeypatch, tmp_path, terminate_ok=False)
+
+    result = daemon_commands._stop_daemon_for_lifecycle()
+
+    assert result.status == "stopped"
+    assert "is down" in result.detail
+    assert "4242" in result.detail and "exited after" in result.detail
+    assert not (tmp_path / "daemon.pid").exists()
+    assert calls.get("released") is True
+    # The degraded path must widen its budget, not reuse the window that just
+    # lost the race.
+    (probe,) = calls["tcp_down"]
+    assert probe == (
+        "127.0.0.1", 7424, daemon_commands._DEGRADED_TCP_DOWN_TIMEOUT_SEC,
+    )
+    # ...and the pidfile unlink is licensed by a confirmed process exit.
+    (exit_probe,) = calls["process_down"]
+    assert exit_probe == (
+        4242, daemon_commands._DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
+    )
+
+
+def test_stop_helper_keeps_pidfile_and_errors_when_the_process_never_exits(
+    tmp_path, monkeypatch,
+):
+    # Port freed, process stuck: reporting 'stopped' here would exit 0 with a
+    # live daemon, and clearing the pidfile would discard the only remaining
+    # handle on it. The stop must surface an error naming the pid.
+    (tmp_path / "daemon.pid").write_text("{}", encoding="utf-8")
+    calls = _stop_helper_seams(
+        monkeypatch, tmp_path, terminate_ok=False, process_exit_ok=False,
+    )
+
+    result = daemon_commands._stop_daemon_for_lifecycle()
+
+    assert result.status == "error"
+    assert "4242" in result.detail and "did not exit" in result.detail
+    assert "pidfile was kept" in result.detail
+    assert (tmp_path / "daemon.pid").exists()
+    assert calls.get("released") is True
+
+
+def test_stop_helper_confirmed_terminate_skips_the_process_exit_poll(
+    tmp_path, monkeypatch,
+):
+    calls = _stop_helper_seams(monkeypatch, tmp_path)
+
+    result = daemon_commands._stop_daemon_for_lifecycle()
+
+    assert result.status == "stopped"
+    assert "process_down" not in calls
+
+
+def test_stop_helper_errors_naming_both_facts_when_the_port_stays_bound(
+    tmp_path, monkeypatch,
+):
+    calls = _stop_helper_seams(
+        monkeypatch, tmp_path, terminate_ok=False, tcp_down_ok=False,
+    )
+
+    result = daemon_commands._stop_daemon_for_lifecycle()
+
+    assert result.status == "error"
+    assert "did not terminate" in result.detail
+    assert "still reachable" in result.detail
+    assert "4242" in result.detail
+    assert calls.get("released") is True
+
+
+def test_stop_helper_confirmed_terminate_keeps_the_default_probe_budget(
+    tmp_path, monkeypatch,
+):
+    # Kills a mutant that widens the wait unconditionally: only the degraded
+    # path pays the longer wall-clock cost.
+    calls = _stop_helper_seams(monkeypatch, tmp_path)
+
+    result = daemon_commands._stop_daemon_for_lifecycle()
+
+    assert result.status == "stopped"
+    assert "tearing down" not in result.detail
+    assert calls["tcp_down"] == [("127.0.0.1", 7424)]
+
+
+def test_stop_helper_clears_a_stale_pidfile_when_the_daemon_is_absent(
+    tmp_path, monkeypatch,
+):
+    # A pidfile outliving its daemon is poison: pids are reused, so a later
+    # lifecycle command can read it, find the recycled pid alive, and treat an
+    # unrelated process as the daemon.
+    from daecore.scripts import mcp_launcher
+
+    pidfile = tmp_path / "daemon.pid"
+    pidfile.write_text('{"pid": 4242, "host": "127.0.0.1", "port": 7424}', "utf-8")
+    _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
+    monkeypatch.setattr(mcp_launcher, "_process_alive", lambda _pid: False)
+
+    result = daemon_commands._stop_daemon_for_lifecycle()
+
+    assert result.status == "absent"
+    assert not pidfile.exists()
+
+
+def test_stop_helper_leaves_a_pidfile_whose_process_still_runs(
+    tmp_path, monkeypatch,
+):
+    # Only a pid PROVEN dead may be cleared. A live process behind an
+    # unreachable port is a diagnosis an operator still needs.
+    from daecore.scripts import mcp_launcher
+
+    pidfile = tmp_path / "daemon.pid"
+    pidfile.write_text('{"pid": 4242, "host": "127.0.0.1", "port": 7424}', "utf-8")
+    _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
+    monkeypatch.setattr(mcp_launcher, "_process_alive", lambda _pid: True)
+
+    result = daemon_commands._stop_daemon_for_lifecycle()
+
+    assert result.status == "absent"
+    assert pidfile.exists()
+
+
+def test_disable_partial_failure_states_that_the_sentinel_already_holds(
+    tmp_path, monkeypatch, capsys,
+):
+    # The sentinel leg runs first and is durable. A bare "daemon pid X did not
+    # terminate" reads as "disable did not work" and invites a retry of
+    # something already done, so the verdict has to name the half that holds.
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.is_disabled",
+        lambda **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.disable",
+        lambda **_kwargs: [_sentinel_result(tmp_path, status="created")],
+    )
+    monkeypatch.setattr(
+        daemon_commands,
+        "_stop_daemon_for_lifecycle",
+        lambda: _daemon_result("error", "daemon pid 34584 did not terminate"),
+        raising=False,
+    )
+
+    code = daemon_commands.cmd_disable(_args(tmp_path))
+
+    rendered = capsys.readouterr().out
+    assert code == exit_codes.FAILED
+    assert "daemon pid 34584 did not terminate" in rendered
+    assert "the disabled sentinel is in place" in rendered
+    assert "fenced" in rendered
+    assert "only live-process shutdown is unconfirmed" in rendered
+
+
+def test_disable_retry_partial_failure_also_states_the_sentinel_holds(
+    tmp_path, monkeypatch, capsys,
+):
+    # The likelier path after the incident: the operator re-runs `disable`,
+    # the sentinel needs no change, and only the daemon leg fails again. That
+    # lands on the flat renderer, not the rail.
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.is_disabled",
+        lambda **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.disable",
+        lambda **_kwargs: [_sentinel_result(tmp_path, status="noop")],
+    )
+    monkeypatch.setattr(
+        daemon_commands,
+        "_stop_daemon_for_lifecycle",
+        lambda: _daemon_result("error", "daemon remained reachable"),
+        raising=False,
+    )
+
+    code = daemon_commands.cmd_disable(_args(tmp_path))
+
+    rendered = capsys.readouterr().out
+    assert code == exit_codes.FAILED
+    assert "daemon reconciliation failed" in rendered
+    assert "the disabled sentinel is in place" in rendered
+
+
+def test_sentinel_failure_does_not_claim_the_state_holds(
+    tmp_path, monkeypatch, capsys,
+):
+    # Kills a mutant that appends the reassurance unconditionally: when the
+    # sentinel write itself failed, nothing is fenced and saying so would be
+    # the opposite of the lie this note exists to remove.
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.is_disabled",
+        lambda **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.disable",
+        lambda **_kwargs: [_sentinel_result(tmp_path, status="error")],
+    )
+    monkeypatch.setattr(
+        daemon_commands,
+        "_stop_daemon_for_lifecycle",
+        lambda: _daemon_result("error", "daemon remained reachable"),
+        raising=False,
+    )
+
+    code = daemon_commands.cmd_disable(_args(tmp_path))
+
+    rendered = capsys.readouterr().out
+    assert code == exit_codes.FAILED
+    assert "the disabled sentinel is in place" not in rendered
+
+
+def test_enable_partial_failure_states_the_sentinel_is_removed(
+    tmp_path, monkeypatch, capsys,
+):
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.is_disabled",
+        lambda **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.enable",
+        lambda **_kwargs: [_sentinel_result(tmp_path, status="removed")],
+    )
+    monkeypatch.setattr(
+        daemon_commands,
+        "_start_daemon_for_lifecycle",
+        lambda: _daemon_result("error", "did not become healthy"),
+        raising=False,
+    )
+
+    code = daemon_commands.cmd_enable(_args(tmp_path))
+
+    rendered = capsys.readouterr().out
+    assert code == exit_codes.FAILED
+    assert "the disabled sentinel is removed" in rendered
+    assert "unfenced" in rendered
+
+
 def test_start_helper_spawns_and_verifies_daemon(monkeypatch):
     from daecore.daemon import spawn_guard
     from daecore.scripts import mcp_launcher

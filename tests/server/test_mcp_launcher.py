@@ -310,7 +310,7 @@ def test_process_alive_treats_windows_access_denied_as_alive(monkeypatch, tmp_pa
     monkeypatch.setattr(launcher.os, "name", "nt")
     monkeypatch.setattr(
         launcher,
-        "_windows_process_handle_with_error",
+        "_windows_liveness_handle_with_error",
         lambda pid: (None, 5),
     )
 
@@ -323,11 +323,46 @@ def test_process_alive_rejects_missing_windows_process(monkeypatch, tmp_path):
     monkeypatch.setattr(launcher.os, "name", "nt")
     monkeypatch.setattr(
         launcher,
-        "_windows_process_handle_with_error",
+        "_windows_liveness_handle_with_error",
         lambda pid: (None, 87),
     )
 
     assert not launcher._process_alive(123)
+
+
+def test_process_alive_keeps_undecidable_wait_on_the_alive_side(
+    monkeypatch, tmp_path,
+):
+    # WAIT_FAILED (or any unrecognised wait result) proves nothing. Reporting
+    # dead there would let a second daemon spawn past the pidfile ownership
+    # check; reporting alive only costs another wait.
+    launcher = load_launcher(monkeypatch, tmp_path)
+
+    monkeypatch.setattr(launcher.os, "name", "nt")
+    monkeypatch.setattr(
+        launcher, "_windows_liveness_handle_with_error", lambda pid: (1234, 0),
+    )
+    monkeypatch.setattr(launcher, "_close_windows_handle", lambda _handle: None)
+    monkeypatch.setattr(launcher, "_windows_process_object_exited", lambda _h: None)
+
+    assert launcher._process_alive(123)
+
+
+def test_process_executable_keeps_the_query_only_access_mask(monkeypatch, tmp_path):
+    # The liveness path widened its mask to add SYNCHRONIZE. Every other
+    # handle consumer must keep asking for only what it reads.
+    launcher = load_launcher(monkeypatch, tmp_path)
+    requested: list[int] = []
+
+    monkeypatch.setattr(launcher.os, "name", "nt")
+    monkeypatch.setattr(
+        launcher,
+        "_open_windows_process",
+        lambda pid, access: (requested.append(access), (None, 87))[1],
+    )
+
+    assert launcher._process_executable(123) is None
+    assert requested == [launcher._PROCESS_QUERY_LIMITED_INFORMATION]
 
 
 def test_update_lock_pid_is_alive_true_for_self(monkeypatch, tmp_path):
@@ -1455,3 +1490,44 @@ def test_spawn_daemon_detached_sends_stderr_to_boot_log(monkeypatch, tmp_path):
     text = launcher._daemon_boot_log_path().read_text(encoding="utf-8")
     assert text.startswith("--- spawn ")
     assert "serve" in text
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process-object semantics")
+def test_process_alive_rejects_exited_process_whose_handle_is_still_open(
+    monkeypatch, tmp_path,
+):
+    """An exited process whose handle is still held must read as dead.
+
+    Windows keeps the process object -- and therefore the pid -- valid for as
+    long as any handle to it stays open, so ``OpenProcess`` still succeeds
+    after the process has exited. Handle-openability is therefore not
+    liveness: a process that already ran to completion reads as alive under
+    that test. ``Popen`` holds its process handle past ``wait()``, which
+    reproduces the state exactly.
+    """
+    launcher = load_launcher(monkeypatch, tmp_path)
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        proc.wait(timeout=60)
+        assert proc.returncode is not None
+        # `proc` stays referenced, so the parent-side handle is still open.
+        assert launcher._process_alive(proc.pid) is False
+    finally:
+        proc.kill()
+        proc.wait(timeout=60)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process-object semantics")
+def test_process_alive_accepts_running_process(monkeypatch, tmp_path):
+    """The real Windows liveness path answers True for a live process."""
+    launcher = load_launcher(monkeypatch, tmp_path)
+
+    assert launcher._process_alive(os.getpid()) is True
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process-object semantics")
+def test_process_alive_rejects_pid_that_cannot_exist(monkeypatch, tmp_path):
+    """A pid far outside the allocatable range never opens, so it reads dead."""
+    launcher = load_launcher(monkeypatch, tmp_path)
+
+    assert launcher._process_alive(0x7FFFFFFC) is False

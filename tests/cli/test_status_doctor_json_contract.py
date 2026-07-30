@@ -106,9 +106,17 @@ def test_status_json_daemon_running_envelope_and_exit_zero():
         'age_seconds': None,
         'detail': None,
     }
-    assert obj['user'] == {'disabled': False, 'sentinel_path': str(Path('/home/.daecore/disabled'))}
+    # `sentinel_state` is the tri-state the gates actually read: status must
+    # be able to NAME an unreadable sentinel instead of reporting 'enabled'
+    # while every gated surface fails closed on the same probe.
+    assert obj['user'] == {
+        'disabled': False,
+        'sentinel_path': str(Path('/home/.daecore/disabled')),
+        'sentinel_state': 'enabled',
+    }
     assert obj['project'] == {
-        'disabled': None, 'sentinel_path': None, 'project_root': str(Path.cwd()),
+        'disabled': None, 'sentinel_path': None, 'sentinel_state': None,
+        'project_root': str(Path.cwd()),
     }
     assert obj['daecore_home'] == str(Path('/home/.daecore'))
     assert obj['memory_store_present'] is True

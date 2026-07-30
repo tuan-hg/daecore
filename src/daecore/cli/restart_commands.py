@@ -17,6 +17,19 @@ import sys
 from daecore import term
 from daecore.cli import exit_codes
 
+#: Wait budget for the port going down after termination could not be
+#: confirmed. A host slow enough to lose the process-exit race is slow enough
+#: that the default probe window is the wrong thing to judge it by.
+_DEGRADED_TCP_DOWN_TIMEOUT_SEC = 15.0
+
+#: Exit budget for the PROCESS after its port already went down. The port
+#: going down proves the listener is gone, not the process: a replacement
+#: spawned beside a still-live daemon races it for the store and index, with
+#: the survivor no longer tracked by any pidfile. Teardown on a loaded host
+#: takes seconds; a process still alive after this budget is stuck, and stuck
+#: is a failure the operator must see, never a caveat.
+_DEGRADED_PROCESS_EXIT_TIMEOUT_SEC = 10.0
+
 
 def _fingerprint_tag(payload: dict | None) -> str:
     if not isinstance(payload, dict):
@@ -62,6 +75,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         _spawn_and_wait_with_backoff,
         _tcp_alive,
         _terminate_pid,
+        _wait_for_process_down,
         _wait_for_tcp_down,
     )
 
@@ -85,6 +99,10 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     term.step('info', 'running', detail=_fingerprint_tag(old_health), stream=sys.stdout)
 
     t_start = time.monotonic()
+    # A process that outlived its own termination poll is the one fact a
+    # successful restart still owes the operator: the rail collapses its
+    # intermediate lines on success, so the caveat has to ride the verdict.
+    lingering_pid: int | None = None
 
     if _tcp_alive(host, port):
         # Termination needs PROOF the port belongs to this process: either the health
@@ -115,18 +133,48 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                     'no live pidfile claims this port; ownership depends on the '
                     'port reaching the stopped state'
                 )
-            if pid is not None and not _terminate_pid(pid):
-                step.stop('fail', detail='did not terminate')
-                term.step(
-                    'fail', f'daemon pid {pid} did not terminate',
-                    detail='the existing daemon state is unchanged', stream=sys.stderr,
+            # A termination the poll budget could not confirm is not yet a
+            # reason to abandon the restart: rebinding needs the port free,
+            # and a loaded host can release the listener well before the
+            # process finishes tearing down. Ask the port with a wider budget
+            # and let it settle the verdict.
+            terminated = pid is None or _terminate_pid(pid)
+            if not terminated:
+                lingering_pid = pid
+                stop_detail = (
+                    f'pid {pid} exited after its own termination poll timed '
+                    'out; the exit was confirmed before any replacement spawned'
                 )
-                return exit_codes.FAILED
-            if not _wait_for_tcp_down(host, port):
+            port_down = (
+                _wait_for_tcp_down(host, port)
+                if terminated
+                else _wait_for_tcp_down(host, port, _DEGRADED_TCP_DOWN_TIMEOUT_SEC)
+            )
+            if not port_down:
                 step.stop('fail', detail='port still bound')
                 term.step(
-                    'fail', f'{host}:{port} is still bound after termination',
+                    'fail',
+                    f'{host}:{port} is still bound after termination'
+                    + ('' if terminated else f' and daemon pid {pid} did not terminate'),
                     detail='another process may own the port; no replacement was spawned',
+                    stream=sys.stderr,
+                )
+                return exit_codes.FAILED
+            if not terminated and not _wait_for_process_down(
+                pid, _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
+            ):
+                # The port settled but the process did not: this is the one
+                # shape where proceeding would leave two daemons against the
+                # same store with the survivor untracked. The pidfile stays —
+                # it is the only remaining handle on that process.
+                step.stop('fail', detail=f'pid {pid} is still alive')
+                term.step(
+                    'fail',
+                    f'daemon pid {pid} released {host}:{port} but did not exit',
+                    detail=(
+                        'no replacement was spawned and the pidfile was kept; '
+                        f'stop pid {pid} manually, then re-run `daecore restart`'
+                    ),
                     stream=sys.stderr,
                 )
                 return exit_codes.FAILED
@@ -169,14 +217,23 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         'connected hosts reattach through their relay on the next tool call'
     )
     term.step('info', _reattach_note, stream=sys.stdout)
-    if finish:
-        flow.finish(
-            'ready',
-            detail=(
-                f'restarted in {elapsed:.1f}s; connected relays reattach on the '
-                'next tool call'
-            ),
+    if lingering_pid is not None:
+        term.step(
+            'info', f'old pid {lingering_pid} was slow to exit',
+            detail='its exit was confirmed before the replacement spawned',
+            stream=sys.stdout,
         )
+    if finish:
+        detail = (
+            f'restarted in {elapsed:.1f}s; connected relays reattach on the '
+            'next tool call'
+        )
+        if lingering_pid is not None:
+            detail += (
+                f'; old pid {lingering_pid} was slow to exit (exit confirmed '
+                'before the replacement spawned)'
+            )
+        flow.finish('ready', detail=detail)
     return exit_codes.OK
 
 

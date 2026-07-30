@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -149,6 +150,167 @@ class ScopeCompositionTests(_SentinelTestBase):
             lifecycle.enable(scope='all')
 
 
+class SentinelStateTests(_SentinelTestBase):
+    """Three-state probe: enabled / disabled / indeterminate.
+
+    The CLI dispatch gate fails closed on ``indeterminate``, so the probe must
+    distinguish "the sentinel is absent" from "the filesystem would not say" —
+    the distinction ``Path.exists()`` swallows.
+    """
+
+    def test_state_enabled_when_absent(self) -> None:
+        self.assertEqual(lifecycle.sentinel_state(scope='user'), 'enabled')
+
+    def test_state_disabled_when_present(self) -> None:
+        lifecycle.disable(scope='user')
+        self.assertEqual(lifecycle.sentinel_state(scope='user'), 'disabled')
+
+    def test_state_indeterminate_on_permission_fault(self) -> None:
+        with mock.patch.object(Path, 'stat', side_effect=PermissionError('locked')):
+            self.assertEqual(lifecycle.sentinel_state(scope='user'), 'indeterminate')
+
+    def test_parent_that_is_a_file_reads_as_enabled(self) -> None:
+        # `.daecore` existing as a FILE means the sentinel path cannot exist —
+        # that is a definite "not fenced", not an unreadable one.
+        (self._project_root / '.daecore').write_text('not a dir', encoding='utf-8')
+        self.assertEqual(
+            lifecycle.sentinel_state(scope='project', project_root=self._project_root),
+            'enabled',
+        )
+
+    def test_is_disabled_reads_indeterminate_as_false(self) -> None:
+        # The boolean view stays tolerant for display/stay-quiet callers
+        # (status rendering, transition UX); serving-path gates use the
+        # tri-state probes and fail closed — pinned in
+        # ServingPathFailClosedTests below.
+        with mock.patch.object(Path, 'stat', side_effect=PermissionError('locked')):
+            self.assertFalse(lifecycle.is_disabled(scope='user'))
+
+    def test_any_disabled_wins_over_indeterminate(self) -> None:
+        def fake_state(*, scope, project_root=None):
+            return {'user': 'disabled', 'project': 'indeterminate'}[scope]
+
+        with mock.patch.object(lifecycle, 'sentinel_state', side_effect=fake_state):
+            self.assertEqual(
+                lifecycle.sentinel_state_any(project_root=self._project_root),
+                'disabled',
+            )
+
+    def test_any_indeterminate_wins_over_enabled(self) -> None:
+        # One unreadable scope means the fence cannot be ruled out by the
+        # scope that read cleanly.
+        def fake_state(*, scope, project_root=None):
+            return {'user': 'enabled', 'project': 'indeterminate'}[scope]
+
+        with mock.patch.object(lifecycle, 'sentinel_state', side_effect=fake_state):
+            self.assertEqual(
+                lifecycle.sentinel_state_any(project_root=self._project_root),
+                'indeterminate',
+            )
+
+    def test_any_enabled_when_both_scopes_read_clean(self) -> None:
+        self.assertEqual(
+            lifecycle.sentinel_state_any(project_root=self._project_root),
+            'enabled',
+        )
+
+
+class ServingPathFailClosedTests(_SentinelTestBase):
+    """The spawn/serve gates refuse on an unreadable sentinel.
+
+    The daemon those gates admit serves mutation tools and runs entry-path
+    forget sweeps, so 'the fence cannot be ruled out' must refuse the spawn
+    — the CLI dispatch gate's posture, extended to the launcher, the native
+    relay, the daemon spawn guard, and the stdio transport. Each refusal
+    names the fault distinctly from a deliberate disable.
+    """
+
+    def _unreadable(self):
+        return mock.patch.object(Path, 'stat', side_effect=PermissionError('locked'))
+
+    def test_spawn_guard_refuses_retryably_on_unreadable_sentinel(self) -> None:
+        from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
+
+        with self._unreadable():
+            decision = user_disabled_spawn_refusal()
+        self.assertIsNotNone(decision)
+        self.assertTrue(decision.active)
+        self.assertTrue(decision.retryable, 'a transient I/O fault clears on retry')
+        self.assertIn('failing closed', decision.reason)
+
+    def test_spawn_guard_still_refuses_terminally_on_a_real_sentinel(self) -> None:
+        from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
+
+        lifecycle.disable(scope='user')
+        decision = user_disabled_spawn_refusal()
+        self.assertIsNotNone(decision)
+        self.assertFalse(decision.retryable)
+
+    def test_spawn_guard_admits_when_the_probe_reads_clean(self) -> None:
+        from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
+
+        self.assertIsNone(user_disabled_spawn_refusal())
+
+    def test_launcher_exits_cleanly_and_names_the_fault(self) -> None:
+        import contextlib
+        import io
+
+        from daecore.scripts import mcp_launcher
+
+        err = io.StringIO()
+        with self._unreadable(), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as ctx:
+                mcp_launcher._exit_if_lifecycle_disabled()
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertIn('failing closed', err.getvalue())
+        # The reconnect-respawn boolean fails closed through the same probe.
+        with self._unreadable():
+            self.assertTrue(mcp_launcher._lifecycle_disabled())
+
+    def test_relay_native_probe_mirrors_the_tri_state(self) -> None:
+        from daecore.scripts import mcp_relay
+
+        self.assertEqual(mcp_relay._native_lifecycle_state(), 'enabled')
+        with self._unreadable():
+            self.assertEqual(mcp_relay._native_lifecycle_state(), 'indeterminate')
+            self.assertTrue(mcp_relay._native_lifecycle_disabled())
+        lifecycle.disable(scope='user')
+        self.assertEqual(mcp_relay._native_lifecycle_state(), 'disabled')
+
+    def test_stdio_transport_never_boots_on_an_unreadable_sentinel(self) -> None:
+        import contextlib
+        import io
+
+        from daecore.server import transport
+
+        err = io.StringIO()
+        with mock.patch.object(transport, '_common_boot') as boot, \
+                mock.patch.object(transport, '_server_mod') as server_mod, \
+                self._unreadable(), contextlib.redirect_stderr(err):
+            transport.run_stdio()
+        boot.assert_not_called()
+        server_mod.assert_not_called()
+        self.assertIn('failing closed', err.getvalue())
+
+    def test_stdio_transport_never_boots_while_disabled(self) -> None:
+        import contextlib
+        import io
+        import os
+
+        from daecore.server import transport
+
+        lifecycle.disable(scope='user')
+        err = io.StringIO()
+        with mock.patch.object(transport, '_common_boot') as boot, \
+                mock.patch.object(transport, '_server_mod') as server_mod, \
+                mock.patch.dict(os.environ, {'CLAUDE_PROJECT_DIR': str(self._project_root)}), \
+                contextlib.redirect_stderr(err):
+            transport.run_stdio()
+        boot.assert_not_called()
+        server_mod.assert_not_called()
+        self.assertIn('disabled by lifecycle sentinel', err.getvalue())
+
+
 class ScopeValidationTests(_SentinelTestBase):
     """Invalid scopes raise; project paths resolve under the project dir."""
 
@@ -178,6 +340,30 @@ class StatusReportTests(_SentinelTestBase):
         report = lifecycle.status()
         self.assertIsNone(report.project_disabled)
         self.assertIsNone(report.project_sentinel)
+        self.assertIsNone(report.project_sentinel_state)
+
+    def test_status_names_an_unreadable_sentinel_instead_of_enabled(self) -> None:
+        # Every gated surface fails closed on this exact probe; status is the
+        # diagnostic their refusals point at, so it must name the fault, not
+        # report a healthy 'enabled' install that contradicts them. The fault
+        # is scoped to the sentinel file so the rest of status() (store
+        # probe) still answers — the realistic ACL-on-one-file shape.
+        real_stat = Path.stat
+
+        def _selective(path, *args, **kwargs):
+            if path.name == 'disabled':
+                raise PermissionError('locked')
+            return real_stat(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'stat', _selective):
+            report = lifecycle.status()
+        self.assertEqual(report.user_sentinel_state, 'indeterminate')
+        self.assertFalse(report.user_disabled)
+        self.assertTrue(
+            any('could not be read' in note for note in report.notes),
+            report.notes,
+        )
+        self.assertTrue(any('FAILING CLOSED' in note for note in report.notes))
 
     def test_status_reports_project_scope_when_root_given(self) -> None:
         lifecycle.disable(scope='project', project_root=self._project_root)

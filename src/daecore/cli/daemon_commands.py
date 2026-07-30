@@ -60,6 +60,16 @@ def _render_lifecycle_results(
                 'fail', 'daemon reconciliation', detail=daemon_result.detail,
                 stream=sys.stdout,
             )
+            # The sentinel leg is durable and already holds; only the live
+            # process is unaccounted for. Saying so keeps a failed retry from
+            # reading as "disable never took effect".
+            term.step(
+                'info', 'lifecycle state',
+                detail=_sentinel_held_note(
+                    'disable' if action == 'disabled' else 'enable'
+                ),
+                stream=sys.stdout,
+            )
             term.summary(
                 f'sentinel already {action}; daemon reconciliation failed',
                 ok=False, stream=sys.stdout,
@@ -146,6 +156,25 @@ def _sentinel_transition_expected(
     )
 
 
+def _sentinel_held_note(action: str) -> str:
+    """State what the written sentinel already guarantees on a partial failure.
+
+    The sentinel leg runs first and is durable. When only the daemon leg
+    fails, a bare process-level error reads as "the command did not work" and
+    invites a second attempt at something already done, so the verdict has to
+    name the half that holds.
+    """
+    if action == 'disable':
+        return (
+            'the disabled sentinel is in place; hooks, MCP, and daemon '
+            'startups are fenced — only live-process shutdown is unconfirmed'
+        )
+    return (
+        'the disabled sentinel is removed; hooks, MCP, and daemon startups '
+        'are unfenced — only the live daemon is unconfirmed'
+    )
+
+
 def _finish_lifecycle_transition(
     flow,
     *,
@@ -159,8 +188,11 @@ def _finish_lifecycle_transition(
         for result in results
         if result.status == 'error'
     ]
+    sentinel_ok = not errors
     if daemon_result is not None and daemon_result.status == 'error':
         errors.append(daemon_result.detail)
+        if sentinel_ok:
+            errors.append(_sentinel_held_note(action))
     if errors:
         flow.finish('failed', detail='; '.join(errors))
         return exit_codes.FAILED
@@ -214,6 +246,41 @@ def _run_lifecycle_transition(
         )
 
 
+#: Wait budget for the port going down after termination could not be
+#: confirmed. A host slow enough to lose the process-exit race is slow enough
+#: that the default probe window is the wrong thing to judge it by.
+_DEGRADED_TCP_DOWN_TIMEOUT_SEC = 15.0
+
+#: Exit budget for the PROCESS after its port already went down. The port
+#: going down proves the listener is gone, not the process; a daemon reported
+#: 'stopped' while provably alive would leave it untracked once the pidfile
+#: clears. Mirrors restart_commands._DEGRADED_PROCESS_EXIT_TIMEOUT_SEC.
+_DEGRADED_PROCESS_EXIT_TIMEOUT_SEC = 10.0
+
+
+def _drop_stale_pidfile(mcp_launcher) -> None:
+    """Remove a pidfile whose recorded process is provably gone.
+
+    A pidfile outliving its daemon is not inert: pids are reused, so a later
+    lifecycle command can read it, find the recycled pid alive, and treat an
+    unrelated process as the daemon. Only a pid proven dead is cleared --
+    anything unreadable or still running is left exactly as found.
+    """
+    try:
+        pidfile = mcp_launcher._read_pidfile()
+        if not pidfile:
+            return
+        pid = int(pidfile["pid"])
+    except (KeyError, TypeError, ValueError, OSError):
+        return
+    if mcp_launcher._process_alive(pid):
+        return
+    try:
+        mcp_launcher._pidfile_path().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _stop_daemon_for_lifecycle() -> DaemonControlResult:
     """Stop the owned singleton and hold off racing daemon startups."""
     from daecore.daemon.lifecycle_gate import (
@@ -244,6 +311,7 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
     try:
         _url, host, port, _explicit_url = mcp_launcher._resolve_daemon_url()
         if not mcp_launcher._tcp_alive(host, port):
+            _drop_stale_pidfile(mcp_launcher)
             return DaemonControlResult('absent', f'{host}:{port} was not running')
 
         health = mcp_launcher._read_daemon_health(host, port)
@@ -257,21 +325,54 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
 
         if health_owned:
             mcp_launcher._request_daemon_replace(host, port)
+        # The contract an operator can observe is the endpoint, not the
+        # process table. A termination that could not be confirmed inside its
+        # own poll budget is therefore not yet a failure: a loaded host can
+        # take longer to tear a process down than to release its listener, so
+        # the port is asked -- with a wider budget -- before any verdict.
         pid = mcp_launcher._pidfile_daemon_pid(host, port)
-        if pid is not None and not mcp_launcher._terminate_pid(pid):
-            return DaemonControlResult(
-                'error',
-                f'daemon pid {pid} did not terminate',
+        terminated = pid is None or mcp_launcher._terminate_pid(pid)
+        port_down = (
+            mcp_launcher._wait_for_tcp_down(host, port)
+            if terminated
+            else mcp_launcher._wait_for_tcp_down(
+                host, port, _DEGRADED_TCP_DOWN_TIMEOUT_SEC
             )
-        if not mcp_launcher._wait_for_tcp_down(host, port):
+        )
+        if not port_down:
+            if not terminated:
+                return DaemonControlResult(
+                    'error',
+                    f'daemon pid {pid} did not terminate and {host}:{port} is '
+                    f'still reachable',
+                )
             return DaemonControlResult(
                 'error',
                 f'{host}:{port} remained reachable after shutdown',
+            )
+        if not terminated and not mcp_launcher._wait_for_process_down(
+            pid, _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
+        ):
+            # The port settled but the process did not. Reporting 'stopped'
+            # here would exit 0 with a live daemon, and clearing the pidfile
+            # would discard the only remaining handle on it — the exact state
+            # `_drop_stale_pidfile` promises never to create. The pidfile
+            # stays and the operator gets the pid.
+            return DaemonControlResult(
+                'error',
+                f'daemon pid {pid} released {host}:{port} but did not exit; '
+                f'the pidfile was kept — stop pid {pid} manually, then re-run',
             )
         try:
             mcp_launcher._pidfile_path().unlink(missing_ok=True)
         except OSError:
             pass
+        if not terminated:
+            return DaemonControlResult(
+                'stopped',
+                f'{host}:{port} is down; pid {pid} exited after its own '
+                f'termination poll timed out',
+            )
         return DaemonControlResult('stopped', f'{host}:{port} is down')
     except Exception as exc:  # noqa: BLE001 - convert process faults to CLI state
         return DaemonControlResult(
@@ -668,10 +769,12 @@ def cmd_status(args):
             'user': {
                 'disabled': report.user_disabled,
                 'sentinel_path': str(report.user_sentinel),
+                'sentinel_state': report.user_sentinel_state,
             },
             'project': {
                 'disabled': report.project_disabled,
                 'sentinel_path': str(report.project_sentinel) if report.project_sentinel else None,
+                'sentinel_state': report.project_sentinel_state,
                 'project_root': str(project_root),
             },
             'daecore_home': str(report.daecore_home),
@@ -741,10 +844,18 @@ def cmd_status(args):
     # One aligned block; a deliberately disabled scope is an operator choice,
     # not a failure — it renders as plain state, with the re-enable action as
     # a single hint below. Sentinel paths stay in --json (diagnostic detail).
+    def _scope_cell(state):
+        # An unreadable sentinel must render as the fault it is: every gated
+        # surface is failing closed on this exact probe, so 'enabled' here
+        # would contradict the refusals that point at this command.
+        if state == 'indeterminate':
+            return 'unreadable — failing closed'
+        return 'disabled' if state == 'disabled' else 'enabled'
+
     env_rows = [
         ('home', str(report.daecore_home)),
         ('memory store', 'present' if report.memory_store_present else 'absent'),
-        ('user scope', 'disabled' if report.user_disabled else 'enabled'),
+        ('user scope', _scope_cell(report.user_sentinel_state)),
     ]
     # Served generation belongs to the environment panel, not the daemon panel:
     # it is an on-disk property and must render whether or not a daemon is up.
@@ -752,7 +863,9 @@ def cmd_status(args):
         env_rows.append(('generation', _fmt_generation(_generation, _last_flip)))
     project_disabled = report.project_disabled and report.project_sentinel is not None
     if report.project_sentinel is not None:
-        env_rows.append(('project scope', 'disabled' if project_disabled else 'enabled'))
+        env_rows.append(
+            ('project scope', _scope_cell(report.project_sentinel_state)),
+        )
     term.panel('environment', env_rows, stream=sys.stdout)
     disabled_scopes = [name for name, off in (
         ('user', report.user_disabled), ('project', project_disabled)) if off]

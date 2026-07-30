@@ -383,28 +383,50 @@ def _same_python_environment(executable: str) -> bool:
     return False
 
 
-def _windows_process_handle_with_error(pid: int):
-    """Best-effort Windows process handle plus the OpenProcess error code."""
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_SYNCHRONIZE = 0x00100000
+_WAIT_OBJECT_0 = 0x00000000
+_WAIT_TIMEOUT = 0x00000102
+
+
+def _open_windows_process(pid: int, access: int):
+    """Best-effort Windows process handle plus the OpenProcess error code.
+
+    ``access`` is the caller's exact right set: a handle used only to read a
+    property needs less than one that will be waited on, and each caller keeps
+    the narrowest mask that answers its own question.
+    """
     if os.name != "nt":
         return None, None
     try:
         import ctypes
     except ImportError:
         return None, None
-    process_query_limited_information = 0x1000
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    handle = kernel32.OpenProcess(
-        process_query_limited_information,
-        False,
-        pid,
-    )
+    handle = kernel32.OpenProcess(access, False, pid)
     if handle:
         return handle, 0
     return None, ctypes.get_last_error()
 
 
+def _windows_process_handle_with_error(pid: int):
+    """Query-only Windows process handle plus the OpenProcess error code."""
+    return _open_windows_process(pid, _PROCESS_QUERY_LIMITED_INFORMATION)
+
+
+def _windows_liveness_handle_with_error(pid: int):
+    """Waitable Windows process handle plus the OpenProcess error code.
+
+    SYNCHRONIZE rides along with the query right because deciding liveness
+    requires waiting on the process object, not merely opening it.
+    """
+    return _open_windows_process(
+        pid, _PROCESS_QUERY_LIMITED_INFORMATION | _SYNCHRONIZE
+    )
+
+
 def _windows_process_handle(pid: int):
-    """Best-effort Windows process handle for liveness/executable checks."""
+    """Best-effort Windows process handle for executable lookup."""
     handle, _error = _windows_process_handle_with_error(pid)
     return handle
 
@@ -415,19 +437,52 @@ def _close_windows_handle(handle) -> None:
         ctypes.windll.kernel32.CloseHandle(handle)
 
 
+def _windows_process_object_exited(handle) -> bool | None:
+    """Whether a waitable process handle is signaled (the process exited).
+
+    Returns None when the wait itself could not decide, which the caller must
+    treat as unknown rather than as either verdict.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    result = kernel32.WaitForSingleObject(handle, 0)
+    if result == _WAIT_OBJECT_0:
+        return True
+    if result == _WAIT_TIMEOUT:
+        return False
+    return None
+
+
 def _process_alive(pid: int) -> bool:
-    """Return true when `pid` is currently alive without killing it."""
+    """Return true when `pid` is currently alive without killing it.
+
+    Windows keeps a process object -- and its pid -- valid while any handle to
+    it remains open, so ``OpenProcess`` succeeding proves only that the pid is
+    still addressable, not that the process still runs. The wait below is what
+    separates the two: a signaled process object has already exited.
+
+    Undecidable answers stay on the conservative side and report alive.
+    Reporting a live daemon as dead would let a second one spawn past the
+    pidfile ownership check; reporting a dead one as alive only costs a wait.
+    """
     if pid <= 0:
         return False
     if os.name == "nt":
-        handle, error = _windows_process_handle_with_error(pid)
+        handle, error = _windows_liveness_handle_with_error(pid)
         if not handle:
             # ERROR_ACCESS_DENIED means the process exists but this sandboxed
             # client cannot inspect it. Treat that as live and let the pidfile
             # interpreter/config checks decide whether the daemon is trusted.
             return error == 5
-        _close_windows_handle(handle)
-        return True
+        try:
+            exited = _windows_process_object_exited(handle)
+        finally:
+            _close_windows_handle(handle)
+        return exited is not True
     try:
         os.kill(pid, 0)
         return True
@@ -1033,20 +1088,40 @@ def _render_maintenance_spawn_refusal():
     return refusal
 
 
-def _lifecycle_disabled() -> bool:
-    """True when this launcher is disabled at user or current-project scope."""
-    from daecore.sentinel.lifecycle import is_disabled_any
+def _lifecycle_state() -> str:
+    """Composed disable-sentinel state for this launcher (user + project)."""
+    from daecore.sentinel.lifecycle import sentinel_state_any
 
-    return is_disabled_any(project_root=Path.cwd())
+    try:
+        return sentinel_state_any(project_root=Path.cwd())
+    except Exception:  # noqa: BLE001 — a probe that cannot run is the same ambiguity
+        return 'indeterminate'
+
+
+def _lifecycle_disabled() -> bool:
+    """True when this launcher must not proxy or spawn.
+
+    Indeterminate fails CLOSED: the daemon this launcher would admit serves
+    mutation tools and runs entry-path forget sweeps, so it must not start
+    against a workspace whose fence cannot be ruled out. Recovery stays with
+    the CLI (`daecore status` / `daecore enable`), which keeps its own
+    fail-closed gate and reachable recovery verbs.
+    """
+    return _lifecycle_state() != 'enabled'
 
 
 def _exit_if_lifecycle_disabled() -> None:
-    """Exit cleanly before a disabled launcher can proxy or spawn."""
-    if not _lifecycle_disabled():
+    """Exit cleanly before a disabled (or unreadable) launcher can proxy or spawn."""
+    state = _lifecycle_state()
+    if state == 'enabled':
         return
     print(
         'daecore: disabled by lifecycle sentinel — '
-        'run `daecore enable` to restore. (See `daecore status`.)',
+        'run `daecore enable` to restore. (See `daecore status`.)'
+        if state == 'disabled'
+        else 'daecore: the disable sentinel could not be read — failing '
+        'closed; run `daecore status` and check permissions under the '
+        'Daecore home directory.',
         file=sys.stderr,
     )
     raise SystemExit(0)

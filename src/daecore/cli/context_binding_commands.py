@@ -55,7 +55,16 @@ def _resolve_receipt_key() -> bytes:
     return derive_context_receipt_key(verdict.key)
 
 
-def _emit(stdout: TextIO, payload: Mapping[str, object]) -> None:
+def _emit(stdout: TextIO, payload: Mapping[str, object]) -> bool:
+    """Write one result line; False when the stream is unwritable.
+
+    The bridge is spawned by host adapters, so its stdout can be a closed
+    pipe or an invalid console handle (a ``pythonw`` parent, a torn-down
+    host). A dead stream makes delivery impossible — that is an exit-code
+    outcome, never a traceback into the CLI crash log. ``ValueError`` covers
+    writes to an already-closed stream object; the flush runs here so the
+    failure surfaces now instead of as interpreter-shutdown noise.
+    """
     encoded = (
         json.dumps(dict(payload), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         + "\n"
@@ -70,7 +79,25 @@ def _emit(stdout: TextIO, payload: Mapping[str, object]) -> None:
             sort_keys=True,
             separators=(",", ":"),
         ) + "\n"
-    stdout.write(encoded)
+    try:
+        stdout.write(encoded)
+        stdout.flush()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _emit_result(
+    stdout: TextIO, payload: Mapping[str, object], *, exit_code: int,
+) -> int:
+    """Emit, translating an unwritable stream into a failure exit.
+
+    A lost payload must not exit 0: the spawning adapter reads stdout, and a
+    clean exit with nothing delivered would read as a delivered result.
+    """
+    if not _emit(stdout, payload):
+        return exit_codes.FAILED
+    return exit_code
 
 
 def _delivery_mode(request: ConversationBindRequest) -> str:
@@ -169,24 +196,24 @@ def _handoff_ack_payload(
             observed_at=value["observed_at"],
         )
     except Exception:  # noqa: BLE001 — acknowledgement errors stay content-free
-        _emit(
+        return _emit_result(
             stdout,
             {
                 "schema_version": HANDOFF_RESULT_SCHEMA_VERSION,
                 "ok": False,
                 "code": "handoff-not-recorded",
             },
+            exit_code=exit_codes.FAILED,
         )
-        return exit_codes.FAILED
-    _emit(
+    return _emit_result(
         stdout,
         {
             "schema_version": HANDOFF_RESULT_SCHEMA_VERSION,
             "ok": True,
             "handoff_status": receipt.last_handoff_status,
         },
+        exit_code=exit_codes.OK,
     )
-    return exit_codes.OK
 
 
 def bind_payload(payload: bytes, *, stdout: TextIO | None = None) -> int:
@@ -204,30 +231,30 @@ def bind_payload(payload: bytes, *, stdout: TextIO | None = None) -> int:
             return _handoff_ack_payload(decoded, stdout=stream)
         request = ConversationBindRequest.from_mapping(decoded)
     except Exception:  # noqa: BLE001 — error output must remain content-free
-        _emit(
+        return _emit_result(
             stream,
             {
                 "schema_version": RESULT_SCHEMA_VERSION,
                 "ok": False,
                 "code": "invalid-request",
             },
+            exit_code=exit_codes.FAILED,
         )
-        return exit_codes.FAILED
 
     if request.raw_host_session_id is None:
         try:
             captured = capture_structured_orientation(request.request_cwd)
         except Exception:  # noqa: BLE001 — host startup remains fail-soft
-            _emit(
+            return _emit_result(
                 stream,
                 _unavailable_payload("orientation-unavailable"),
+                exit_code=exit_codes.OK,
             )
-            return exit_codes.OK
-        _emit(
+        return _emit_result(
             stream,
             _degraded_payload(captured, codes=("session-identity-unavailable",)),
+            exit_code=exit_codes.OK,
         )
-        return exit_codes.OK
 
     try:
         key = _resolve_receipt_key()
@@ -235,19 +262,19 @@ def bind_payload(payload: bytes, *, stdout: TextIO | None = None) -> int:
         try:
             captured = capture_structured_orientation(request.request_cwd)
         except Exception:  # noqa: BLE001 — no key and no orientation
-            _emit(
+            return _emit_result(
                 stream,
                 _unavailable_payload(
                     "orientation-unavailable",
                     "receipt-key-unavailable",
                 ),
+                exit_code=exit_codes.OK,
             )
-            return exit_codes.OK
-        _emit(
+        return _emit_result(
             stream,
             _degraded_payload(captured, codes=("receipt-key-unavailable",)),
+            exit_code=exit_codes.OK,
         )
-        return exit_codes.OK
 
     capture_started_at = _now_utc()
     captured: CapturedOrientation | None = None
@@ -282,11 +309,11 @@ def bind_payload(payload: bytes, *, stdout: TextIO | None = None) -> int:
         try:
             captured = capture_structured_orientation(request.request_cwd)
         except Exception:  # noqa: BLE001 — host startup remains fail-soft
-            _emit(
+            return _emit_result(
                 stream,
                 _unavailable_payload("orientation-unavailable"),
+                exit_code=exit_codes.OK,
             )
-            return exit_codes.OK
 
     try:
         prepared = prepare_receipt_identity(
@@ -317,14 +344,14 @@ def bind_payload(payload: bytes, *, stdout: TextIO | None = None) -> int:
             observed_at=_now_utc(),
         )
     except Exception:  # noqa: BLE001 — never leak state/session details
-        _emit(
+        return _emit_result(
             stream,
             _degraded_payload(captured, codes=("receipt-state-unavailable",)),
+            exit_code=exit_codes.OK,
         )
-        return exit_codes.OK
 
     if not result.snapshot_accepted:
-        _emit(
+        return _emit_result(
             stream,
             {
                 "schema_version": RESULT_SCHEMA_VERSION,
@@ -343,10 +370,10 @@ def bind_payload(payload: bytes, *, stdout: TextIO | None = None) -> int:
                 "capsule": None,
                 "retained_receipts": result.retained_receipts,
             },
+            exit_code=exit_codes.OK,
         )
-        return exit_codes.OK
 
-    _emit(
+    return _emit_result(
         stream,
         {
             "schema_version": RESULT_SCHEMA_VERSION,
@@ -368,8 +395,8 @@ def bind_payload(payload: bytes, *, stdout: TextIO | None = None) -> int:
             ),
             "retained_receipts": result.retained_receipts,
         },
+        exit_code=exit_codes.OK,
     )
-    return exit_codes.OK
 
 
 def _stdin_bytes(stdin: BinaryIO) -> bytes:

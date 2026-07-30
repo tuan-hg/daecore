@@ -130,16 +130,35 @@ def maintenance_artifact_spawn_refusal() -> MaintenanceDecision | None:
 
 
 def user_disabled_spawn_refusal() -> MaintenanceDecision | None:
-    """Return the durable user-scope kill-switch as a spawn refusal."""
-    from daecore.sentinel.lifecycle import is_disabled
+    """Return the durable user-scope kill-switch as a spawn refusal.
 
-    if not is_disabled(scope='user'):
+    Indeterminate fails CLOSED, retryable: the daemon this guard admits
+    serves mutation tools and runs entry-path forget sweeps, so a fence
+    that cannot be ruled out refuses the spawn the same way an unreadable
+    lifecycle control file does in :func:`daemon_spawn_refusal`. A transient
+    I/O fault clears on retry; a durable one is an operator problem
+    `daecore status` names.
+    """
+    from daecore.sentinel.lifecycle import sentinel_state
+
+    state = sentinel_state(scope='user')
+    if state == 'enabled':
         return None
+    if state == 'disabled':
+        return MaintenanceDecision(
+            active=True,
+            operation='disable',
+            retryable=False,
+            reason='Daecore is disabled user-wide; run `daecore enable` to restore it',
+        )
     return MaintenanceDecision(
         active=True,
         operation='disable',
-        retryable=False,
-        reason='Daecore is disabled user-wide; run `daecore enable` to restore it',
+        retryable=True,
+        reason=(
+            'the user-scope disable sentinel could not be read — failing '
+            'closed; run `daecore status` and check Daecore home permissions'
+        ),
     )
 
 

@@ -113,6 +113,44 @@ def test_bind_payload_emits_bounded_capsule_without_raw_identity_or_path(
     assert len(out.getvalue().encode("utf-8")) <= context_binding_commands.MAX_RESULT_BYTES
 
 
+class _BrokenStream:
+    """A stdout whose handle is dead — a ``pythonw`` parent or a closed pipe."""
+
+    def write(self, _data) -> int:
+        raise OSError(22, "Invalid argument")
+
+    def flush(self) -> None:
+        raise OSError(22, "Invalid argument")
+
+
+def test_bind_payload_with_dead_stdout_fails_quietly(tmp_path, monkeypatch) -> None:
+    """An unwritable stdout must become a nonzero exit, never a traceback.
+
+    The bridge is spawned by host adapters; a dead stream means the payload
+    cannot be delivered, and exiting 0 would let the adapter read a lost
+    result as a delivered one. This crash-looped into cli-crash.log before
+    the guard existed.
+    """
+    from daecore.cli import exit_codes
+
+    monkeypatch.setattr(context_binding_commands, "home", lambda: tmp_path)
+    monkeypatch.setattr(context_binding_commands, "_resolve_receipt_key", lambda: b"k" * 32)
+    monkeypatch.setattr(
+        context_binding_commands,
+        "capture_structured_orientation",
+        lambda _cwd: _captured(),
+    )
+
+    # The error path (invalid request) and the success path both emit through
+    # the same guard; neither may raise into dispatch.
+    assert context_binding_commands.bind_payload(
+        b"not json", stdout=_BrokenStream(),
+    ) == exit_codes.FAILED
+    assert context_binding_commands.bind_payload(
+        _payload(), stdout=_BrokenStream(),
+    ) == exit_codes.FAILED
+
+
 def test_missing_session_identity_degrades_without_durable_receipt(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(context_binding_commands, "home", lambda: tmp_path)
     monkeypatch.setattr(context_binding_commands, "_resolve_receipt_key", lambda: b"k" * 32)

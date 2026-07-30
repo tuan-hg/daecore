@@ -16,6 +16,31 @@ _UNSTABLE_JSON_NOTICE = (
 
 _CONFIG_HELP = 'Path to daecore.toml (default: ./daecore.toml)'
 
+_WHILE_DISABLED_FLAG = '--while-disabled'
+
+# Default-deny gate: while a lifecycle sentinel holds Daecore off, only the
+# verbs that report or repair that state itself stay reachable. Everything
+# else — indexing, serving, mutating, host wiring — stops at dispatch, because
+# a kill switch is only as strong as its least-covered entry point. `--help`
+# and the bare screens return before the gate; the MCP stdio path is a
+# separate console script and never reaches this parser at all. The allowlist
+# is LEAF-AWARE: `doctor` and `report` pass only in their read-only modes —
+# their mutating leaves refuse via `_disabled_blocked_leaf` below.
+_DISABLED_ALLOWED_COMMANDS: frozenset[str] = frozenset({
+    'enable',
+    'disable',
+    'status',
+    'version',
+    'report',
+    'doctor',
+})
+
+# The daemon is a cross-workspace singleton, so one project's sentinel must
+# not decide whether it may run: project scope means "stay quiet in this
+# project", never "stop the daemon every other workspace shares". These verbs
+# therefore read user scope alone; everything else composes both scopes.
+_USER_SCOPE_ONLY_COMMANDS: frozenset[str] = frozenset({'serve'})
+
 
 def _unstable_json_help(default: str | None = None) -> str:
     lead = f'Output format (default: {default}).' if default else 'Output format.'
@@ -339,6 +364,15 @@ def build_parser() -> argparse.ArgumentParser:
         '--traceback', '--debug', dest='traceback', action='store_true',
         help='Print the full traceback on an unexpected error (crash '
              'diagnostics only, not verbose logging; or set DAECORE_DEBUG=1).',
+    )
+    # Consumed by _dispatch() BEFORE parsing (it must also reach the delegated
+    # setup/install path, whose resolver stops at the first unknown flag); it is
+    # registered here so `--help` documents it.
+    parser.add_argument(
+        _WHILE_DISABLED_FLAG, dest='while_disabled', action='store_true',
+        help='Run the command even while Daecore is disabled by a lifecycle '
+             'sentinel. Without it, commands other than enable/disable/status/'
+             'version/report/doctor refuse while disabled.',
     )
     show_dev = _show_dev_commands()
     # parser_class propagates the suggestion-aware error() to first-level
@@ -1919,11 +1953,130 @@ def _write_crash_log(exc: BaseException) -> str | None:
         return None
 
 
+def _machine_output_requested(args) -> bool:
+    """Whether this invocation asked for the parseable stream."""
+    return bool(getattr(args, 'json', False)) or getattr(args, 'format', None) == 'json'
+
+
+def _disabled_blocked_leaf(args) -> str | None:
+    """The mutating leaf under an otherwise-allowlisted verb, or None.
+
+    `doctor` and `report` stay reachable while disabled so the fenced state
+    can be inspected, but their mutating modes act on the workspace exactly
+    like a blocked verb: `doctor --fix` executes remediations and `report
+    observability reset` erases query telemetry — precisely the evidence an
+    operator may be preserving during incident containment. Those leaves
+    refuse unless the operator overrides. `doctor --fix --dry-run` stays
+    reachable: it resolves and prints the fix plan without touching disk.
+    """
+    command = getattr(args, 'cmd', None)
+    if command == 'doctor':
+        if bool(getattr(args, 'fix', False)) and not bool(getattr(args, 'dry_run', False)):
+            return 'doctor --fix'
+        return None
+    if command == 'report':
+        if (
+            getattr(args, 'report_cmd', None) == 'observability'
+            and getattr(args, 'observability_cmd', None) == 'reset'
+        ):
+            return 'report observability reset'
+        return None
+    return None
+
+
+def _refuse_disabled_command(args, *, override: bool) -> int | None:
+    """Refuse an operational verb while a lifecycle sentinel holds Daecore off.
+
+    Returns the refusal exit code, or None to let dispatch continue. The
+    sentinel is durable state that outlives the session that wrote it, so a
+    command reaching a handler while it is set would act on a workspace the
+    operator has explicitly fenced.
+
+    A probe fault fences dispatch: an unreadable sentinel resolves to
+    "indeterminate" and gated commands FAIL CLOSED, because acting on a
+    workspace whose fence cannot be read is the exact outcome the fence exists
+    to prevent. The operator is never locked out — the recovery allowlist
+    stays reachable and `--while-disabled` overrides any single invocation.
+
+    Side effect: stamps ``args._daecore_lifecycle_fenced`` whenever the fence
+    is set or unreadable, INCLUDING for the allow-listed verbs that dispatch
+    anyway. Dispatch housekeeping (the autonomous forget sweep, drift capture)
+    reads it: those are durable mutations riding on ANY invocation, and a verb
+    allow-listed so the operator can inspect a fenced workspace must not
+    quietly execute deletions on it. The explicit override leaves the flag
+    unset — "act anyway" is exactly what the operator asked for.
+    """
+    if override:
+        return None
+    command = getattr(args, 'cmd', None)
+    if command is None:
+        return None
+    blocked_leaf = _disabled_blocked_leaf(args)
+    try:
+        from pathlib import Path
+
+        from daecore.sentinel.lifecycle import sentinel_state, sentinel_state_any
+        state = (
+            sentinel_state(scope='user')
+            if command in _USER_SCOPE_ONLY_COMMANDS
+            else sentinel_state_any(project_root=Path.cwd())
+        )
+    except Exception:  # noqa: BLE001 — an unreadable fence fails closed, not open
+        state = 'indeterminate'
+    if state == 'enabled':
+        return None
+    args._daecore_lifecycle_fenced = True
+    if command in _DISABLED_ALLOWED_COMMANDS and blocked_leaf is None:
+        return None
+
+    display = blocked_leaf or command
+    if state == 'disabled':
+        code = 'disabled'
+        message = (
+            f'Daecore is disabled — `{display}` did not run. Run `daecore enable` '
+            f'to restore it, or re-run with {_WHILE_DISABLED_FLAG} to act anyway.'
+        )
+    else:
+        code = 'sentinel-indeterminate'
+        message = (
+            f'Daecore\'s disable sentinel could not be read — `{display}` did '
+            f'not run (failing closed). Check filesystem access to the '
+            f'sentinel paths shown by `daecore status`, or re-run with '
+            f'{_WHILE_DISABLED_FLAG} to act anyway.'
+        )
+    if _machine_output_requested(args):
+        from daecore.cli import machine
+        machine.emit_error(message, schema_version=1, code=code)
+    else:
+        from daecore import term
+        term.step('fail', message, stream=sys.stderr)
+        hint = 'daecore enable' if state == 'disabled' else 'daecore status'
+        term.fix_hint(hint, stream=sys.stderr)
+    return exit_codes.DISABLED
+
+
 def _dispatch() -> int:
     from daecore import cli as _cli
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import operation_type_for_cli
     from daecore.operations.runtime import operation_scope
+    # Consumed before anything reads argv: the delegated resolver below stops
+    # at the first unknown flag, so leaving this in place would misroute
+    # `daecore --while-disabled setup`. Stripping here also makes the flag
+    # position-independent for every other verb — but only within the OPTION
+    # region: everything past an end-of-options `--` marker is data an
+    # operator may legitimately pass verbatim (`daecore search --
+    # --while-disabled`), so there it is neither an override nor stripped.
+    _argv_tail = sys.argv[1:]
+    _terminator = (
+        _argv_tail.index('--') if '--' in _argv_tail else len(_argv_tail)
+    )
+    while_disabled = _WHILE_DISABLED_FLAG in _argv_tail[:_terminator]
+    if while_disabled:
+        sys.argv = [sys.argv[0]] + [
+            token for index, token in enumerate(_argv_tail)
+            if token != _WHILE_DISABLED_FLAG or index > _terminator
+        ]
     # `setup` and `install` own their own argparse surface (in
     # `daecore.setup.cli` and `daecore.setup.install`). Short-circuit before the
     # top-level parser so their flags can't be eaten as unknown args.
@@ -1931,6 +2084,9 @@ def _dispatch() -> int:
     if delegated is not None:
         command, config_path = delegated
         delegated_args = argparse.Namespace(cmd=command, config=config_path)
+        refusal = _refuse_disabled_command(delegated_args, override=while_disabled)
+        if refusal is not None:
+            return refusal
         # setup/install are daecore activities too: fire the same due-forget
         # sweep the generic path runs below, so a forget that came due while the
         # daemon was down executes on the next invocation of ANY kind (the
@@ -1953,6 +2109,17 @@ def _dispatch() -> int:
         and not bool(getattr(args, 'rebuild_global', False))
     ):
         parser.error('--cold requires --all')
+    # The parsed attribute is the second override source: argparse resolves
+    # unambiguous prefix abbreviations (`--while-dis`), which the exact-token
+    # strip above cannot see. Without this, the operator who typed the
+    # documented escape hatch abbreviated gets refused with a message telling
+    # them to pass the flag they just passed.
+    refusal = _refuse_disabled_command(
+        args,
+        override=while_disabled or bool(getattr(args, 'while_disabled', False)),
+    )
+    if refusal is not None:
+        return refusal
     operation_type = operation_type_for_cli(args)
     # Resolve automatic offline escalation BEFORE the scope opens: a
     # resource-heavy refresh that must run offline has to be admitted under the
@@ -1960,7 +2127,15 @@ def _dispatch() -> int:
     # rewritten once a live scope has admitted).
     operation_type = _resolve_dispatch_residency(args, operation_type)
     with operation_scope(operation_type, initiator=Initiator.CLI):
-        if not getattr(args, '_skip_autonomous_housekeeping', False):
+        # Fenced dispatch (sentinel set, or unreadable) suppresses autonomous
+        # housekeeping even for the allow-listed verbs: the forget sweep
+        # executes durable deletions and drift capture mutates state, and an
+        # operator inspecting a fenced workspace with `daecore status` did not
+        # ask for either. `--while-disabled` leaves the flag unset — the
+        # override is "act anyway", housekeeping included.
+        if not getattr(args, '_skip_autonomous_housekeeping', False) and not getattr(
+            args, '_daecore_lifecycle_fenced', False,
+        ):
             _maybe_autonomous_forget_sweep(args)
             _maybe_capture_drift(args)
         handler = _build_command_handlers()[args.cmd]

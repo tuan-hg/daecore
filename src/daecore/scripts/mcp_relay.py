@@ -164,16 +164,37 @@ def _daecore_home() -> Path:
     return Path.home() / ".daecore"
 
 
+def _native_lifecycle_state() -> str:
+    """Mirror the tri-state disable-sentinel probe without imports.
+
+    'disabled' when a fence is readable in either scope, 'indeterminate'
+    when the filesystem would not say (permission fault, damaged storage),
+    else 'enabled'. Mirrors ``sentinel_lifecycle.sentinel_state_any``.
+    """
+    candidates = [_daecore_home() / "disabled"]
+    if _LAUNCH_CWD is not None:
+        candidates.append(Path(_LAUNCH_CWD) / ".daecore" / "disabled")
+    state = "enabled"
+    for candidate in candidates:
+        try:
+            candidate.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            state = "indeterminate"
+            continue
+        return "disabled"
+    return state
+
+
 def _native_lifecycle_disabled() -> bool:
-    """Mirror the user/project disable-sentinel gate without imports."""
-    try:
-        if (_daecore_home() / "disabled").exists():
-            return True
-        if _LAUNCH_CWD is not None:
-            return (Path(_LAUNCH_CWD) / ".daecore" / "disabled").exists()
-    except OSError:
-        return False
-    return False
+    """True when the relay must not proxy or spawn.
+
+    Indeterminate fails CLOSED: the daemon this relay proxies serves
+    mutation tools, so a fence that cannot be ruled out refuses rather
+    than serves through.
+    """
+    return _native_lifecycle_state() != "enabled"
 
 
 def _pidfile_path() -> Path:
@@ -1978,9 +1999,13 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     if refusal is not None:
         print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
         return False
-    if _native_lifecycle_disabled():
+    lifecycle = _native_lifecycle_state()
+    if lifecycle != "enabled":
         print(
-            "daecore relay: Daecore is disabled; run `daecore enable` to resume.",
+            "daecore relay: Daecore is disabled; run `daecore enable` to resume."
+            if lifecycle == "disabled"
+            else "daecore relay: the disable sentinel could not be read — "
+            "failing closed; run `daecore status`.",
             file=sys.stderr,
         )
         return False
@@ -2053,9 +2078,13 @@ def main() -> None:
     resolves + (best-effort) spawns the daemon, then runs the stdio<->HTTP pump.
     """
     _force_utf8_stdio()
-    if _native_lifecycle_disabled():
+    lifecycle = _native_lifecycle_state()
+    if lifecycle != "enabled":
         print(
-            "daecore relay: Daecore is disabled; run `daecore enable` to resume.",
+            "daecore relay: Daecore is disabled; run `daecore enable` to resume."
+            if lifecycle == "disabled"
+            else "daecore relay: the disable sentinel could not be read — "
+            "failing closed; run `daecore status`.",
             file=sys.stderr,
         )
         sys.exit(0)

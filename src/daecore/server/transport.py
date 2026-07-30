@@ -143,6 +143,15 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     except Exception as exc:  # noqa: BLE001 — availability gate is optional
         print(f"daecore: warm admission gate not armed ({exc})", file=sys.stderr)
 
+    # Keep model staging silent for the whole server process. A warmup-thread
+    # download writes to an undrained pipe; progress output there fills the OS
+    # buffer and blocks the bind path.
+    try:
+        from daecore.inference.model_registry import suppress_staging_progress
+        suppress_staging_progress()
+    except Exception as exc:  # noqa: BLE001 — quieting is best-effort
+        print(f"daecore: staging progress not suppressed ({exc})", file=sys.stderr)
+
     # Always start the boot thread: it decides internally whether to warm
     # models. Only the singleton HTTP daemon also owns the file watcher and
     # native-memory sync; those services never depend on eager-load preference.
@@ -225,7 +234,10 @@ def run_stdio() -> None:
 
     Durable lifecycle gate: if `daecore disable` has been called,
     exit 0 silently with one stderr line. The MCP client surfaces the
-    clean disconnect rather than blocking on a half-warm server.
+    clean disconnect rather than blocking on a half-warm server. An
+    UNREADABLE sentinel refuses the same way (fail closed): this server
+    admits mutation traffic, so a fence that cannot be ruled out must not
+    be served through.
     """
     from daecore.daemon.spawn_guard import (
         maintenance_artifact_spawn_refusal,
@@ -238,18 +250,31 @@ def run_stdio() -> None:
         return
 
     try:
-        from daecore.sentinel.lifecycle import is_disabled_any
+        from daecore.sentinel.lifecycle import sentinel_state_any
         project_root = Path(os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd())
-        if is_disabled_any(project_root=project_root):
-            print(
-                'daecore: disabled by lifecycle sentinel — '
-                'run `daecore enable` to restore. (See `daecore status`.)',
-                file=sys.stderr,
-            )
-            return
+        state = sentinel_state_any(project_root=project_root)
     except Exception as exc:  # noqa: BLE001
-        # Never block startup on a lifecycle check failure — fail open.
-        print(f"daecore: lifecycle check failed ({exc}); continuing startup", file=sys.stderr)
+        # A gate that cannot run is the same ambiguity as an unreadable
+        # sentinel: fail CLOSED. This server admits remember/supersede
+        # traffic and entry-path forget sweeps, so it must not start against
+        # a workspace whose fence cannot be ruled out.
+        print(
+            f'daecore: lifecycle check failed ({exc}) — failing closed; '
+            f'see `daecore status`',
+            file=sys.stderr,
+        )
+        return
+    if state != 'enabled':
+        print(
+            'daecore: disabled by lifecycle sentinel — '
+            'run `daecore enable` to restore. (See `daecore status`.)'
+            if state == 'disabled'
+            else 'daecore: the disable sentinel could not be read — failing '
+            'closed; run `daecore status` and check permissions under the '
+            'Daecore home directory.',
+            file=sys.stderr,
+        )
+        return
 
     _common_boot(start_lifecycle_services=False)
     _server_mod().mcp.run(transport='stdio')
