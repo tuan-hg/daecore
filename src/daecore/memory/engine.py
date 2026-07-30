@@ -50,6 +50,7 @@ from daecore.memory.schema import (
 )
 from daecore.memory.validation import validate_record as _validate_record
 from daecore.memory.zone import derive_zone as _derive_zone
+from daecore.observability import near_dup_shadow
 
 # Write-path comprehension classifier. Built once per process on the first
 # free-form remember (no declared types); None when unconfigured or when the
@@ -528,8 +529,9 @@ class Engine:
         self,
         content: str,
         records: dict[str, MemoryRecord],
-    ) -> tuple[MemoryRecord | None, str | None]:
-        """Return a near-duplicate record and any fail-soft degradation code.
+    ) -> tuple[MemoryRecord | None, str | None, float | None]:
+        """Return a near-duplicate record, a fail-soft degradation code, and the
+        observed cosine.
 
         Consults the injected probe (which embeds ``content`` and returns the
         nearest PROJECTED memory's ``(record_id, cosine)`` or None). The probe
@@ -545,25 +547,36 @@ class Engine:
         The last two re-validate UNDER the caller's lock against the live
         snapshot so a record that vanished or was superseded between the probe
         (outside the lock) and now is never reinforced against a tombstone.
+
+        The cosine is reported even when the guards release the write, so
+        threshold calibration can read the near-miss distribution and the
+        supra-threshold releases instead of only the suppressions. It is None
+        exactly when no comparable cosine existed.
         """
         try:
             hit = self._near_dup_probe(content)
             if not hit:
-                return None, None
+                return None, None, None
             # A malformed probe return (non-2-tuple, non-float cosine) must
             # fail soft to INSERT, never raise out of the write path — so the
             # unpack + validation stay INSIDE this guard, not after it.
             matched_id, cosine = hit
-            if not matched_id or float(cosine) < float(self._near_dup_threshold):
-                return None, None
+            # Keep the id check ahead of the cosine parse: an idless hit must
+            # stay a plain no-match, not a parse failure reported as probe
+            # unavailability.
+            if not matched_id:
+                return None, None, None
+            observed = float(cosine)
+            if observed < float(self._near_dup_threshold):
+                return None, None, observed
         except Exception:  # noqa: BLE001 — a probe error must never block a write
-            return None, 'near_duplicate_probe_unavailable'
+            return None, 'near_duplicate_probe_unavailable', None
         target = records.get(matched_id)
         if target is None:
-            return None, None
+            return None, None, observed
         if not is_activatable(target):
-            return None, None
-        return target, None
+            return None, None, observed
+        return target, None, observed
 
     def remember(
         self,
@@ -681,7 +694,11 @@ class Engine:
             # `install --check-records` and doctor can surface records
             # admitted unscanned (scanner absent at write time).
             metadata['scanner_unavailable'] = True
-        with self._store._locked():
+        # Capture context first, store lock second: context managers exit in
+        # reverse order, so the fsync'd shadow append always runs with the store
+        # lock already released. Swapping them would move a disk write into the
+        # write path's critical section.
+        with near_dup_shadow.capture_scope() as shadow, self._store._locked():
             records = self._b._read_records()
             existing = records.get(record_id)
             if existing:
@@ -714,12 +731,21 @@ class Engine:
             # vanished or went terminal between projection and now is never
             # reinforced against a tombstone.
             degradation_codes: list[str] = []
+            # Shadow capture observes only decisions the armed gate actually
+            # made. A missing probe or a probe error means the bar never judged
+            # this write, so it belongs in neither the suppressed sample nor the
+            # accepted denominator.
+            gate_evaluated = False
+            nearest_cosine: float | None = None
             if self._near_dup_enabled and self._near_dup_probe is None:
                 degradation_codes.append('near_duplicate_probe_unavailable')
             elif self._near_dup_enabled:
-                matched, degradation = self._near_dup_match(content, records)
+                matched, degradation, nearest_cosine = self._near_dup_match(
+                    content, records,
+                )
                 if degradation is not None:
                     degradation_codes.append(degradation)
+                gate_evaluated = degradation is None
                 if matched is not None:
                     reinforced = self._reinforce_existing_locked(
                         records,
@@ -732,6 +758,28 @@ class Engine:
                         reason='near-duplicate remember reinforced existing memory',
                         alternate_phrasing=content,
                         workspace_id=workspace_id,
+                    )
+                    # Same origin rule the reinforce path applies, resolved here
+                    # so the evidence row carries the write's own attribution
+                    # rather than whichever workspace the pointer last rested on.
+                    if workspace_id is _WORKSPACE_UNSET:
+                        from daecore.workspace.registry import (
+                            resolve_active_workspace,
+                        )
+                        shadow_origin = resolve_active_workspace()
+                    else:
+                        shadow_origin = workspace_id
+                    shadow['event'] = near_dup_shadow.suppressed_event(
+                        candidate_content=content,
+                        candidate_record_id=record_id,
+                        matched_record_id=matched.id,
+                        matched_content=matched.content,
+                        cosine=nearest_cosine,
+                        threshold=self._near_dup_threshold,
+                        producer_kind=producer_kind,
+                        producer_id=producer_id,
+                        workspace_id=shadow_origin,
+                        now=created_at,
                     )
                     return _remember_output(
                         reinforced,
@@ -852,6 +900,20 @@ class Engine:
                 created_event,
                 stamp_entry=stamp_entry,
             )
+            if gate_evaluated:
+                # The eligible accepted population: writes the same armed gate
+                # judged and released. Content-free — this is the denominator a
+                # rejection rate needs, not a labeling sample.
+                shadow['event'] = near_dup_shadow.accepted_event(
+                    content=content,
+                    record_id=record.id,
+                    nearest_cosine=nearest_cosine,
+                    threshold=self._near_dup_threshold,
+                    producer_kind=producer_kind,
+                    producer_id=producer_id,
+                    workspace_id=origin_workspace_id,
+                    now=created_at,
+                )
             return _remember_output(
                 record,
                 RememberDisposition.CREATED,

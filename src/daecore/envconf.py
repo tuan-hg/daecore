@@ -246,6 +246,18 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_RERANK_GPU_THRESHOLD', int, 5,
         'Min docs to trigger GPU rerank', OwnerCategory.SEARCH,
     ),
+    'DAECORE_DENSE_EXACT_MAX_ROWS': EnvVar(
+        'DAECORE_DENSE_EXACT_MAX_ROWS', int, 50_000,
+        'Largest corpus the dense lane will scan exactly when a caller asks '
+        'for a pool wider than sqlite-vec\'s 4096 KNN cap (0 = no bound; '
+        'negative or invalid values read as this default, never as no-bound). '
+        'The scan is linear in corpus size (~13us/row) and one query can run '
+        'up to 4 scans (2 query variants x 2 lanes), so the default bounds '
+        'worst-case dense time to ~2.6s; past it the lane truncates to the '
+        'cap and reports a dense_pool_truncated degradation instead of '
+        'stalling every recall',
+        OwnerCategory.SEARCH,
+    ),
     'DAECORE_OCI_RANK_MODE': EnvVar(
         'DAECORE_OCI_RANK_MODE', str, '',
         'Coordinate-conditioned ranking over the fused pool: "" (unset / on) '
@@ -459,6 +471,28 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_SALIENCE_LOG_PATH': EnvVar(
         'DAECORE_SALIENCE_LOG_PATH', Path, None,
         'Override salience_decisions.jsonl path', OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_NEAR_DUP_SHADOW': EnvVar(
+        'DAECORE_NEAR_DUP_SHADOW', str, 'metadata',
+        'Shadow capture of write-time near-duplicate gate decisions: '
+        '"off"/"0" disables, "metadata" (default) records content-free '
+        'evidence rows so the suppression rate accrues, "full" additionally '
+        'captures the suppressed candidate wording verbatim for a labeling '
+        'campaign — an explicit opt-in because the sink is plaintext outside '
+        'the encrypted store. Unrecognized values read as "metadata". Capture '
+        'is observation only and never changes what the gate does',
+        OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_NEAR_DUP_SHADOW_PATH': EnvVar(
+        'DAECORE_NEAR_DUP_SHADOW_PATH', Path, None,
+        'Override near_dup_shadow.jsonl path', OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_NEAR_DUP_SHADOW_MAX_BYTES': EnvVar(
+        'DAECORE_NEAR_DUP_SHADOW_MAX_BYTES', int, 67_108_864,
+        'Byte cap for near_dup_shadow.jsonl. At the cap capture saturates '
+        '(new rows drop, surfaced on stderr and in the report) rather than '
+        'rotating away old evidence. <= 0 removes the bound',
+        OwnerCategory.OBSERVABILITY,
     ),
     'DAECORE_EVAL_CANDIDATES': EnvVar(
         'DAECORE_EVAL_CANDIDATES', bool, True,

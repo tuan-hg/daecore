@@ -45,6 +45,9 @@ applies.
 | `DAECORE_EVAL_CANDIDATE_LOW_SCORE` | float | `0.45` | Score below which a candidate is flagged as weak-recall |
 | `DAECORE_EVAL_CANDIDATE_UNDERFILLED_FLOOR` | int | `3` | Minimum chunk count below which the response is flagged underfilled |
 | `DAECORE_LIVE_REINDEX_DEBUG` | bool | `False` | Verbose live-reindex tracing |
+| `DAECORE_NEAR_DUP_SHADOW` | str | `metadata` | Shadow capture of write-time near-duplicate gate decisions: `off`/`0` disables, `metadata` (default) records content-free evidence rows so the suppression rate accrues, `full` additionally captures the suppressed candidate wording verbatim for a labeling campaign — an explicit opt-in because the sink is plaintext outside the encrypted store. Unrecognized values read as `metadata`. Capture is observation only and never changes what the gate does |
+| `DAECORE_NEAR_DUP_SHADOW_PATH` | Path | _(unset)_ | Override near_dup_shadow.jsonl path |
+| `DAECORE_NEAR_DUP_SHADOW_MAX_BYTES` | int | `67108864` | Byte cap for near_dup_shadow.jsonl. At the cap capture saturates (new rows drop, surfaced on stderr and in the report) rather than rotating away old evidence. <= 0 removes the bound |
 | `DAECORE_PROFILE_BUILD` | bool | `False` | Emit index-build stage profile events |
 | `DAECORE_PROFILE_LOG_PATH` | Path | _(unset)_ | Override profile.log path |
 | `DAECORE_PROFILE_RECALL` | bool | `False` | Emit per-recall profile events |
@@ -83,6 +86,7 @@ applies.
 | `DAECORE_BUNDLE_REGISTRY_OWNER` | str | `tuan-hg` | GitHub namespace for bundle distribution |
 | `DAECORE_BUNDLE_REGISTRY_REPO` | str | `daecore` | GitHub repo name for bundle distribution |
 | `DAECORE_COMPREHENSION_CLASSIFIER_DIR` | Path | _(unset)_ | Comprehension-classifier model directory (opt-in). When unset or missing, facet stamping is deterministic-only (frontmatter/override seeds) and free-form remember() stamps observation |
+| `DAECORE_DENSE_EXACT_MAX_ROWS` | int | `50000` | Largest corpus the dense lane will scan exactly when a caller asks for a pool wider than sqlite-vec's 4096 KNN cap (0 = no bound; negative or invalid values read as this default, never as no-bound). The scan is linear in corpus size (~13us/row) and one query can run up to 4 scans (2 query variants x 2 lanes), so the default bounds worst-case dense time to ~2.6s; past it the lane truncates to the cap and reports a dense_pool_truncated degradation instead of stalling every recall |
 | `DAECORE_DISABLE_RERANKER` | bool | `False` | Hard-disable reranker entirely |
 | `DAECORE_DML_EMBED_BATCH` | int | `0` | Max embed batch on DirectML, where the gte-modernbert seq-512 attention (batch x seq x seq) OOMs a small GPU with no recovery — a DML OOM kills the session, so this caps to AVOID the OOM, never retries it. 0 (default) = auto: derive the cap from detected VRAM (8GB-class -> 16, the measured-safe max where batch 24 already spills ~7x slower; larger GPUs scale up conservatively). >0 = pin the cap explicitly (per-machine tuning). <0 = disable the cap (advanced/non-OOM hardware). CPU/CUDA ignore it. |
 | `DAECORE_EAGER_LOAD` | bool | `True` | Initialize and prime recall models during background daemon startup instead of charging first use; sessions remain warm for the daemon lifetime. Set to false to use lazy loading |

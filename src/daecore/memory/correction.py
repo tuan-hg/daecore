@@ -438,7 +438,15 @@ def supersede_record(
         changed = [target] if fresh_winner is None else [target, fresh_winner]
         return [event], result, changed
 
-    return _commit_correction_under_lock(store, _mutate)
+    result = _commit_correction_under_lock(store, _mutate)
+    # The near-dup shadow sink must not keep wording the store's governance
+    # just corrected. Runs AFTER the commit lock releases (the sink's path
+    # lock never nests inside the store's critical section); the correction
+    # stands either way, but a failed rewrite leaves a durable obligation
+    # the next sweep or correction retries instead of a lost stderr line.
+    from daecore.observability import near_dup_shadow
+    near_dup_shadow.redact_records_durably([target_id])
+    return result
 
 
 # --------------------------------------------------------------------------
@@ -605,7 +613,13 @@ def merge_records(
         changed = list(resolved) if fresh_winner is None else [*resolved, fresh_winner]
         return events, result, changed
 
-    return _commit_correction_under_lock(store, _mutate)
+    result = _commit_correction_under_lock(store, _mutate)
+    # Same shadow hygiene as supersede_record: every merged-away target's
+    # captured wording is corrected content now. After the lock; a failed
+    # rewrite persists as an obligation rather than vanishing with stderr.
+    from daecore.observability import near_dup_shadow
+    near_dup_shadow.redact_records_durably(list(target_ids))
+    return result
 
 
 # --------------------------------------------------------------------------

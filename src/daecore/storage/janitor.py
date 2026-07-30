@@ -180,6 +180,10 @@ _NEVER_TOUCH_NAMES = frozenset({
     'scheduler_state.json',
     # This module's own audit trail -- append-only, never rotated.
     'prune_audit.jsonl',
+    # Near-duplicate gate shadow capture -- append-only, never rotated. These
+    # rows are the only surviving record of writes the gate refused, so they
+    # are evidence rather than telemetry and no sweep may reclaim them.
+    'near_dup_shadow.jsonl',
 })
 
 # Name prefixes that must survive WITH a rotation suffix appended

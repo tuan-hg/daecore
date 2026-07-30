@@ -42,6 +42,7 @@ _CLI_PATHS = (
     "store forget", "store recover",
     "store relocate", "report stats", "report oci", "report routing",
     "report observability reset", "report inspect", "report info", "report explain",
+    "report near-dup-shadow",
     "runtime rollback", "runtime versions", "runtime warm", "runtime hosts",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
     "verify anchor", "archon log", "archon breach", "archon acknowledge",
@@ -279,6 +280,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "report inspect": _READ,
     "report info": _READ,
     "report explain": _READ,
+    "report near-dup-shadow": _READ,
     "runtime versions": _READ,
     # Not read-only despite their reporting/runtime framing: backup writes
     # recovery artifacts, the observability reset truncates the durable

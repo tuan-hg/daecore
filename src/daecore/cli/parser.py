@@ -116,6 +116,7 @@ _REPORT_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'stats': VisibilityClass.OPERATOR,
     'oci': VisibilityClass.OPERATOR,
     'routing': VisibilityClass.OPERATOR,
+    'near-dup-shadow': VisibilityClass.OPERATOR,
     'observability': VisibilityClass.OPERATOR,
     'explain': VisibilityClass.OPERATOR,
     'inspect': VisibilityClass.OPERATOR,
@@ -598,6 +599,28 @@ def build_parser() -> argparse.ArgumentParser:
         'reset',
         help='Clear the query log (telemetry reset)',
     )
+    # Binds by direct module reference (the `runtime` precedent) rather than
+    # through the daecore.cli namespace, so the report surface grows without a
+    # re-export.
+    from daecore.cli.near_dup_shadow_commands import (
+        cmd_report_near_dup_shadow as _cmd_near_dup_shadow,
+    )
+    near_dup_shadow_p = report_sub.add_parser(
+        'near-dup-shadow',
+        help='What the write-time near-duplicate gate suppressed, and how near the misses were',
+    )
+    near_dup_shadow_p.add_argument(
+        '--events',
+        type=int,
+        default=0,
+        metavar='N',
+        help=(
+            'also list the N most recent captured events. Content-free: '
+            'timestamps, outcome, producer, cosine, threshold, and record ids '
+            'only — stored memory content is never printed'
+        ),
+    )
+    near_dup_shadow_p.set_defaults(report_func=_cmd_near_dup_shadow)
     warm_p = runtime_sub.add_parser(
         'warm',
         help='Warm the local cache with the embedder + reranker model bundles',
