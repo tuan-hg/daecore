@@ -1060,5 +1060,61 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
         self.assertIsNone(cfg)
 
 
+# ---------------------------------------------------------------------------
+# _native_sync_event -- schema-valid emission
+# ---------------------------------------------------------------------------
+class NativeSyncEventShapeTests(unittest.TestCase):
+    """The built event must pass the reindex_events schema.
+
+    The import report counts flagged/unavailable records as INTS while the
+    schema declares those fields BOOL; passing the counts through made the
+    validator silently drop EVERY native_memory_sync event (0 is not a bool).
+    The validator's drop is silent by design, so the schema fit is pinned here
+    at the builder.
+    """
+
+    @staticmethod
+    def _report(flagged=0, unavailable=0):
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            records_imported=1,
+            records_updated=2,
+            records_withdrawn=0,
+            records_pending_removal=0,
+            transient_unavailable_sources=0,
+            skipped_unchanged=3,
+            scanner_flagged=flagged,
+            scanner_unavailable=unavailable,
+            errors=[],
+        )
+
+    def test_count_reports_produce_schema_valid_events(self):
+        from daecore.observability.semconv import validate_event_record
+
+        for flagged, unavailable in ((0, 0), (3, 1)):
+            event = self.server_module()._native_sync_event(
+                self._report(flagged, unavailable), 'native-memory', 5,
+            )
+            full = {'ts': '2026-07-29T00:00:00.000Z', **event}
+            issues = validate_event_record(
+                'reindex_events', full, file='reindex_events.jsonl',
+            )
+            self.assertEqual(
+                [issue.message for issue in issues], [], (flagged, unavailable),
+            )
+
+    def test_counts_coerce_to_the_bool_signal(self):
+        event = self.server_module()._native_sync_event(
+            self._report(3, 0), 'native-memory', 5,
+        )
+        self.assertIs(event['scanner_flagged'], True)
+        self.assertIs(event['scanner_unavailable'], False)
+
+    @staticmethod
+    def server_module():
+        from daecore.server import watcher
+        return watcher
+
+
 if __name__ == '__main__':
     unittest.main()

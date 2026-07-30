@@ -74,6 +74,18 @@ class _TestEmptySearcher:
     def _rowids_for_facets(self, *_args, **_kwargs):
         return set()
 
+    def _rowids_for_source(self, *_args, **_kwargs):
+        return set()
+
+    def _rowids_for_memory(self, *_args, **_kwargs):
+        return set()
+
+    def _oci_rank_config(self, *_args, **_kwargs):
+        return None
+
+    def fused_channel_search(self, *_args, channels=(), **_kwargs):
+        return {channel.name: [] for channel in channels}
+
     def hybrid_search(self, *_args, **_kwargs):
         return []
 

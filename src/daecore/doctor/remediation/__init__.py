@@ -914,6 +914,14 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     'with the installed package; doctor never reconciles as part '
                     'of --fix.',
     ),
+    'corpus-classifier-stamps': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore refresh --all` to re-stamp a corpus indexed '
+                    'before the classifier was staged; a full rebuild is an '
+                    'operator decision, so doctor never runs it as part of '
+                    '--fix.',
+    ),
     'ingest-perf': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,

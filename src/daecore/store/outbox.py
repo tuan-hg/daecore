@@ -151,6 +151,9 @@ class OutboxDrainer:
             except ProjectionDeferred:
                 break
             except Exception as exc:  # noqa: BLE001 — retry is the contract
+                from daecore.inference.model_registry import (
+                    ModelStagingInProgress,
+                )
                 from daecore.security.sqlcipher_keystore import (
                     KeystoreUnavailableError,
                 )
@@ -160,16 +163,19 @@ class OutboxDrainer:
                 from daecore.storage.index_key import IndexKeyUnavailable
 
                 # Conditions that say nothing about this record: publication
-                # contention and an unavailable index key are store-wide and
-                # transient. The attempt budget exists to identify a record
-                # whose own content cannot project, so only record-specific
-                # failures may spend it — otherwise a locked keychain would
-                # exhaust five attempts in ~1.5s and strand healthy records.
+                # contention, an unavailable index key, and a model bundle
+                # mid-staging are store-wide and transient. The attempt budget
+                # exists to identify a record whose own content cannot
+                # project, so only record-specific failures may spend it —
+                # otherwise a locked keychain (or a multi-minute embedder
+                # download on first run) would exhaust five attempts in ~1.5s
+                # and strand healthy records outside the index forever.
                 if isinstance(
                     exc,
                     GenerationLeaseHeldError
                     | IndexKeyUnavailable
-                    | KeystoreUnavailableError,
+                    | KeystoreUnavailableError
+                    | ModelStagingInProgress,
                 ):
                     break
                 try:

@@ -214,9 +214,20 @@ def recall_memory(
     # is the in-function fallback when the index has no memory rows.
     try:
         _searcher = _s._get_searcher()
-        _q_emb = _s._embed(query)
     except Exception:  # noqa: BLE001 — no index is a valid state here
-        _searcher, _q_emb = None, None
+        _searcher = None
+    _q_emb = None
+    _embed_degraded = None
+    if _searcher is not None:
+        # In-body import for registration order (see the note in `brief`).
+        # ModelStagingInProgress re-raises into the structured retryable
+        # refusal; any other embedder fault degrades to the lexical lane —
+        # the same two answers the recall_* tools give the same outage.
+        from daecore.server.tools.recall import (
+            _MEMORY_EMBEDDER_DEGRADATION,
+            _embed_query_or_degrade,
+        )
+        _q_emb, _embed_degraded = _embed_query_or_degrade(query)
     memory_context = retrieve_memory_context(
         store, query, limit=max_results,
         include_candidates=include_candidates,
@@ -271,6 +282,15 @@ def recall_memory(
     # retrieval.
     _pipeline = memory_context.get('ranking_pipeline')
     _degradation = memory_context.get('degradation_reason')
+    if _embed_degraded is not None and _degradation == 'searcher_unavailable':
+        # The searcher is LIVE; the embedder is what failed. The context
+        # helper cannot tell 'no searcher' from 'no query vector' and falls
+        # back to its initializer label — which sends an operator off to
+        # rebuild a healthy index while the sibling tools name the embedder
+        # for the identical outage. Relabel with the reason this call
+        # actually observed.
+        _degradation = _MEMORY_EMBEDDER_DEGRADATION
+        memory_context['degradation_reason'] = _degradation
     _score_kind = memory_context.get('score_kind')
     log_results = [
         _memory_telemetry_row(
@@ -559,6 +579,18 @@ def brief(
         retrieve_memory_context,
     )
 
+    # Imported in-body: this module is loaded BEFORE `recall` so the tool
+    # registration order stays as `tools/__init__` declares it.
+    from daecore.server.tools.recall import (
+        _CORPUS_EMBEDDER_DEGRADATION,
+        _DENSE_POOL_TRUNCATED,
+        _MEMORY_EMBEDDER_DEGRADATION,
+        _dense_pool_degradation,
+        _dense_pool_note,
+        _dense_pool_status,
+        _embed_query_or_degrade,
+    )
+
     _s._check_mcp_rate_limit('brief', ctx)
     t0 = time.perf_counter()
     try:
@@ -585,39 +617,39 @@ def brief(
         except ValueError as e:
             return f"ERROR: {e}"
 
-    q = _s._embed(query)
+    # ModelStagingInProgress re-raises into the structured retryable refusal
+    # (the tool runtime maps it); any other embedder fault degrades BOTH
+    # channels to their lexical lanes instead of failing the one cross-source
+    # call — recall_* and brief must answer the same outage the same way.
+    q, embedder_degradation = _embed_query_or_degrade(query)
     _request_cwd = _s._extract_request_cwd(ctx)
     corpus_selection, _local_ws, _foreign_floor = _s._resolve_scoping(
         config, None, cwd=_request_cwd,
     )
-    if source_profile is None:
-        corpus_results = _s._search_corpus(
-            query,
-            q,
-            top_k=max_corpus,
-            top_n=max(max_corpus * 4, 20),
-            dense_threshold=0.20,
-            cwd=_request_cwd,
-        )
-    else:
-        corpus_results = _s._search_corpus_for_profile(
-            query,
-            q,
-            source_profile=source_profile,
-            top_k=max_corpus,
-            dense_threshold=0.20,
-            cwd=_request_cwd,
-        )
-    try:
-        memory_context = retrieve_memory_context(
-            _s._get_memory_store(),
-            query,
-            limit=max_memory,
-            include_dormant=include_dormant,
-            searcher=_s._get_searcher(),
-            query_embedding=q,
-        )
-    except (OSError, MemoryStoreWriteError) as exc:
+    # Corpus and store memory are ranked together in ONE cross-encoder pass, so
+    # both channels land on one comparable relevance scale. The budgets stay
+    # separate because they render as two sections, and each channel resolves
+    # its own scoring window so neither can starve the other out of being
+    # scored.
+    corpus_results, memory_hits = _s._search_brief_channels(
+        query,
+        q,
+        source_profile=source_profile,
+        max_corpus=max_corpus,
+        max_memory=max_memory,
+        dense_threshold=0.20,
+        include_dormant=include_dormant,
+        cwd=_request_cwd,
+    )
+    # Read after retrieval: the record describes the pool THIS query ran over.
+    dense_truncation = _dense_pool_degradation()
+    from daecore.server.search import MEMORY_STORE_UNAVAILABLE
+    if memory_hits is MEMORY_STORE_UNAVAILABLE:
+        # The fused pass ranked memory rows but hydration could not open the
+        # store — a store fault, not an empty projection. Re-trying the open
+        # below could succeed and relabel the outage 'no_memory_index_rows'
+        # (an actionable-looking "run refresh" claim that is false), so the
+        # channel is reported unavailable for THIS call instead.
         memory_context = {
             'items': [],
             'ranking_pipeline': None,
@@ -627,9 +659,47 @@ def brief(
             'dropped': [],
             'filtered_total': 1,
             'filtered_reasons': {
-                'memory_store_unavailable': f'{exc.__class__.__name__}: {exc}',
+                'memory_store_unavailable': (
+                    'the store could not be opened to hydrate ranked memory rows'
+                ),
             },
         }
+    else:
+        try:
+            # Retrieval is already done; this applies the store-side stages
+            # only — lifecycle gating against the live record,
+            # pending-projection union, drop accounting — plus the labeled
+            # lexical fallback when the index carries no memory projection at
+            # all.
+            memory_context = retrieve_memory_context(
+                _s._get_memory_store(),
+                query,
+                limit=max_memory,
+                include_dormant=include_dormant,
+                prefetched_hits=memory_hits,
+                prefetched=True,
+            )
+        except (OSError, MemoryStoreWriteError) as exc:
+            memory_context = {
+                'items': [],
+                'ranking_pipeline': None,
+                'score_kind': None,
+                'degraded': True,
+                'degradation_reason': 'memory_store_unavailable',
+                'dropped': [],
+                'filtered_total': 1,
+                'filtered_reasons': {
+                    'memory_store_unavailable': f'{exc.__class__.__name__}: {exc}',
+                },
+            }
+    if q is None and not memory_context.get('degraded'):
+        # The embedder outage hit BOTH channels: the prefetched memory hits
+        # were ranked by BM25 alone, and retrieve_memory_context (prefetched)
+        # cannot see that the dense lane was absent. Mirrors the recall_*
+        # stamping — a bundle claiming healthy hybrid memory recall would
+        # stop the caller from retrying once the embedder recovers.
+        memory_context['degraded'] = True
+        memory_context['degradation_reason'] = _MEMORY_EMBEDDER_DEGRADATION
     as_of_note = ''
     as_of_status = None
     if as_of_dt is not None:
@@ -680,6 +750,14 @@ def brief(
     if corpus_selection.state == 'unresolved':
         # json honesty, mirroring the as_of bundle-key note below.
         bundle['corpus_workspace_unresolved'] = True
+    if dense_truncation is not None:
+        # Same json honesty: a completeness ceiling the markdown note names
+        # must not be invisible to a programmatic caller.
+        bundle[_DENSE_POOL_TRUNCATED] = _dense_pool_status(dense_truncation)
+    if embedder_degradation is not None:
+        # Same json honesty for the embedder outage: both channels were
+        # ranked lexically and a programmatic caller must see why.
+        bundle[_CORPUS_EMBEDDER_DEGRADATION] = True
     if as_of_status is not None:
         # Surface as_of status in the bundle so format='json' is honest: an
         # applied snapshot must be distinguishable from a degraded one, and the
@@ -695,6 +773,15 @@ def brief(
                 "\n\ncorpus_workspace_unresolved: no request workspace or "
                 "active workspace could be resolved; the corpus channel "
                 "was empty and the global memory channel remained enabled."
+            )
+        if dense_truncation is not None:
+            body += _dense_pool_note(dense_truncation)
+        if embedder_degradation is not None:
+            body += (
+                '\n\ncorpus_embedder_unavailable: the query embedder could '
+                'not run, so both channels were ranked lexically (BM25). '
+                'The results shown are valid but semantic matches may be '
+                'missing; retry after the embedder recovers.'
             )
         if as_of_note:
             body = body + as_of_note
@@ -809,6 +896,17 @@ def brief(
             shown='computed_only',
             drop_reason=str(drop.get('drop_reason') or 'not_delivered'),
         ))
+    # Mirrors the recall_* derivation: workspace-resolution failure outranks
+    # the embedder outage as the REASON (it emptied the channel outright),
+    # but either one degrades the channel. The durable query log must not
+    # claim a healthy hybrid corpus channel through an outage the response
+    # body itself discloses — the log is what degradation-rate metrics and
+    # `daecore report observability` read.
+    corpus_status_reason = (
+        'corpus_workspace_unresolved'
+        if corpus_selection.state == 'unresolved'
+        else embedder_degradation
+    )
     query_log.append_recall(
         tool='brief',
         query=query,
@@ -823,10 +921,15 @@ def brief(
                 'attempted': True,
                 'delivered_rows': corpus_count,
                 'computed_only_rows': len(corpus_dropped),
-                'degraded': corpus_selection.state == 'unresolved',
+                'degraded': bool(corpus_status_reason),
                 **(
-                    {'degradation_reason': 'corpus_workspace_unresolved'}
-                    if corpus_selection.state == 'unresolved'
+                    {'degradation_reason': str(corpus_status_reason)}
+                    if corpus_status_reason
+                    else {}
+                ),
+                **(
+                    {_DENSE_POOL_TRUNCATED: _dense_pool_status(dense_truncation)}
+                    if dense_truncation is not None
                     else {}
                 ),
             },

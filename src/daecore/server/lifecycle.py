@@ -6,7 +6,8 @@ tool handlers, and search-path code all call the getters here. State lives in
 ``daecore.server.__init__`` import from, avoiding any circular dependency.
 
 Locking order (always acquire in this sequence to avoid deadlock):
-    ``_state._rebuild_lock`` → ``_state._singleton_lock``
+    ``_state._rebuild_lock`` → ``_state._model_build_lock`` →
+    ``_state._singleton_lock``
 """
 from __future__ import annotations
 
@@ -191,9 +192,12 @@ def _make_near_dup_probe():
     """Build the near-duplicate probe closure for the engine.
 
     Returns ``Callable[[str], tuple[str, float] | None]``: embed the incoming
-    content, dense-retrieve the nearest current projected memory row (never
-    corpus), and return that row's ``(memory_id, cosine)`` or
-    None. The cosine is the RAW dense similarity (``1 - cosine_distance`` in
+    content, rank the current projected memory rows (never corpus) against it,
+    and return the nearest row's ``(memory_id, cosine)`` or
+    None. The ranking is SCOPED to the memory rows rather than cut out of a
+    global one, so a corpus-dominated index cannot hide the true nearest memory
+    row behind rows the gate does not consider.
+    The cosine is the RAW dense similarity (``1 - cosine_distance`` in
     [-1,1]) the engine's threshold compares against -- NOT the RRF-fused recall
     score (which tops out near 0.016 and would make a 0.93 bar never fire).
 
@@ -228,16 +232,14 @@ def _make_near_dup_probe():
             if not rowids:
                 return None
             embedding = list(model.embed([storage.EMBED_QUERY_PREFIX + content]))[0]
-            dense = searcher._dense_retrieve(embedding, top_n=max(len(rowids), 1))
-            best_rowid = None
-            best_cosine = None
-            for rowid, cosine in dense:
-                if rowid in rowids:
-                    best_rowid = rowid
-                    best_cosine = float(cosine)
-                    break  # _dense_retrieve is sorted desc -> first in-set is best
-            if best_rowid is None:
+            # Rank WITHIN the memory rows. A global ranking cut to the memory
+            # count answers a different question: on a corpus-dominated index
+            # the nearest memory row can sit past that depth and the probe
+            # would report no match while a near-duplicate existed.
+            dense = searcher._dense_retrieve_within(embedding, rowids, top_n=1)
+            if not dense:
                 return None
+            best_rowid, best_cosine = int(dense[0][0]), float(dense[0][1])
             rows = searcher._fetch_rows([best_rowid])
             if not rows:
                 return None
@@ -375,27 +377,43 @@ def _get_model():
 
     cfg = _get_config()
     # Stage the model (first-run ~150MB download/copy for non-native ONNX
-    # encoders) OUTSIDE the singleton lock. Staging is idempotent and slow;
-    # holding the lock across it would stall every other lock holder — the
-    # daemon's bind/readiness path included — until the download finished.
-    # make_embedder re-checks and finds it staged, so the locked construct
-    # below stays fast. No-op for native/cached models.
+    # encoders) OUTSIDE every lock this process reads on the request path.
+    # `wait=False`: when another thread is already downloading, report that
+    # rather than park here — a caller under the MCP tool deadline would
+    # otherwise sit out a multi-minute first-run download and time out.
+    # No-op for native/cached models.
+    from daecore.inference.model_registry import (
+        ModelStagingInProgress,
+        register_embed_model,
+    )
     try:
-        from daecore.inference.model_registry import register_embed_model
-        register_embed_model(cfg.embedder_model)
+        register_embed_model(cfg.embedder_model, wait=False)
+    except ModelStagingInProgress:
+        raise
     except Exception:  # noqa: BLE001 — staging errors resurface in construction
         pass
-    with _state._singleton_lock:
-        if _state._model is None:
-            # The query-time embedder must use the same resolved
-            # (config-or-env) model as the indexer; otherwise queries
-            # vectorize with bge-base while the index was built with a
-            # LoRA (or vice-versa) and recall collapses.
-            _state._model = make_embedder(
-                providers=query_path_providers(),
-                model_id=cfg.embedder_model,
-            )
-        return _state._model
+    # Construction takes the dedicated build lock, NEVER the singleton lock:
+    # `make_embedder` re-enters staging (and waits there), so holding
+    # `_singleton_lock` across it would stall every reader of that lock —
+    # the warm-admission gate and the daemon's readiness path included —
+    # for the length of a cold download. Double-checked publish, so a
+    # thread that waited out a sibling's construction reuses its result.
+    with _state._model_build_lock:
+        with _state._singleton_lock:
+            if _state._model is not None:
+                return _state._model
+        # The query-time embedder must use the same resolved (config-or-env)
+        # model as the indexer; otherwise queries vectorize with bge-base
+        # while the index was built with a LoRA (or vice-versa) and recall
+        # collapses.
+        model = make_embedder(
+            providers=query_path_providers(),
+            model_id=cfg.embedder_model,
+        )
+        with _state._singleton_lock:
+            if _state._model is None:
+                _state._model = model
+            return _state._model
 
 
 def _get_searcher() -> SemanticSearcher:

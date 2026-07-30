@@ -86,7 +86,8 @@ class CmdWarmSkipTests(unittest.TestCase):
              mock.patch('daecore.storage._check_model_allowed'), \
              mock.patch('daecore.inference.warm.models_already_warm', return_value=True), \
              mock.patch('daecore.inference.warm.warm_embedder') as we, \
-             mock.patch('daecore.inference.warm.warm_reranker') as wr:
+             mock.patch('daecore.inference.warm.warm_reranker') as wr, \
+             mock.patch('daecore.inference.warm.warm_classifier'):
             rc = retrieval.cmd_warm(argparse.Namespace(config=None))
         self.assertEqual(rc, 0)
         we.assert_not_called()   # no cold embedder load
@@ -94,16 +95,20 @@ class CmdWarmSkipTests(unittest.TestCase):
 
     def test_cmd_warm_loads_and_records_when_not_warm(self):
         from daecore.cli import retrieval_commands as retrieval
+        # warm_classifier is stubbed alongside the other two: unmocked it
+        # reaches the real hub, which makes this unit test download a model.
         with mock.patch.object(retrieval, '_load_config', return_value=self._config()), \
              mock.patch('daecore.storage._check_model_allowed'), \
              mock.patch('daecore.inference.warm.models_already_warm', return_value=False), \
              mock.patch('daecore.inference.warm.warm_embedder') as we, \
              mock.patch('daecore.inference.warm.warm_reranker') as wr, \
+             mock.patch('daecore.inference.warm.warm_classifier') as wc, \
              mock.patch('daecore.inference.warm.record_warm') as record:
             rc = retrieval.cmd_warm(argparse.Namespace(config=None))
         self.assertEqual(rc, 0)
         we.assert_called_once()
         wr.assert_called_once()
+        wc.assert_called_once()
         record.assert_called_once()  # marker written so the NEXT run can skip
 
 

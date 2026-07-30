@@ -109,6 +109,89 @@ _FACET_TOOL_INTENT: dict[str, str] = {
 }
 
 
+_CORPUS_EMBEDDER_DEGRADATION = 'corpus_embedder_unavailable'
+_MEMORY_EMBEDDER_DEGRADATION = 'memory_embedder_unavailable'
+_DENSE_POOL_TRUNCATED = 'dense_pool_truncated'
+
+
+def _dense_pool_degradation():
+    """The searcher's dense-pool truncation record for THIS process, or None.
+
+    A COMPLETENESS caveat, not a validity one, which is why it is reported
+    separately from ``degradation_reason`` instead of becoming its value:
+    the served rows are real and correctly ranked, only the pool the
+    structural filters ran over was cut short of the requested depth. The
+    channel's single reason also gates the result cache and carries a
+    precedence order among mutually exclusive failures; a corpus permanently
+    past the exact-scan bound would otherwise disable caching for every query
+    and mask an embedder outage behind a ceiling that does not invalidate an
+    answer.
+
+    The record is searcher-lifetime state, refreshed on every truncation and
+    cleared only by `reload()`, so it reports the CURRENT index generation's
+    ceiling rather than one query's. A query whose own pool happened to fit can
+    therefore still carry it. That is the conservative direction — the ceiling
+    is a property of corpus size against a configured bound, so a generation
+    that truncated once truncates for every corpus-deep pool until it is
+    rebuilt — but it is a per-generation claim, not a per-query one.
+
+    Never raises: a caveat that can take down a recall is worse than a missing
+    caveat, and a caller that stubs the searcher has no record to read.
+    """
+    import daecore.server as _s
+
+    try:
+        return getattr(_s._get_searcher(), 'dense_degradation', None)
+    except Exception:  # noqa: BLE001 — a caveat must never break a recall
+        return None
+
+
+def _dense_pool_status(record) -> dict:
+    """Channel-status entry for a truncated dense pool."""
+    return {
+        'code': str(getattr(record, 'code', _DENSE_POOL_TRUNCATED)),
+        'requested': int(getattr(record, 'requested', 0)),
+        'served': int(getattr(record, 'served', 0)),
+        'corpus': int(getattr(record, 'corpus', 0)),
+    }
+
+
+def _dense_pool_note(record) -> str:
+    """Body note for a truncated dense pool, in the degradation-note shape."""
+    return (
+        f'\n\n{getattr(record, "message", _DENSE_POOL_TRUNCATED)} The results '
+        'shown are ranked normally; this bounds completeness, not their '
+        'validity.'
+    )
+
+
+def _embed_query_or_degrade(query: str):
+    """Embed ``query``; on embedder failure fall back to the lexical lane.
+
+    Returns ``(embedding_or_None, degradation_reason_or_None)``. A missing or
+    unloadable model is a fact about the DENSE lane, not about the corpus: BM25
+    still answers, so raising here would take a whole recall down over one
+    unavailable component — the same reasoning the memory channel already
+    applies to an unopenable store. The reason is surfaced to the caller rather
+    than swallowed; a silently lexical answer misrepresents its own quality.
+
+    ``ModelStagingInProgress`` re-raises: it is not an outage — the bundle is
+    downloading and will answer shortly — and the tool runtime maps exactly
+    this exception to the structured retryable refusal (retry_after_sec).
+    Swallowing it here would hand the caller a silently weaker lexical answer
+    when 'retry in 30s' is both available and strictly better.
+    """
+    import daecore.server as _s
+    from daecore.inference.model_registry import ModelStagingInProgress
+
+    try:
+        return _s._embed(query), None
+    except ModelStagingInProgress:
+        raise
+    except Exception:  # noqa: BLE001 — dense is one lane, not the whole recall
+        return None, _CORPUS_EMBEDDER_DEGRADATION
+
+
 def _memory_query_log_row(
     item: dict,
     *,
@@ -182,6 +265,7 @@ def _merged_channel_status(
     memory_degradation_reason = retrieval_status.get(
         'memory_degradation_reason',
     )
+    dense_pool_truncated = retrieval_status.get('corpus_dense_pool_truncated')
     return {
         'corpus': {
             'attempted': True,
@@ -191,6 +275,11 @@ def _merged_channel_status(
             **(
                 {'degradation_reason': str(corpus_degradation_reason)}
                 if corpus_degradation_reason
+                else {}
+            ),
+            **(
+                {_DENSE_POOL_TRUNCATED: dense_pool_truncated}
+                if dense_pool_truncated
                 else {}
             ),
         },
@@ -286,17 +375,21 @@ def _make_facet_recall_tool(
         corpus_log_dropped: list[dict] = []
         memory_log_pipeline: str | None = None
         memory_log_degradation: str | None = None
+        corpus_degradation_reason: str | None = None
+        dense_truncation = None
         if cached is not None:
             body, hits, results = cached
             expansion_metadata = getattr(results, 'expansion_metadata', None)
             memory_items: list[dict] = []
             memory_degradation_reason = None
             cache_hit = True
+            # No retrieval ran, so this response makes no fresh completeness
+            # claim; the cached body still carries the caveat it was built with.
             _s._profile_recall('cache_hit')
         else:
             _s._profile_recall('cache_miss')
             t = time.perf_counter()
-            q = _s._embed(query)
+            q, corpus_degradation_reason = _embed_query_or_degrade(query)
             _s._profile_recall('query_embed', (time.perf_counter() - t) * 1000)
             t = time.perf_counter()
             memory_items: list[dict] = []
@@ -341,12 +434,25 @@ def _make_facet_recall_tool(
                 )
                 expansion_metadata = getattr(results, 'expansion_metadata', None)
                 _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
-                try:
-                    memory_store = _s._get_memory_store()
-                except Exception:  # noqa: BLE001 — corpus survives an unavailable store
+                from daecore.server.search import MEMORY_STORE_UNAVAILABLE
+                if memory_hits is MEMORY_STORE_UNAVAILABLE:
+                    # The fused pass ranked memory rows but hydration could not
+                    # open the store — a store fault, not an empty projection.
+                    # Re-trying the open below could succeed and relabel the
+                    # outage 'no_memory_index_rows', advising a refresh that
+                    # fixes nothing, so the whole channel is reported
+                    # unavailable for THIS call instead.
                     memory_degradation_reason = 'memory_store_unavailable'
                     memory_log_degradation = memory_degradation_reason
                     memory_store = None
+                    memory_hits = None
+                else:
+                    try:
+                        memory_store = _s._get_memory_store()
+                    except Exception:  # noqa: BLE001 — corpus survives an unavailable store
+                        memory_degradation_reason = 'memory_store_unavailable'
+                        memory_log_degradation = memory_degradation_reason
+                        memory_store = None
                 if memory_store is not None:
                     try:
                         # Retrieval is already done; this applies the
@@ -397,6 +503,17 @@ def _make_facet_recall_tool(
                         pre_cut_memory = []
                 else:
                     pre_cut_memory = []
+                if q is None and memory_degradation_reason is None:
+                    # The embedder outage hit BOTH channels: the fused pass
+                    # ranked memory by BM25 alone, and retrieve_memory_context
+                    # (prefetched) cannot see that the dense lane was absent.
+                    # A channel_status claiming healthy hybrid memory recall
+                    # would keep the caller from retrying once the embedder
+                    # recovers, so the impairment is stamped here.
+                    memory_degradation_reason = _MEMORY_EMBEDDER_DEGRADATION
+                    memory_log_degradation = (
+                        memory_log_degradation or memory_degradation_reason
+                    )
                 # One budget across both channels, cut on the shared relevance
                 # order. Both channels received candidate and scoring access
                 # upstream; neither is owed a delivered result slot.
@@ -439,6 +556,10 @@ def _make_facet_recall_tool(
                         and item.get('memory_id') not in delivered_after_cut
                     )
                 )
+
+            # Read after retrieval: the record describes the pool THIS query
+            # ran over, on either branch.
+            dense_truncation = _dense_pool_degradation()
 
             as_of_note = ''
             if as_of_dt is not None:
@@ -526,16 +647,37 @@ def _make_facet_recall_tool(
                     "active workspace could be resolved; the corpus channel "
                     "was empty and the global memory channel remained enabled."
                 )
+            if corpus_degradation_reason is not None:
+                body += (
+                    "\n\ncorpus_channel_degraded: "
+                    f"{corpus_degradation_reason}. The corpus channel ranked "
+                    "lexically (BM25) only; semantically-phrased matches that "
+                    "share no vocabulary with the query may be missing."
+                )
+                if foreign_floor is not None:
+                    # Global posture was active: with no dense scores the
+                    # foreign-relevance floor had nothing to measure, so
+                    # cross-workspace rows were admitted ungated rather than
+                    # silently collapsing recall to the local workspace.
+                    body += (
+                        " Cross-workspace rows were admitted WITHOUT their "
+                        "dense-relevance floor (no dense scores existed to "
+                        "measure them against)."
+                    )
             if memory_degradation_reason is not None:
                 body += (
                     "\n\nmemory_channel_degraded: "
                     f"{memory_degradation_reason}."
                 )
+            if dense_truncation is not None:
+                body += _dense_pool_note(dense_truncation)
             if as_of_note:
                 body = body + as_of_note
             _s._profile_recall('format', (time.perf_counter() - t) * 1000)
             hits = len(results) + len(memory_items)
-            if cacheable:
+            # A lexical-only answer must not be cached: it would outlive the
+            # outage and serve degraded results as if they were complete.
+            if cacheable and corpus_degradation_reason is None:
                 _s._cache_put(
                     cache_key,
                     body,
@@ -619,15 +761,28 @@ def _make_facet_recall_tool(
                         ),
                     ),
                 )
+        # One reason per channel, as the taxonomy allows. An unresolved
+        # workspace outranks a lexical fallback: it means there was no corpus
+        # to rank at all, which is the more actionable fact.
+        corpus_status_reason = (
+            'corpus_workspace_unresolved'
+            if workspace_ids.state == 'unresolved'
+            else corpus_degradation_reason
+        )
         channel_status = {
             'corpus': {
                 'attempted': True,
                 'delivered_rows': len(results or []),
                 'computed_only_rows': len(seen_corpus_dropped),
-                'degraded': workspace_ids.state == 'unresolved',
+                'degraded': bool(corpus_status_reason),
                 **(
-                    {'degradation_reason': 'corpus_workspace_unresolved'}
-                    if workspace_ids.state == 'unresolved'
+                    {'degradation_reason': corpus_status_reason}
+                    if corpus_status_reason
+                    else {}
+                ),
+                **(
+                    {_DENSE_POOL_TRUNCATED: _dense_pool_status(dense_truncation)}
+                    if dense_truncation is not None
                     else {}
                 ),
             },
@@ -792,13 +947,16 @@ def _make_timeline_recall_tool():
         # the cache for the same reason.
         _s._profile_recall('cache_miss')
         t = time.perf_counter()
-        q = _s._embed(query)
+        q, corpus_degradation_reason = _embed_query_or_degrade(query)
         _s._profile_recall('query_embed', (time.perf_counter() - t) * 1000)
         t = time.perf_counter()
-        corpus_selection, _local_ws, _foreign_floor = _s._resolve_scoping(
+        corpus_selection, _local_ws, timeline_foreign_floor = _s._resolve_scoping(
             _s._get_config(), None, cwd=request_cwd,
         )
         retrieval_status: dict[str, object] = {}
+        if corpus_degradation_reason is not None:
+            retrieval_status['corpus_degraded'] = True
+            retrieval_status['corpus_degradation_reason'] = corpus_degradation_reason
         results = _s._search_timeline_merged(
             query, q,
             since=since,
@@ -816,6 +974,12 @@ def _make_timeline_recall_tool():
             telemetry_status=retrieval_status,
         )
         _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
+        # Read after retrieval: the record describes the pool THIS query ran over.
+        dense_truncation = _dense_pool_degradation()
+        if dense_truncation is not None:
+            retrieval_status['corpus_dense_pool_truncated'] = _dense_pool_status(
+                dense_truncation,
+            )
         as_of_note = ''
         if as_of_dt is not None:
             from daecore.memory.as_of import apply_as_of
@@ -858,6 +1022,23 @@ def _make_timeline_recall_tool():
                 "active workspace could be resolved; the corpus channel was "
                 "empty and the global memory channel remained enabled."
             )
+        if corpus_degradation_reason is not None:
+            body += (
+                "\n\ncorpus_channel_degraded: "
+                f"{corpus_degradation_reason}. The corpus channel ranked "
+                "lexically (BM25) only; semantically-phrased matches that "
+                "share no vocabulary with the query may be missing."
+            )
+            if timeline_foreign_floor is not None:
+                # Same disclosure as the facet-recall path: with no dense
+                # scores the foreign floor had nothing to measure against.
+                body += (
+                    " Cross-workspace rows were admitted WITHOUT their "
+                    "dense-relevance floor (no dense scores existed to "
+                    "measure them against)."
+                )
+        if dense_truncation is not None:
+            body += _dense_pool_note(dense_truncation)
         _s._profile_recall('format', (time.perf_counter() - t) * 1000)
         hits = len(results)
         cache_hit = False

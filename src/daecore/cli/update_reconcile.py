@@ -149,4 +149,45 @@ def plan_reconciliations(
     return sorted(deduped, key=lambda r: (r.order, r.name))
 
 
-__all__ = ['ReconcileRule', 'RECONCILE_RULES', 'plan_reconciliations']
+CORPUS_RESTAMP_ADVISORY = (
+    'corpus chunks were indexed before the comprehension classifier was '
+    'staged and still carry deterministic facet stamps; run `daecore refresh '
+    '--all` to re-stamp them. Advisory only — corpus recall works either way, '
+    'and this is separate from the store-side `daecore memory reclassify '
+    '--all` restamp.'
+)
+
+
+def corpus_restamp_advised(
+    *,
+    has_index: bool,
+    index_classifier_version: str | None,
+    bundle_staged: bool,
+) -> bool:
+    """Whether the corpus carries pre-classifier stamps a refresh would fix.
+
+    True only when there IS an index, the classifier bundle IS on disk, and the
+    index carries NO classifier anchor — the exact shape of a corpus indexed
+    before the classifier arrived. The reconcile registry cannot express this:
+    its classifier rule converges the STORE (`memory reclassify --all`), which
+    never re-stamps a corpus chunk, so an index missing the anchor stays
+    missing it forever with nothing reporting the fact.
+
+    Deliberately NOT a reconcile rule: this is a suggestion, never an
+    automatic action. A corpus re-stamp means a full rebuild, which is an
+    operator decision.
+
+    Silent on every other shape: no index (nothing to stamp), no staged bundle
+    (nothing better to stamp WITH — the deterministic stamps are correct for
+    that install), and an anchor already present (already stamped).
+    """
+    return bool(has_index and bundle_staged and not index_classifier_version)
+
+
+__all__ = [
+    'CORPUS_RESTAMP_ADVISORY',
+    'RECONCILE_RULES',
+    'ReconcileRule',
+    'corpus_restamp_advised',
+    'plan_reconciliations',
+]

@@ -16,8 +16,9 @@ import json
 import math
 import sqlite3
 import sys
+import threading
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -161,8 +162,58 @@ def _dense_thresholds_for(model_id: str) -> tuple[float, float]:
     return _DEFAULT_DENSE_THRESHOLDS
 
 
-_QUERY_VARIANT_MAX = 4
+# Original query + at most one conservative multi-hop subquery. Each variant
+# runs its own dense pass per lane (corpus + memory), so this cap and
+# DAECORE_DENSE_EXACT_MAX_ROWS jointly bound worst-case dense time:
+# 2 variants x 2 lanes = 4 exact scans, ~13us/row x 50k rows ≈ 0.65s each,
+# ≈ 2.6s worst case — inside the 5s p95 operation budget.
+_QUERY_VARIANT_MAX = 2
+
+# sqlite-vec refuses a KNN query whose `k` exceeds this ("k value in knn query
+# too large, provided 4097 and the limit is 4096"), so the MATCH operator
+# CANNOT answer a pool request wider than the cap — clamping `k` is the only
+# way to keep that query legal. On a corpus larger than the cap the clamp is
+# also a recall cut: every full-corpus pool consumer post-filters (source,
+# facet, workspace, channel membership) AFTER the dense lane, and a row the
+# filter would admit can sit arbitrarily deep in raw cosine order. Past the cap
+# the exact scan below serves the pool instead; the clamp survives only as the
+# fallback when that scan is unavailable, and then it degrades LOUDLY.
 _SQLITE_VEC_KNN_LIMIT = 4096
+
+# Depth of the SHARED fused rank basis (`hybrid_rank`, the cross-channel
+# fallback ORDER key). 4x the KNN cap: strictly deeper than the pre-exact-scan
+# world ever ranked, while keeping the shared fusion's cost bounded as the
+# corpus grows — the exact scan may rank the whole corpus for candidate
+# ACCESS, but a fallback comparison key needs nowhere near that depth, and a
+# candidate past it in both lanes still orders by its corpus-wide dense
+# cosine (`_shared_rank` tier 2), never by channel identity. Without this
+# bound every `brief`/`recall_*` RRF-fused corpus-length rank lists per
+# variant on the hottest serving path, growing linearly with every refresh.
+_SHARED_RANK_BASIS_DEPTH = 4 * _SQLITE_VEC_KNN_LIMIT
+
+# Exact fp32 cosine over every stored vector — the tier-0 dense posture, with
+# no depth ceiling. `vec_distance_cosine` reproduces the vec0 KNN distances
+# exactly (identical values, identical top-k membership), so widening a pool
+# past the KNN cap changes only how deep the ranking goes, not what it means.
+# Two shape details are load-bearing:
+#   * the alias is NOT `distance` — `vec_chunks` is a vec0 table with a hidden
+#     `distance` column, and a bare `distance` in WHERE binds to that hidden
+#     column (silently matching nothing) rather than to the computed value.
+#   * NULLS LAST — sqlite-vec emits NULL cosine distance for a zero vector and
+#     SQLite sorts NULL first, so without this a zero vector would take rank 1
+#     and consume a slot under `LIMIT`.
+_DENSE_EXACT_SCAN_SQL = (
+    'SELECT rowid, vec_distance_cosine(embedding, ?) AS dense_distance '
+    'FROM vec_chunks ORDER BY dense_distance NULLS LAST LIMIT ?'
+)
+
+# Typed code for a dense pool that could not be served at the requested depth.
+DENSE_POOL_TRUNCATED = 'dense_pool_truncated'
+
+# Rowids per chunk-hydration statement. Under the lowest SQLITE_MAX_VARIABLE_NUMBER
+# any supported build compiles with, so the batch size never has to track it.
+_FETCH_ROWS_BATCH = 900
+
 _WH_WORDS = ("what", "why", "how", "where", "when", "who", "which")
 
 # Query-shape classification for the rerank gate. Cross-encoder LoRA was
@@ -221,6 +272,70 @@ def _classify_query_shape(query_text: str) -> str:
     return "keyword"
 
 
+@dataclass(frozen=True)
+class DenseDegradation:
+    """A dense pool that was served shallower than the caller asked for.
+
+    Carries the numbers a reader needs to judge the loss — how deep the pool
+    was requested, how deep it was actually served, how large the corpus is —
+    plus why the exact scan could not cover it. Exposed on the searcher as
+    `dense_degradation` (same shape as `drift_report`) so a caller reads the
+    ceiling instead of inferring it from a short result list.
+    """
+
+    code: str
+    reason: str
+    requested: int
+    served: int
+    corpus: int
+
+    @property
+    def message(self) -> str:
+        return (
+            f'{self.code}: a {self.requested}-vector dense pool was requested '
+            f'over {self.corpus} vectors but only the {self.served} nearest '
+            f'were served ({self.reason}). Rows a structural filter would '
+            f'admit past that depth cannot surface.'
+        )
+
+
+def _is_finite_distance(value) -> bool:
+    """Whether a raw cosine distance can become a similarity at all.
+
+    NULL means absent (sqlite-vec scores a zero vector that way). A non-finite
+    float is the dangerous case: `_dense_pairs` clamps the derived similarity
+    into [-1, 1], and a clamped NaN emerges as 1.0 — an exact match — so it has
+    to be dropped BEFORE the clamp rather than filtered after it.
+    """
+    if value is None:
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def _dense_pairs(rows, distance_key: str = 'distance'):
+    """Rows -> [(rowid, cosine_similarity), ...] for any dense query form.
+
+    Non-finite distances are dropped HERE, before the clamp, for every form
+    at once: the clamp turns a non-finite distance into ±1.0, and on the
+    exact-scan form — whose SQL carries no finite upper bound the way the
+    KNN form does — a ``-inf`` from a degenerate stored vector would
+    otherwise clamp to 1.0 and take rank 1 on every corpus-deep query.
+    NULL (sqlite-vec's zero-vector answer, and how SQLite surfaces NaN) is
+    caught by the same predicate.
+    Cosine distance is mathematically in [0, 2], but float32 arithmetic can
+    round an exact or near-exact match just below zero. Preserve that best hit
+    and clamp only the reported similarity to its valid range.
+    """
+    return [
+        (int(r['rowid']), max(-1.0, min(1.0, 1.0 - float(r[distance_key]))))
+        for r in rows
+        if _is_finite_distance(r[distance_key])
+    ]
+
+
 def _degrade_note(searcher, detail: str) -> None:
     """Announce a schema-shape degrade (a `no such column` fault on a partial
     or older layout) ONCE per searcher, loudly, naming the fix — canon C4:
@@ -240,6 +355,15 @@ def _degrade_note(searcher, detail: str) -> None:
     )
 
 
+def _is_schema_shape_fault(exc: BaseException) -> bool:
+    """Whether a database error is a missing-column fault on a partial layout.
+
+    Shared so every containment site classifies the fault identically; a second
+    inline copy of the test would be free to drift from this one.
+    """
+    return 'no such column' in str(exc).lower()
+
+
 def _fetchall_or_degrade(searcher, sql: str, params=()):
     """Contain a post-open missing-column fault as an empty, loud result.
 
@@ -251,7 +375,7 @@ def _fetchall_or_degrade(searcher, sql: str, params=()):
     try:
         return searcher.conn.execute(sql, params).fetchall()
     except DB_OPERATIONAL_ERRORS as e:
-        if 'no such column' not in str(e).lower():
+        if not _is_schema_shape_fault(e):
             raise
         _degrade_note(searcher, str(e))
         return []
@@ -271,6 +395,37 @@ class SemanticSearcher:
     # with the embedder-calibrated floors.
     _early_exit_threshold = _RERANKER_EARLY_EXIT_THRESHOLD
     _paraphrase_dense_min = _PARAPHRASE_DENSE_MIN
+
+    # Same reason: a __new__-built searcher must answer "was the dense pool
+    # truncated?" with "no" rather than raising, and must announce by default.
+    _dense_truncation_noted = False
+    _announce_drift = True
+
+    @property
+    def _dense_degradation(self) -> DenseDegradation | None:
+        """THREAD-LOCAL per-query state on the process-wide singleton.
+
+        Up to `tool_runtime`'s worker-pool width of MCP tool calls run
+        retrieval concurrently on this one searcher, each resetting the
+        record at its entry point and reading it after retrieval returns.
+        A plain attribute let one query's reset land between another's
+        `_record_dense_truncation` and its read — erasing (or donating) a
+        truncation record across queries. Thread-local storage gives each
+        worker exactly the record its own query produced; the write and
+        the read share a thread by construction (one tool call, one worker).
+        """
+        tls = self.__dict__.get('_dense_degradation_tls')
+        return getattr(tls, 'record', None) if tls is not None else None
+
+    @_dense_degradation.setter
+    def _dense_degradation(self, record: DenseDegradation | None) -> None:
+        tls = self.__dict__.get('_dense_degradation_tls')
+        if tls is None:
+            # Lazy for __new__-built test searchers; the production
+            # instance creates it in __init__, before any worker exists.
+            tls = threading.local()
+            self.__dict__['_dense_degradation_tls'] = tls
+        tls.record = record
 
     def __init__(
         self,
@@ -297,6 +452,8 @@ class SemanticSearcher:
         self._reranker_failed_at: float | None = None
         self._drift: storage.DriftReport | None = None
         self._announce_drift = announce_drift
+        self._dense_degradation: DenseDegradation | None = None
+        self._dense_truncation_noted = False
         self._rowids_cache: dict[str, set[int]] = {}
         self._facet_rowids_cache: dict[tuple, set[int]] = {}
         self._workspace_rowids_cache: dict[tuple, set[int]] = {}
@@ -315,6 +472,19 @@ class SemanticSearcher:
     def drift_report(self):
         """Read-path drift verdict from the last load (None if unloaded)."""
         return self._drift
+
+    @property
+    def dense_degradation(self) -> DenseDegradation | None:
+        """The LAST query's dense-pool shortfall (None if it was complete).
+
+        Reset at the top of every public retrieval entry point and re-recorded
+        by the lane that truncates, so a post-retrieval read describes the pool
+        that query actually ran over — a transient scan failure never outlives
+        its own query, and the structural corpus-size ceiling re-records on
+        every corpus-deep pool. Thread-local on the shared daemon searcher:
+        a concurrent query's reset or record never crosses threads.
+        """
+        return self._dense_degradation
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -355,6 +525,10 @@ class SemanticSearcher:
     def reload(self):
         """Re-open after an out-of-process reindex."""
         self.close()
+        # A rebuild changes the corpus size the ceiling is judged against, so
+        # the prior verdict says nothing about the new generation.
+        self._dense_degradation = None
+        self._dense_truncation_noted = False
         self._vocab_cache = None
         self._rowids_cache: dict[str, set[int]] = {}
         self._known_zones_cache = None
@@ -610,32 +784,200 @@ class SemanticSearcher:
     # ------------------------------------------------------------------
 
     def _dense_retrieve(self, query_embedding, top_n):
-        """Returns [(rowid, similarity), ...] sorted by descending similarity."""
+        """Returns [(rowid, similarity), ...] sorted by descending similarity.
+
+        A pool up to sqlite-vec's KNN cap is served by the MATCH operator.
+        Anything wider is served by an exact full scan, because the callers
+        that ask for a full-corpus pool (`search` under a source filter,
+        `hybrid_search` under any structural filter, `fused_channel_search`
+        for every channel) post-filter the pool and would otherwise lose every
+        matching row ranked past the cap without saying so.
+        """
         if self.conn is None or top_n <= 0:
             return []
+        if query_embedding is None:
+            return []  # no query vector (embedder unavailable) -> lexical lane only
         if self._drift is not None and not self._drift.dense_usable:
             return []  # dense suppressed by a drift verdict (wrong-shape/mismatched vectors)
-        top_n = min(int(top_n), _SQLITE_VEC_KNN_LIMIT)
+        top_n = int(top_n)
         blob = sqlite_vec.serialize_float32(list(query_embedding))
+        if top_n > _SQLITE_VEC_KNN_LIMIT:
+            rows = self._dense_exact_scan(blob, top_n)
+            if rows is not None:
+                return _dense_pairs(rows, 'dense_distance')
+            # The scan was refused and already recorded the shortfall; the
+            # clamped KNN is the only lane left that sqlite-vec will run.
+            top_n = _SQLITE_VEC_KNN_LIMIT
         rows = self.conn.execute(
             'SELECT rowid, distance FROM vec_chunks '
             'WHERE embedding MATCH ? AND k = ? AND distance < 3.4028235e38 '
             'ORDER BY distance',
             (blob, top_n),
         ).fetchall()
-        # sqlite-vec emits NULL cosine distance for a zero vector and accepts
-        # only range constraints on the KNN distance column. The finite
-        # float32 upper bound excludes NULL/NaN without imposing a zero lower
-        # bound that could discard a near-identical hit rounded just negative.
-        # The Python check remains defensive for extension-version drift.
-        # Cosine distance is mathematically in [0, 2], but float32 arithmetic
-        # can round an exact or near-exact match just below zero. Preserve that
-        # best hit and clamp only the reported similarity to its valid range.
-        return [
-            (int(r['rowid']), max(-1.0, min(1.0, 1.0 - float(r['distance']))))
-            for r in rows
-            if r['distance'] is not None
-        ]
+        # The finite float32 upper bound excludes NULL/NaN without imposing a
+        # zero lower bound that could discard a near-identical hit rounded
+        # just negative; `_dense_pairs` documents the residual Python checks.
+        return _dense_pairs(rows)
+
+    def _dense_retrieve_within(self, query_embedding, rowids, top_n=None):
+        """Returns [(rowid, similarity), ...] ranked WITHIN `rowids` only.
+
+        `_dense_retrieve` ranks the whole corpus, so a caller holding a small
+        row set could not get its nearest member by asking for a depth equal to
+        the set size: the window is global, and on a corpus-dominated index
+        every slot can be filled by rows outside the set before the set's own
+        best one is reached. Constraining the KNN query with `rowid IN (...)`
+        makes the ranking itself scoped, so the answer no longer depends on how
+        deep the set's rows happen to sit globally.
+
+        `top_n` is the depth WITHIN the set (None = the whole set). Because the
+        constraint is applied before `k`, each batch's `k` selects among that
+        batch's members only, so merging the batches and re-sorting yields the
+        exact in-set order.
+
+        A scoped query is NOT a truncation of the global pool, so it never
+        records a `dense_degradation`: nothing was requested at a depth the
+        lane could not serve. The batch size keeps one statement's parameters
+        (vector + k + rowids) under the lowest SQLITE_MAX_VARIABLE_NUMBER, and
+        being far below sqlite-vec's KNN cap it also keeps `k` legal.
+
+        A batch of exactly ONE rowid takes the direct distance form instead.
+        SQLite rewrites a single-value `IN` to `rowid = ?`, and sqlite-vec
+        answers an equality-constrained KNN query with NO ROWS AT ALL — which
+        would make a workspace holding one memory row report "no match" for
+        every query. Duplicates are collapsed first so that rewrite cannot be
+        reached by a repeated rowid either. The direct form is a vec0 point
+        lookup, so the branch costs nothing.
+        """
+        if self.conn is None or query_embedding is None:
+            return []
+        if self._drift is not None and not self._drift.dense_usable:
+            return []  # dense suppressed by a drift verdict
+        ids = list(dict.fromkeys(int(r) for r in rowids))
+        if not ids:
+            return []
+        if top_n is not None:
+            top_n = int(top_n)
+            if top_n <= 0:
+                return []
+        blob = sqlite_vec.serialize_float32(list(query_embedding))
+        pairs: list[tuple[int, float]] = []
+        for start in range(0, len(ids), _FETCH_ROWS_BATCH):
+            batch = ids[start:start + _FETCH_ROWS_BATCH]
+            if len(batch) == 1:
+                # The finite upper bound carries the same weight it does on the
+                # KNN form: a NULL/NaN distance must not become a similarity.
+                # `_dense_pairs` clamps, and a clamped NaN reads as 1.0 — a
+                # perfect match, on the lane a one-memory-row workspace always
+                # takes.
+                sql = (
+                    'SELECT rowid, vec_distance_cosine(embedding, ?) AS '
+                    'dense_distance FROM vec_chunks WHERE rowid = ? '
+                    'AND vec_distance_cosine(embedding, ?) < 3.4028235e38'
+                )
+                params = (blob, batch[0], blob)
+                distance_key = 'dense_distance'
+            else:
+                depth = len(batch) if top_n is None else min(top_n, len(batch))
+                placeholders = ','.join('?' * len(batch))
+                sql = (
+                    'SELECT rowid, distance FROM vec_chunks '
+                    'WHERE embedding MATCH ? AND k = ? '
+                    f'AND distance < 3.4028235e38 AND rowid IN ({placeholders}) '
+                    'ORDER BY distance'
+                )
+                params = (blob, min(depth, _SQLITE_VEC_KNN_LIMIT), *batch)
+                distance_key = 'distance'
+            try:
+                rows = self.conn.execute(sql, params).fetchall()
+            except DB_OPERATIONAL_ERRORS as e:
+                if not _is_schema_shape_fault(e):
+                    raise
+                # A partial set reads as a genuine in-set ranking, so abandon
+                # the whole query the way `_fetch_rows` does.
+                _degrade_note(self, str(e))
+                return []
+            # `_dense_pairs` drops non-finite distances centrally, before
+            # the similarity clamp that would carry them through as ±1.0.
+            pairs.extend(_dense_pairs(rows, distance_key))
+        # Rowid breaks ties so the answer does not depend on how the caller's
+        # container happened to segment into batches.
+        pairs.sort(key=lambda pair: (-pair[1], pair[0]))
+        return pairs if top_n is None else pairs[:top_n]
+
+    def _dense_exact_scan(self, blob, top_n: int):
+        """Exact fp32 cosine over every vector, or None when it is refused.
+
+        Cost is linear in the corpus and unavoidable — an exact scan has no
+        head to stop early at — so it is bounded by
+        `DAECORE_DENSE_EXACT_MAX_ROWS`. Past that bound, and if the extension
+        cannot run the scan at all, the dense lane genuinely cannot serve the
+        requested depth; that residual ceiling is recorded as a typed
+        degradation and announced, never absorbed by a silent clamp.
+        """
+        corpus = self.chunk_count
+        try:
+            ceiling = envconf.get('DAECORE_DENSE_EXACT_MAX_ROWS')
+        except (TypeError, ValueError):
+            # A NON-NUMERIC override raises inside envconf's int coercion —
+            # before the isinstance guard below could ever see it — and an
+            # uncaught raise here takes every corpus-deep recall down.
+            ceiling = None
+        if not isinstance(ceiling, int) or ceiling < 0:
+            # Invalid config fails CLOSED to the registered default: the
+            # ceiling exists to keep an unbounded linear scan off the serving
+            # path, and a typo'd override must not remove the bound it meant
+            # to adjust. `0` stays the documented, explicit no-bound value.
+            ceiling = int(envconf.REGISTRY['DAECORE_DENSE_EXACT_MAX_ROWS'].default)
+        if ceiling and corpus > ceiling:
+            self._record_dense_truncation(
+                requested=top_n, corpus=corpus,
+                reason=(
+                    f'exact scan declined: {corpus} vectors exceeds '
+                    f'DAECORE_DENSE_EXACT_MAX_ROWS={ceiling}'
+                ),
+            )
+            return None
+        try:
+            return self.conn.execute(_DENSE_EXACT_SCAN_SQL, (blob, top_n)).fetchall()
+        except DB_ERRORS as exc:
+            self._record_dense_truncation(
+                requested=top_n, corpus=corpus,
+                reason=f'exact scan failed ({type(exc).__name__}: {exc})',
+            )
+            return None
+
+    def _record_dense_truncation(self, *, requested: int, corpus: int,
+                                 reason: str) -> DenseDegradation:
+        """Publish the shortfall on the searcher and announce it once.
+
+        Once per searcher on stderr (a per-query line would drown the log on a
+        corpus that is permanently past the bound) but the record itself is
+        refreshed every time, so a reader always sees the latest numbers. The
+        announcement honors `announce_drift` for the same reason the drift
+        verdict does: a caller that renders `dense_degradation` itself would
+        otherwise report the same ceiling twice.
+        """
+        corpus = int(corpus)
+        # A corpus smaller than the cap is served whole even by the fallback,
+        # so report the depth actually reachable rather than the raw cap.
+        served = min(_SQLITE_VEC_KNN_LIMIT, corpus) if corpus else _SQLITE_VEC_KNN_LIMIT
+        record = DenseDegradation(
+            code=DENSE_POOL_TRUNCATED,
+            reason=reason,
+            requested=int(requested),
+            served=served,
+            corpus=corpus,
+        )
+        self._dense_degradation = record
+        if not self._dense_truncation_noted:
+            self._dense_truncation_noted = True
+            if self._announce_drift:
+                print(
+                    f'daecore: dense recall degraded — {record.message}',
+                    file=sys.stderr,
+                )
+        return record
 
     def _bm25_retrieve_scored(self, query_text, top_n):
         """Returns [(rowid, bm25_score), ...] in BM25 order (best first).
@@ -887,16 +1229,77 @@ class SemanticSearcher:
         return self._order_by_scores(head, tail, scores_by_rowid)
 
     def _fetch_rows(self, rowids):
-        """Fetch chunk rows in the requested order. Preserves rowid order."""
+        """Fetch chunk rows in the requested order. Preserves rowid order.
+
+        Issued in batches because the IN-list spends one SQL parameter per
+        rowid and the paths that widen the dense pool to the whole corpus can
+        hand in a corpus-sized list — past a build's SQLITE_MAX_VARIABLE_NUMBER
+        a single statement raises instead of returning rows.
+
+        A schema-shape degrade abandons the whole hydration rather than
+        returning the batches that happened to land first: a partial row set is
+        indistinguishable from a genuinely short ranking, which is the silent
+        loss this path exists to avoid. `_degrade_note` still announces it.
+        """
         if not rowids or self.conn is None:
             return []
-        placeholders = ','.join('?' * len(rowids))
-        rows = _fetchall_or_degrade(self,
-            f'SELECT rowid, * FROM chunks WHERE rowid IN ({placeholders})',
-            tuple(int(r) for r in rowids),
-        )
-        by_rowid = {int(r['rowid']): r for r in rows}
-        return [by_rowid[int(r)] for r in rowids if int(r) in by_rowid]
+        ids = [int(r) for r in rowids]
+        by_rowid: dict[int, Any] = {}
+        for start in range(0, len(ids), _FETCH_ROWS_BATCH):
+            batch = ids[start:start + _FETCH_ROWS_BATCH]
+            placeholders = ','.join('?' * len(batch))
+            try:
+                rows = self.conn.execute(
+                    f'SELECT rowid, * FROM chunks WHERE rowid IN ({placeholders})',
+                    tuple(batch),
+                ).fetchall()
+            except DB_OPERATIONAL_ERRORS as e:
+                if not _is_schema_shape_fault(e):
+                    raise
+                _degrade_note(self, str(e))
+                return []
+            by_rowid.update({int(r['rowid']): r for r in rows})
+        return [by_rowid[r] for r in ids if r in by_rowid]
+
+    def _fetch_scope_rows(self, rowids):
+        """``{rowid: row}`` over the workspace-class columns ONLY.
+
+        `_scope_reorder` classifies its whole candidate list but reads just the
+        two columns `_row_is_local` inspects, while full hydration carries
+        `content` for every row — so deciding the reorder over a corpus-wide
+        dense order would otherwise read the entire corpus text to answer a
+        two-column question. Ranking is unaffected: the rows that survive the
+        reorder are hydrated in full afterwards, from the bounded window.
+
+        Batching and the schema-shape degrade match `_fetch_rows` exactly. The
+        degrade is also outcome-identical for the column that can realistically
+        be absent: naming `workspace_id` can fault where `SELECT rowid, *`
+        would have returned rows without it, but such a row classifies as
+        `null`, and `null` and the empty mapping's classification are the same
+        admitted, floor-exempt, unboosted disposition. A layout missing
+        `memory_id` is not a live case — `_rowids_for_memory` selects on that
+        column, so memory retrieval is already down.
+        """
+        if not rowids or self.conn is None:
+            return {}
+        ids = [int(r) for r in rowids]
+        by_rowid: dict[int, Any] = {}
+        for start in range(0, len(ids), _FETCH_ROWS_BATCH):
+            batch = ids[start:start + _FETCH_ROWS_BATCH]
+            placeholders = ','.join('?' * len(batch))
+            try:
+                rows = self.conn.execute(
+                    'SELECT rowid, memory_id, workspace_id FROM chunks '
+                    f'WHERE rowid IN ({placeholders})',
+                    tuple(batch),
+                ).fetchall()
+            except DB_OPERATIONAL_ERRORS as e:
+                if not _is_schema_shape_fault(e):
+                    raise
+                _degrade_note(self, str(e))
+                return {}
+            by_rowid.update({int(r['rowid']): r for r in rows})
+        return by_rowid
 
     @staticmethod
     def _row_get(row, key):
@@ -1085,7 +1488,16 @@ class SemanticSearcher:
         n = len(rowids)
         if n == 0:
             return rowids
-        rows_by_id = {int(r['rowid']): r for r in self._fetch_rows(list(rowids))}
+        # With NO dense measurements at all — an embedder outage or a
+        # drift-suppressed dense lane — the floor is UNEVALUABLE, not unmet.
+        # Applying it would drop 100% of foreign rows regardless of BM25
+        # strength, silently collapsing a global-posture recall to local +
+        # NULL-workspace rows: the hard isolation the caller explicitly
+        # opted out of. Foreign rows are admitted unboosted at their incoming
+        # order instead; the caller's corpus_channel_degraded note carries
+        # the quality caveat.
+        floor_evaluable = bool(dense_score_by_rowid)
+        rows_by_id = self._fetch_scope_rows(rowids)
         boost = float(envconf.get('DAECORE_RECALL_LOCAL_BOOST'))
         scored: list[tuple[float, int, int]] = []  # (-score, incoming_index, rowid)
         for index, rid in enumerate(rowids):
@@ -1096,12 +1508,13 @@ class SemanticSearcher:
                 self._row_is_local(row, local_workspace_ids)
                 if row is not None else 'null'
             )
-            if klass == 'foreign' and resolved_floor is not None:
+            if klass == 'foreign' and resolved_floor is not None and floor_evaluable:
                 score = dense_score_by_rowid.get(rid)
                 # Foreign rows MUST clear the dense floor to be admitted. A
                 # foreign BM25-only hit (no dense score) cannot clear it and is
                 # dropped — the floor is a dense-relevance gate, and an
-                # unmeasured foreign row gets no benefit of the doubt.
+                # unmeasured foreign row gets no benefit of the doubt while
+                # the lane that measures is running.
                 if score is None or score < resolved_floor:
                     continue
             if klass == 'local':
@@ -1225,6 +1638,11 @@ class SemanticSearcher:
         private one-shot cap; recursive re-runs set it True to prevent
         recursion beyond a single Fibonacci hop.
         """
+        # Per-query truncation semantics: the post-retrieval read must
+        # describe THIS query's pool. A structural ceiling re-records on
+        # every corpus-deep query, so nothing durable is lost; a transient
+        # scan failure must not outlive the query it failed.
+        self._dense_degradation = None
         if self.chunk_count == 0:
             return SearchResults()
 
@@ -1372,15 +1790,23 @@ class SemanticSearcher:
             # Per-channel filtering below is still load-bearing for candidate
             # access, but its compressed ranks cannot honestly interleave two
             # channels: removing different rows changes the rank positions.
+            # The basis is BOUNDED (prefix of each lane): it is a fallback
+            # comparison key, not an access path, so fusing corpus-length
+            # lanes bought no ordering anyone reads while its cost grew with
+            # every refresh. A row past the bound in both lanes keeps its
+            # candidacy through the corpus-deep per-channel lanes below and
+            # orders by its dense cosine instead of a hybrid rank.
+            shared_dense = dense_pairs[:_SHARED_RANK_BASIS_DEPTH]
+            shared_bm25 = bm25_pairs[:_SHARED_RANK_BASIS_DEPTH]
             if fusion == 'tm2c2':
                 shared_variant_fused = self._tm2c2_fuse(
-                    dense_pairs, bm25_pairs, alpha=alpha,
+                    shared_dense, shared_bm25, alpha=alpha,
                 )
             else:
                 shared_variant_fused = self._rrf_fuse(
                     [
-                        [r for r, _ in bm25_pairs],
-                        [r for r, _ in dense_pairs],
+                        [r for r, _ in shared_bm25],
+                        [r for r, _ in shared_dense],
                     ],
                     k=rrf_k,
                 )
@@ -1483,6 +1909,10 @@ class SemanticSearcher:
         lanes AND the cross-encoder once per channel and left the channels'
         scores on incomparable scales.
         """
+        # Per-query truncation semantics — see `search()`: a transient scan
+        # failure must not outlive the query it failed, and the structural
+        # ceiling re-records on every corpus-deep query anyway.
+        self._dense_degradation = None
         empty = FusedSearchResults({c.name: [] for c in channels})
         if self.chunk_count == 0 or not any(c.rowids for c in channels):
             return empty
@@ -1795,6 +2225,8 @@ class SemanticSearcher:
         A caller passes one OR the other, never both: the resolver picks hard
         isolation vs soft boost from the posture.
         """
+        # Per-query truncation semantics — see `search()`.
+        self._dense_degradation = None
         if self.chunk_count == 0:
             return SearchResults()
 

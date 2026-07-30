@@ -24,6 +24,18 @@ class BreachGateTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
         self.addCleanup(self._cleanup)
+        # These tests exercise the BREACH gate; the warm-admission gate in the
+        # same guard must stay disarmed regardless of process state (any
+        # earlier test that booted the daemon serving path arms it globally,
+        # sometimes from a background thread).
+        import daecore.server.tool_runtime as tool_runtime
+        self._tool_runtime = tool_runtime
+        self._saved_warm_flag = tool_runtime._WARM_GATE_ENABLED
+        tool_runtime._WARM_GATE_ENABLED = False
+        self.addCleanup(self._restore_warm_flag)
+
+    def _restore_warm_flag(self) -> None:
+        self._tool_runtime._WARM_GATE_ENABLED = self._saved_warm_flag
 
     def _cleanup(self) -> None:
         shutil.rmtree(self._tmp, ignore_errors=True)

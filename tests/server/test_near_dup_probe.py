@@ -38,10 +38,10 @@ class _FakeSearcher:
         assert include_dormant is False
         return {10, 11}  # 12 is a corpus row -> excluded
 
-    def _dense_retrieve(self, embedding, top_n):
-        # Descending cosine. 12 is corpus (not in the memory set) and must be
-        # skipped; 11 is the best in-set memory row.
-        return [(12, 0.99), (11, 0.95), (10, 0.40)]
+    def _dense_retrieve_within(self, embedding, rowids, top_n=None):
+        # Ranked WITHIN the memory set: 12 is corpus and cannot appear at all.
+        pairs = [(11, 0.95), (10, 0.40)]
+        return pairs if top_n is None else pairs[:top_n]
 
     def _fetch_rows(self, rowids):
         assert rowids == [11]
@@ -71,7 +71,7 @@ def _set_searcher(monkeypatch, searcher):
 
 def test_probe_returns_best_memory_row_raw_cosine(warm):
     probe = L._make_near_dup_probe()
-    # Corpus row (0.99) skipped; best memory row is 11 with RAW cosine 0.95.
+    # Scoped ranking over memory rows only; best is 11 with RAW cosine 0.95.
     assert probe('incoming content') == ('mem_target_11', 0.95)
 
 
@@ -114,8 +114,8 @@ def test_no_memory_rows_returns_none(monkeypatch):
 
 def test_no_in_set_dense_hit_returns_none(monkeypatch):
     class OnlyCorpus(_FakeSearcher):
-        def _dense_retrieve(self, embedding, top_n):
-            return [(12, 0.99)]  # only the excluded corpus row
+        def _dense_retrieve_within(self, embedding, rowids, top_n=None):
+            return []  # no member of the memory set is dense-reachable
     _set_searcher(monkeypatch, OnlyCorpus())
     assert L._make_near_dup_probe()('x') is None
 

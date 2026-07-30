@@ -131,7 +131,13 @@ def test_a_broken_memory_store_never_takes_corpus_recall_down(fused_boundary, mo
     )
 
     assert corpus == [{'chunk_id': 'c1'}], 'corpus survives a broken store'
-    assert memory_hits is None, 'the channel reports unavailable, not empty'
+    # The store fault keeps its own identity: a distinct sentinel, not the
+    # `None` that means 'nothing projected'. Sharing `None` let a transient
+    # store fault surface downstream as `no_memory_index_rows` — a false
+    # 'run refresh' claim.
+    assert memory_hits is server_search.MEMORY_STORE_UNAVAILABLE, (
+        'the channel reports a store fault, not empty and not absence'
+    )
     assert fused_rank == {}
 
 

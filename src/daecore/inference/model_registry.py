@@ -20,9 +20,11 @@ spec here and load straight from fastembed.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
+import sys
 import threading
 import warnings
 from dataclasses import dataclass
@@ -101,6 +103,32 @@ _STAGE_SENTINEL = ".staged-ok"
 # stalling the bind or request paths.
 _STAGE_LOCK = threading.Lock()
 
+# True once a server boot path arms `suppress_staging_progress`. Module-level
+# rather than an env probe so an in-process server and a CLI run in the same
+# interpreter cannot be confused for one another.
+_SERVER_CONTEXT = False
+
+
+class ModelStagingInProgress(RuntimeError):
+    """Another thread holds the staging lock and this caller refused to wait.
+
+    Not a staging failure: the download is proceeding normally somewhere else.
+    Callers on a deadline (an MCP tool, the server's model getter) raise this
+    instead of parking for the length of a first-run download, so the wait
+    surfaces as a fast retryable refusal rather than a blown tool deadline."""
+
+
+def staging_in_progress() -> bool:
+    """True while some thread is inside the embedder staging critical section.
+
+    A probe, never a wait: it takes the lock non-blockingly and gives it back
+    immediately, so asking the question can never become the blocking it is
+    meant to detect."""
+    if _STAGE_LOCK.acquire(blocking=False):
+        _STAGE_LOCK.release()
+        return False
+    return True
+
 
 def get_embed_spec(model_id: str) -> EmbedModelSpec | None:
     return EMBED_MODEL_SPECS.get(model_id)
@@ -144,12 +172,17 @@ def _staged_ok(dest: Path, spec: EmbedModelSpec) -> bool:
     )
 
 
-def _stage_model(spec: EmbedModelSpec) -> Path:
+def _stage_model(spec: EmbedModelSpec, *, wait: bool = True) -> Path:
     """Download the spec's ONNX + tokenizer files locally and clamp the
     tokenizer truncation length. Idempotent and concurrency-safe: a staged dir
     whose sentinel records the same cap is reused without a re-download, and the
     download itself is serialized by ``_STAGE_LOCK`` so two threads racing a
-    cold model can't write the same dir concurrently."""
+    cold model can't write the same dir concurrently.
+
+    ``wait=False`` refuses to queue behind a stage already running: it raises
+    :class:`ModelStagingInProgress` instead. Only the WAITER changes — the
+    thread holding the lock still runs the full idempotent, sentinel-last
+    stage."""
     dest = _staged_dir(spec.model_id)
     if _staged_ok(dest, spec):  # fast path, no lock
         return dest
@@ -158,7 +191,11 @@ def _stage_model(spec: EmbedModelSpec) -> Path:
             f'model bundle is missing or incomplete in read-only model home: {dest}'
         )
 
-    with _STAGE_LOCK:
+    if not _STAGE_LOCK.acquire(blocking=wait):
+        raise ModelStagingInProgress(
+            f'{spec.model_id} is being staged by another thread'
+        )
+    try:
         # Double-checked: a sibling thread may have staged while this thread waited.
         if _staged_ok(dest, spec):
             return dest
@@ -170,7 +207,7 @@ def _stage_model(spec: EmbedModelSpec) -> Path:
             ) from e
 
         _quiet_hf_download()
-        with warnings.catch_warnings():
+        with _staging_output_guard(), warnings.catch_warnings():
             # The symlink/unauthenticated warnings are warnings.warn() calls;
             # silence them so a staging run on an undrained pipe (daemon warmup
             # thread) can't flood the buffer and block the bind path.
@@ -196,24 +233,129 @@ def _stage_model(spec: EmbedModelSpec) -> Path:
                 f"not produce {missing}; refusing to mark the bundle ready"
             )
         (dest / _STAGE_SENTINEL).write_text(str(spec.max_seq_len), encoding="utf-8")
+    finally:
+        # Released in `finally`: a checksum/completeness refusal raises out of
+        # the critical section, and leaking the lock there would leave every
+        # later caller reporting a stage that is not running.
+        _STAGE_LOCK.release()
     return dest
 
 
+def suppress_staging_progress() -> None:
+    """Mark this process as a server, so staging never draws progress.
+
+    Armed by the server boot path. A server's stderr is an undrained pipe: a
+    progress bar written to it fills the OS buffer and blocks the daemon's bind
+    path, so a download there must stay silent no matter what the stream claims
+    about itself."""
+    global _SERVER_CONTEXT
+    _SERVER_CONTEXT = True
+
+
+def _staging_progress_allowed() -> bool:
+    """True when a staging download may draw its progress bar.
+
+    A first-run ``daecore refresh`` stages ~150 MB inline; with progress
+    suppressed the command looks hung for minutes with nothing to distinguish
+    it from a stall. Progress is therefore restored for an operator watching a
+    terminal, and only there: a redirected stream has nobody to read the
+    carriage returns, and a server process must stay silent regardless."""
+    if _SERVER_CONTEXT:
+        return False
+    try:
+        return bool(sys.stderr.isatty())
+    except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
+        return False
+
+
+def _staging_output_guard():
+    """Step an active CLI rail aside while the hub draws its progress bar.
+
+    The bar is a third-party direct write to the same terminal: without this
+    the rail repaints over it and leaves stale rows behind, which is worse than
+    no progress at all. Inert when progress is suppressed, and never a hard
+    dependency — if the renderer cannot be reached there is no rail to
+    suspend."""
+    if not _staging_progress_allowed():
+        return contextlib.nullcontext()
+    try:
+        from daecore import term
+        return term.suspend_live_output(stream=sys.stderr)
+    except Exception:  # noqa: BLE001 — cosmetic guard, never fail staging
+        return contextlib.nullcontext()
+
+
 def _quiet_hf_download() -> None:
-    """Suppress huggingface_hub's stderr chatter (progress bars, telemetry,
-    symlink + unauthenticated-request warnings). Staging can run on the daemon
-    warmup thread whose stderr is an undrained pipe; unbounded chatter fills the
-    OS buffer and blocks the daemon's bind path. Also keeps install/daemon
-    transcripts clean. setdefault preserves any explicit operator override."""
-    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    """Suppress huggingface_hub's stderr chatter (telemetry, symlink +
+    unauthenticated-request warnings, and — outside an attached terminal —
+    progress bars). Staging can run on the daemon warmup thread whose stderr is
+    an undrained pipe; unbounded chatter fills the OS buffer and blocks the
+    daemon's bind path. Also keeps install/daemon transcripts clean. setdefault
+    preserves any explicit operator override."""
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
-    try:
-        from huggingface_hub.utils import disable_progress_bars
-        disable_progress_bars()
-    except Exception:  # noqa: BLE001 — best-effort quieting, never fail staging
-        pass
     logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
+    if not _staging_progress_allowed():
+        os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+        try:
+            from huggingface_hub.utils import disable_progress_bars
+            disable_progress_bars()
+        except Exception:  # noqa: BLE001 — best-effort quieting, never fail staging
+            pass
+        return
+    if "HF_HUB_DISABLE_PROGRESS_BARS" in os.environ:
+        return  # explicit operator opt-out outranks the terminal
+    try:
+        # The hub's progress switch is process-global and sticky: an earlier
+        # non-interactive stage in this process would otherwise keep bars off
+        # for the terminal-attached one that follows.
+        from huggingface_hub.utils import enable_progress_bars
+        enable_progress_bars()
+    except Exception:  # noqa: BLE001 — progress is cosmetic, never fail staging
+        pass
+
+
+@contextlib.contextmanager
+def quiet_hub_progress():
+    """Keep ONE staging download's hub progress quiet, and only that one.
+
+    For stages that stay silent regardless of the terminal (the reranker and
+    write-classifier bundles). Two properties matter more than the silence:
+
+    - It leaves no ``HF_HUB_DISABLE_PROGRESS_BARS`` behind. That variable is
+      read as *operator intent* — `_quiet_hf_download` lets a present value
+      outrank an attached terminal — so a stage that plants it permanently
+      makes every later stage in the process look opted out, silencing an
+      embedder download an operator is watching.
+    - It drives the hub's programmatic switch, not the environment. The hub
+      binds ``HF_HUB_DISABLE_PROGRESS_BARS`` into a module constant at import,
+      so writing it after import quiets nothing in this process — it only
+      misleads the code above.
+
+    An explicitly set variable is honoured either way (``1`` already disables
+    bars hub-side; ``0`` is an operator asking to see them) and so is a
+    suppression already in force, which is left exactly as found."""
+    revert = None
+    if "HF_HUB_DISABLE_PROGRESS_BARS" not in os.environ:
+        try:
+            from huggingface_hub.utils import (
+                are_progress_bars_disabled,
+                disable_progress_bars,
+                enable_progress_bars,
+            )
+            if not are_progress_bars_disabled():
+                disable_progress_bars()
+                revert = enable_progress_bars
+        except Exception:  # noqa: BLE001 — quieting is cosmetic, never fail staging
+            revert = None
+    try:
+        yield
+    finally:
+        # Restored in `finally`: the checksum/completeness refusals raise out
+        # of the download, and a suppression left behind there silences the
+        # next stage exactly as a process-wide one would.
+        if revert is not None:
+            revert()
 
 
 def _register_custom(spec: EmbedModelSpec) -> None:
@@ -240,7 +382,7 @@ def _register_custom(spec: EmbedModelSpec) -> None:
     )
 
 
-def register_embed_model(model_id: str) -> str | None:
+def register_embed_model(model_id: str, *, wait: bool = True) -> str | None:
     """Make ``model_id`` loadable by fastembed; return the ``specific_model_path``
     to load it from, or ``None`` when fastembed resolves the id on its own.
 
@@ -249,6 +391,11 @@ def register_embed_model(model_id: str) -> str | None:
       not).
     - spec'd custom encoder → register (idempotent) + stage, return the staged
       dir for ``TextEmbedding(model_id, specific_model_path=...)``.
+
+    ``wait=False`` raises :class:`ModelStagingInProgress` rather than queueing
+    behind a stage another thread is already running — for callers under a
+    deadline, where reporting "staging" beats blocking past it. Build paths
+    keep the default: they exist to produce the bundle and must wait for it.
     """
     if model_id.startswith("daecore/"):
         return None
@@ -256,4 +403,4 @@ def register_embed_model(model_id: str) -> str | None:
     if spec is None:
         return None
     _register_custom(spec)
-    return str(_stage_model(spec))
+    return str(_stage_model(spec, wait=wait))

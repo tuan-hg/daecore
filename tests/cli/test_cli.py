@@ -128,20 +128,20 @@ class QueryVariantPairsTests(unittest.TestCase):
         query = "What caused webhook retries and how should workers handle idempotency?"
         pairs = cli._query_variant_pairs(_FakeModel(), query, 'full-emb')
 
+        # _QUERY_VARIANT_MAX caps decomposition at the original + ONE
+        # subquery (each variant runs a dense pass per lane — the cap is the
+        # dense-time budget, not a parsing limit), so only one follow-up is
+        # embedded.
         self.assertEqual(
             pairs,
             [
                 (query, 'full-emb'),
                 ('What caused webhook retries', 'variant-emb-1'),
-                ('How should workers handle idempotency', 'variant-emb-2'),
             ],
         )
         self.assertEqual(
             calls['texts'],
-            [
-                'What caused webhook retries',
-                'How should workers handle idempotency',
-            ],
+            ['What caused webhook retries'],
         )
 
 

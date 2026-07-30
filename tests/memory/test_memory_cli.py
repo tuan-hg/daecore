@@ -317,9 +317,14 @@ def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_
     row = _read_chunk(args, chunk_id)
     assert row["content_types"] == '["constraint"]'
     assert row["content_type"] == "constraint"
+    # Per-row provenance carries the LIVE classifier's tag...
     assert row["classifier_version"] == _Classifier.version
     assert row["vec_embedding"] == embedding_before
     assert _read_record(args, "mem_with_corpus").classifier_version == _Classifier.version
+    # ...while the GLOBAL anchors speak the reconcile registry's package
+    # vocabulary: `plan_reconciliations` compares them against
+    # `CLASSIFIER_BUNDLE.classifier_version`, so anchoring the live tag left
+    # a populated store re-planning `reclassify --all` forever.
     assert _index_meta(args, "classifier_version") == CLASSIFIER_BUNDLE.classifier_version
     store = MemoryStore(_config(args), create=False)
     try:

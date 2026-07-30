@@ -64,6 +64,14 @@ _outbox_drainer = None
 # Lock ordering: always acquire _rebuild_lock before _singleton_lock.
 _rebuild_lock: threading.Lock = threading.Lock()
 
+# Serialises embedder construction so two threads racing a cold model do not
+# each build an ONNX session. DELIBERATELY separate from _singleton_lock:
+# construction re-enters model staging, and a first-run download held under
+# _singleton_lock stalls every reader of it — including the warm-admission
+# gate, which then blocks in the very check meant to refuse fast.
+# Lock ordering: _rebuild_lock -> _model_build_lock -> _singleton_lock.
+_model_build_lock: threading.Lock = threading.Lock()
+
 # ---------------------------------------------------------------------------
 # Watcher state variables
 # ---------------------------------------------------------------------------

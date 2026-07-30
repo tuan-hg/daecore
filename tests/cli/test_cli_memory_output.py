@@ -2899,6 +2899,49 @@ def test_reclassify_command_real_empty_state_exits_zero(
     )
 
 
+def test_classifier_anchor_always_writes_the_package_version(
+    monkeypatch,
+    tmp_path,
+):
+    """The anchor speaks the reconcile registry's package vocabulary.
+
+    `plan_reconciliations` fires the classifier rule whenever the stored
+    anchor differs from `CLASSIFIER_BUNDLE.classifier_version` — anchoring the
+    loaded artifact's derived `<dir>@<sha8>` tag could never satisfy it, so a
+    populated store re-planned `reclassify --all` on every `daecore update`
+    forever (minting a fresh store backup each time). Per-record artifact
+    provenance still rides on each re-stamped record's own
+    `classifier_version` field.
+    """
+    from daecore.inference.comprehension_classifier import CLASSIFIER_BUNDLE
+
+    config, store = _reclassify_real_state(
+        monkeypatch,
+        tmp_path,
+        populated=False,
+    )
+    anchored = {}
+    monkeypatch.setattr(
+        "daecore.memory.facet_restamp.write_store_meta",
+        lambda _store, key, value: anchored.update({key: value}),
+    )
+
+    memory._anchor_classifier_version(config, store)
+
+    assert anchored["classifier_version"] == CLASSIFIER_BUNDLE.classifier_version
+
+    from daecore.cli.update_reconcile import (
+        RECONCILE_RULES,
+        plan_reconciliations,
+    )
+    required = plan_reconciliations(
+        {"classifier_version": anchored["classifier_version"]},
+        {"classifier_version": CLASSIFIER_BUNDLE.classifier_version},
+        rules=tuple(r for r in RECONCILE_RULES if r.name == "classifier"),
+    )
+    assert required == [], "an anchored store must read as converged"
+
+
 @pytest.mark.parametrize(
     ("all_workspaces", "workspace_id", "expected_retry"),
     [

@@ -21,12 +21,31 @@ class RefreshArchiveGuardTests(unittest.TestCase):
     """
     def setUp(self):
         self._old = os.environ.pop('DAECORE_MCP_ALLOW_REFRESH', None)
+        # Run the tool guard INLINE, with no execution deadline.
+        #
+        # `refresh_archive` is wrapped by `mcp_tool_guard`, which normally runs
+        # the tool body on a one-worker ThreadPoolExecutor under a 30s
+        # deadline. On expiry the guard raises McpError to the caller and walks
+        # away: a running future cannot be cancelled, so the worker keeps
+        # going. On a loaded host `test_opt_in_lets_it_through`'s real rebuild
+        # crosses that deadline, its test passes on the McpError, and the
+        # orphaned `daecore-mcp-refresh_archive_0` thread then publishes a
+        # generation (activation marker + pointer) into this test's
+        # already-abandoned home — landing inside a LATER test's assertions
+        # about index publication. A zero timeout runs the identical guarded
+        # body on this thread, so nothing outlives the test that started it.
+        self._old_timeout = os.environ.get('DAECORE_MCP_TOOL_TIMEOUT_SEC')
+        os.environ['DAECORE_MCP_TOOL_TIMEOUT_SEC'] = '0'
 
     def tearDown(self):
         if self._old is not None:
             os.environ['DAECORE_MCP_ALLOW_REFRESH'] = self._old
         else:
             os.environ.pop('DAECORE_MCP_ALLOW_REFRESH', None)
+        if self._old_timeout is not None:
+            os.environ['DAECORE_MCP_TOOL_TIMEOUT_SEC'] = self._old_timeout
+        else:
+            os.environ.pop('DAECORE_MCP_TOOL_TIMEOUT_SEC', None)
 
     def test_default_off_returns_guard_message(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -37,10 +56,11 @@ class RefreshArchiveGuardTests(unittest.TestCase):
     def test_opt_in_lets_it_through(self):
         """When the user opts in, the function tries to actually run.
 
-        This does not drive a full rebuild here (no real index in tmp), but
-        it DOES assert the call gets past the guard — the failure mode after
-        crossing the gate is a regular config/index error, not the
-        guard string.
+        This DOES drive the real rebuild path (tens of seconds: model
+        registration, then a build over the tmp config's absent sources). What
+        it asserts is only that the call got past the guard — the failure mode
+        after crossing the gate is a regular config/index error, not the guard
+        string.
         """
         os.environ['DAECORE_MCP_ALLOW_REFRESH'] = '1'
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -92,8 +112,11 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
                 side_effect=EmptyRebuildError('empty candidate'),
             ),
             # Patch the index publication primitive, not process-global
-            # os.replace: unrelated daemon warmup threads may atomically
-            # publish keystore state while this assertion is active.
+            # os.replace: keystore and residency-profile writes use bare
+            # os.replace and would register here as false swaps. Necessary but
+            # not sufficient — a background index build that outlives its own
+            # test publishes through this exact primitive, so
+            # tests/server/conftest.py quiesces abandoned writers as well.
             patch.object(index_generations, '_durable_replace') as publish,
         ):
             self.assertFalse(server._background_rebuild_and_swap())

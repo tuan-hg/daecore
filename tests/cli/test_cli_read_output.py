@@ -127,6 +127,57 @@ def test_search_accepts_a_generational_index_without_a_legacy_base_file(
     assert "no index" not in captured.err
 
 
+def test_search_dense_truncation_warns_without_the_drift_exit(
+    monkeypatch, tmp_path, capsys,
+):
+    """A corpus-size ceiling is not reconcile-clearable drift.
+
+    Mapping the truncation to exit 3 (DRIFT) gave every large-corpus search a
+    permanently non-zero exit that `daecore reconcile` could never clear; it
+    must warn on stderr and exit 0.
+    """
+    from daecore.retrieval import indexer
+    from daecore.retrieval import searcher as searcher_mod
+
+    index_path = tmp_path / "index.db"
+    index_path.touch()
+    monkeypatch.setattr(retrieval, "_load_config", lambda _args: _config(index_path))
+    monkeypatch.setattr(indexer, "_index_is_stale", lambda _config: False)
+
+    degradation = searcher_mod.DenseDegradation(
+        code=searcher_mod.DENSE_POOL_TRUNCATED,
+        reason="exact scan declined: corpus exceeds the configured bound",
+        requested=50_000,
+        served=4096,
+        corpus=50_000,
+    )
+
+    class _Model:
+        def embed(self, _texts):
+            return [[0.0]]
+
+    class _Searcher:
+        dense_degradation = degradation
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def search(self, *_args, **_kwargs):
+            return []
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(indexer, "make_embedder", lambda **_kwargs: _Model())
+    monkeypatch.setattr(searcher_mod, "SemanticSearcher", _Searcher)
+
+    code = retrieval.cmd_search(_search_args())
+
+    captured = capsys.readouterr()
+    assert "dense recall truncated" in captured.err
+    assert code == exit_codes.OK
+
+
 def test_search_auto_refresh_refuses_resource_escalation_without_a_crash(
     monkeypatch, tmp_path, capsys,
 ):

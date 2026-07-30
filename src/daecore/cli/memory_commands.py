@@ -469,6 +469,15 @@ def _anchor_classifier_version(config, store) -> None:
     interrupt can leave them split. Callers catch that interrupt and require a
     safe ``reclassify --all`` rerun instead of printing a success summary.
 
+    The anchored value is ALWAYS the packaged bundle's version constant, never
+    the live artifact tag: the reconcile registry's classifier rule is a pure
+    package-level comparison (`stored != _classifier_package_fp()` fires the
+    rule), so anchoring the derived `<dir>@<sha8>` tag can never satisfy it —
+    a populated store would re-plan `reclassify --all` on every `daecore
+    update` forever, minting a fresh store backup each time. Per-record
+    artifact provenance is not lost: every re-stamped record carries the live
+    classifier's own tag in its `classifier_version` field.
+
     Only called for an `--all` run (see call sites): the anchor is a single
     GLOBAL key, and this reconcile registry's classifier rule always runs
     `reclassify --all` (a scoped reconcile would leave other workspaces

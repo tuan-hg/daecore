@@ -89,6 +89,31 @@ class PartitionTests(unittest.TestCase):
         rendered = render_three_state(view)
         self.assertIn('upstream patch required', rendered)
 
+    def test_unclassified_warn_is_advisory_never_the_exit_1_bucket(self) -> None:
+        """WARN is advisory by contract everywhere doctor emits it, and the
+        flat and --json render paths already exit 0 on it. An unclassified
+        WARN falling into `upstream_patch_required` — one of the three-state
+        exit-1 bands, rendered under an 'update fixes it' action — made the
+        three render paths disagree about the same finding. The concrete
+        casualty was `corpus-classifier-stamps`: a permanent advisory whose
+        real action is `daecore refresh --all`, failing every doctor run on
+        any install with a staged classifier and a pre-classifier index."""
+        from daecore.doctor.signals import DoctorFinding
+        from daecore.doctor.three_state import partition_findings
+
+        for name in ('corpus-classifier-stamps', 'reconcile-drift', 'seed-drift'):
+            view = partition_findings([
+                DoctorFinding(name=name, status='WARN', message='advisory'),
+            ])
+            self.assertEqual(len(view.upstream_patch_required), 0, name)
+            self.assertEqual(len(view.internal_handling), 1, name)
+            # The exit-1 predicate cmd_doctor computes is over these bands:
+            self.assertFalse(
+                view.activation or view.breach_signals
+                or view.upstream_patch_required or view.operator_hardware_action,
+                name,
+            )
+
 
 class ActivationBandTests(unittest.TestCase):
     """The ACTIVATION band: status-routed, loud, rendered at the TOP."""

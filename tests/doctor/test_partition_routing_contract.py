@@ -183,6 +183,10 @@ EXPECTED_BUCKET: dict[str, str] = {
     # `daecore reconcile`, so like seed-drift it has no name-set home and the
     # synthetic FAIL falls to the upstream catch-all.
     'reconcile-drift':      'upstream_patch_required',
+    # corpus-classifier-stamps emits WARN / SKIP; its fix is the operator
+    # running `daecore refresh --all`, so like reconcile-drift it has no
+    # name-set home and the synthetic FAIL falls to the upstream catch-all.
+    'corpus-classifier-stamps': 'upstream_patch_required',
 }
 
 

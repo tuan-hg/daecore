@@ -1380,6 +1380,33 @@ def _check_reconcile_drift(config) -> DoctorFinding:
     )
 
 
+def _check_corpus_classifier_stamps(config) -> DoctorFinding:
+    """WARN when the corpus predates the classifier and could be re-stamped.
+
+    A corpus indexed before the classifier bundle was staged keeps the
+    deterministic facet stamps it was built with, and nothing else reports it:
+    the reconcile registry's classifier rule converges the STORE, so the index
+    anchor stays absent indefinitely. Advisory only — this suggests `refresh
+    --all`, never runs it, and never changes an exit code, because a corpus
+    re-stamp is a full rebuild and therefore an operator decision.
+
+    SKIP whenever the suggestion does not apply: an already-stamped index, no
+    index to stamp, or no staged bundle to stamp with (deterministic stamps
+    are the correct state for that install). Pure reads — no network, and no
+    staging triggered by asking.
+    """
+    from daecore.cli.reconcile_commands import corpus_restamp_advisory
+
+    advisory = corpus_restamp_advisory(config)
+    if advisory is None:
+        return DoctorFinding(
+            'corpus-classifier-stamps', 'SKIP',
+            'no corpus re-stamp applies (no index, no staged classifier, or '
+            'the index is already stamped)',
+        )
+    return DoctorFinding('corpus-classifier-stamps', 'WARN', advisory)
+
+
 def _check_seed_drift() -> DoctorFinding:
     """WARN when the pipx seed that redirected this invocation carries a
     NEWER base version than the active runtime.
@@ -1657,6 +1684,8 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('update-available', _check_update_available, ARG_CONFIG),
     ('seed-drift', _check_seed_drift, ARG_NONE),
     ('reconcile-drift', _check_reconcile_drift, ARG_CONFIG),
+    # Slotted before read-audit-rate so the registry order pin keeps holding.
+    ('corpus-classifier-stamps', _check_corpus_classifier_stamps, ARG_CONFIG),
     ('read-audit-rate', _check_read_audit_rate, ARG_NONE),
 )
 

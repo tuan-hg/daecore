@@ -1025,6 +1025,21 @@ def cmd_search(args):
                 query_variants=_query_variant_pairs(model, args.query, q_emb),
             )
 
+        # A dense pool the lane could not serve at full depth silently omits
+        # whatever a source filter would have admitted past the cut, so it is
+        # reported alongside the results rather than left to the result count.
+        # Reported, NOT folded into `degraded`: exit 3 (DRIFT) is contract-
+        # documented as "reconcile-clearable drift", and a corpus-size ceiling
+        # is not something `daecore reconcile` can change — mapping it there
+        # gave every large-corpus search a permanently non-zero exit with no
+        # clearing action.
+        dense_degradation = getattr(searcher, 'dense_degradation', None)
+        if dense_degradation is not None:
+            term.step(
+                'warn', 'dense recall truncated',
+                detail=dense_degradation.message, stream=sys.stderr,
+            )
+
         if not results:
             # The default 0.30 threshold is the most common reason a
             # query returns nothing; suggest the relaxation up front so

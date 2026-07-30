@@ -1,6 +1,7 @@
 """Serving-contract guards for the comprehension classifier (no model load)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ import daecore.inference.comprehension_classifier as cc
 from daecore.inference.comprehension_classifier import (
     FACET_HYPOTHESES,
     FACETS,
+    GLICLASS_LABEL_PROMPTS,
     TAU_CONTRACT,
     TAU_RECALL_LEANING,
     TAU_VERSION_CONTRACT,
@@ -20,6 +22,7 @@ from daecore.inference.comprehension_classifier import (
     ComprehensionClassifier,
     _detect_backend,
     _resolve_entailment_index,
+    _validate_onnx_session_geometry,
     stamps_from_posteriors,
 )
 
@@ -59,6 +62,91 @@ def _write_artifact_metadata(
         json.dumps(metadata),
         encoding='utf-8',
     )
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_gliclass_artifact(
+    directory: Path,
+    *,
+    recall_tau: dict[str, float] | None = None,
+    contract_tau: dict[str, float] | None = None,
+    temperatures: dict[str, float] | None = None,
+) -> dict:
+    (directory / 'model.onnx').write_bytes(b'gliclass-onnx')
+    (directory / 'tokenizer.json').write_text('{}', encoding='utf-8')
+    (directory / 'tokenizer_config.json').write_text(
+        json.dumps({'pad_token': '[PAD]'}),
+        encoding='utf-8',
+    )
+    (directory / 'config.json').write_text(
+        json.dumps({
+            'architecture_type': 'uni-encoder',
+            'architectures': ['GLiClassModel'],
+            'max_num_classes': 25,
+            'model_type': 'GLiClass',
+            'pad_token_id': 0,
+            'problem_type': 'multi_label_classification',
+            'prompt_first': True,
+        }),
+        encoding='utf-8',
+    )
+    files = {
+        name: {
+            'sha256': _sha256(directory / name),
+            'size': (directory / name).stat().st_size,
+        }
+        for name in (
+            'model.onnx',
+            'tokenizer.json',
+            'tokenizer_config.json',
+            'config.json',
+        )
+    }
+    metadata = {
+        'schema_version': 3,
+        'architecture': 'gliclass-single-pass',
+        'classifier_version': 'gliclass-768-test-v1',
+        'facet_order': list(FACETS),
+        'preprocessing': {
+            'schema': 'daecore.gliclass-preprocessing.v1',
+            'max_length': 768,
+            'prompt_first': True,
+            'label_token': '<<LABEL>>',
+            'separator_token': '<<SEP>>',
+            'label_prompts': GLICLASS_LABEL_PROMPTS,
+        },
+        'threshold_tables': {
+            'recall_leaning': {
+                'version': 'gliclass-768-test-recall-v1',
+                'values': recall_tau or {
+                    facet: 0.4 for facet in FACETS
+                },
+            },
+            'contract': {
+                'version': 'gliclass-768-test-contract-v1',
+                'values': contract_tau or {
+                    facet: 0.6 for facet in FACETS
+                },
+            },
+        },
+        'probability_calibration': {
+            'method': 'per-facet-temperature-scaling',
+            'probability_clip': 0.000001,
+            'temperatures': temperatures or {
+                facet: 1.0 for facet in FACETS
+            },
+        },
+        'files': files,
+        'source_candidate_sha256': 'a' * 64,
+    }
+    (directory / 'classifier-metadata.json').write_text(
+        json.dumps(metadata),
+        encoding='utf-8',
+    )
+    return metadata
 
 
 class InstrumentContractTests(unittest.TestCase):
@@ -282,6 +370,46 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'config'):
                     ComprehensionClassifier(d, backend='onnx')
 
+    def test_gliclass_requires_its_own_two_threshold_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            metadata = _write_gliclass_artifact(d)
+            metadata['threshold_tables']['recall_leaning']['version'] = (
+                TAU_VERSION_RECALL_LEANING
+            )
+            (d / 'classifier-metadata.json').write_text(
+                json.dumps(metadata),
+                encoding='utf-8',
+            )
+            with self.assertRaisesRegex(ValueError, 'GLiClass.*threshold'):
+                ComprehensionClassifier(d, backend='onnx')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            _write_gliclass_artifact(
+                d,
+                recall_tau=TAU_RECALL_LEANING,
+                contract_tau=TAU_CONTRACT,
+            )
+            with self.assertRaisesRegex(ValueError, 'interim NLI'):
+                ComprehensionClassifier(d, backend='onnx')
+
+    def test_gliclass_rejects_a_changed_hash_bound_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            _write_gliclass_artifact(d)
+            ComprehensionClassifier(d, backend='onnx')
+            (d / 'model.onnx').write_bytes(b'changed-gliclass-onnx')
+            with self.assertRaisesRegex(ValueError, 'checksum|size'):
+                ComprehensionClassifier(d, backend='onnx')
+
+    def test_gliclass_uses_the_bound_classifier_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            _write_gliclass_artifact(d)
+            classifier = ComprehensionClassifier(d, backend='onnx')
+            self.assertEqual(classifier.version, 'gliclass-768-test-v1')
+
 
 class VersionIdentityTests(unittest.TestCase):
     def test_version_prefers_safetensors_hash(self):
@@ -456,6 +584,137 @@ class DirectMultilabelServingTests(unittest.TestCase):
                     'logits (?:shape|contain non-finite)',
                 ):
                     clf.classify_batch(['aa', 'b'])
+
+
+class GLiClassServingTests(unittest.TestCase):
+    class _Encoding:
+        def __init__(self, marker: int):
+            self.ids = [marker, 1]
+            self.attention_mask = [1, 1]
+
+    class _Tokenizer:
+        def __init__(self):
+            self.batches = []
+
+        def encode_batch(self, values):
+            batch = list(values)
+            self.batches.append(batch)
+            return [
+                GLiClassServingTests._Encoding(len(value))
+                for value in batch
+            ]
+
+    class _Session:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, outputs, feeds):
+            self.calls.append((outputs, feeds))
+            return [
+                np.zeros(
+                    (int(feeds['input_ids'].shape[0]), len(FACETS)),
+                    dtype=np.float32,
+                ),
+            ]
+
+    class _Node:
+        def __init__(self, name, shape, type_name):
+            self.name = name
+            self.shape = shape
+            self.type = type_name
+
+    class _GeometrySession:
+        def __init__(self, *, sequence_dim='sequence', classes=5):
+            self._inputs = [
+                GLiClassServingTests._Node(
+                    'input_ids',
+                    ['batch', sequence_dim],
+                    'tensor(int64)',
+                ),
+                GLiClassServingTests._Node(
+                    'attention_mask',
+                    ['batch', sequence_dim],
+                    'tensor(int64)',
+                ),
+            ]
+            self._outputs = [
+                GLiClassServingTests._Node(
+                    'logits',
+                    ['batch', classes],
+                    'tensor(float)',
+                ),
+            ]
+
+        def get_inputs(self):
+            return self._inputs
+
+        def get_outputs(self):
+            return self._outputs
+
+    def test_single_pass_uses_exact_training_prompt_and_facet_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            _write_gliclass_artifact(d)
+            classifier = ComprehensionClassifier(d, backend='onnx')
+            classifier._load = lambda: None
+            classifier._tok = self._Tokenizer()
+            classifier._session = self._Session()
+
+            stamps = classifier.classify_batch(['body'])
+
+        expected_prompt = ''.join(
+            f'<<LABEL>>{GLICLASS_LABEL_PROMPTS[facet]}'
+            for facet in FACETS
+        )
+        self.assertEqual(
+            classifier._tok.batches,
+            [[f'{expected_prompt}<<SEP>>body']],
+        )
+        self.assertEqual(len(classifier._session.calls), 1)
+        self.assertEqual(
+            stamps[0].posteriors,
+            {facet: 0.5 for facet in FACETS},
+        )
+        self.assertEqual(stamps[0].tau_version, 'gliclass-768-test-recall-v1')
+
+    def test_single_pass_applies_bound_probability_calibration(self):
+        temperatures = {
+            facet: 2.0 for facet in FACETS
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            _write_gliclass_artifact(d, temperatures=temperatures)
+            classifier = ComprehensionClassifier(d, backend='onnx')
+            classifier._load = lambda: None
+            classifier._tok = self._Tokenizer()
+            classifier._session = self._Session()
+            classifier._session.run = lambda outputs, feeds: [
+                np.full(
+                    (int(feeds['input_ids'].shape[0]), len(FACETS)),
+                    2.0,
+                    dtype=np.float32,
+                ),
+            ]
+
+            stamp = classifier.classify('body')
+
+        expected = round(float(1.0 / (1.0 + np.exp(-1.0))), 6)
+        self.assertEqual(
+            stamp.posteriors,
+            {facet: expected for facet in FACETS},
+        )
+
+    def test_dynamic_onnx_geometry_is_required(self):
+        _validate_onnx_session_geometry(self._GeometrySession())
+
+        with self.assertRaisesRegex(ValueError, 'dynamic'):
+            _validate_onnx_session_geometry(
+                self._GeometrySession(sequence_dim=768),
+            )
+        with self.assertRaisesRegex(ValueError, 'five'):
+            _validate_onnx_session_geometry(
+                self._GeometrySession(classes=25),
+            )
 
 
 class LegacyNliPreservationTests(unittest.TestCase):

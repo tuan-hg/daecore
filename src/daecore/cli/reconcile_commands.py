@@ -25,7 +25,13 @@ import sys
 from daecore import term
 from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
-from daecore.cli.update_reconcile import RECONCILE_RULES, ReconcileRule, plan_reconciliations
+from daecore.cli.update_reconcile import (
+    CORPUS_RESTAMP_ADVISORY,
+    RECONCILE_RULES,
+    ReconcileRule,
+    corpus_restamp_advised,
+    plan_reconciliations,
+)
 
 
 def _index_fingerprints(config) -> tuple[dict[str, str | None], str | None, bool]:
@@ -130,6 +136,45 @@ def _resolve_classifier_fingerprint(
             else None
         )
     return store_classifier_version
+
+
+def _classifier_bundle_staged() -> bool:
+    """True when a classifier is resolvable and loadable on this install.
+
+    Delegates to ``comprehension_classifier.available()``, which honors the
+    ``DAECORE_COMPREHENSION_CLASSIFIER_DIR`` override FIRST and falls back to
+    the staged bundle — the same precedence the write path stamps with. A
+    staged-dir-only probe was blind to bring-your-own-bundle installs (the
+    exact configuration the env var documents as the classifier opt-in), so
+    the restamp advisory and the `corpus-classifier-stamps` doctor check
+    could never fire on the one install shape where they matter.
+
+    Offline-safe: ``available()`` never downloads — this runs from doctor and
+    `reconcile --check`, where provisioning would be a side effect of a
+    read-only question. An unavailable classifier module reads as not staged.
+    """
+    try:
+        from daecore.inference.comprehension_classifier import available
+        return bool(available())
+    except Exception:  # noqa: BLE001 — an unreadable bundle is simply "not staged"
+        return False
+
+
+def corpus_restamp_advisory(config) -> str | None:
+    """The corpus re-stamp suggestion for `config`, or None when it does not apply.
+
+    Resolves the two facts :func:`corpus_restamp_advised` compares (the index's
+    classifier anchor, whether the bundle is staged) and returns the operator
+    message. Advisory: no caller acts on it.
+    """
+    _fingerprints, index_classifier_version, has_index = _index_fingerprints(config)
+    if corpus_restamp_advised(
+        has_index=has_index,
+        index_classifier_version=index_classifier_version,
+        bundle_staged=_classifier_bundle_staged(),
+    ):
+        return CORPUS_RESTAMP_ADVISORY
+    return None
 
 
 def _stored_fingerprints_for(config) -> dict[str, str | None]:
@@ -282,6 +327,7 @@ def cmd_reconcile(args) -> int:
         return _emit_reconcile_json(plan)
 
     if not plan:
+        _emit_corpus_restamp_advisory(config)
         term.summary('nothing to reconcile', ok=True, stream=sys.stdout)
         return exit_codes.OK
 
@@ -293,6 +339,7 @@ def cmd_reconcile(args) -> int:
                 detail=f"cost={rule.cost}  ->  daecore {' '.join(rule.command)}",
                 stream=sys.stdout,
             )
+        _emit_corpus_restamp_advisory(config)
         term.summary(
             f'{len(plan)} reconcile(s) planned -- --check, nothing run',
             ok=True, stream=sys.stdout,
@@ -327,6 +374,7 @@ def cmd_reconcile(args) -> int:
                 detail=f"cost={rule.cost}  ->  daecore {' '.join(rule.command)}",
                 stream=sys.stdout,
             )
+        _emit_corpus_restamp_advisory(config)
 
         from daecore.daemon.convergence import reconcile_lock_path
         from daecore.daemon.filelock import acquire_held_lock
@@ -428,6 +476,23 @@ def cmd_reconcile(args) -> int:
             exit_codes.DRIFT
             if overall_rc == 0 and manual_pending
             else overall_rc
+        )
+
+
+def _emit_corpus_restamp_advisory(config) -> None:
+    """Print the corpus re-stamp suggestion when it applies, else stay silent.
+
+    Rendered as a step, never as a planned rule: it changes no exit code and
+    runs nothing. Fail-soft — an advisory that cannot be resolved must not
+    fail a reconcile that otherwise succeeded.
+    """
+    try:
+        advisory = corpus_restamp_advisory(config)
+    except Exception:  # noqa: BLE001 — a suggestion never fails the command
+        return
+    if advisory:
+        term.step(
+            'warn', 'corpus classifier stamps', detail=advisory, stream=sys.stdout,
         )
 
 

@@ -1,7 +1,9 @@
 """Embedder registry — spec consistency, tokenizer clamp, staging, routing."""
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -217,6 +219,158 @@ class StageModelTests(unittest.TestCase):
             )
             (dest / "tokenizer.json").write_text("{}", encoding="utf-8")
             self.assertTrue(mr._staged_ok(dest, spec))
+
+
+class StagingConcurrencyTests(unittest.TestCase):
+    """A caller on a deadline must be told "staging", never parked behind it.
+
+    An un-warmed daemon stages ~150 MB on its warmup thread. A tool call that
+    queued on the staging lock spent the whole download inside the 30 s MCP
+    deadline and timed out; the post-timeout watchdog then hard-exited the
+    daemon mid-download.
+    """
+
+    def test_probe_reports_a_held_stage_lock_without_waiting(self):
+        self.assertFalse(mr.staging_in_progress())
+        mr._STAGE_LOCK.acquire()
+        try:
+            self.assertTrue(mr.staging_in_progress())
+        finally:
+            mr._STAGE_LOCK.release()
+        # The probe gives the lock straight back, so it never becomes the
+        # blocking it exists to detect.
+        self.assertFalse(mr.staging_in_progress())
+
+    def test_wait_false_refuses_instead_of_queueing(self):
+        spec = mr.EMBED_MODEL_SPECS[GTE]
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
+                mr._STAGE_LOCK.acquire()  # stand in for the warmup thread's stage
+                try:
+                    with mock.patch("huggingface_hub.snapshot_download") as dl:
+                        with self.assertRaises(mr.ModelStagingInProgress):
+                            mr._stage_model(spec, wait=False)
+                    dl.assert_not_called()
+                finally:
+                    mr._STAGE_LOCK.release()
+
+    def test_register_embed_model_propagates_the_refusal(self):
+        spec = mr.EMBED_MODEL_SPECS[GTE]
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
+                mr._STAGE_LOCK.acquire()
+                try:
+                    with self.assertRaises(mr.ModelStagingInProgress):
+                        mr.register_embed_model(spec.model_id, wait=False)
+                finally:
+                    mr._STAGE_LOCK.release()
+
+    def test_default_still_waits_for_the_bundle(self):
+        # Build/CLI paths exist to PRODUCE the bundle; they must keep blocking.
+        spec = mr.EMBED_MODEL_SPECS[GTE]
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
+                fake = _fake_download_factory(spec.onnx_file, 10 ** 30)
+                with mock.patch("huggingface_hub.snapshot_download", side_effect=fake):
+                    dest = mr._stage_model(spec)  # no wait= -> blocking default
+                self.assertTrue((dest / mr._STAGE_SENTINEL).is_file())
+
+    def test_lock_is_released_when_staging_raises(self):
+        # A checksum/completeness refusal raises OUT of the critical section.
+        # Leaking the lock there would make every later caller report a stage
+        # that is not running — a permanent, self-inflicted refusal.
+        spec = mr.EMBED_MODEL_SPECS[GTE]
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
+                fake = _fake_download_factory(
+                    spec.onnx_file, 10 ** 30, drop=("tokenizer.json",),
+                )
+                with mock.patch("huggingface_hub.snapshot_download", side_effect=fake):
+                    with self.assertRaises(RuntimeError):
+                        mr._stage_model(spec)
+        self.assertFalse(mr.staging_in_progress())
+
+
+class _FakeTTY:
+    def isatty(self):
+        return True
+
+
+class _FakePipe:
+    def isatty(self):
+        return False
+
+
+class StagingProgressTests(unittest.TestCase):
+    """Progress belongs to an operator watching a terminal — and only there."""
+
+    def setUp(self):
+        self._saved_server_context = mr._SERVER_CONTEXT
+        mr._SERVER_CONTEXT = False
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        mr._SERVER_CONTEXT = self._saved_server_context
+
+    def _quiet(self, stream, env=None):
+        """Run _quiet_hf_download against `stream`; return (env, enabled?)."""
+        base = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith("HF_HUB_DISABLE_")
+        }
+        base.update(env or {})
+        with mock.patch.dict("os.environ", base, clear=True), \
+                mock.patch.object(sys, "stderr", stream), \
+                mock.patch(
+                    "huggingface_hub.utils.enable_progress_bars",
+                ) as enable, \
+                mock.patch(
+                    "huggingface_hub.utils.disable_progress_bars",
+                ) as disable:
+            mr._quiet_hf_download()
+            return dict(os.environ), enable.called, disable.called
+
+    def test_tty_outside_a_server_shows_progress(self):
+        env, enabled, disabled = self._quiet(_FakeTTY())
+        self.assertNotIn("HF_HUB_DISABLE_PROGRESS_BARS", env)
+        self.assertTrue(enabled)   # undo any sticky disable from an earlier stage
+        self.assertFalse(disabled)
+        # Telemetry / symlink chatter stays suppressed either way.
+        self.assertEqual(env.get("HF_HUB_DISABLE_TELEMETRY"), "1")
+        self.assertEqual(env.get("HF_HUB_DISABLE_SYMLINKS_WARNING"), "1")
+
+    def test_server_context_suppresses_progress_even_on_a_tty(self):
+        mr.suppress_staging_progress()
+        env, enabled, disabled = self._quiet(_FakeTTY())
+        self.assertEqual(env.get("HF_HUB_DISABLE_PROGRESS_BARS"), "1")
+        self.assertTrue(disabled)
+        self.assertFalse(enabled)
+
+    def test_redirected_stream_suppresses_progress(self):
+        env, enabled, disabled = self._quiet(_FakePipe())
+        self.assertEqual(env.get("HF_HUB_DISABLE_PROGRESS_BARS"), "1")
+        self.assertTrue(disabled)
+        self.assertFalse(enabled)
+
+    def test_progress_run_suspends_an_active_cli_rail(self):
+        # A progress bar is a direct third-party write to the same terminal;
+        # without suspending, the rail repaints over it and leaves stale rows.
+        with mock.patch.object(sys, "stderr", _FakeTTY()):
+            guard = mr._staging_output_guard()
+        self.assertIsNotNone(getattr(guard, "__enter__", None))
+        self.assertNotIsInstance(guard, contextlib.nullcontext)
+
+    def test_suppressed_run_leaves_the_renderer_alone(self):
+        mr.suppress_staging_progress()
+        with mock.patch.object(sys, "stderr", _FakeTTY()):
+            self.assertIsInstance(mr._staging_output_guard(), contextlib.nullcontext)
+
+    def test_explicit_operator_opt_out_outranks_the_terminal(self):
+        env, enabled, _disabled = self._quiet(
+            _FakeTTY(), env={"HF_HUB_DISABLE_PROGRESS_BARS": "1"},
+        )
+        self.assertEqual(env.get("HF_HUB_DISABLE_PROGRESS_BARS"), "1")
+        self.assertFalse(enabled)
 
 
 class RegisterRoutingTests(unittest.TestCase):

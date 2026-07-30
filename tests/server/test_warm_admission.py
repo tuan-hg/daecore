@@ -15,6 +15,7 @@ from __future__ import annotations
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -112,6 +113,11 @@ class WarmAdmissionGateTests(unittest.TestCase):
         self._tool_runtime = tool_runtime
         self._saved_flag = tool_runtime._WARM_GATE_ENABLED
         self.addCleanup(self._restore_flag)
+        # Pin the module DEFAULT rather than inheriting process state: any
+        # earlier test that exercised the daemon serving path (transport
+        # startup arms the gate, sometimes from a background thread) would
+        # otherwise leak an armed gate into the disarmed-default assertions.
+        tool_runtime._WARM_GATE_ENABLED = False
 
     def _restore_flag(self) -> None:
         self._tool_runtime._WARM_GATE_ENABLED = self._saved_flag
@@ -212,6 +218,211 @@ class WarmAdmissionGateTests(unittest.TestCase):
             return_value='recall-path',
         ), patch('daecore.paths.home', return_value=self._tmp):
             self.assertEqual(_inner('x'), 'ok:x')
+
+
+class StagingAdmissionTests(unittest.TestCase):
+    """A first-run download is minutes, not seconds — the refusal must say so.
+
+    The gate already refuses a cold recall; without a staging signal its notice
+    reads identically to a two-second warm, so a client retries on the warm
+    cadence for the length of a 150 MB download.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-staging-gate-'))
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        import daecore.server.tool_runtime as tool_runtime
+        self._tool_runtime = tool_runtime
+        self._saved_flag = tool_runtime._WARM_GATE_ENABLED
+        self.addCleanup(self._restore_flag)
+        # Pin the module default — see WarmAdmissionGateTests.setUp.
+        tool_runtime._WARM_GATE_ENABLED = False
+
+    def _restore_flag(self) -> None:
+        self._tool_runtime._WARM_GATE_ENABLED = self._saved_flag
+
+    def _recall_tool(self):
+        from daecore.server.tool_runtime import mcp_tool_guard
+
+        @mcp_tool_guard('recall_memory', breach_check=True)
+        def _inner(query: str) -> str:
+            return f'hit:{query}'
+
+        return _inner
+
+    def test_call_during_staging_returns_the_staging_notice(self) -> None:
+        from daecore.inference import model_registry
+        from daecore.server.tool_runtime import (
+            MCP_TOOL_WARMING_ERROR_CODE,
+            McpError,
+            enable_warm_admission_gate,
+        )
+        enable_warm_admission_gate()
+        tool = self._recall_tool()
+        # Stand in for the warmup thread holding the stage lock across a
+        # download. The call must come back immediately, not queue on it.
+        model_registry._STAGE_LOCK.acquire()
+        self.addCleanup(self._release_stage_lock)
+        with patch(
+            'daecore.server.lifecycle._content_serving_cold',
+            return_value='recall-path',
+        ), patch(
+            'daecore.server.lifecycle._start_salience_warm',
+        ), patch('daecore.paths.home', return_value=self._tmp):
+            with self.assertRaises(McpError) as ctx:
+                tool('q')
+        error = ctx.exception.error
+        self.assertEqual(error.code, MCP_TOOL_WARMING_ERROR_CODE)
+        self.assertIn('staging', error.message)
+        self.assertTrue(error.data.get('models_staging'))
+        self.assertTrue(error.data.get('retryable'))
+        # A retry cadence sized for a download, not for a warm.
+        self.assertGreater(error.data.get('retry_after_sec'), 5)
+
+    def _release_stage_lock(self) -> None:
+        from daecore.inference import model_registry
+        if model_registry._STAGE_LOCK.locked():
+            model_registry._STAGE_LOCK.release()
+
+    def test_no_staging_keeps_the_plain_warming_notice(self) -> None:
+        from daecore.server.tool_runtime import (
+            McpError,
+            enable_warm_admission_gate,
+        )
+        enable_warm_admission_gate()
+        tool = self._recall_tool()
+        with patch(
+            'daecore.server.lifecycle._content_serving_cold',
+            return_value='recall-path',
+        ), patch(
+            'daecore.server.lifecycle._start_salience_warm',
+        ), patch('daecore.paths.home', return_value=self._tmp):
+            with self.assertRaises(McpError) as ctx:
+                tool('q')
+        self.assertIsNone(ctx.exception.error.data.get('models_staging'))
+        self.assertIn('warming', ctx.exception.error.message)
+
+    def test_staging_reached_past_the_gate_still_refuses_structurally(self) -> None:
+        """An ungated tool, or a stage that started after the gate ran, must
+        still get the structured retryable answer — never a bare error."""
+        from daecore.inference.model_registry import ModelStagingInProgress
+        from daecore.server.tool_runtime import (
+            MCP_TOOL_WARMING_ERROR_CODE,
+            _known_tool_error,
+        )
+        error = _known_tool_error(
+            'recall_memory', 'runtime:session',
+            ModelStagingInProgress('gte is being staged by another thread'),
+        )
+        self.assertIsNotNone(error)
+        self.assertEqual(error.error.code, MCP_TOOL_WARMING_ERROR_CODE)
+        self.assertTrue(error.error.data.get('models_staging'))
+        self.assertTrue(error.error.data.get('retryable'))
+
+
+class ModelGetterStagingTests(unittest.TestCase):
+    """`_get_model` must neither block on a running stage nor hold the
+    singleton lock across one.
+
+    Staging under `_singleton_lock` is what turned a slow first run into a
+    hang: `make_embedder` re-enters staging, so the lock was held for the whole
+    download — and `_content_serving_cold`, the very check meant to refuse
+    fast, reads that same lock.
+    """
+
+    def test_refuses_fast_while_another_thread_stages(self) -> None:
+        from daecore.inference import model_registry
+        from daecore.server import _state
+        from daecore.server.lifecycle import _get_model
+
+        model_registry._STAGE_LOCK.acquire()
+        try:
+            with patch.object(_state, '_model', None), patch(
+                'daecore.server.lifecycle._get_config',
+                return_value=type('C', (), {'embedder_model': 'Alibaba-NLP/gte-modernbert-base'})(),
+            ), patch(
+                'daecore.server.lifecycle.make_embedder',
+            ) as make:
+                with self.assertRaises(model_registry.ModelStagingInProgress):
+                    _get_model()
+            # Never reached construction, which is where the second (blocking)
+            # staging attempt lives.
+            make.assert_not_called()
+            # And the singleton lock is free for ANOTHER thread — the check
+            # that matters, since the gate runs on the request thread while
+            # the warmup thread stages. (`_singleton_lock` is an RLock, so
+            # asking from this thread would always say yes.)
+            self.assertTrue(self._acquirable_from_another_thread())
+        finally:
+            model_registry._STAGE_LOCK.release()
+
+    @staticmethod
+    def _acquirable_from_another_thread() -> bool:
+        from daecore.server import _state
+
+        result: list[bool] = []
+
+        def _probe() -> None:
+            acquired = _state._singleton_lock.acquire(blocking=False)
+            result.append(acquired)
+            if acquired:
+                _state._singleton_lock.release()
+
+        thread = threading.Thread(target=_probe)
+        thread.start()
+        thread.join(timeout=5)
+        return bool(result and result[0])
+
+    def test_admission_gate_answers_while_the_model_is_being_built(self) -> None:
+        """The regression this closes.
+
+        Embedder construction re-enters staging and waits there, so running it
+        under `_singleton_lock` held that lock for the whole first-run
+        download. `_content_serving_cold` reads the same lock — so the check
+        meant to refuse fast blocked instead, every tool call queued behind it,
+        and the deadline watchdog hard-exited the daemon mid-download.
+        """
+        from daecore.server import _state
+        from daecore.server.lifecycle import _content_serving_cold, _get_model
+
+        building = threading.Event()
+        release = threading.Event()
+
+        def _slow_build(**_kwargs):
+            building.set()
+            release.wait(timeout=10)
+            return object()
+
+        with patch.object(_state, '_model', None), patch.object(
+            _state, '_searcher', None,
+        ), patch(
+            'daecore.server.lifecycle._get_config',
+            return_value=type('C', (), {'embedder_model': 'BAAI/bge-base-en-v1.5'})(),
+        ), patch(
+            'daecore.server.lifecycle.make_embedder', side_effect=_slow_build,
+        ), patch(
+            'daecore.server.lifecycle.query_path_providers', return_value=None,
+        ):
+            builder = threading.Thread(target=_get_model, daemon=True)
+            builder.start()
+            try:
+                self.assertTrue(
+                    building.wait(timeout=5), 'construction never started',
+                )
+                answered: list[str | None] = []
+                probe = threading.Thread(
+                    target=lambda: answered.append(_content_serving_cold()),
+                    daemon=True,
+                )
+                probe.start()
+                probe.join(timeout=5)
+                self.assertTrue(
+                    answered, 'the admission gate blocked behind model construction',
+                )
+                self.assertEqual(answered[0], 'recall-path')
+            finally:
+                release.set()
+                builder.join(timeout=10)
 
 
 if __name__ == '__main__':  # pragma: no cover

@@ -404,20 +404,19 @@ class SearchSourceQueryVariantTests(unittest.TestCase):
         self.assertIn('evidence', out[0])
         self.assertEqual(calls['query_text'], query)
         self.assertEqual(calls['query_embedding'], 'full-emb')
+        # _QUERY_VARIANT_MAX caps decomposition at the original + ONE subquery
+        # (each variant runs a dense pass per lane — the cap is the dense-time
+        # budget, not a parsing limit).
         self.assertEqual(
             calls['kwargs']['query_variants'],
             [
                 (query, 'full-emb'),
                 ('What caused webhook retries', 'variant-emb-1'),
-                ('How should workers handle idempotency', 'variant-emb-2'),
             ],
         )
         self.assertEqual(
             calls['embedded_texts'],
-            [
-                'What caused webhook retries',
-                'How should workers handle idempotency',
-            ],
+            ['What caused webhook retries'],
         )
 
     def test_search_source_attaches_evidence_contract(self):

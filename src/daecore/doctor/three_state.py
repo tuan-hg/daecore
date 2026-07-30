@@ -6,7 +6,7 @@ and partitions it into the three-state view:
 
  - **INTERNAL — Archon handling**: in-flight repairs (REPAIR_STARTED,
  schema_drift_detected, orphan_lock_cleanup, daemon_revived_after_crash,
- forget_pending, feedback_processing_backlog, archon_blocked_repair).
+ forget_pending, archon_blocked_repair).
  - **ESCALATION — upstream patch required**: Archon-detected failures
  that exhaust the catalog (per autonomy-boundary handoff).
  - **ESCALATION — operator hardware action**: hardware-level issues
@@ -49,7 +49,6 @@ _INTERNAL_HANDLING_SIGNALS: frozenset[str] = frozenset({
     'orphan-lock-cleanup',
     'daemon-revived-after-crash',
     'forget-pending',
-    'feedback-processing-backlog',
     'archon-blocked-repair',
     'bi-temporal-skew-detected',
     'workspace-registry',
@@ -142,15 +141,20 @@ def partition_findings(
     - status == 'OK' → counted in healthy_count
     - name in breach signals → breach_signals
     - name in operator hardware signals → operator_hardware_action
-    - name in internal handling signals OR status == 'INFO'+name starts with archon → internal_handling
-    - everything else (FAIL not classified, WARN) → upstream_patch_required
+    - name in internal handling signals OR status in ('INFO', 'WARN') → internal_handling
+    - everything else (unclassified FAIL) → upstream_patch_required
 
-    The default catch-all goes to "upstream patch required" because the
-    autonomy-boundary handoff in says: catalog-mapped failures
+    The FAIL catch-all goes to "upstream patch required" because the
+    autonomy-boundary handoff says: catalog-mapped failures
     are autonomously handled (so by the time they reach this surface
     they've already either succeeded internally or escalated). Failures
     that surface here without a catalog mapping default to upstream-
-    patch escalation.
+    patch escalation. WARN is advisory BY CONTRACT everywhere doctor
+    emits it (drift, restamp advisories) and the flat and --json render
+    paths already exit 0 on it — an unclassified WARN routing into the
+    exit-1 upstream bucket made the three render paths disagree about
+    the same finding, and put a `refresh --all` advisory under a
+    "pull the next update" action that could never clear it.
     """
     activation: list[DoctorFinding] = []
     internal: list[DoctorFinding] = []
@@ -181,7 +185,7 @@ def partition_findings(
         if key in _INTERNAL_HANDLING_SIGNALS:
             internal.append(f)
             continue
-        if f.status == 'INFO':
+        if f.status in ('INFO', 'WARN'):
             internal.append(f)
             continue
         upstream.append(f)

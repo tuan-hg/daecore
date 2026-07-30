@@ -430,7 +430,15 @@ class LiveStatusBuildSnapshotTests(unittest.TestCase):
 
 
 class RenderSnapshotVisibilityTests(unittest.TestCase):
-    """render_snapshot includes models / accelerator / idle shutdown in rows."""
+    """render_snapshot includes recall path / accelerator / idle shutdown rows.
+
+    ``models_warm`` answers "can this daemon serve a recall?", which is why the
+    row it drives is labelled ``recall path`` and reads ready/cold rather than
+    warm/cold: the flag is true with the searcher up and says nothing about
+    which models are resident. Actual per-model warmth is a SEPARATE row
+    (``model residency``) fed by a separate snapshot key, covered in
+    tests/doctor/test_live_status_residency.py — assert it there, not here.
+    """
 
     def _render(self, snapshot: dict) -> str:
         from io import StringIO
@@ -439,7 +447,10 @@ class RenderSnapshotVisibilityTests(unittest.TestCase):
 
         from daecore.doctor.live_status import render_snapshot
         buf = StringIO()
-        console = Console(file=buf, highlight=False, markup=False)
+        # Explicit width: Rich reads COLUMNS from the environment, and a narrow
+        # console ellipsizes Value cells ('127.0.0.1:74…'), which would break
+        # the row assertions below on some terminals and not others.
+        console = Console(file=buf, highlight=False, markup=False, width=200)
         table = render_snapshot(snapshot)
         console.print(table)
         return buf.getvalue()
@@ -485,26 +496,33 @@ class RenderSnapshotVisibilityTests(unittest.TestCase):
         return base
 
     def test_render_does_not_raise_when_all_none(self) -> None:
+        # A snapshot of nothing but Nones still renders, and the recall-path
+        # row is present rather than dropped for want of a value.
         out = self._render(self._base_snap())
-        self.assertIn('models', out)
+        self.assertIn('recall path', out)
 
-    def test_render_shows_warm_when_models_warm_true(self) -> None:
+    def test_render_shows_ready_when_models_warm_true(self) -> None:
+        # Anchored to the row: a bare assertIn would also match 'ready'
+        # anywhere else the table happens to say it.
         out = self._render(self._base_snap(models_warm=True))
-        self.assertIn('warm', out)
+        self.assertEqual(self._row_value(out, 'recall path'), 'ready')
 
     def test_render_shows_cold_when_models_warm_false(self) -> None:
+        # Anchored for a second reason: the model-residency row renders
+        # '0/3 (all cold)' when every model is cold, so a bare assertIn('cold')
+        # passes even with the recall-path row missing entirely.
         out = self._render(self._base_snap(models_warm=False))
-        self.assertIn('cold', out)
+        self.assertEqual(self._row_value(out, 'recall path'), 'cold')
 
     def test_render_shows_dash_when_models_warm_none(self) -> None:
-        # Kills: render_snapshot's inline models-row expression
-        # (`'warm' if _mw else ('cold' if _mw is not None else '-')`)
-        # regressing to blank, 'N/A', or a leaked 'warm'/'cold' for the
-        # None case. Pins the exact placeholder ('-') the code emits,
-        # anchored to the 'models' row so it can't pass on some other
-        # row's dash.
+        # Kills: render_snapshot's inline recall-path expression
+        # (`'ready' if _mw else ('cold' if _mw is not None else '-')`)
+        # regressing to blank, 'N/A', or a leaked 'ready'/'cold' for the
+        # None case — unknown readiness must not read as an answer. Pins the
+        # exact placeholder ('-') the code emits, anchored to the row so it
+        # can't pass on some other row's dash.
         out = self._render(self._base_snap(models_warm=None))
-        self.assertEqual(self._row_value(out, 'models'), '-')
+        self.assertEqual(self._row_value(out, 'recall path'), '-')
 
     def test_render_accelerator_label_shown(self) -> None:
         out = self._render(self._base_snap(

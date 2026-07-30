@@ -7,12 +7,15 @@ routing: stamps come from what the text SAYS, never from where it lives. Provena
 epistemic class) stays deterministic-bridge-only; the classifier writes WHAT,
 never WHERE-FROM.
 
-Serving supports two explicitly identified artifact architectures:
+Serving supports three explicitly identified artifact architectures:
   - ``nli-pair`` preserves the promoted pairwise NLI contract exactly:
     premise = first PREMISE_CHARS characters, one per-facet hypothesis pass,
     and posterior = softmax(logits)[entailment];
   - ``direct-multilabel`` tokenizes each text once, runs one forward pass per
     text batch, and maps sigmoid(logits) to the frozen FACETS order.
+  - ``gliclass-single-pass`` reproduces GLiClass's prompt-first uni-encoder
+    input exactly, runs one forward pass, and maps its five logits to the
+    metadata-bound facet order.
 
 New artifacts bind their architecture and output order in
 ``classifier-metadata.json``. Metadata-free bundles are treated as legacy NLI
@@ -52,8 +55,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import shutil
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -89,11 +94,49 @@ BATCH_SIZE = 48
 # ONNX graph — preprocessing/head architecture and output-coordinate order.
 ARTIFACT_METADATA_FILENAME = 'classifier-metadata.json'
 ARTIFACT_METADATA_SCHEMA_VERSION = 1
+GLICLASS_METADATA_SCHEMA_VERSION = 3
 ARCHITECTURE_NLI_PAIR = 'nli-pair'
 ARCHITECTURE_DIRECT_MULTILABEL = 'direct-multilabel'
+ARCHITECTURE_GLICLASS_SINGLE_PASS = 'gliclass-single-pass'
 _SUPPORTED_ARCHITECTURES = frozenset({
     ARCHITECTURE_NLI_PAIR,
     ARCHITECTURE_DIRECT_MULTILABEL,
+    ARCHITECTURE_GLICLASS_SINGLE_PASS,
+})
+
+# Exact training prompts for the GLiClass candidate. Unlike the NLI hypotheses,
+# these are concatenated into one prompt-first uni-encoder input.
+GLICLASS_LABEL_PROMPTS: dict[str, str] = {
+    'trap': (
+        'This text warns about a specific mistake, hazard, pitfall, '
+        'or failure mode.'
+    ),
+    'decision': (
+        'This text records a decision or commitment that chooses one option '
+        'over alternatives.'
+    ),
+    'constraint': (
+        'This text states a rule, policy, convention, invariant, or factual '
+        'condition that materially restricts action.'
+    ),
+    'mechanism': (
+        'This text explains how a system, process, component, or structure '
+        'is organized, connected, or works.'
+    ),
+    'procedure': (
+        'This text gives sequenced actions or steps for carrying out a task '
+        'or operation.'
+    ),
+}
+GLICLASS_MAX_LEN = 768
+GLICLASS_LABEL_TOKEN = '<<LABEL>>'
+GLICLASS_SEPARATOR_TOKEN = '<<SEP>>'
+GLICLASS_PREPROCESSING_SCHEMA = 'daecore.gliclass-preprocessing.v1'
+_GLICLASS_REQUIRED_FILES = frozenset({
+    'config.json',
+    'model.onnx',
+    'tokenizer.json',
+    'tokenizer_config.json',
 })
 
 
@@ -102,6 +145,12 @@ class _ArtifactContract:
     architecture: str
     tau: dict[str, float] | None = None
     tau_version: str | None = None
+    contract_tau: dict[str, float] | None = None
+    contract_tau_version: str | None = None
+    classifier_version: str | None = None
+    max_length: int = MAX_LEN
+    prompt_prefix: str | None = None
+    probability_calibration: dict[str, object] | None = None
 
 # Pinned thresholds, frozen with the promoted artifact. Two operating points:
 # the recall-leaning table (write path — stamps lean toward recall; precision
@@ -194,6 +243,199 @@ def _validate_direct_tau(
     return normalized, tau_version.strip()
 
 
+def _is_sha256(value: object) -> bool:
+    if not isinstance(value, str) or len(value) != 64:
+        return False
+    try:
+        int(value, 16)
+    except ValueError:
+        return False
+    return True
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        for block in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _validate_gliclass_config(config: dict) -> None:
+    if (
+        config.get('architecture_type') != 'uni-encoder'
+        or config.get('prompt_first') is not True
+        or str(config.get('model_type', '')).lower() != 'gliclass'
+        or config.get('problem_type') != 'multi_label_classification'
+    ):
+        raise ValueError(
+            'GLiClass config does not declare the frozen prompt-first '
+            'uni-encoder multi-label contract'
+        )
+    architectures = config.get('architectures')
+    if (
+        not isinstance(architectures, list)
+        or 'GLiClassModel' not in architectures
+    ):
+        raise ValueError(
+            'GLiClass config does not identify GLiClassModel'
+        )
+    max_num_classes = config.get('max_num_classes')
+    if (
+        isinstance(max_num_classes, bool)
+        or not isinstance(max_num_classes, int)
+        or max_num_classes < len(FACETS)
+    ):
+        raise ValueError(
+            'GLiClass config cannot represent all classifier facets'
+        )
+
+
+def _validate_gliclass_threshold_tables(
+    payload: object,
+) -> tuple[dict[str, float], str, dict[str, float], str]:
+    if not isinstance(payload, dict) or set(payload) != {
+        'recall_leaning',
+        'contract',
+    }:
+        raise ValueError(
+            'GLiClass metadata requires recall_leaning and contract '
+            'threshold tables'
+        )
+
+    normalized: dict[str, tuple[dict[str, float], str]] = {}
+    for table_name in ('recall_leaning', 'contract'):
+        table = payload[table_name]
+        if not isinstance(table, dict) or set(table) != {'version', 'values'}:
+            raise ValueError(
+                f'GLiClass {table_name} threshold table is malformed'
+            )
+        try:
+            values, version = _validate_direct_tau(
+                table['values'],
+                table['version'],
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f'GLiClass {table_name} threshold table is invalid'
+            ) from exc
+        normalized[table_name] = values, version
+
+    recall, recall_version = normalized['recall_leaning']
+    contract, contract_version = normalized['contract']
+    if recall_version == contract_version:
+        raise ValueError(
+            'GLiClass threshold tables require distinct version identities'
+        )
+    if (
+        recall in (TAU_RECALL_LEANING, TAU_CONTRACT)
+        or contract in (TAU_RECALL_LEANING, TAU_CONTRACT)
+    ):
+        raise ValueError(
+            'GLiClass threshold tables must not inherit interim NLI values'
+        )
+    if any(recall[facet] > contract[facet] for facet in FACETS):
+        raise ValueError(
+            'GLiClass recall-leaning thresholds must not exceed contract '
+            'thresholds'
+        )
+    return recall, recall_version, contract, contract_version
+
+
+def _validate_gliclass_probability_calibration(
+    payload: object,
+) -> dict[str, object]:
+    if not isinstance(payload, dict) or set(payload) != {
+        'method',
+        'probability_clip',
+        'temperatures',
+    }:
+        raise ValueError(
+            'GLiClass metadata requires bound probability calibration'
+        )
+    clip = payload.get('probability_clip')
+    temperatures = payload.get('temperatures')
+    if (
+        payload.get('method') != 'per-facet-temperature-scaling'
+        or isinstance(clip, bool)
+        or not isinstance(clip, int | float)
+        or not math.isfinite(float(clip))
+        or not 0.0 < float(clip) < 0.5
+        or not isinstance(temperatures, dict)
+        or set(temperatures) != set(FACETS)
+        or any(
+            isinstance(temperatures[facet], bool)
+            or not isinstance(temperatures[facet], int | float)
+            or not math.isfinite(float(temperatures[facet]))
+            or float(temperatures[facet]) <= 0.0
+            for facet in FACETS
+        )
+    ):
+        raise ValueError(
+            'GLiClass probability calibration parameters are invalid'
+        )
+    return {
+        'method': 'per-facet-temperature-scaling',
+        'probability_clip': float(clip),
+        'temperatures': {
+            facet: float(temperatures[facet]) for facet in FACETS
+        },
+    }
+
+
+def _validate_bound_files(model_dir: Path, payload: object) -> None:
+    if not isinstance(payload, dict) or set(payload) != _GLICLASS_REQUIRED_FILES:
+        raise ValueError(
+            'GLiClass metadata must bind exactly the required serving files'
+        )
+    for name in sorted(_GLICLASS_REQUIRED_FILES):
+        binding = payload[name]
+        if (
+            not isinstance(binding, dict)
+            or set(binding) != {'sha256', 'size'}
+            or not _is_sha256(binding.get('sha256'))
+            or isinstance(binding.get('size'), bool)
+            or not isinstance(binding.get('size'), int)
+            or binding['size'] < 0
+        ):
+            raise ValueError(
+                f'GLiClass file binding for {name!r} is malformed'
+            )
+        path = model_dir / name
+        if not path.is_file():
+            raise ValueError(
+                f'GLiClass hash-bound serving file is missing: {name}'
+            )
+        if path.stat().st_size != binding['size']:
+            raise ValueError(
+                f'GLiClass serving file size mismatch: {name}'
+            )
+        if _sha256_file(path) != binding['sha256']:
+            raise ValueError(
+                f'GLiClass serving file checksum mismatch: {name}'
+            )
+
+
+def _validate_gliclass_preprocessing(payload: object) -> str:
+    expected = {
+        'schema': GLICLASS_PREPROCESSING_SCHEMA,
+        'max_length': GLICLASS_MAX_LEN,
+        'prompt_first': True,
+        'label_token': GLICLASS_LABEL_TOKEN,
+        'separator_token': GLICLASS_SEPARATOR_TOKEN,
+        'label_prompts': GLICLASS_LABEL_PROMPTS,
+    }
+    if payload != expected:
+        raise ValueError(
+            'GLiClass preprocessing metadata does not match the frozen '
+            '768-token training contract'
+        )
+    return ''.join(
+        f'{GLICLASS_LABEL_TOKEN}{GLICLASS_LABEL_PROMPTS[facet]}'
+        for facet in FACETS
+    ) + GLICLASS_SEPARATOR_TOKEN
+
+
 def _read_config(model_dir: Path, *, required: bool) -> dict | None:
     config_path = model_dir / 'config.json'
     if not config_path.is_file():
@@ -229,6 +471,73 @@ def _resolve_artifact_architecture(
                 f'classifier metadata {metadata_path} is not valid JSON'
             ) from exc
         architecture = payload.get('architecture') if isinstance(payload, dict) else None
+        if architecture == ARCHITECTURE_GLICLASS_SINGLE_PASS:
+            required = {
+                'schema_version',
+                'architecture',
+                'classifier_version',
+                'facet_order',
+                'preprocessing',
+                'probability_calibration',
+                'threshold_tables',
+                'files',
+                'source_candidate_sha256',
+            }
+            if not isinstance(payload, dict) or set(payload) != required:
+                raise ValueError(
+                    'GLiClass classifier metadata must contain exactly '
+                    f'{sorted(required)!r}'
+                )
+            if payload.get('schema_version') != GLICLASS_METADATA_SCHEMA_VERSION:
+                raise ValueError(
+                    'GLiClass classifier metadata has unsupported '
+                    f'schema_version {payload.get("schema_version")!r}'
+                )
+            if payload.get('facet_order') != list(FACETS):
+                raise ValueError(
+                    f'GLiClass metadata facet_order must equal {list(FACETS)!r}'
+                )
+            classifier_version = payload.get('classifier_version')
+            if (
+                not isinstance(classifier_version, str)
+                or not classifier_version.strip()
+                or len(classifier_version) > 128
+            ):
+                raise ValueError(
+                    'GLiClass metadata requires a bounded classifier_version'
+                )
+            if not _is_sha256(payload.get('source_candidate_sha256')):
+                raise ValueError(
+                    'GLiClass metadata requires source_candidate_sha256'
+                )
+            prompt_prefix = _validate_gliclass_preprocessing(
+                payload['preprocessing']
+            )
+            recall, recall_version, contract, contract_version = (
+                _validate_gliclass_threshold_tables(
+                    payload['threshold_tables']
+                )
+            )
+            probability_calibration = (
+                _validate_gliclass_probability_calibration(
+                    payload['probability_calibration']
+                )
+            )
+            config = _read_config(model_dir, required=True)
+            assert config is not None
+            _validate_gliclass_config(config)
+            _validate_bound_files(model_dir, payload['files'])
+            return _ArtifactContract(
+                architecture=ARCHITECTURE_GLICLASS_SINGLE_PASS,
+                tau=recall,
+                tau_version=recall_version,
+                contract_tau=contract,
+                contract_tau_version=contract_version,
+                classifier_version=classifier_version.strip(),
+                max_length=GLICLASS_MAX_LEN,
+                prompt_prefix=prompt_prefix,
+                probability_calibration=probability_calibration,
+            )
         required = {'schema_version', 'architecture', 'facet_order'}
         if architecture == ARCHITECTURE_DIRECT_MULTILABEL:
             required |= {'tau', 'tau_version'}
@@ -375,6 +684,68 @@ def _direct_posteriors_from_logits(
     ]
 
 
+def _temperature_scale_probability(
+    probability: float,
+    *,
+    temperature: float,
+    clip: float,
+) -> float:
+    bounded = min(max(float(probability), clip), 1.0 - clip)
+    scaled_logit = math.log(bounded / (1.0 - bounded)) / temperature
+    if scaled_logit >= 0.0:
+        exp_negative = math.exp(-scaled_logit)
+        return 1.0 / (1.0 + exp_negative)
+    exp_positive = math.exp(scaled_logit)
+    return exp_positive / (1.0 + exp_positive)
+
+
+def _validate_onnx_session_geometry(session) -> None:
+    """Require the exported single-pass graph's dynamic five-logit contract."""
+    inputs = {node.name: node for node in session.get_inputs()}
+    outputs = {node.name: node for node in session.get_outputs()}
+    if set(inputs) != {'input_ids', 'attention_mask'}:
+        raise ValueError(
+            'single-pass ONNX graph must expose only input_ids and '
+            'attention_mask'
+        )
+    if set(outputs) != {'logits'}:
+        raise ValueError(
+            'single-pass ONNX graph must expose exactly logits'
+        )
+    for name, node in inputs.items():
+        shape = node.shape
+        if (
+            not isinstance(shape, list)
+            or len(shape) != 2
+            or any(isinstance(dimension, int) for dimension in shape)
+        ):
+            raise ValueError(
+                f'single-pass ONNX input {name!r} must have dynamic '
+                'batch and sequence dimensions'
+            )
+        if node.type != 'tensor(int64)':
+            raise ValueError(
+                f'single-pass ONNX input {name!r} must be int64'
+            )
+    logits = outputs['logits']
+    if (
+        not isinstance(logits.shape, list)
+        or len(logits.shape) != 2
+        or isinstance(logits.shape[0], int)
+    ):
+        raise ValueError(
+            'single-pass ONNX logits must have a dynamic batch dimension'
+        )
+    if logits.shape[1] != len(FACETS):
+        raise ValueError(
+            'single-pass ONNX logits must expose exactly five facets'
+        )
+    if logits.type not in {'tensor(float)', 'tensor(float16)'}:
+        raise ValueError(
+            'single-pass ONNX logits must be floating point'
+        )
+
+
 def _detect_backend(model_dir: Path) -> str:
     """'onnx' when the exported bundle is present (the preferred engine),
     else 'torch'. Detection is file-shape only — cheap enough for
@@ -462,6 +833,62 @@ def _classifier_bundle_dir() -> Path:
     return _source_tree_models_dir() / 'comprehension-classifier'
 
 
+def _stage_scratch_cache(dest: Path) -> Path:
+    """Per-bundle Hugging Face cache used ONLY while staging.
+
+    Downloading through the global hub cache left every artifact on disk twice
+    — once as a cache blob, once as the flat staged copy — for no later
+    benefit, since the bundle is always loaded from the flat layout. A
+    dedicated cache confines the intermediate copy so it can be dropped once
+    the bundle is verified. A SIBLING of the bundle dir, never a child, so a
+    scratch left by an interrupted stage cannot sit inside the directory the
+    classifier loads from. PER-PROCESS (pid-suffixed): the staging locks are
+    in-process only, so a fixed shared path let two concurrent stagers rmtree
+    the cache out from under each other's in-flight transfer. Mirrors
+    `lora_reranker._stage_scratch_cache`."""
+    return dest.with_name(f'{dest.name}.hf-cache.{os.getpid()}')
+
+
+# A scratch untouched this long is abandoned, not in-flight: no download
+# takes a day, and resume only ever needs a scratch briefly.
+_SCRATCH_STALE_SECONDS = 86_400.0
+
+
+def _sweep_stale_scratches(dest: Path) -> None:
+    """Remove sibling scratches abandoned by processes that never finished.
+
+    Only STALE ones: a fresh sibling may be another process's in-flight
+    download, and deleting it out from under that transfer is exactly the
+    cross-process race the pid-scoped scratch exists to prevent. Best-effort
+    throughout. Mirrors `lora_reranker._sweep_stale_scratches`."""
+    try:
+        cutoff = time.time() - _SCRATCH_STALE_SECONDS
+        for sibling in dest.parent.glob(dest.name + '.hf-cache*'):
+            try:
+                if sibling.stat().st_mtime < cutoff:
+                    shutil.rmtree(sibling, ignore_errors=True)
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+
+def _drop_stage_scratch_cache(dest: Path) -> None:
+    """Remove THIS process's staging cache once the flat bundle stands alone.
+
+    Called after the sentinel (never before): while staging can still fail, the
+    partial cache is what lets Hugging Face resume rather than restart the
+    transfer. Also swept on the already-staged fast path so a scratch stranded
+    by an earlier interrupted run does not outlive the bundle it was building.
+    Only the pid-scoped scratch is dropped eagerly; siblings from other
+    processes are swept once stale. Best-effort — a still-open file handle
+    costs disk, never correctness."""
+    scratch = _stage_scratch_cache(dest)
+    if scratch.exists():
+        shutil.rmtree(scratch, ignore_errors=True)
+    _sweep_stale_scratches(dest)
+
+
 def _classifier_staged_ok(dest: Path, spec: ClassifierBundleSpec) -> bool:
     """True only when `dest` holds a COMPLETE bundle at the spec's pinned
     revision. The sentinel (written LAST) records the staged commit; a sentinel
@@ -477,10 +904,15 @@ def _classifier_staged_ok(dest: Path, spec: ClassifierBundleSpec) -> bool:
 
 
 def _quiet_hub_noise() -> None:
-    """Silence huggingface_hub progress bars + telemetry during staging.
-    `setdefault` keeps any explicit operator override. Mirrors the reranker."""
+    """Silence huggingface_hub telemetry + symlink chatter during staging.
+    `setdefault` keeps any explicit operator override; nothing reads either
+    variable as intent, so both are safe to leave set for the process.
+
+    Progress bars are NOT handled here: their variable doubles as an operator
+    opt-out that `model_registry._quiet_hf_download` honours process-wide, so
+    suppressing them is scoped to the download itself via
+    `model_registry.quiet_hub_progress`."""
     import os
-    os.environ.setdefault('HF_HUB_DISABLE_PROGRESS_BARS', '1')
     os.environ.setdefault('HF_HUB_DISABLE_TELEMETRY', '1')
     os.environ.setdefault('HF_HUB_DISABLE_SYMLINKS_WARNING', '1')
 
@@ -492,11 +924,17 @@ def _stage_classifier_bundle(spec: ClassifierBundleSpec, dest: Path) -> Path:
     against that revision on download. The copy is then re-hashed against the
     spec's recorded sha256 BEFORE the bundle is marked ready, so a corrupt copy
     is never trusted. Idempotent + concurrency-safe (sentinel + dedicated lock),
-    mirroring `lora_reranker._stage_rerank_bundle`."""
+    mirroring `lora_reranker._stage_rerank_bundle`.
+
+    The hub download lands in a per-bundle scratch cache instead of the global
+    one, so exactly ONE persistent copy of each artifact survives staging (see
+    `_stage_scratch_cache`)."""
     if _classifier_staged_ok(dest, spec):
+        _drop_stage_scratch_cache(dest)
         return dest
     with _CLASSIFIER_STAGE_LOCK:
         if _classifier_staged_ok(dest, spec):  # double-checked under the lock
+            _drop_stage_scratch_cache(dest)
             return dest
         if not spec.revision:
             raise RuntimeError(
@@ -509,24 +947,33 @@ def _stage_classifier_bundle(spec: ClassifierBundleSpec, dest: Path) -> Path:
             raise RuntimeError(
                 'huggingface_hub is required to stage the classifier bundle'
             ) from e
+        from daecore.inference.model_registry import quiet_hub_progress
         _quiet_hub_noise()
         expected = {name: sha for name, sha in spec.files}
         dest.mkdir(parents=True, exist_ok=True)
-        for name, want_sha in spec.files:
-            repo_file = spec.onnx_file if name == 'model.onnx' else name
-            src = hf_hub_download(spec.hf_repo, repo_file, revision=spec.revision)
-            out = dest / name
-            shutil.copy2(src, out)
-            got_sha = _sha256(out)
-            if got_sha != want_sha:
-                # Drop the corrupt copy so a retry re-downloads cleanly, and
-                # never write the sentinel — a mismatched file must not cache.
-                out.unlink(missing_ok=True)
-                raise RuntimeError(
-                    f'staging classifier {spec.bundle_id}: checksum mismatch on '
-                    f'{name} (got {got_sha[:12]}, want {want_sha[:12]}); '
-                    'refusing to mark the bundle ready'
+        scratch = _stage_scratch_cache(dest)
+        scratch.mkdir(parents=True, exist_ok=True)
+        # Scoped to this download: suppression that outlived it would read as an
+        # operator opting out of progress and silence a later embedder stage.
+        with quiet_hub_progress():
+            for name, want_sha in spec.files:
+                repo_file = spec.onnx_file if name == 'model.onnx' else name
+                src = hf_hub_download(
+                    spec.hf_repo, repo_file, revision=spec.revision,
+                    cache_dir=str(scratch),
                 )
+                out = dest / name
+                shutil.copy2(src, out)
+                got_sha = _sha256(out)
+                if got_sha != want_sha:
+                    # Drop the corrupt copy so a retry re-downloads cleanly, and
+                    # never write the sentinel — a mismatched file must not cache.
+                    out.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        f'staging classifier {spec.bundle_id}: checksum mismatch on '
+                        f'{name} (got {got_sha[:12]}, want {want_sha[:12]}); '
+                        'refusing to mark the bundle ready'
+                    )
         # Confirm the FULL set landed before writing the sentinel — an unguarded
         # sentinel on a partial download caches an unusable bundle.
         missing = [name for name in expected if not (dest / name).is_file()]
@@ -536,6 +983,10 @@ def _stage_classifier_bundle(spec: ClassifierBundleSpec, dest: Path) -> Path:
                 f'{missing}; refusing to mark the bundle ready'
             )
         (dest / _CLASSIFIER_STAGE_SENTINEL).write_text(spec.revision, encoding='utf-8')
+        # Sentinel written, so every artifact is present and checksum-verified:
+        # the scratch cache is now pure duplication. Dropping it only here
+        # keeps download resume available for every attempt that failed.
+        _drop_stage_scratch_cache(dest)
     return dest
 
 
@@ -595,23 +1046,43 @@ class ComprehensionClassifier:
         self._architecture = (
             contract.architecture if contract is not None else None
         )
-        if self._architecture == ARCHITECTURE_DIRECT_MULTILABEL:
+        self._max_length = (
+            contract.max_length if contract is not None else MAX_LEN
+        )
+        self._prompt_prefix = (
+            contract.prompt_prefix if contract is not None else None
+        )
+        self._probability_calibration = (
+            contract.probability_calibration
+            if contract is not None
+            else None
+        )
+        if self._architecture in {
+            ARCHITECTURE_DIRECT_MULTILABEL,
+            ARCHITECTURE_GLICLASS_SINGLE_PASS,
+        }:
             assert contract is not None
             assert contract.tau is not None
             assert contract.tau_version is not None
             if tau is not None and dict(tau) != contract.tau:
                 raise ValueError(
-                    'direct-multilabel thresholds do not match artifact metadata'
+                    'single-pass thresholds do not match artifact metadata'
                 )
             if (
                 tau_version is not None
                 and tau_version != contract.tau_version
             ):
                 raise ValueError(
-                    'direct-multilabel tau_version does not match artifact metadata'
+                    'single-pass tau_version does not match artifact metadata'
                 )
             self.tau = dict(contract.tau)
             self.tau_version = contract.tau_version
+            self.contract_tau = dict(
+                contract.contract_tau or contract.tau
+            )
+            self.contract_tau_version = (
+                contract.contract_tau_version or contract.tau_version
+            )
         else:
             self.tau = (
                 dict(tau)
@@ -622,6 +1093,16 @@ class ComprehensionClassifier:
                 tau_version
                 if tau_version is not None
                 else TAU_VERSION_RECALL_LEANING
+            )
+            self.contract_tau = dict(TAU_CONTRACT)
+            self.contract_tau_version = TAU_VERSION_CONTRACT
+        if (
+            self._architecture == ARCHITECTURE_GLICLASS_SINGLE_PASS
+            and backend == 'torch'
+        ):
+            raise ValueError(
+                'GLiClass production serving requires the hash-bound ONNX '
+                'artifact'
             )
         # An explicit backend pins the engine (parity harnesses compare both
         # over one bundle); None auto-detects at first load.
@@ -638,7 +1119,11 @@ class ComprehensionClassifier:
         self._session = None
         self._tok = None
         self._entail_idx: int | None = None
-        self._version: str | None = None
+        self._version: str | None = (
+            contract.classifier_version
+            if contract is not None
+            else None
+        )
 
     @property
     def version(self) -> str:
@@ -667,6 +1152,14 @@ class ComprehensionClassifier:
             return
         if self._backend is None:
             self._backend = _detect_backend(self.model_dir)
+        if (
+            self._architecture == ARCHITECTURE_GLICLASS_SINGLE_PASS
+            and self._backend != 'onnx'
+        ):
+            raise ValueError(
+                'GLiClass production serving requires model.onnx and '
+                'tokenizer.json'
+            )
         if self._backend == 'onnx':
             self._load_onnx()
         else:
@@ -703,13 +1196,15 @@ class ComprehensionClassifier:
             self._entail_idx = _resolve_entailment_index(config.get('label2id'))
         elif self._architecture == ARCHITECTURE_DIRECT_MULTILABEL:
             _validate_direct_label_mapping(config)
+        elif self._architecture == ARCHITECTURE_GLICLASS_SINGLE_PASS:
+            _validate_gliclass_config(config)
         else:  # pragma: no cover - constructor/metadata validation owns this
             raise ValueError(
                 f'unsupported classifier architecture {self._architecture!r}'
             )
         tok = Tokenizer.from_file(str(self.model_dir / 'tokenizer.json'))
         tok.enable_truncation(
-            MAX_LEN,
+            self._max_length,
             strategy=(
                 'only_first'
                 if self._architecture == ARCHITECTURE_NLI_PAIR
@@ -750,11 +1245,17 @@ class ComprehensionClassifier:
         # pools + spinning disabled, or an idle daemon's native pool can hold
         # whole cores (see providers.resident_session_options).
         so = resident_session_options(log_severity_level=3)
-        self._session = LockedSession(ort.InferenceSession(
+        session = ort.InferenceSession(
             str(self.model_dir / 'model.onnx'),
             sess_options=so,
             providers=self._providers or _embedder_providers(),
-        ))
+        )
+        if self._architecture in {
+            ARCHITECTURE_DIRECT_MULTILABEL,
+            ARCHITECTURE_GLICLASS_SINGLE_PASS,
+        }:
+            _validate_onnx_session_geometry(session)
+        self._session = LockedSession(session)
 
     def _load_torch(self) -> None:
         import torch
@@ -777,6 +1278,10 @@ class ComprehensionClassifier:
             )
         elif self._architecture == ARCHITECTURE_DIRECT_MULTILABEL:
             _validate_direct_label_mapping(config)
+        elif self._architecture == ARCHITECTURE_GLICLASS_SINGLE_PASS:
+            raise ValueError(
+                'GLiClass production serving is ONNX-only'
+            )
         else:  # pragma: no cover - constructor/metadata validation owns this
             raise ValueError(
                 f'unsupported classifier architecture {self._architecture!r}'
@@ -830,6 +1335,36 @@ class ComprehensionClassifier:
             batch_size=len(texts),
         )
 
+    def _gliclass_probs_onnx(
+        self,
+        texts: list[str],
+    ) -> list[list[float]]:
+        if self._prompt_prefix is None:
+            raise ValueError(
+                'GLiClass prompt preprocessing was not bound by metadata'
+            )
+        raw_probabilities = self._direct_probs_onnx([
+            f'{self._prompt_prefix}{text}'
+            for text in texts
+        ])
+        if self._probability_calibration is None:
+            raise ValueError(
+                'GLiClass probability calibration was not bound by metadata'
+            )
+        temperatures = self._probability_calibration['temperatures']
+        clip = float(self._probability_calibration['probability_clip'])
+        return [
+            [
+                _temperature_scale_probability(
+                    probability,
+                    temperature=float(temperatures[facet]),
+                    clip=clip,
+                )
+                for facet, probability in zip(FACETS, row, strict=True)
+            ]
+            for row in raw_probabilities
+        ]
+
     def _direct_probs_torch(self, texts: list[str]) -> list[list[float]]:
         import torch
 
@@ -860,11 +1395,17 @@ class ComprehensionClassifier:
         counts one pass per text batch.
         """
         self._load()
-        if self._architecture == ARCHITECTURE_DIRECT_MULTILABEL:
-            direct_probs = (
-                self._direct_probs_onnx if self._backend == 'onnx'
-                else self._direct_probs_torch
-            )
+        if self._architecture in {
+            ARCHITECTURE_DIRECT_MULTILABEL,
+            ARCHITECTURE_GLICLASS_SINGLE_PASS,
+        }:
+            if self._architecture == ARCHITECTURE_GLICLASS_SINGLE_PASS:
+                direct_probs = self._gliclass_probs_onnx
+            else:
+                direct_probs = (
+                    self._direct_probs_onnx if self._backend == 'onnx'
+                    else self._direct_probs_torch
+                )
             normalized = [(text or '') for text in texts]
             posteriors: list[dict[str, float]] = [{} for _ in texts]
             order = sorted(
@@ -1013,12 +1554,16 @@ def load_default(
 
 
 __all__ = [
-    'ARCHITECTURE_DIRECT_MULTILABEL', 'ARCHITECTURE_NLI_PAIR',
+    'ARCHITECTURE_DIRECT_MULTILABEL', 'ARCHITECTURE_GLICLASS_SINGLE_PASS',
+    'ARCHITECTURE_NLI_PAIR',
     'ARTIFACT_METADATA_FILENAME', 'ARTIFACT_METADATA_SCHEMA_VERSION',
     'BATCH_SIZE', 'CLASSIFIER_BUNDLE', 'ClassifierBundleSpec',
-    'ComprehensionClassifier', 'FACETS', 'FACET_HYPOTHESES', 'FacetStamps',
-    'MAX_LEN', 'PREMISE_CHARS',
+    'ComprehensionClassifier', 'FACETS', 'FACET_HYPOTHESES',
+    'GLICLASS_LABEL_PROMPTS', 'GLICLASS_MAX_LEN',
+    'GLICLASS_METADATA_SCHEMA_VERSION', 'FacetStamps', 'MAX_LEN',
+    'PREMISE_CHARS',
     'TAU_CONTRACT', 'TAU_RECALL_LEANING',
     'TAU_VERSION_CONTRACT', 'TAU_VERSION_RECALL_LEANING',
-    'available', 'load_default', 'stamps_from_posteriors',
+    '_validate_onnx_session_geometry', 'available', 'load_default',
+    'stamps_from_posteriors',
 ]

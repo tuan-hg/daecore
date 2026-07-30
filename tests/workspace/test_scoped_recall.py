@@ -606,6 +606,15 @@ class _ScopeStubSearcher(SemanticSearcher):
     def _fetch_rows(self, rowids):
         return [self._rows[int(r)] for r in rowids if int(r) in self._rows]
 
+    def _fetch_scope_rows(self, rowids):
+        # `_scope_reorder` classifies over the two-column projection now, and
+        # the real projection returns {} on conn=None — which silently turned
+        # every synthetic row 'null' (no boost, no floor) in these tests.
+        # Serve the projection from the same synthetic rows as `_fetch_rows`.
+        return {
+            int(r): self._rows[int(r)] for r in rowids if int(r) in self._rows
+        }
+
     def _to_result(self, row, score=None):
         return {
             'chunk_id': row['rowid'],

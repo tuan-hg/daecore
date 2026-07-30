@@ -9,6 +9,7 @@ path returns without staging on a download error.
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import tempfile
 import unittest
@@ -47,6 +48,7 @@ class ClassifierStagingTests(unittest.TestCase):
             classifier_version='test_v1',
         )
         self.calls: list[str] = []
+        self.cache_dirs: list[Path] = []
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -146,6 +148,88 @@ class ClassifierStagingTests(unittest.TestCase):
             C._stage_classifier_bundle(bad, self.dest)
         self.assertFalse((self.dest / C._CLASSIFIER_STAGE_SENTINEL).is_file())
 
+    # --- one persistent copy --------------------------------------------
+
+    def _cache_dl(self, repo, filename, **kw):
+        """Materialize the blob inside the cache_dir the caller supplied.
+
+        A real `hf_hub_download` writes into its cache and returns that path,
+        so the stub must too — otherwise the test cannot observe where the
+        download landed, which is the property under test.
+        """
+        cache_dir = Path(kw['cache_dir'])
+        self.cache_dirs.append(cache_dir)
+        blob = cache_dir / 'blobs' / Path(filename).name
+        blob.parent.mkdir(parents=True, exist_ok=True)
+        blob.write_bytes(self.contents[Path(filename).name])
+        return str(blob)
+
+    def test_download_never_touches_the_global_hub_cache(self):
+        self.cache_dirs = []
+        with mock.patch('huggingface_hub.hf_hub_download', side_effect=self._cache_dl):
+            C._stage_classifier_bundle(self.spec, self.dest)
+        self.assertTrue(self.cache_dirs, 'every download must be given a cache_dir')
+        for cache_dir in self.cache_dirs:
+            self.assertEqual(cache_dir, C._stage_scratch_cache(self.dest))
+
+    def test_exactly_one_persistent_copy_survives(self):
+        self.cache_dirs = []
+        with mock.patch('huggingface_hub.hf_hub_download', side_effect=self._cache_dl):
+            C._stage_classifier_bundle(self.spec, self.dest)
+        self.assertTrue(C._classifier_staged_ok(self.dest, self.spec))
+        self.assertFalse(
+            C._stage_scratch_cache(self.dest).exists(),
+            'the staging cache is duplication once the bundle is verified',
+        )
+        self.assertEqual(
+            sorted(p.name for p in self.dest.iterdir()),
+            sorted([C._CLASSIFIER_STAGE_SENTINEL, *self.contents]),
+        )
+
+    def test_checksum_verification_still_runs_against_the_scratch_download(self):
+        self.cache_dirs = []
+
+        def corrupt(repo, filename, **kw):
+            cache_dir = Path(kw['cache_dir'])
+            blob = cache_dir / 'blobs' / Path(filename).name
+            blob.parent.mkdir(parents=True, exist_ok=True)
+            name = Path(filename).name
+            blob.write_bytes(
+                b'tampered' if name == 'config.json' else self.contents[name]
+            )
+            return str(blob)
+
+        with mock.patch('huggingface_hub.hf_hub_download', side_effect=corrupt):
+            with self.assertRaisesRegex(RuntimeError, 'checksum mismatch'):
+                C._stage_classifier_bundle(self.spec, self.dest)
+        self.assertFalse((self.dest / C._CLASSIFIER_STAGE_SENTINEL).is_file())
+        self.assertFalse((self.dest / 'config.json').is_file())
+
+    def test_failed_stage_keeps_the_cache_for_resume(self):
+        self.cache_dirs = []
+
+        def partial(repo, filename, **kw):
+            if Path(filename).name == 'config.json':
+                raise RuntimeError('simulated mid-download failure')
+            return self._cache_dl(repo, filename, **kw)
+
+        with mock.patch('huggingface_hub.hf_hub_download', side_effect=partial):
+            with self.assertRaises(RuntimeError):
+                C._stage_classifier_bundle(self.spec, self.dest)
+        # No sentinel, so the cache stays: the next attempt resumes from what
+        # already landed instead of restarting the whole transfer.
+        self.assertTrue(C._stage_scratch_cache(self.dest).exists())
+
+    def test_stranded_cache_is_swept_on_the_staged_fast_path(self):
+        self.cache_dirs = []
+        with mock.patch('huggingface_hub.hf_hub_download', side_effect=self._cache_dl):
+            C._stage_classifier_bundle(self.spec, self.dest)
+        scratch = C._stage_scratch_cache(self.dest)
+        scratch.mkdir(parents=True, exist_ok=True)
+        (scratch / 'leftover').write_text('x', encoding='utf-8')
+        C._stage_classifier_bundle(self.spec, self.dest)
+        self.assertFalse(scratch.exists())
+
     # --- _ensure_classifier_staged fail-soft via warm path --------------
 
     def test_ensure_uses_default_dir_when_none(self):
@@ -157,6 +241,49 @@ class ClassifierStagingTests(unittest.TestCase):
             out = C._ensure_classifier_staged()
         staged.assert_called_once()
         self.assertEqual(out, self.dest)
+
+    # --- progress suppression stays inside the download ------------------
+
+    def test_staging_leaves_no_process_wide_progress_opt_out(self):
+        # HF_HUB_DISABLE_PROGRESS_BARS is read as operator intent by the
+        # embedder's staging policy, so a classifier stage that plants it
+        # silences a later embedder download on an operator's terminal.
+        env = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith('HF_HUB_DISABLE_')
+        }
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch('huggingface_hub.hf_hub_download', side_effect=self._ok_dl):
+            C._stage_classifier_bundle(self.spec, self.dest)
+            self.assertNotIn('HF_HUB_DISABLE_PROGRESS_BARS', os.environ)
+
+    def test_staging_quiets_its_own_download(self):
+        # Kills a "fix" that drops the suppression instead of scoping it.
+        from huggingface_hub.utils import (
+            are_progress_bars_disabled,
+            enable_progress_bars,
+        )
+        enable_progress_bars()
+        self.addCleanup(enable_progress_bars)
+        if are_progress_bars_disabled():
+            # An ambient opt-out is bound into the hub at import; the scope
+            # cannot (and must not) change it, so nothing is left to prove.
+            self.skipTest('progress bars disabled by the ambient environment')
+        during: list[bool] = []
+
+        def dl(repo, filename, **kw):
+            during.append(are_progress_bars_disabled())
+            return self._ok_dl(repo, filename, **kw)
+
+        env = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith('HF_HUB_DISABLE_')
+        }
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch('huggingface_hub.hf_hub_download', side_effect=dl):
+            C._stage_classifier_bundle(self.spec, self.dest)
+        self.assertTrue(during and all(during))
+        self.assertFalse(are_progress_bars_disabled())
 
 
 if __name__ == '__main__':

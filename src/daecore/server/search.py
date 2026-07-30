@@ -155,8 +155,16 @@ _PREPARE_AGENT_SOURCE_PROFILES: dict[str, dict[str, int]] = {
 # Core search helpers
 # ---------------------------------------------------------------------------
 
-def _query_variant_pairs(query_text: str, query_embedding) -> list[tuple[str, object]]:
-    """Delegate to query_variant_pairs via the parent module at call time."""
+def _query_variant_pairs(query_text: str, query_embedding) -> list[tuple[str, object]] | None:
+    """Delegate to query_variant_pairs via the parent module at call time.
+
+    ``None`` embedding means the embedder could not be loaded and retrieval is
+    running lexical-only. Decomposition exists to add DENSE reach, and building
+    it would re-enter the very model that just failed, so the caller falls back
+    to the single-variant path.
+    """
+    if query_embedding is None:
+        return None
     import daecore.server as _s
     from daecore.retrieval import query_variant_pairs
     return query_variant_pairs(_s._get_model(), query_text, query_embedding)
@@ -280,7 +288,7 @@ def _search_corpus_by_facets(
     """Rank a corpus-only candidate pool with a facet as a SOFT weight.
 
     - **Operation default** (`content_types` is None): rank the FULL corpus
-      pool — the same corpus-class membership `_search_corpus` (brief) uses —
+      pool — the same live corpus-class membership `_search_corpus` uses —
       with `profile_facet` applied only as a soft OCI re-rank weight. No
       content_types membership gate, so a relevant chunk that is not stamped
       with the facet still surfaces.
@@ -476,6 +484,26 @@ def _search_recall_channels(
     return corpus_results, memory_hits, memory_rank_metadata
 
 
+class _MemoryStoreUnavailable:
+    """Sentinel: memory rows were RANKED but the store could not be opened.
+
+    Distinct from ``None`` (nothing projected for the memory channel to rank)
+    on purpose: the two used to share ``None``, so a transient store fault was
+    reported to the caller as ``no_memory_index_rows`` — an actionable-looking
+    "run refresh" claim that was false, rendered under a ``ranking_pipeline``
+    of ``memory_lexical_fallback`` as if the fresh-install recovery path had
+    legitimately engaged.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover — debugging aid only
+        return '<MEMORY_STORE_UNAVAILABLE>'
+
+
+MEMORY_STORE_UNAVAILABLE = _MemoryStoreUnavailable()
+
+
 def _memory_hits_from_rows(
     rows: list[dict],
     *,
@@ -493,10 +521,11 @@ def _memory_hits_from_rows(
     pre-fusion ``hybrid_memory_hits`` path did. This recovers records stranded
     off the served generation without running a second index or reranker pass.
 
-    ``hits`` is None when the store cannot be opened at all. A locked, corrupt,
-    or unprovisioned store is a fact about the memory channel and must never
-    take an otherwise healthy corpus recall down with it — the corpus results
-    are already computed by the time this runs.
+    ``hits`` is :data:`MEMORY_STORE_UNAVAILABLE` when the store cannot be
+    opened at all. A locked, corrupt, or unprovisioned store is a fact about
+    the memory channel and must never take an otherwise healthy corpus recall
+    down with it — the corpus results are already computed by the time this
+    runs — but it must also never masquerade as an empty projection.
     """
     import daecore.server as _s
     from daecore.memory.search import MemorySearchHit
@@ -508,7 +537,7 @@ def _memory_hits_from_rows(
     try:
         store = _s._get_memory_store()
     except Exception:  # noqa: BLE001 — corpus recall survives a broken store
-        return None, {}
+        return MEMORY_STORE_UNAVAILABLE, {}
     hits: list[MemorySearchHit] = []
     rank_metadata: dict[str, dict[str, int]] = {}
     seen: set[str] = set()
@@ -1174,52 +1203,183 @@ def _search_corpus(
     return attach_evidence(raw[:top_k], config, pipeline='hybrid_rerank')
 
 
-def _search_corpus_for_profile(
+_BRIEF_CORPUS_PIPELINE = 'hybrid_rerank'
+
+
+def _search_brief_channels(
     query_text: str,
     query_embedding,
     *,
-    source_profile: str,
-    top_k: int,
+    source_profile: str | None = None,
+    max_corpus: int,
+    max_memory: int,
     dense_threshold: float,
+    include_dormant: bool = False,
     cwd=None,
-) -> list[dict]:
-    """Search selected sources with deterministic per-source caps.
+):
+    """Rank a composed bundle's corpus and store-memory channels in ONE pass.
 
-    ``cwd`` (the per-request relay-stamped launch directory) is threaded into
-    the active-workspace resolution so the local boost tracks the request's
-    workspace; None preserves the persisted-pointer behavior.
+    Returns ``(corpus_results, memory_hits)``. ``memory_hits`` is None when the
+    index carries no projected memory rows at all — absence of the channel,
+    which the composer answers by falling back to the lexical scorer over the
+    store, as distinct from an empty list meaning the channel ran and matched
+    nothing. Replaces the pair of independent `hybrid_search` invocations — the
+    corpus entry plus the memory channel's own call inside
+    `retrieve_memory_context` — that ran the lexical/dense lanes and the
+    cross-encoder once per channel and left the two channels' scores on
+    incomparable scales.
+
+    A composed bundle keeps SEPARATE corpus and memory budgets because they
+    render as two sections, so there is no single shared cut here. What fusion
+    changes is that both channels are scored in one batched cross-encoder pass
+    and therefore land on one comparable scale. Each channel still resolves its
+    OWN scoring window — corpus off `max_corpus`, memory off `max_memory` — so
+    the corpus:memory volume asymmetry cannot starve memory out of being scored,
+    and a keyword-shape cap (a small absolute number) cannot hand whichever
+    channel sits second zero scored candidates.
+
+    Each channel keeps its own ranking policy: corpus carries the workspace
+    posture; memory ranks on relevance alone (coordinate ranking off, no
+    workspace priors), so its candidates, scores, and order stay
+    workspace-invariant by construction. Store-side lifecycle gating stays
+    downstream in `retrieve_memory_context` — only retrieval moves here. A
+    composed bundle exposes no `include_candidates` control, so the membership
+    gate here and the lifecycle gate downstream both take the candidate-visible
+    default; they must keep answering that question the same way, or candidates
+    would be retrieved and then filtered out.
+
+    ``source_profile`` keeps its deterministic per-source caps by giving each
+    profiled source its own channel. The caps are the point of the profile: one
+    pooled corpus channel would let a single source consume the whole budget.
     """
     import daecore.server as _s
+    from daecore.retrieval.channel_fusion import RerankChannel
+    from daecore.retrieval.oci_ranker import OciRankConfig, QueryContext
 
     config = _s._get_config()
+    searcher = _s._get_searcher()
     workspace_ids, local_workspace_ids, foreign_floor = _resolve_scoping(
-        config, None, cwd=cwd
+        config, None, cwd=cwd,
     )
-    caps = _PREPARE_AGENT_SOURCE_PROFILES[source_profile]
-    by_name = {source.name: source for source in config.sources}
-    results: list[dict] = []
-    for source_name, cap in caps.items():
-        if len(results) >= top_k:
-            break
-        source = by_name.get(source_name)
-        if source is None or cap <= 0:
-            continue
-        remaining = top_k - len(results)
-        per_source_k = min(cap, remaining)
-        # Call through the parent module so patch.object(server, '_search_source')
-        # in tests patches the live binding visible here.
-        results.extend(
-            _s._search_source(
-                query_text,
-                query_embedding,
-                source_filter=source.name,
-                top_k=per_source_k,
-                top_n=max(per_source_k * 4, 20),
+    workspace_rowids = _workspace_rowids_for(workspace_ids, config)
+
+    def _scoped(rowids: set[int]) -> set[int]:
+        return rowids if workspace_rowids is None else rowids & workspace_rowids
+
+    channels = []
+    # (channel name, delivered cap, reconstitute) in corpus assembly order.
+    corpus_plan: list[tuple[str, int, bool]] = []
+    if source_profile is None:
+        needs_reconstitute = any(source.reconstitute for source in config.sources)
+        channels.append(RerankChannel(
+            name='corpus',
+            # Only LIVE corpus is recallable as current guidance; sealed rows
+            # are excluded here just as on the recent-corpus/timeline path.
+            rowids=_scoped(
+                searcher._rowids_for_facets(None, corpus_state='live'),
+            ),
+            top_k=(
+                max(max_corpus * 3, max_corpus + 10)
+                if needs_reconstitute else max_corpus
+            ),
+            # Reconstitution over-fetch is candidate/output headroom. It must
+            # not widen the cross-encoder window, which is sized off the
+            # delivered budget.
+            rerank_top_k=max_corpus,
+            dense_threshold=dense_threshold,
+            local_workspace_ids=local_workspace_ids,
+            foreign_floor=foreign_floor,
+        ))
+        corpus_plan.append(('corpus', max_corpus, needs_reconstitute))
+    else:
+        by_name = {source.name: source for source in config.sources}
+        caps = _PREPARE_AGENT_SOURCE_PROFILES[source_profile]
+        for source_name, cap in caps.items():
+            source = by_name.get(source_name)
+            if source is None or cap <= 0:
+                continue
+            per_source_k = min(cap, max_corpus)
+            name = f'corpus:{source_name}'
+            channels.append(RerankChannel(
+                name=name,
+                # A profiled source is corpus-class by construction: projected
+                # memory rows carry the reserved source name `memory`, which no
+                # profile addresses, so the channels stay disjoint.
+                rowids=_scoped(searcher._rowids_for_source(source_name)),
+                top_k=(
+                    max(per_source_k * 3, per_source_k + 10)
+                    if source.reconstitute else per_source_k
+                ),
+                rerank_top_k=per_source_k,
                 dense_threshold=dense_threshold,
-                reconstitute=source.reconstitute,
-                workspace_ids=workspace_ids,
+                oci_context=QueryContext(tool=f'recall_{source_name}'),
                 local_workspace_ids=local_workspace_ids,
                 foreign_floor=foreign_floor,
-            )
-        )
-    return results[:top_k]
+            ))
+            corpus_plan.append((name, per_source_k, source.reconstitute))
+
+    memory_rowids = searcher._rowids_for_memory(
+        include_candidates=True,
+        include_dormant=include_dormant,
+    )
+    # The index row can lag the live store by one outbox hop. Preserve the
+    # historical 4x candidate headroom so lifecycle-invalid rows do not occupy
+    # the whole memory pool, while `rerank_top_k=max_memory` keeps that padding
+    # from recreating the retired oversized cross-encoder pass.
+    memory_top_k = max(max_memory * 4, max_memory)
+    channels.append(RerankChannel(
+        name='memory',
+        rowids=memory_rowids,
+        top_k=memory_top_k,
+        rerank_top_k=max_memory,
+        # The memory channel carries pure query relevance: no coordinate policy
+        # and no workspace prior, so its order is workspace-invariant.
+        dense_threshold=None,
+        oci_config=OciRankConfig(mode='off'),
+    ))
+
+    ranked = searcher.fused_channel_search(
+        query_text,
+        query_embedding,
+        channels=channels,
+        # Adaptive depth evaluates once over the fused union, against what the
+        # bundle actually delivers across both sections.
+        budget=max_corpus + max_memory,
+        # Candidate admission must be at least as deep as every channel's
+        # downstream pool. The public result cap does not cap internal
+        # reconstitution/lifecycle headroom.
+        top_n=max(max_corpus * 4, 20, *(channel.top_k for channel in channels)),
+        fusion=config.fusion.mode,
+        alpha=config.fusion.alpha,
+        query_variants=_query_variant_pairs(query_text, query_embedding),
+    )
+
+    corpus_results: list[dict] = []
+    for name, cap, reconstitute in corpus_plan:
+        remaining = max_corpus - len(corpus_results)
+        if remaining <= 0:
+            break
+        rows = list(ranked.get(name, []))
+        if reconstitute:
+            rows = _reconstitute_errors_entries(rows)
+        corpus_results.extend(rows[:min(cap, remaining)])
+    corpus_results = attach_evidence(
+        corpus_results[:max_corpus],
+        config,
+        pipeline=_BRIEF_CORPUS_PIPELINE,
+    )
+
+    if not memory_rowids:
+        # Nothing was projected for the memory channel to rank, so the fused
+        # pass says nothing about it. Reporting `[]` here would claim the
+        # channel ran and found nothing relevant, which is what made a fresh
+        # or isolated store look healthy while its records stayed invisible.
+        return corpus_results, None
+    memory_hits, _rank_metadata = _memory_hits_from_rows(
+        ranked.get('memory', []),
+        query=query_text,
+        limit=max_memory,
+        include_candidates=True,
+        include_dormant=include_dormant,
+    )
+    return corpus_results, memory_hits

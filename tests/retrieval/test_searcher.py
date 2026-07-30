@@ -474,9 +474,11 @@ class QueryVariantTests(unittest.TestCase):
         self.assertEqual(searcher.query_variants(q), [q])
 
     def test_splits_multiple_wh_clauses_around_and(self):
+        # max_variants=3 pins the SPLITTING mechanics; the default cap is a
+        # separate (budget) decision pinned below.
         q = "What caused webhook retries and how should workers handle idempotency?"
         self.assertEqual(
-            searcher.query_variants(q),
+            searcher.query_variants(q, max_variants=3),
             [
                 q,
                 "What caused webhook retries",
@@ -487,12 +489,24 @@ class QueryVariantTests(unittest.TestCase):
     def test_splits_question_mark_sequences(self):
         q = "What caused webhook retries? How should workers fix them?"
         self.assertEqual(
-            searcher.query_variants(q),
+            searcher.query_variants(q, max_variants=3),
             [
                 q,
                 "What caused webhook retries",
                 "How should workers fix them",
             ],
+        )
+
+    def test_default_cap_is_two_variants_for_the_dense_budget(self):
+        # Each variant runs a dense pass per lane (corpus + memory), so the
+        # default cap bounds worst-case dense work to 4 exact scans per query
+        # alongside DAECORE_DENSE_EXACT_MAX_ROWS. Raising it is a latency
+        # decision, not a tweak.
+        self.assertEqual(searcher._QUERY_VARIANT_MAX, 2)
+        q = "What caused webhook retries? How should workers fix them?"
+        self.assertEqual(
+            searcher.query_variants(q),
+            [q, "What caused webhook retries"],
         )
 
     def test_does_not_split_single_question_with_conjoined_nouns(self):
@@ -510,10 +524,12 @@ class _VariantSearcher(searcher.SemanticSearcher):
 
 
 class MultiQueryHybridSearchTests(unittest.TestCase):
-    """`hybrid_search` runs every query variant through dense+BM25,
+    """`hybrid_search` runs every admitted query variant through dense+BM25,
     fuses the union via RRF. Rerank is opt-in via `DAECORE_RERANK_MODE`.
     The test enables rerank explicitly so it verifies the fused union
-    covers all variant hits AND rerank fires when enabled.
+    covers all variant hits AND rerank fires when enabled. Admission is
+    capped at `_QUERY_VARIANT_MAX` even for caller-supplied pairs — the
+    dense-time budget must hold no matter who built the list.
     """
 
     def test_hybrid_search_retrieves_from_query_variants(self):
@@ -579,16 +595,18 @@ class MultiQueryHybridSearchTests(unittest.TestCase):
             query_variants=[
                 (query, "full-emb"),
                 ("What caused webhook retries", "cause-emb"),
+                # A third pair exceeds the dense-time budget and is dropped
+                # by `_normalize_query_variant_pairs` (_QUERY_VARIANT_MAX).
                 ("How should workers handle idempotency", "fix-emb"),
             ],
         )
 
-        self.assertEqual({r["rowid"] for r in results}, {1, 2, 3})
+        self.assertEqual({r["rowid"] for r in results}, {1, 2})
         self.assertEqual(len(rerank_calls), 1)
-        self.assertEqual(set(rerank_calls[0][1]), {1, 2, 3})
+        self.assertEqual(set(rerank_calls[0][1]), {1, 2})
         self.assertEqual(
             {r["rowid"]: r["score"] for r in results},
-            {1: 0.91, 2: 0.82, 3: 0.84},
+            {1: 0.91, 2: 0.82},
         )
 
 

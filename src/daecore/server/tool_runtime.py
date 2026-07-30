@@ -48,6 +48,10 @@ MCP_TOOL_WARMING_ERROR_CODE = -32037
 MCP_TOOL_TIMEOUT_HARD_EXIT_CODE = 124
 _DEFAULT_TIMEOUT_SEC = 30.0
 _DEFAULT_TIMEOUT_HARD_EXIT_SEC = 5.0
+# Retry hint for a first-run bundle download. Deliberately far above the warm
+# hint: a client polling every few seconds against a multi-minute download
+# burns the rate limit and learns nothing new.
+_STAGING_RETRY_AFTER_SEC = 30
 _MAX_ACTIVE_TIMED_WORKERS = 4
 
 _ACTIVE_LOCK = threading.Lock()
@@ -201,6 +205,11 @@ def _assert_content_path_warm(tool_name: str) -> None:
     (the refusal itself kicks the background warm), and hands the caller an
     honest retry signal instead of a 30-second failure.
 
+    A first run is a different wait from a warm one: the bundle is being
+    downloaded, not loaded. The refusal names that case separately so a client
+    retrying on the warm cadence does not read a normal multi-minute download
+    as a hang.
+
     Fail-OPEN on every introspection error: this is an availability gate, not
     a security gate (contrast ``_assert_recall_breach_gate``) — an
     undecidable warm state must degrade to today's behavior, never block
@@ -220,6 +229,8 @@ def _assert_content_path_warm(tool_name: str) -> None:
         _start_salience_warm()
     except Exception:  # noqa: BLE001 — fail-open availability gate
         return
+    if _models_staging():
+        raise _staging_refusal_error(tool_name, cold_component=cold_component)
     raise McpError(ErrorData(
         code=MCP_TOOL_WARMING_ERROR_CODE,
         message=(
@@ -231,6 +242,53 @@ def _assert_content_path_warm(tool_name: str) -> None:
             'cold_component': cold_component,
             'retryable': True,
             'retry_after_sec': 5,
+        },
+    ))
+
+
+def _models_staging() -> bool:
+    """True while a model bundle download holds the staging lock.
+
+    Probed only after the gate has already decided to refuse, so the ordinary
+    warm admission path never pays for it. Unknown reads as False: this only
+    picks the wording and the retry hint, and an unavailable registry must not
+    turn an availability signal into a failure."""
+    try:
+        from daecore.inference.model_registry import staging_in_progress
+        return bool(staging_in_progress())
+    except Exception:  # noqa: BLE001 — advisory detail only
+        return False
+
+
+def _staging_refusal_error(
+    tool_name: str,
+    *,
+    cold_component: str | None = None,
+    detail: str | None = None,
+) -> McpError:
+    """The one structured "models staging" refusal, from either entry point.
+
+    The admission gate raises it before any singleton is touched (and knows
+    which component is cold); the error mapper raises it for a call that
+    reached staging anyway (and carries the raised detail). Same code, same
+    retry contract, so a client handles one shape.
+    """
+    scope = f', {cold_component} cold' if cold_component else ''
+    return McpError(ErrorData(
+        code=MCP_TOOL_WARMING_ERROR_CODE,
+        message=(
+            f'{tool_name}: models staging (first-run model download in '
+            f'progress{scope}); retry shortly — staging continues in the '
+            'background'
+        ),
+        data={
+            'tool': tool_name,
+            'models_staging': True,
+            'models_warming': True,
+            'retryable': True,
+            'retry_after_sec': _STAGING_RETRY_AFTER_SEC,
+            **({'cold_component': cold_component} if cold_component else {}),
+            **({'detail': detail} if detail else {}),
         },
     ))
 
@@ -599,9 +657,16 @@ def _busy_error(tool_name: str, client_id: str) -> McpError:
 def _known_tool_error(tool_name: str, client_id: str, exc: Exception) -> McpError | None:
     try:
         from daecore import storage
+        from daecore.inference.model_registry import ModelStagingInProgress
         from daecore.storage.fs_safety import StoreFsUnsafeError
     except Exception:  # noqa: BLE001
         return None
+
+    if isinstance(exc, ModelStagingInProgress):
+        # Reached staging anyway — an ungated tool, or a stage that started
+        # between the admission check and the model getter. Same structured,
+        # retryable answer either way; never a bare 500 or a blown deadline.
+        return _staging_refusal_error(tool_name, detail=str(exc))
 
     if isinstance(exc, StoreFsUnsafeError):
         detail = ' '.join(str(exc).splitlines())

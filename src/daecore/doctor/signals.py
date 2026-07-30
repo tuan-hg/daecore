@@ -93,6 +93,7 @@ SignalName = Literal[
     'update-available',
     'seed-drift',
     'reconcile-drift',
+    'corpus-classifier-stamps',
     'read-audit-rate',
     'salience-fire-unverified',
     'salience-relay',

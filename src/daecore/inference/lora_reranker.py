@@ -32,6 +32,7 @@ from __future__ import annotations
 # rules as lora_embedder.DEFAULT_ONNX_DIR: env override first, then the
 # runtime model dir, then the source checkout's `<repo_root>/models/`.
 import json as _json
+import os as _os
 import shutil as _shutil
 import sys as _sys
 import threading as _threading
@@ -386,6 +387,65 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _stage_scratch_cache(dest: Path) -> Path:
+    """Per-bundle Hugging Face cache used ONLY while staging.
+
+    Pointing `hf_hub_download` at the global hub cache left every artifact on
+    disk twice — once as a cache blob, once as the flat staged copy — for no
+    later benefit, since nothing reads the bundle through the hub. A dedicated
+    cache confines the intermediate copy so it can be dropped once the bundle
+    is verified. A SIBLING of the bundle dir, never a child: a scratch left by
+    an interrupted stage must not sit inside the directory the reranker loads
+    from. PER-PROCESS (pid-suffixed): the staging locks are in-process only,
+    so a fixed shared path let `daecore runtime warm` and the daemon's warmup
+    thread stage the same cold bundle concurrently and rmtree the cache out
+    from under each other's in-flight transfer. A retry in a NEW process
+    loses download resume from the old process's attempt; it never loses
+    correctness."""
+    return dest.with_name(f"{dest.name}.hf-cache.{_os.getpid()}")
+
+
+# A scratch untouched this long is abandoned, not in-flight: no download
+# takes a day, and resume only ever needs a scratch briefly.
+_SCRATCH_STALE_SECONDS = 86_400.0
+
+
+def _sweep_stale_scratches(dest: Path) -> None:
+    """Remove sibling scratches abandoned by processes that never finished.
+
+    Only STALE ones: a fresh sibling may be another process's in-flight
+    download, and deleting it out from under that transfer is exactly the
+    cross-process race the pid-scoped scratch exists to prevent. Best-effort
+    throughout."""
+    try:
+        cutoff = _time.time() - _SCRATCH_STALE_SECONDS
+        for sibling in dest.parent.glob(dest.name + ".hf-cache*"):
+            try:
+                if sibling.stat().st_mtime < cutoff:
+                    _shutil.rmtree(sibling, ignore_errors=True)
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+
+def _drop_stage_scratch_cache(dest: Path) -> None:
+    """Remove THIS process's staging cache once the flat bundle stands alone.
+
+    Called after the sentinel (never before): while staging can still fail, the
+    partial cache is what lets Hugging Face resume the download on the next
+    attempt instead of restarting a multi-hundred-megabyte transfer. Also swept
+    on the already-staged fast path so a scratch stranded by an earlier
+    interrupted run does not outlive the bundle it was building. Only the
+    pid-scoped scratch is dropped eagerly; siblings from other processes are
+    swept once stale (see `_sweep_stale_scratches`). Best-effort — a Windows
+    file handle still open on a cache blob costs disk, never correctness."""
+    scratch = _stage_scratch_cache(dest)
+    if scratch.exists():
+        _shutil.rmtree(scratch, ignore_errors=True)
+    _sweep_stale_scratches(dest)
+
+
 def _bundle_staged_ok(dest: Path, spec: RerankBundleSpec) -> bool:
     """True only when `dest` holds a COMPLETE bundle at the spec's cap AND pinned
     revision. The sentinel (written LAST) records `max_seq_len` + the staged
@@ -410,8 +470,13 @@ def _stage_rerank_bundle(spec: RerankBundleSpec, dest: Path) -> Path:
     that revision on download; the copy is then re-hashed against its source
     before the bundle is marked ready, so a corrupt copy is never trusted.
     Idempotent + concurrency-safe (sentinel + lock), mirroring the embedder's
-    model_registry staging."""
+    model_registry staging.
+
+    The hub download lands in a per-bundle scratch cache instead of the global
+    one, so exactly ONE persistent copy of each artifact survives staging (see
+    `_stage_scratch_cache`)."""
     if _bundle_staged_ok(dest, spec):
+        _drop_stage_scratch_cache(dest)
         return dest
     if envconf.get('DAECORE_MODELS_READ_ONLY'):
         raise RuntimeError(
@@ -419,6 +484,7 @@ def _stage_rerank_bundle(spec: RerankBundleSpec, dest: Path) -> Path:
         )
     with _RERANK_STAGE_LOCK:
         if _bundle_staged_ok(dest, spec):  # double-checked under the lock
+            _drop_stage_scratch_cache(dest)
             return dest
         if not spec.revision:
             raise RuntimeError(
@@ -432,20 +498,29 @@ def _stage_rerank_bundle(spec: RerankBundleSpec, dest: Path) -> Path:
                 "huggingface_hub is required to stage the reranker bundle"
             ) from e
         import os as _os
-        _os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
+        from daecore.inference.model_registry import quiet_hub_progress
         _os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
         dest.mkdir(parents=True, exist_ok=True)
-        for repo_file, local_name in (
-            (spec.onnx_file, "model_int8.onnx"), *((f, f) for f in spec.files)
-        ):
-            src = hf_hub_download(spec.hf_repo, repo_file, revision=spec.revision)
-            out = dest / local_name
-            _shutil.copy2(src, out)
-            if _sha256(out) != _sha256(src):
-                raise RuntimeError(
-                    f"staging reranker {spec.bundle_id}: checksum mismatch on "
-                    f"{local_name}; refusing to mark the bundle ready"
+        scratch = _stage_scratch_cache(dest)
+        scratch.mkdir(parents=True, exist_ok=True)
+        # Scoped to this download: suppression that outlived it would read as an
+        # operator opting out of progress and silence a later embedder stage.
+        with quiet_hub_progress():
+            for repo_file, local_name in (
+                (spec.onnx_file, "model_int8.onnx"), *((f, f) for f in spec.files)
+            ):
+                src = hf_hub_download(
+                    spec.hf_repo, repo_file, revision=spec.revision,
+                    cache_dir=str(scratch),
                 )
+                out = dest / local_name
+                _shutil.copy2(src, out)
+                if _sha256(out) != _sha256(src):
+                    raise RuntimeError(
+                        f"staging reranker {spec.bundle_id}: checksum mismatch on "
+                        f"{local_name}; refusing to mark the bundle ready"
+                    )
         # Validate the FULL set landed before writing the sentinel — an
         # unguarded sentinel on a partial download caches an unusable bundle.
         missing = [f for f in ("model_int8.onnx", *spec.files) if not (dest / f).is_file()]
@@ -456,6 +531,10 @@ def _stage_rerank_bundle(spec: RerankBundleSpec, dest: Path) -> Path:
             )
         (dest / _RERANK_STAGE_SENTINEL).write_text(
             f"{spec.max_seq_len}\n{spec.revision}", encoding="utf-8")
+        # Sentinel written, so every artifact is present and checksum-verified:
+        # the scratch cache is now pure duplication. Dropping it only here
+        # keeps download resume available for every attempt that failed.
+        _drop_stage_scratch_cache(dest)
     return dest
 
 

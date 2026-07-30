@@ -302,9 +302,22 @@ def _apply_native_memory_event(abs_path: Path, source) -> None:
             _cache_clear()
 
     duration_ms = int((time.perf_counter() - t0) * 1000)
-    _append_reindex_event({
+    _append_reindex_event(_native_sync_event(report, str(abs_path), duration_ms))
+
+
+def _native_sync_event(report, source_path: str, duration_ms: int) -> dict:
+    """One native_memory_sync event, shaped to the reindex_events schema.
+
+    The import report counts flagged/unavailable records (ints); the event
+    schema declares those fields BOOL. Passing the counts through made the
+    validator drop EVERY native sync event silently — the whole stream, since
+    even 0 is not a bool. The signal the event carries is "did this sync admit
+    flagged/unscanned records"; the counts live on the records themselves and
+    surface through doctor.
+    """
+    return {
         'kind': 'native_memory_sync',
-        'source_path': str(abs_path),
+        'source_path': source_path,
         'inserted': report.records_imported,
         'updated': report.records_updated,
         'deleted': report.records_withdrawn,
@@ -314,10 +327,10 @@ def _apply_native_memory_event(abs_path: Path, source) -> None:
         'unchanged': report.skipped_unchanged,
         'chunk_count': report.records_imported + report.records_updated,
         'duration_ms': duration_ms,
-        'scanner_flagged': report.scanner_flagged,
-        'scanner_unavailable': report.scanner_unavailable,
+        'scanner_flagged': bool(report.scanner_flagged),
+        'scanner_unavailable': bool(report.scanner_unavailable),
         'errors': list(report.errors),
-    })
+    }
 
 
 def _apply_watched_event(abs_path: Path) -> None:
@@ -617,22 +630,7 @@ def _sync_native_memory_owned(config: Config, *, startup: bool = True) -> None:
         with _state._singleton_lock:
             _cache_clear()
     duration_ms = int((time.perf_counter() - t0) * 1000)
-    event = {
-        'kind': 'native_memory_sync',
-        'source_path': 'native-memory',
-        'inserted': report.records_imported,
-        'updated': report.records_updated,
-        'deleted': report.records_withdrawn,
-        'withdrawn': report.records_withdrawn,
-        'pending_removal': report.records_pending_removal,
-        'transient_unavailable_sources': report.transient_unavailable_sources,
-        'unchanged': report.skipped_unchanged,
-        'chunk_count': report.records_imported + report.records_updated,
-        'duration_ms': duration_ms,
-        'scanner_flagged': report.scanner_flagged,
-        'scanner_unavailable': report.scanner_unavailable,
-        'errors': list(report.errors),
-    }
+    event = _native_sync_event(report, 'native-memory', duration_ms)
     if startup:
         event['startup'] = True
     _append_reindex_event(event)

@@ -364,6 +364,36 @@ def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
     assert pending[0].last_error is None
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_model_staging_does_not_age_the_obligation(tmp_path) -> None:
+    """A bundle mid-download is store-wide and transient, not record-specific.
+
+    Without the allow-list entry, five writes inside a multi-minute first-run
+    embedder download exhausted MAX_PROJECTION_ATTEMPTS per pending record
+    and stranded healthy records outside the index until a full refresh.
+    """
+    from daecore.inference.model_registry import ModelStagingInProgress
+    from daecore.store.outbox import OutboxDrainer
+
+    backend = _backend(tmp_path)
+    record = _record()
+    backend.commit_remember(record, _event())
+    drainer = OutboxDrainer(
+        backend,
+        project=lambda _record: (_ for _ in ()).throw(
+            ModelStagingInProgress('embedder bundle is staging')
+        ),
+        remove=lambda _record_id: None,
+        start=False,
+    )
+
+    assert drainer.drain_once() == 0
+    pending = backend.pending_projection()
+    assert len(pending) == 1
+    assert pending[0].attempts == 0
+    assert pending[0].last_error is None
+
+
 def test_idle_outbox_poll_does_not_admit_or_trace_an_operation(monkeypatch) -> None:
     """An empty 300ms poll is not a background execution."""
     from daecore.store.outbox import OutboxDrainer
