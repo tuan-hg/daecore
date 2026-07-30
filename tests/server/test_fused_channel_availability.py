@@ -165,10 +165,10 @@ def test_no_memory_rows_never_opens_the_store_at_all(fused_boundary, monkeypatch
     assert memory_hits == []
 
 
-def test_fused_channels_keep_candidate_headroom_without_inflating_rerank_depth(
+def test_fused_channels_keep_candidate_headroom_outside_the_shared_budget(
     fused_boundary,
 ):
-    """Candidate padding and cross-encoder depth are independent budgets."""
+    """Candidate padding remains downstream of the one shared model budget."""
     stub = fused_boundary(
         memory_rowids={7},
         ranked={'corpus': [], 'memory': []},
@@ -186,8 +186,7 @@ def test_fused_channels_keep_candidate_headroom_without_inflating_rerank_depth(
     channels = {channel.name: channel for channel in stub.fused_kwargs['channels']}
     assert channels['corpus'].top_k == 150
     assert channels['memory'].top_k == 200
-    assert channels['corpus'].rerank_top_k == 50
-    assert channels['memory'].rerank_top_k == 50
+    assert stub.fused_kwargs['budget'] == 50
     assert stub.fused_kwargs['top_n'] >= 200
 
 

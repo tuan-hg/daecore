@@ -4,11 +4,10 @@ The composed bundle used to run two serial reranks over the same index — the
 corpus entry, then the memory channel's own `hybrid_search` inside
 `retrieve_memory_context` — which paid for the recall's dominant cost twice and
 left the two channels' scores on incomparable scales. These tests pin the
-converted shape: one batched scoring pass, a scoring window composed PER
-channel (so the corpus:memory volume asymmetry cannot starve memory out of
-being scored), and the bundle-specific behavior that must survive the change —
-separate corpus/memory budgets, the source-profile caps, the historical
-snapshot, and the degraded-store path.
+converted shape: one batched scoring pass over one globally ordered top-50
+window, with no channel reservation, plus the bundle-specific behavior that
+must survive the change — separate corpus/memory delivery budgets, source-
+profile caps, the historical snapshot, and the degraded-store path.
 """
 from __future__ import annotations
 
@@ -124,13 +123,10 @@ def _channels_by_name(stub):
     return {channel.name: channel for channel in stub.fused_kwargs['channels']}
 
 
-def test_each_channel_sizes_its_own_scoring_window(channel_boundary):
-    """One shared depth would provision the pass off the wrong budget.
-
-    Corpus and memory carry SEPARATE bundle budgets, so each channel's
-    cross-encoder window resolves off its own — that is the guarantee that the
-    ~11:1 volume asymmetry cannot starve memory out of being scored.
-    """
+def test_delivery_budgets_do_not_create_per_channel_rerank_windows(
+    channel_boundary,
+):
+    """Section sizes retain downstream headroom, not model reservations."""
     stub = channel_boundary(sources=[_source('docs')])
 
     server_search._search_brief_channels(
@@ -138,18 +134,22 @@ def test_each_channel_sizes_its_own_scoring_window(channel_boundary):
     )
 
     channels = _channels_by_name(stub)
-    assert channels['corpus'].rerank_top_k == 10
-    assert channels['memory'].rerank_top_k == 6
-    # Candidate/output headroom is a separate budget from scoring depth: the
-    # memory pool stays bounded at the delivered budget plus its 4x padding for
-    # post-scoring lifecycle attrition.
+    assert channels['corpus'].top_k == 10
     assert channels['memory'].top_k == 24
+    assert stub.fused_kwargs['budget'] == 16
 
 
 def test_lifecycle_and_reconstitution_padding_never_widen_the_rerank_window(
     channel_boundary,
 ):
-    """Over-fetch pads candidates for post-scoring attrition, not the pass."""
+    """Over-fetch pads candidates for post-scoring attrition, not the pass.
+
+    The rerank window is a property of the combined recall (the hard 50-pair
+    ceiling inside ``fused_channel_search``), never of a channel — so there
+    must be NO channel field or call kwarg through which the 3x/4x padding
+    below could reach rerank sizing. Re-adding one is the regression this
+    test is named for.
+    """
     stub = channel_boundary(sources=[_source('errors', reconstitute=True)])
 
     server_search._search_brief_channels(
@@ -158,11 +158,16 @@ def test_lifecycle_and_reconstitution_padding_never_widen_the_rerank_window(
 
     channels = _channels_by_name(stub)
     assert channels['corpus'].top_k == 30
-    assert channels['corpus'].rerank_top_k == 10
     assert channels['memory'].top_k == 40
-    assert channels['memory'].rerank_top_k == 10
     # Candidate admission must be at least as deep as every downstream pool.
     assert stub.fused_kwargs['top_n'] >= 40
+    # The padded sizes above must have no path into the scored pass: no
+    # per-channel window field, no window kwarg on the fused call.
+    assert 'rerank_top_k' not in stub.fused_kwargs
+    assert all(
+        not hasattr(channel, 'rerank_top_k')
+        for channel in stub.fused_kwargs['channels']
+    )
 
 
 def test_memory_channel_stays_workspace_invariant_and_coordinate_exempt(
@@ -268,51 +273,6 @@ def test_a_broken_memory_store_never_takes_the_corpus_channel_down(
     assert corpus == [{'chunk_id': 'c1'}]
     assert memory_hits is server_search.MEMORY_STORE_UNAVAILABLE
     assert memory_hits is not None, 'a store fault must not read as absence'
-
-
-def test_source_profile_gives_every_profiled_source_its_own_channel(
-    channel_boundary,
-):
-    """The per-source caps ARE the profile: one pooled channel would let a
-    single source consume the whole budget."""
-    stub = channel_boundary(
-        sources=[_source('lessons'), _source('errors'), _source('handoffs')],
-        source_rowids={'lessons': {1}, 'errors': {2}},
-    )
-
-    server_search._search_brief_channels(
-        'anything', [0.1], max_corpus=10, max_memory=10, dense_threshold=0.20,
-        source_profile='reflex_actionable',
-    )
-
-    channels = _channels_by_name(stub)
-    assert set(channels) == {'corpus:lessons', 'corpus:errors', 'memory'}
-    assert channels['corpus:lessons'].top_k == 4
-    assert channels['corpus:errors'].top_k == 3
-    assert channels['corpus:lessons'].rerank_top_k == 4
-    assert stub.sources_asked == ['lessons', 'errors']
-
-
-def test_source_profile_assembles_in_profile_order_within_the_corpus_budget(
-    channel_boundary,
-):
-    channel_boundary(
-        sources=[_source('lessons'), _source('errors')],
-        source_rowids={'lessons': {1}, 'errors': {2}},
-        memory_rowids=frozenset(),
-        ranked={
-            'corpus:lessons': [{'chunk_id': f'l{i}'} for i in range(4)],
-            'corpus:errors': [{'chunk_id': f'e{i}'} for i in range(3)],
-            'memory': [],
-        },
-    )
-
-    corpus, _memory = server_search._search_brief_channels(
-        'anything', [0.1], max_corpus=5, max_memory=10, dense_threshold=0.20,
-        source_profile='reflex_actionable',
-    )
-
-    assert [row['chunk_id'] for row in corpus] == ['l0', 'l1', 'l2', 'l3', 'e0']
 
 
 # ---------------------------------------------------------------------------
@@ -668,42 +628,6 @@ def test_brief_as_of_resolves_history_over_the_fused_results(
         'requested': '2020-01-01', 'applied': True,
         'substituted': 1, 'dropped': 2, 'expanded': 0,
     }
-
-
-def test_brief_source_profile_runs_one_pass_over_every_profiled_source(
-    fused_brief, monkeypatch,
-):
-    srv, reranker = fused_brief(
-        'schema_version = 1\n'
-        '[[sources]]\n'
-        'name = "lessons"\n'
-        'path = "docs/lessons.md"\n'
-        '[[sources]]\n'
-        'name = "errors"\n'
-        'path = "docs/errors.md"\n',
-        corpus_sources=('lessons', 'errors'),
-    )
-    monkeypatch.setattr(
-        'daecore.retrieval.context_composer.retrieve_memory_context',
-        lambda *_a, **_kw: {'items': [], 'filtered_total': 0, 'filtered_reasons': {}},
-    )
-
-    body = srv.brief(
-        'stale index deployment rollback',
-        source_profile='reflex_actionable',
-        format='json',
-    )
-
-    assert len(reranker.calls) == 1, (
-        'a profile must not reintroduce one rerank pass per source'
-    )
-    # Every profiled source reached the one batch, so the caps are applied over
-    # candidates that were actually scored.
-    scored = reranker.calls[0]
-    assert any(p.startswith('corpus passage') for p in scored)
-    assert any(p.startswith('memory note') for p in scored)
-    sources = {item['source'] for item in json.loads(body)['sections'][0]['items']}
-    assert sources == {'lessons', 'errors'}
 
 
 def test_brief_reconstituting_corpus_keeps_one_pass(fused_brief, monkeypatch):

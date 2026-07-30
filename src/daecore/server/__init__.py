@@ -102,7 +102,6 @@ from daecore.server.search import (
     _MCP_DEFAULT_THRESHOLD,
     _MCP_MAX_QUERY_CHARS,
     _MCP_MAX_RESULTS,
-    _PREPARE_AGENT_SOURCE_PROFILES,
     _PROCESS_SESSION_ID,
     _UNKNOWN_RUNTIME,
     _clamp_max_results,

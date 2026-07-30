@@ -229,56 +229,6 @@ function applyDedupFilter(chunks, excludeIds) {
   return chunks.filter((c) => !excludeIds.has(chunkStableId(c)));
 }
 
-const REFLEX_SOURCE_PROFILES = {
-  reflex_actionable: {
-    caps: {
-      lessons: 4,
-      errors: 3,
-      lessons_archive: 1,
-      errors_archive: 1,
-      generated_memory: 4,
-    },
-  },
-  reflex_planning: {
-    caps: {
-      decisions: 3,
-      rules: 2,
-      docs_general: 2,
-      implementations: 1,
-      research: 1,
-      lessons: 1,
-      errors: 1,
-      generated_memory: 4,
-    },
-  },
-};
-
-function sourceProfileForIntent(intent) {
-  if (intent === 'actionable') return 'reflex_actionable';
-  if (intent === 'planning' || intent === 'research' || intent === 'conversational') {
-    return 'reflex_planning';
-  }
-  return null;
-}
-
-function applySourceProfile(chunks, sourceProfile) {
-  if (!sourceProfile) return chunks;
-  const profile = REFLEX_SOURCE_PROFILES[sourceProfile];
-  if (!profile) return chunks;
-  const counts = new Map();
-  const out = [];
-  for (const chunk of chunks) {
-    const source = chunk.source || '';
-    const cap = profile.caps[source] || 0;
-    if (cap <= 0) continue;
-    const used = counts.get(source) || 0;
-    if (used >= cap) continue;
-    counts.set(source, used + 1);
-    out.push(chunk);
-  }
-  return out;
-}
-
 /**
  * Render the filtered chunks back into a markdown block matching
  * daecore's existing brief output style — so the agent sees familiar
@@ -320,7 +270,6 @@ function renderChunks(query, chunks, ms) {
  *   excludeIds    Set<chunk_id> to skip (session dedup). Default empty.
  *   maxCorpus     forwarded to brief. Default 10.
  *   maxMemory     forwarded to brief. Default 5.
- *   sourceProfile optional reflex source profile. Default null.
  *   timeoutMs     hard cap on the whole MCP round-trip. Default 3000.
  *   host/port/urlPath   override the daemon endpoint.
  *
@@ -338,7 +287,6 @@ async function fetchDaecoreContext(opts) {
     excludeIds = new Set(),
     maxCorpus = 10,
     maxMemory = 5,
-    sourceProfile = null,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     host = DEFAULT_HOST,
     port = DEFAULT_PORT,
@@ -359,7 +307,6 @@ async function fetchDaecoreContext(opts) {
       max_memory: maxMemory,
       format: 'json',
     };
-    if (sourceProfile) args.source_profile = sourceProfile;
     toolResult = await callTool({
       host, port, urlPath, timeoutMs,
       toolName: 'brief',
@@ -385,7 +332,6 @@ async function fetchDaecoreContext(opts) {
   let chunks = bundle.items.filter((c) => c && chunkStableId(c));
   chunks = applyDedupFilter(chunks, excludeIds);
   chunks = applyRecencyFilter(chunks, recencyDays);
-  chunks = applySourceProfile(chunks, sourceProfile);
 
   if (chunks.length === 0) {
     return { ok: false, reason: 'empty' };
@@ -490,9 +436,6 @@ module.exports = {
   extractChunkDate,
   applyRecencyFilter,
   applyDedupFilter,
-  applySourceProfile,
-  sourceProfileForIntent,
-  REFLEX_SOURCE_PROFILES,
   renderChunks,
   TIME_SENSITIVE_SOURCES,
   DURABLE_SOURCES,

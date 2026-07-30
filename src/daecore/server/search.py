@@ -6,8 +6,8 @@ assignments like `server._get_config = lambda: ...` patch the live binding
 visible to these helpers at call time.
 
 Constant sentinels (_MCP_MAX_RESULTS, _MCP_MAX_QUERY_CHARS,
-_MCP_DEFAULT_THRESHOLD, _PREPARE_AGENT_SOURCE_PROFILES) are defined here
-and re-exported from daecore.server.__init__ for test access.
+_MCP_DEFAULT_THRESHOLD) are defined here and re-exported from
+daecore.server.__init__ for test access.
 """
 from __future__ import annotations
 
@@ -121,34 +121,6 @@ def _extract_request_cwd(ctx) -> str | None:
     if cwd is None and isinstance(meta, dict):
         cwd = meta.get('cwd')
     return cwd if isinstance(cwd, str) and cwd.strip() else None
-
-
-# ---------------------------------------------------------------------------
-# Per-source retrieval profile caps (used by brief)
-# ---------------------------------------------------------------------------
-
-_PREPARE_AGENT_SOURCE_PROFILES: dict[str, dict[str, int]] = {
-    # Reflex prompts fire automatically, so prefer durable traps / resolved
-    # failures and generated memory. Handoffs are intentionally absent: they
-    # are useful for resume intent, but noisy for tool-result boundaries.
-    'reflex_actionable': {
-        'lessons': 4,
-        'errors': 3,
-        'lessons_archive': 1,
-        'errors_archive': 1,
-    },
-    # Planning prompts need rationale and active invariants first, with only a
-    # small trap budget so an old operational handoff cannot dominate.
-    'reflex_planning': {
-        'decisions': 3,
-        'rules': 2,
-        'docs_general': 2,
-        'implementations': 1,
-        'research': 1,
-        'lessons': 1,
-        'errors': 1,
-    },
-}
 
 
 # ---------------------------------------------------------------------------
@@ -366,15 +338,14 @@ def _search_recall_channels(
 
     # The index row can lag the live store by one outbox hop. Preserve the
     # historical 4x candidate headroom so lifecycle-invalid rows do not occupy
-    # the whole memory pool, while `rerank_top_k=budget` keeps that padding
-    # from recreating the retired 160-pair cross-encoder pass.
+    # the whole memory pool. This is downstream headroom only; it reserves no
+    # space in the combined top-50 cross-encoder window.
     memory_top_k = max(budget * 4, budget)
     channels = [
         RerankChannel(
             name='corpus',
             rowids=corpus_policy.rowids,
             top_k=corpus_policy.top_k,
-            rerank_top_k=budget,
             dense_threshold=dense_threshold,
             oci_context=corpus_policy.oci_context,
             oci_config=corpus_policy.oci_config,
@@ -385,7 +356,6 @@ def _search_recall_channels(
             name='memory',
             rowids=memory_rowids,
             top_k=memory_top_k,
-            rerank_top_k=budget,
             # The memory channel carries pure query relevance: no coordinate
             # policy and no workspace prior, so its order is workspace-invariant.
             dense_threshold=None,
@@ -1169,7 +1139,6 @@ def _search_brief_channels(
     query_text: str,
     query_embedding,
     *,
-    source_profile: str | None = None,
     max_corpus: int,
     max_memory: int,
     dense_threshold: float,
@@ -1188,14 +1157,10 @@ def _search_brief_channels(
     cross-encoder once per channel and left the two channels' scores on
     incomparable scales.
 
-    A composed bundle keeps SEPARATE corpus and memory budgets because they
-    render as two sections, so there is no single shared cut here. What fusion
-    changes is that both channels are scored in one batched cross-encoder pass
-    and therefore land on one comparable scale. Each channel still resolves its
-    OWN scoring window — corpus off `max_corpus`, memory off `max_memory` — so
-    the corpus:memory volume asymmetry cannot starve memory out of being scored,
-    and a keyword-shape cap (a small absolute number) cannot hand whichever
-    channel sits second zero scored candidates.
+    A composed bundle keeps SEPARATE corpus and memory delivery budgets because
+    they render as two sections, but those section sizes do not reserve
+    cross-encoder capacity. Candidate generation forms one combined relevance
+    order and the reranker scores at most its first 50 rows total.
 
     Each channel keeps its own ranking policy: corpus carries the workspace
     posture; memory ranks on relevance alone (coordinate ranking off, no
@@ -1207,13 +1172,13 @@ def _search_brief_channels(
     default; they must keep answering that question the same way, or candidates
     would be retrieved and then filtered out.
 
-    ``source_profile`` keeps its deterministic per-source caps by giving each
-    profiled source its own channel. The caps are the point of the profile: one
-    pooled corpus channel would let a single source consume the whole budget.
+    Brief is a plain retrieval over everything: one pooled live-corpus channel
+    plus the memory channel, no per-source sections or caps (retired 2026-07-30
+    — per-operation shaping belongs to the future composer, not retrieval).
     """
     import daecore.server as _s
     from daecore.retrieval.channel_fusion import RerankChannel
-    from daecore.retrieval.oci_ranker import OciRankConfig, QueryContext
+    from daecore.retrieval.oci_ranker import OciRankConfig
 
     config = _s._get_config()
     searcher = _s._get_searcher()
@@ -1225,57 +1190,22 @@ def _search_brief_channels(
     def _scoped(rowids: set[int]) -> set[int]:
         return rowids if workspace_rowids is None else rowids & workspace_rowids
 
-    channels = []
-    # (channel name, delivered cap, reconstitute) in corpus assembly order.
-    corpus_plan: list[tuple[str, int, bool]] = []
-    if source_profile is None:
-        needs_reconstitute = any(source.reconstitute for source in config.sources)
-        channels.append(RerankChannel(
-            name='corpus',
-            # Only LIVE corpus is recallable as current guidance; sealed rows
-            # are excluded here just as on the recent-corpus/timeline path.
-            rowids=_scoped(
-                searcher._rowids_for_facets(None, corpus_state='live'),
-            ),
-            top_k=(
-                max(max_corpus * 3, max_corpus + 10)
-                if needs_reconstitute else max_corpus
-            ),
-            # Reconstitution over-fetch is candidate/output headroom. It must
-            # not widen the cross-encoder window, which is sized off the
-            # delivered budget.
-            rerank_top_k=max_corpus,
-            dense_threshold=dense_threshold,
-            local_workspace_ids=local_workspace_ids,
-            foreign_floor=foreign_floor,
-        ))
-        corpus_plan.append(('corpus', max_corpus, needs_reconstitute))
-    else:
-        by_name = {source.name: source for source in config.sources}
-        caps = _PREPARE_AGENT_SOURCE_PROFILES[source_profile]
-        for source_name, cap in caps.items():
-            source = by_name.get(source_name)
-            if source is None or cap <= 0:
-                continue
-            per_source_k = min(cap, max_corpus)
-            name = f'corpus:{source_name}'
-            channels.append(RerankChannel(
-                name=name,
-                # A profiled source is corpus-class by construction: projected
-                # memory rows carry the reserved source name `memory`, which no
-                # profile addresses, so the channels stay disjoint.
-                rowids=_scoped(searcher._rowids_for_source(source_name)),
-                top_k=(
-                    max(per_source_k * 3, per_source_k + 10)
-                    if source.reconstitute else per_source_k
-                ),
-                rerank_top_k=per_source_k,
-                dense_threshold=dense_threshold,
-                oci_context=QueryContext(tool=f'recall_{source_name}'),
-                local_workspace_ids=local_workspace_ids,
-                foreign_floor=foreign_floor,
-            ))
-            corpus_plan.append((name, per_source_k, source.reconstitute))
+    needs_reconstitute = any(source.reconstitute for source in config.sources)
+    channels = [RerankChannel(
+        name='corpus',
+        # Only LIVE corpus is recallable as current guidance; sealed rows
+        # are excluded here just as on the recent-corpus/timeline path.
+        rowids=_scoped(
+            searcher._rowids_for_facets(None, corpus_state='live'),
+        ),
+        top_k=(
+            max(max_corpus * 3, max_corpus + 10)
+            if needs_reconstitute else max_corpus
+        ),
+        dense_threshold=dense_threshold,
+        local_workspace_ids=local_workspace_ids,
+        foreign_floor=foreign_floor,
+    )]
 
     memory_rowids = searcher._rowids_for_memory(
         include_candidates=True,
@@ -1283,14 +1213,12 @@ def _search_brief_channels(
     )
     # The index row can lag the live store by one outbox hop. Preserve the
     # historical 4x candidate headroom so lifecycle-invalid rows do not occupy
-    # the whole memory pool, while `rerank_top_k=max_memory` keeps that padding
-    # from recreating the retired oversized cross-encoder pass.
+    # the whole memory pool. It does not reserve reranker capacity.
     memory_top_k = max(max_memory * 4, max_memory)
     channels.append(RerankChannel(
         name='memory',
         rowids=memory_rowids,
         top_k=memory_top_k,
-        rerank_top_k=max_memory,
         # The memory channel carries pure query relevance: no coordinate policy
         # and no workspace prior, so its order is workspace-invariant.
         dense_threshold=None,
@@ -1313,15 +1241,9 @@ def _search_brief_channels(
         query_variants=_query_variant_pairs(query_text, query_embedding),
     )
 
-    corpus_results: list[dict] = []
-    for name, cap, reconstitute in corpus_plan:
-        remaining = max_corpus - len(corpus_results)
-        if remaining <= 0:
-            break
-        rows = list(ranked.get(name, []))
-        if reconstitute:
-            rows = _reconstitute_errors_entries(rows)
-        corpus_results.extend(rows[:min(cap, remaining)])
+    corpus_results = list(ranked.get('corpus', []))
+    if needs_reconstitute:
+        corpus_results = _reconstitute_errors_entries(corpus_results)
     corpus_results = attach_evidence(
         corpus_results[:max_corpus],
         config,

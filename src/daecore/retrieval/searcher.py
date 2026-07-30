@@ -29,7 +29,11 @@ from daecore.memory.coordinates import governance, standing
 from daecore.observability import profile_io as _profile_io
 from daecore.retrieval import oci_ranker
 from daecore.retrieval.adaptive_topk import AdaptiveTopKPolicy
-from daecore.retrieval.channel_fusion import FusedSearchResults, shared_order
+from daecore.retrieval.channel_fusion import (
+    RERANK_MAX,
+    FusedSearchResults,
+    shared_order,
+)
 from daecore.storage import decode_content_types, decode_posteriors
 from daecore.storage.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
 
@@ -1057,12 +1061,13 @@ class SemanticSearcher:
         return sorted(fused.keys(), key=lambda r: fused[r], reverse=True)
 
     def _rerank_cap(self, query_text, top_k=None):
-        """Resolve the cross-encoder score depth for one channel of one query.
+        """Resolve the cross-encoder score depth for one query.
 
         Returns ``(cap, skip)``: ``skip`` means the query-shape gate elected to
-        leave the fused order untouched; ``cap`` of 0 means "score everything
-        handed in". Shared by `_rerank` and the fused path so both resolve
-        depth by exactly the same rules.
+        leave the fused order untouched. Every non-skipped mode is capped at
+        ``RERANK_MAX`` so neither a large result request nor an environment
+        override can widen production beyond 50 pairs. Shared by `_rerank` and
+        the fused path so both resolve depth by exactly the same rules.
 
         Query-shape gate. The cross-encoder is question-fit; on keyword
         input it slightly hurts coverage (paired covers_all@10
@@ -1078,23 +1083,19 @@ class SemanticSearcher:
 
         Rerank *score depth* — how many fused candidates the cross-encoder
         scores. Cost is linear in this count, so score a bounded head and
-        leave the tail in fused order instead of dropping it. The depth must
-        EXCEED the caller's cut `top_k`: scoring only `top_k` candidates
-        reorders them but can never promote a rank-(k+1) candidate into the
-        top-k, so hit@k stays tautological with fusion. Question shape scores
-        `_oci_window(top_k)` = max(2*top_k, 50) so the window always exceeds
-        the cut, floored at the evaluated 50. Keyword shape keeps the tight,
-        deliberate keyword cap. DAECORE_RERANK_CAP > 0 forces a fixed depth
-        (eval / escape hatch); 0 (default) selects the K-relative depth.
+        leave the tail in fused order instead of dropping it. Production
+        holds a HARD 50-pair ceiling (`RERANK_MAX`): no result budget,
+        keyword cap, or `DAECORE_RERANK_CAP` override may widen it. Question
+        shape scores `min(_oci_window(top_k), RERANK_MAX)` — the ceiling at
+        every live budget — so a cut at or past 50 is delivered partly in
+        fused order. Keyword shape keeps the tight, deliberate keyword cap
+        (clamped to the ceiling; 0 selects the ceiling, not "unbounded").
+        DAECORE_RERANK_CAP > 0 lowers the depth (eval / escape hatch);
+        values above the ceiling clamp to it.
 
-        Resolving depth PER CHANNEL is load-bearing for the fused path: the
-        keyword cap is a small absolute number, so applying it once to a
-        concatenated multi-channel window would score only the front of that
-        window and leave whichever channel sits second with zero scored
-        candidates — on this corpus roughly 38% of real queries classify as
-        keyword shape, so that would blank a channel on more than a third of
-        recalls. Per-channel resolution also reproduces the pre-fusion
-        behaviour exactly, since each channel used to compute its own cap.
+        A fused recall resolves this once against its shared result budget.
+        Corpus and generated memory therefore compete for one bounded head;
+        channel identity does not create another cap or reserve model slots.
         """
         keyword_mode = envconf.get('DAECORE_RERANK_KEYWORD_MODE').lower()
         shape = _classify_query_shape(query_text)
@@ -1104,11 +1105,11 @@ class SemanticSearcher:
             cap = envconf.get('DAECORE_RERANK_KEYWORD_CAP')
             if not isinstance(cap, int) or cap < 0:
                 cap = 0
-            return cap, False
+            return min(cap or RERANK_MAX, RERANK_MAX), False
         env_cap = envconf.get('DAECORE_RERANK_CAP')
         if isinstance(env_cap, int) and env_cap > 0:
-            return env_cap, False
-        return self._oci_window(top_k), False
+            return min(env_cap, RERANK_MAX), False
+        return min(self._oci_window(top_k), RERANK_MAX), False
 
     @staticmethod
     def _rerank_requested() -> bool:
@@ -1414,11 +1415,12 @@ class SemanticSearcher:
 
     @staticmethod
     def _oci_window(top_k):
-        """Working-window depth shared by rerank scoring and OCI promotion:
-        always wider than the caller's cut `top_k` so the cross-encoder and the
-        coordinate ranker can lift a candidate into the visible window, floored
-        at 50 (the evaluated operating point). `top_k` None (direct _rerank
-        callers) falls back to the floor."""
+        """K-relative working-window input shared by rerank scoring and OCI
+        promotion, floored at 50 (the evaluated operating point). Consumers
+        clamp it to the hard `RERANK_MAX` production ceiling, so the served
+        depth no longer exceeds a cut of 25+ — a candidate below rank 50
+        cannot be promoted into the visible window. `top_k` None (direct
+        _rerank callers) falls back to the floor."""
         return max(2 * top_k, 50) if top_k else 50
 
     def _resolved_foreign_floor(self, foreign_floor):
@@ -1730,13 +1732,11 @@ class SemanticSearcher:
         rows across channels without pretending their missing cosine is zero.
 
         Split out of `hybrid_search` so a fused multi-channel pass runs the
-        expensive lanes ONCE while still fusing PER CHANNEL. Both halves matter:
-        the dense and lexical retrievals scan the whole index and are the same
-        work for every channel, but the `top_n` cut must be applied to each
-        channel's own filtered ranking. Cutting a shared union to `top_n`
-        instead would let the larger channel's volume evict the smaller
-        channel's candidates before the rerank window is ever composed — the
-        same starvation the per-channel window prevents, one stage earlier.
+        expensive lanes ONCE. Membership sets are filtered separately to keep
+        each channel's downstream policies intact, then their admitted rows are
+        reunited in the shared hybrid order. Those filters do not reserve
+        cross-encoder capacity: only the combined rank decides which rows enter
+        the bounded model head.
         """
         variants = _normalize_query_variant_pairs(
             query_text,
@@ -1813,8 +1813,9 @@ class SemanticSearcher:
             if shared_variant_fused:
                 shared_rankings.append(shared_variant_fused)
 
-            # Per-channel admission, cut, and fusion off the SHARED lane
-            # results — so each channel gets its own `top_n` depth.
+            # Filter the shared lane results by structural membership. These
+            # lists retain downstream channel policy; the fused caller reunites
+            # them before it chooses the model head.
             t = time.perf_counter()
             for name, allowed_rowids in channel_rowids.items():
                 channel_dense = self._filter_pairs_by_allowed(dense_pairs, allowed_rowids)
@@ -1892,13 +1893,13 @@ class SemanticSearcher:
 
         `channels` is a sequence of `channel_fusion.RerankChannel`. The dense
         and lexical lanes run ONCE — they scan the whole index and would be
-        identical work per channel — but admission, the `top_n` cut, and
-        fusion are per channel, so no channel's candidate depth depends on
-        another's volume. Each channel then takes its own working window by its
-        own depth rules (`_rerank_cap`), the windows are concatenated and
-        scored in a single batched pass, and each channel is rebuilt with its
-        own ranking policy (coordinate config, dense floor, workspace priors)
-        intact.
+        identical work per channel — and form one fused candidate order across
+        every eligible corpus and generated-memory row. The cross-encoder
+        scores at most `RERANK_MAX` candidates from the head of that
+        combined order. Channel membership filters eligibility without changing
+        the shared rank or reserving reranker capacity; each channel is then
+        rebuilt with its own post-ranking policy (coordinate config, dense
+        floor, workspace priors) intact.
 
         Returns `{channel_name: [result, ...]}`. Every result scored in the
         pass carries `fused_rank`, its position in the single cross-encoder
@@ -1932,11 +1933,6 @@ class SemanticSearcher:
                 replace(
                     channel,
                     top_k=_scale_depth(channel.top_k, next_k),
-                    rerank_top_k=(
-                        _scale_depth(channel.rerank_top_k, next_k)
-                        if channel.rerank_top_k is not None
-                        else None
-                    ),
                 )
                 for channel in channels
             ]
@@ -1956,6 +1952,11 @@ class SemanticSearcher:
                 _already_expanded=True,
             )
 
+        # Every row in the combined top-50 must survive its channel's
+        # admission cut. A global rank <= 50 implies a within-channel rank
+        # <= 50, so this floor is sufficient without allocating a channel
+        # quota.
+        top_n = max(int(top_n), RERANK_MAX)
         retrieval_top_n = max(top_n, self.chunk_count)
         (
             rankings,
@@ -2002,10 +2003,9 @@ class SemanticSearcher:
                     dense_threshold=channel.dense_threshold,
                     oci_context=channel.oci_context,
                     oci_config=channel.oci_config,
-                    oci_limit=self._oci_window(
-                        channel.rerank_top_k
-                        if channel.rerank_top_k is not None
-                        else channel.top_k
+                    oci_limit=min(
+                        RERANK_MAX,
+                        self._oci_window(budget),
                     ),
                     local_workspace_ids=channel.local_workspace_ids,
                     foreign_floor=channel.foreign_floor,
@@ -2022,23 +2022,14 @@ class SemanticSearcher:
                 rerun=_rerun,
             )
 
-        # Per-channel working windows off each channel's own fused order.
-        # Resolving depth per channel is what keeps the query-shape gate
-        # honest: the keyword cap is a small absolute number, and applying it
-        # once to the concatenated window would starve the channel that sits
-        # second in it.
-        rerank_enabled = self._rerank_requested()
-        if rerank_enabled:
-            self._init_reranker()
-            rerank_enabled = self._reranker is not None
+        # Retain each channel's candidate list for downstream filtering and
+        # over-fetch, but establish candidate access from one shared hybrid
+        # order. Per-channel compressed ranks cannot be interleaved honestly.
         fused_by_channel: dict[str, list[int]] = {}
-        caps_by_channel: dict[str, int] = {}
-        query_skip = False
         for channel in channels:
             variant_rankings = rankings[channel.name]
             if not variant_rankings:
                 fused_by_channel[channel.name] = []
-                caps_by_channel[channel.name] = 0
                 continue
             channel_fused = (
                 variant_rankings[0]
@@ -2046,27 +2037,11 @@ class SemanticSearcher:
                 else self._rrf_fuse(variant_rankings, k=rrf_k)
             )
             fused_by_channel[channel.name] = channel_fused
-            # Depth resolves against the CHANNEL's own top_k, exactly as its
-            # separate `hybrid_search` call did before fusion. Candidate/output
-            # over-fetch is independent: lifecycle and reconstitution padding
-            # must not inflate the cross-encoder window.
-            rerank_top_k = (
-                channel.rerank_top_k
-                if channel.rerank_top_k is not None
-                else channel.top_k
-            )
-            cap, skip = (
-                self._rerank_cap(query_text, rerank_top_k)
-                if rerank_enabled else (0, True)
-            )
-            caps_by_channel[channel.name] = cap
-            query_skip = query_skip or skip
 
-        # Establish the global hybrid order before channel admission. The
-        # candidate and scoring windows remain per-channel access guarantees,
-        # but their independently compressed ranks cannot interleave channels.
-        # This shared rank is the honest fallback when the cross-encoder does
-        # not score a row, including BM25-only hits with no cosine.
+        # Establish the global hybrid order before channel filtering. This is
+        # both the cross-encoder admission order and the honest fallback when
+        # a row is outside the scored head, including BM25-only hits with no
+        # cosine.
         shared_hybrid_order = (
             shared_variant_rankings[0]
             if len(shared_variant_rankings) == 1
@@ -2077,49 +2052,64 @@ class SemanticSearcher:
             for channel_fused in fused_by_channel.values()
             for rid in channel_fused
         }
+        # One filtered pass over the corpus-sized shared order serves both
+        # the admission order and the per-rowid hybrid ranks: dict insertion
+        # order IS the filtered shared order.
         hybrid_rank_by_rowid = {
             rid: rank
             for rank, rid in enumerate(shared_hybrid_order)
             if rid in candidate_rowids
         }
+        combined_fused = list(hybrid_rank_by_rowid)
+        # The shared rank basis is intentionally bounded. Preserve deeper
+        # admitted rows as an unscored tail without letting channel identity
+        # affect the ordinary top-50 head.
+        combined_seen = set(combined_fused)
+        for channel in channels:
+            for rid in fused_by_channel.get(channel.name, []):
+                if rid not in combined_seen:
+                    combined_fused.append(rid)
+                    combined_seen.add(rid)
         hybrid_rank_by_chunk = {
             str(row['id']): hybrid_rank_by_rowid[int(row['rowid'])]
             for row in self._fetch_rows(list(hybrid_rank_by_rowid))
         }
 
+        rerank_enabled = self._rerank_requested()
+        if rerank_enabled:
+            self._init_reranker()
+            rerank_enabled = self._reranker is not None
+        cap, query_skip = (
+            self._rerank_cap(query_text, budget)
+            if rerank_enabled else (0, True)
+        )
+        # Defense in depth only: every live `_rerank_cap` return is already
+        # clamped to the hard ceiling, and a zero cap always arrives with
+        # its skip flag set, so `cap` is never read on that path.
+        cap = min(cap, RERANK_MAX)
         non_empty_fused = [
             fused for fused in fused_by_channel.values() if fused
         ]
-        # The query-shape skip belongs to the query, and the dense early-exit
-        # belongs to the one expensive recall-wide pass. Skip that pass only
-        # when every non-empty channel is weak. If any channel justifies paying
-        # for it, score every channel's bounded window so both receive the
-        # upstream access guarantee and land on one comparable scale.
-        all_channels_weak = bool(non_empty_fused) and all(
+        # Early exit remains conservative: if any admitted population has a
+        # strong dense head, pay for the one combined pass. This gate decides
+        # whether the model runs, not which rows enter its top-50 window.
+        combined_weak = bool(non_empty_fused) and all(
             self._dense_early_exit(fused, dense_score_by_rowid)
             for fused in non_empty_fused
         )
-        skip_shared_pass = not rerank_enabled or query_skip or all_channels_weak
-
-        windows: dict[str, tuple[list[int], list[int]]] = {}
-        for channel in channels:
-            channel_fused = fused_by_channel.get(channel.name, [])
-            cap = caps_by_channel.get(channel.name, 0)
-            if not channel_fused:
-                windows[channel.name] = ([], [])
-            elif skip_shared_pass:
-                # No result is dropped. The shared dense lane supplies the
-                # comparable order when the cross-encoder does not run.
-                windows[channel.name] = ([], channel_fused)
-            elif not cap or len(channel_fused) <= cap:
-                windows[channel.name] = (channel_fused, [])
-            else:
-                windows[channel.name] = (channel_fused[:cap], channel_fused[cap:])
+        skip_shared_pass = (
+            not rerank_enabled or query_skip or combined_weak
+        )
+        if skip_shared_pass:
+            scored_window: list[int] = []
+            unscored_tail = combined_fused
+        else:
+            scored_window = combined_fused[:cap]
+            unscored_tail = combined_fused[cap:]
 
         # THE single cross-encoder pass.
         scores_by_rowid: dict[int, float] | None = {}
         chunk_ids: dict[int, str] = {}
-        scored_window = [rid for name in windows for rid in windows[name][0]]
         if rerank_enabled and scored_window:
             t = time.perf_counter()
             scores_by_rowid, chunk_ids = self._score_passages(
@@ -2127,8 +2117,11 @@ class SemanticSearcher:
             )
             _profile_recall('search_rerank', (time.perf_counter() - t) * 1000)
             _profile_recall(
-                'search_fused_window '
-                + ','.join(f'{n}={len(windows[n][0])}' for n in windows),
+                f'search_fused_window total={len(scored_window)},'
+                + ','.join(
+                    f'{channel.name}={sum(rid in channel.rowids for rid in scored_window)}'
+                    for channel in channels
+                ),
             )
 
         # One comparable order across every channel: the cross-encoder scored
@@ -2142,14 +2135,18 @@ class SemanticSearcher:
                 if chunk_id is not None:
                     fused_rank_by_chunk[chunk_id] = rank
 
+        combined_ordered = (
+            self._order_by_scores(
+                scored_window,
+                unscored_tail,
+                scores_by_rowid,
+            )
+            if scores_by_rowid else [*scored_window, *unscored_tail]
+        )
         out = FusedSearchResults()
         t = time.perf_counter()
         for channel in channels:
-            head, tail = windows[channel.name]
-            ordered = (
-                self._order_by_scores(head, tail, scores_by_rowid)
-                if scores_by_rowid else [*head, *tail]
-            )
+            ordered = self._filter_rowids(combined_ordered, channel.rowids)
             results = self._build_results(
                 ordered,
                 dense_score_by_rowid,
@@ -2157,12 +2154,12 @@ class SemanticSearcher:
                 dense_threshold=channel.dense_threshold,
                 oci_context=channel.oci_context,
                 oci_config=channel.oci_config,
-                # Coordinate promotion is bounded by the channel's own working
-                # window. Candidate/output over-fetch stays outside that bound.
-                oci_limit=self._oci_window(
-                    channel.rerank_top_k
-                    if channel.rerank_top_k is not None
-                    else channel.top_k
+                # OCI may permute only the head admitted by the shared
+                # retrieval profile; it cannot widen cross-encoder access.
+                oci_limit=min(
+                    RERANK_MAX,
+                    self._oci_window(budget),
+                    len(ordered),
                 ),
                 local_workspace_ids=channel.local_workspace_ids,
                 foreign_floor=channel.foreign_floor,
@@ -2405,7 +2402,7 @@ class SemanticSearcher:
             dense_threshold=dense_threshold,
             oci_context=oci_context,
             oci_config=oci_config,
-            oci_limit=self._oci_window(top_k),
+            oci_limit=min(RERANK_MAX, self._oci_window(top_k)),
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
         )
@@ -2493,7 +2490,7 @@ class SemanticSearcher:
             dense_threshold=dense_threshold,
             oci_context=oci_context,
             oci_config=oci_config,
-            oci_limit=self._oci_window(top_k),
+            oci_limit=min(RERANK_MAX, self._oci_window(top_k)),
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
         )
@@ -2516,12 +2513,12 @@ class SemanticSearcher:
         """Return reranked results unless DAECORE_RERANK_MODE is disabled."""
         # Rerank is default-on (mode 'replace'); set DAECORE_RERANK_MODE=off
         # to fall back to the cheap fused order.
-        # Mode 'replace' runs the cross-encoder over a score-depth window WIDER
-        # than the cut (see _rerank) so it can promote a rank-(k+1) candidate
-        # into the top-k instead of only reordering the cut — the earlier
-        # cap==K design left hit@k tautological with fusion. The reranked head
-        # then feeds _build_results with oci_limit = the same window, so the
-        # coordinate ranker conditions exactly the cross-encoder-vetted head.
+        # Mode 'replace' runs the cross-encoder over a bounded head clamped
+        # to the hard RERANK_MAX production ceiling (see _rerank_cap); the
+        # tail keeps fused order. `oci_limit` is bound to the same ceiling —
+        # mirroring the fused path — so the coordinate ranker conditions
+        # exactly the cross-encoder-vetted head and can never promote a
+        # relevance-unvetted row above scored evidence.
         # Anything other than 'replace' (incl. unset) keeps the cheap fused
         # order. The weighted-RRF 'merge' mode was removed: paired eval showed
         # it strictly dominated by 'replace' on adversarial paraphrase.
@@ -2556,7 +2553,7 @@ class SemanticSearcher:
             dense_threshold=dense_threshold,
             oci_context=oci_context,
             oci_config=oci_config,
-            oci_limit=self._oci_window(top_k),
+            oci_limit=min(RERANK_MAX, self._oci_window(top_k)),
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
         )

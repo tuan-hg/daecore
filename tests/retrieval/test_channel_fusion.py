@@ -1,9 +1,9 @@
-"""Single-pass channel fusion: one rerank pass, per-channel access, one budget.
+"""Single-pass channel fusion: one candidate union, one rerank pass, one budget.
 
 Covers the invariants that make fusion safe to serve: the cross-encoder runs
-exactly ONCE per recall, each channel gets its own scoring window (so a small
-channel is never starved out of being scored), selection is relevance-first
-across channels, and no channel is guaranteed a delivered result slot.
+exactly ONCE per recall over at most 50 globally ordered candidates, selection
+is relevance-first across channels, and channel membership guarantees neither
+a model slot nor a delivered result slot.
 """
 from __future__ import annotations
 
@@ -74,8 +74,11 @@ def _channels(corpus_ids, memory_ids, *, top_k=20):
 
 
 def _stub_candidates(searcher, order):
-    """Deterministic candidate generation with the real per-channel contract:
-    one shared lane order, admitted and cut to `top_n` per channel."""
+    """Deterministic candidate generation with one shared lane order.
+
+    Membership filtering retains each channel's eligible rows before the
+    resulting candidate lists are reunited in that shared order.
+    """
 
     def _generate(_query_text, _query_embedding, *, channel_rowids, top_n, **_kw):
         rankings = {}
@@ -107,14 +110,13 @@ def test_cross_encoder_runs_exactly_once_across_both_channels(tmp_path):
     assert out['corpus'] and out['memory']
 
 
-def test_keyword_shape_does_not_starve_the_second_channel(tmp_path):
-    """A keyword query caps rerank depth at a small absolute number.
-
-    Resolved once over a concatenated window, that cap would score only the
-    front of it and leave whichever channel sits second with zero scored
-    candidates. Roughly 38% of real queries classify as keyword shape, so the
-    cap must resolve PER CHANNEL.
-    """
+def test_keyword_shape_caps_the_combined_candidate_order(tmp_path, monkeypatch):
+    """The keyword cap is one global head, not one allowance per channel."""
+    # Pin the keyword gate explicitly: the ambient environment may carry the
+    # documented escape hatches (a different cap, or mode=skip), and this
+    # test's counts are about the cap being GLOBAL, not about its default.
+    monkeypatch.setenv('DAECORE_RERANK_KEYWORD_MODE', 'cap')
+    monkeypatch.setenv('DAECORE_RERANK_KEYWORD_CAP', '10')
     searcher, corpus_ids, memory_ids = _make_searcher(tmp_path)
     _stub_candidates(searcher, sorted(corpus_ids) + sorted(memory_ids))
     reranker = _CountingReranker()
@@ -129,21 +131,25 @@ def test_keyword_shape_does_not_starve_the_second_channel(tmp_path):
 
     assert len(reranker.calls) == 1
     scored = reranker.calls[0]
-    assert any(p.startswith('memory note') for p in scored), (
-        'the memory channel must receive scored candidates on keyword queries'
-    )
+    assert len(scored) == 10
+    assert sum(p.startswith('corpus passage') for p in scored) == 8
+    assert sum(p.startswith('memory note') for p in scored) == 2
     assert out['memory'], 'scored memory should compete normally after the keyword cap'
 
 
-def test_small_channel_keeps_candidate_depth_against_a_dominant_channel(tmp_path):
-    """`top_n` must be applied per channel, not to a shared union.
+def test_channel_membership_filter_keeps_eligible_rows_in_the_union(
+    tmp_path, monkeypatch,
+):
+    """Filtering one membership set must not delete the other set's rows.
 
-    The lanes are shared, but the candidate cut is not: if the larger channel's
-    volume were allowed to fill one union-wide `top_n`, the smaller channel's
-    candidates would be evicted before the rerank window is even composed —
-    the same starvation the per-channel window prevents, one stage earlier.
+    The pool deliberately exceeds the 50-row admission floor so both oracles
+    have teeth: candidate admission must stay per-channel (a union-wide cut
+    at the floored ``top_n`` would evict every memory candidate before the
+    window is composed), and the admission floor must guarantee a full
+    top-50 window even when the caller's ``top_n`` is smaller.
     """
-    searcher, corpus_ids, memory_ids = _make_searcher(tmp_path, corpus=40, memory=6)
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    searcher, corpus_ids, memory_ids = _make_searcher(tmp_path, corpus=60, memory=6)
     # Every corpus row outranks every memory row in the shared lane order.
     _stub_candidates(searcher, sorted(corpus_ids) + sorted(memory_ids))
     reranker = _CountingReranker()
@@ -154,16 +160,24 @@ def test_small_channel_keeps_candidate_depth_against_a_dominant_channel(tmp_path
         'how does this work?', [0.1],
         channels=_channels(corpus_ids, memory_ids, top_k=5),
         budget=5,
-        # Smaller than the corpus channel alone: a union-wide cut here would
-        # leave the memory channel with nothing.
+        # Smaller than either the floor or the corpus channel alone: a
+        # union-wide cut here would leave the memory channel with nothing.
         top_n=10,
     )
 
+    assert len(reranker.calls) == 1
     scored = reranker.calls[0]
-    assert sum(1 for p in scored if p.startswith('memory note')) == len(memory_ids), (
-        'every memory candidate must survive the per-channel top_n cut'
+    assert len(scored) == 50, (
+        'the admission floor must fill the full top-50 window even when the '
+        'caller passes a smaller top_n'
     )
-    assert out['memory']
+    assert all(p.startswith('corpus passage') for p in scored), (
+        'relevance-first: no channel is owed a model slot'
+    )
+    assert out['memory'], (
+        'membership filtering is per channel — memory rows survive to the '
+        'unscored tail and still deliver'
+    )
 
 
 def test_disabled_reranker_still_returns_both_channels(tmp_path, monkeypatch):
@@ -220,9 +234,9 @@ def test_no_channel_is_owed_a_slot_it_did_not_earn():
 
     It guaranteed presence in the RESULT LIST, contradicting relevance-first
     selection, and nothing bounded the rank gap it would bridge. The volume
-    asymmetry it reached for is solved upstream by the per-channel scoring
-    window, which guarantees memory is SCORED; what follows is an ordinary
-    relevance comparison that memory can lose.
+    asymmetry it reached for cannot be solved by another quota upstream:
+    retrieval and scoring both remain relevance-ordered, and memory can lose
+    every slot on the merits.
     """
     out = apply_fused_budget(
         {
@@ -487,14 +501,13 @@ def test_weak_dense_affinity_skips_the_cross_encoder(tmp_path, monkeypatch):
     assert out['corpus'] and out['memory'], 'candidates are kept in fused order'
 
 
-def test_mixed_dense_affinity_scores_both_channels_in_the_shared_pass(
+def test_mixed_dense_affinity_uses_one_query_wide_early_exit(
     tmp_path, monkeypatch,
 ):
-    """Once one channel warrants the shared pass, both need scored access.
+    """One strong population activates the pass over the combined head.
 
-    A per-channel early exit puts the weak channel in an incomparable tier and
-    can black it out solely because the latency gate diverged. The optimization
-    remains valid only when every non-empty channel is weak.
+    Early exit decides whether the query pays for the model. It does not issue
+    separate channel decisions or scoring reservations.
     """
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setenv('DAECORE_ADAPTIVE_TOPK', 'off')
@@ -768,10 +781,17 @@ def test_adaptive_expansion_keeps_trigger_metadata(tmp_path, monkeypatch):
     assert out.expansion_metadata['expanded_max_results'] == 8
 
 
-def test_overfetch_depth_is_separate_from_cross_encoder_depth(
+def test_combined_candidate_pool_caps_cross_encoder_at_fifty_total(
     tmp_path, monkeypatch,
 ):
-    """Lifecycle/reconstitution padding must not recreate the 160-pair pass."""
+    """Channel headroom must not become one rerank allowance per channel.
+
+    The shared hybrid order below puts every corpus candidate ahead of every
+    generated-memory candidate. A combined top-50 window therefore contains
+    exactly 50 corpus rows. Concatenating per-channel windows would score 100
+    rows and would make channel identity, rather than relevance, decide who
+    reaches the cross-encoder.
+    """
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     searcher, corpus_ids, memory_ids = _make_searcher(
         tmp_path, corpus=80, memory=80,
@@ -787,11 +807,9 @@ def test_overfetch_depth_is_separate_from_cross_encoder_depth(
         channels=[
             RerankChannel(
                 name='corpus', rowids=corpus_ids, top_k=60,
-                rerank_top_k=20,
             ),
             RerankChannel(
                 name='memory', rowids=memory_ids, top_k=80,
-                rerank_top_k=20,
             ),
         ],
         budget=20,
@@ -799,6 +817,27 @@ def test_overfetch_depth_is_separate_from_cross_encoder_depth(
     )
 
     assert len(reranker.calls) == 1
-    assert len(reranker.calls[0]) == 100, '50 corpus + 50 memory'
+    assert len(reranker.calls[0]) == 50
+    assert all(
+        passage.startswith('corpus passage')
+        for passage in reranker.calls[0]
+    ), 'the rerank window must be the top 50 of the combined candidate order'
     assert len(out['corpus']) == 60
     assert len(out['memory']) == 80
+
+
+def test_reranker_hard_ceiling_is_fifty_even_for_larger_overrides(
+    monkeypatch,
+):
+    """No recall mode or escape-hatch setting may widen production past 50."""
+
+    monkeypatch.setenv('DAECORE_RERANK_CAP', '200')
+    searcher = SemanticSearcher.__new__(SemanticSearcher)
+
+    cap, skip = searcher._rerank_cap(
+        'What evidence explains the deployment failure?',
+        top_k=100,
+    )
+
+    assert skip is False
+    assert cap == 50

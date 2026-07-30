@@ -112,7 +112,6 @@ class LexicalOnlyLaneTests(unittest.TestCase):
                     name='corpus',
                     rowids=corpus_rowids,
                     top_k=5,
-                    rerank_top_k=5,
                     dense_threshold=0.20,
                 ),
             ],

@@ -529,7 +529,6 @@ def brief(
     max_corpus: int = 10,
     max_memory: int = 10,
     include_dormant: bool = False,
-    source_profile: str | None = None,
     as_of: str | None = None,
     format: str = 'markdown',
 ) -> str:
@@ -560,11 +559,6 @@ def brief(
         max_corpus: total canonical-corpus chunks across all sources (default 10).
         max_memory: lifecycle-gated memory items (default 10).
         include_dormant: opt in to dormant current memories (default False).
-        source_profile: optional retrieval profile for automatic context
-            injectors. `reflex_actionable` searches trap-log sources
-            (lessons/errors) only; `reflex_planning` searches
-            decisions/rules/docs sources plus a small trap budget. Leave
-            unset for the normal global corpus search.
         as_of: optional ISO-8601 timestamp for a bi-temporal snapshot — returns
             the corpus + memory versions current at that time (supersession-
             aware). Omit for current state.
@@ -603,11 +597,6 @@ def brief(
     output_format = (format or 'markdown').strip().lower()
     if output_format not in {'markdown', 'json'}:
         return "ERROR: format must be 'markdown' or 'json'"
-    if source_profile is not None:
-        source_profile = str(source_profile).strip()
-        if source_profile not in _s._PREPARE_AGENT_SOURCE_PROFILES:
-            expected = ', '.join(sorted(_s._PREPARE_AGENT_SOURCE_PROFILES))
-            return f"ERROR: unknown source_profile {source_profile!r}; expected one of: {expected}."
 
     as_of_dt = None
     if as_of is not None:
@@ -627,14 +616,12 @@ def brief(
         config, None, cwd=_request_cwd,
     )
     # Corpus and store memory are ranked together in ONE cross-encoder pass, so
-    # both channels land on one comparable relevance scale. The budgets stay
-    # separate because they render as two sections, and each channel resolves
-    # its own scoring window so neither can starve the other out of being
-    # scored.
+    # both channels land on one comparable relevance scale. Their separate
+    # section budgets affect rendering only; they do not reserve any part of
+    # the shared top-50 model window.
     corpus_results, memory_hits = _s._search_brief_channels(
         query,
         q,
-        source_profile=source_profile,
         max_corpus=max_corpus,
         max_memory=max_memory,
         dense_threshold=0.20,
@@ -792,15 +779,7 @@ def brief(
     memory_count = len(delivered_memory)
     filtered_memory_count = int(memory_context.get('filtered_total', 0))
     found_total = len(corpus_results) + len(memory_context.get('items', [])) + filtered_memory_count
-    if source_profile is None:
-        source_count = len(config.sources)
-    else:
-        profile_caps = _s._PREPARE_AGENT_SOURCE_PROFILES[source_profile]
-        configured_sources = {source.name for source in config.sources}
-        source_count = sum(
-            1 for name, cap in profile_caps.items()
-            if cap > 0 and name in configured_sources
-        )
+    source_count = len(config.sources)
     detail = (
         f"{_s._count_text(corpus_count, ('canonical corpus', 'canonical corpus'))}, "
         f"{_s._count_text(memory_count, ('generated memory', 'generated memories'))}"

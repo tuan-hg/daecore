@@ -13,7 +13,6 @@ from tests._server_test_helpers import (  # noqa: E402
 
 _stub_deps()
 
-from daecore.server import search as server_search  # noqa: E402
 
 
 class _InertProjectionWorker:
@@ -676,7 +675,9 @@ class BriefBudgetTests(unittest.TestCase):
         kwargs = fake_search.call_args.kwargs
         self.assertEqual(kwargs['max_corpus'], 8)
         self.assertEqual(kwargs['max_memory'], 6)
-        self.assertIsNone(kwargs['source_profile'])
+        # Brief is a plain retrieval over everything: no per-source profile
+        # parameter exists to thread section caps into retrieval.
+        self.assertNotIn('source_profile', kwargs)
 
     def test_brief_query_log_records_only_rendered_rows_as_delivered(self):
         from unittest.mock import patch
@@ -753,89 +754,6 @@ class BriefBudgetTests(unittest.TestCase):
             'computed_only_rows': 2,
             'degraded': False,
         }
-
-    def test_reflex_actionable_source_profile_excludes_handoffs(self):
-        from unittest.mock import patch
-        server, _ = _load_server_with_config(
-            'schema_version = 1\n'
-            '[[sources]]\n'
-            'name = "lessons"\n'
-            'path = "docs/lessons.md"\n'
-            '[[sources]]\n'
-            'name = "errors"\n'
-            'path = "docs/errors.md"\n'
-            '[[sources]]\n'
-            'name = "handoffs"\n'
-            'path = ".claude/handoffs"\n'
-            '[[sources]]\n'
-            'name = "decisions"\n'
-            'path = "docs/decisions"\n'
-        )
-        server._cache_clear()
-        empty_memory = {'items': [], 'filtered_total': 0,
-                        'filtered_reasons': {}}
-        seen = {}
-
-        class _ProfileSearcher:
-            chunk_count = 4
-
-            def _rowids_for_source(self, source):
-                seen.setdefault('sources', []).append(source)
-                return {1}
-
-            def _rowids_for_memory(self, **_kwargs):
-                return set()
-
-            def fused_channel_search(self, *_args, channels, **_kwargs):
-                seen['channels'] = [
-                    (channel.name, channel.top_k) for channel in channels
-                ]
-                return {
-                    channel.name: [{
-                        'chunk_id': f'{channel.name}-1',
-                        'source': channel.name.removeprefix('corpus:'),
-                        'source_path': f'{channel.name}.md',
-                        'text': channel.name,
-                        'score': 0.9,
-                    }]
-                    for channel in channels
-                    if channel.name.startswith('corpus:')
-                }
-
-        with patch.object(server, '_get_searcher',
-                          return_value=_ProfileSearcher()), \
-             patch.object(server_search, '_workspace_rowids_for',
-                          return_value=None), \
-             patch.object(server, '_embed', return_value=[0.0] * 8), \
-             patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=empty_memory), \
-             patch('daecore.memory.MemoryStore', autospec=True):
-            body = server.brief(
-                'fix webhook bug',
-                max_corpus=8,
-                max_memory=0,
-                source_profile='reflex_actionable',
-                format='json',
-            )
-
-        payload = json.loads(body)
-        sources = [item['source'] for item in payload['items']]
-        self.assertIn('lessons', sources)
-        self.assertIn('errors', sources)
-        self.assertNotIn('handoffs', sources)
-        self.assertNotIn('decisions', sources)
-        self.assertEqual(seen['sources'], ['lessons', 'errors'])
-        # One channel per configured profiled source, each carrying its own
-        # cap, plus the memory channel — all scored in the one fused pass.
-        self.assertEqual(
-            seen['channels'],
-            [('corpus:lessons', 4), ('corpus:errors', 3), ('memory', 4)],
-        )
-
-    def test_unknown_source_profile_returns_error(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        body = server.brief('q', source_profile='not-a-profile')
-        self.assertIn('ERROR: unknown source_profile', body)
 
     def test_brief_degrades_when_memory_store_is_unavailable(self):
         from unittest.mock import patch

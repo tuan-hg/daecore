@@ -259,22 +259,20 @@ Notable changes to Daecore are recorded here. The format follows
   change.
 
 - **Changed: a recall ranks corpus and generated memory in one pass, against
-  one budget (2026-07-27).** The facet recalls (`recall_decisions`,
+  one budget (2026-07-27; window corrected 2026-07-30).** The facet recalls (`recall_decisions`,
   `recall_constraints`, `recall_mechanism`, `recall_procedure`,
   `recall_risks`) previously ran the full retrieval stack twice — once for
   corpus and once for generated memory — and returned up to `max_results` from
   each, scored on two independent scales that were never comparable. Both
   channels are now scored together by a single cross-encoder pass, so
   `max_results` is one budget across them and results are selected on shared
-  relevance rather than a fixed quota per channel. A recall therefore returns
-  fewer, better-ranked items. Each channel still gets its own candidate depth
-  and its own scoring window, so the smaller channel cannot be crowded out
-  before relevance is compared. Either channel may still receive zero delivered
-  slots when the other channel is more relevant. Workspace scoping, coordinate
-  ranking, lifecycle gating, and candidate visibility are unchanged. Memory
-  fallback or unavailability is now named explicitly instead of looking like a
-  healthy empty channel.
-  `brief` still uses the previous two-pass path.
+  relevance rather than a fixed quota per channel. Facet recalls and `brief`
+  now form one candidate union across corpus and generated memory, and the
+  reranker scores at most the first 50 rows of that combined relevance order.
+  Channel identity reserves neither scoring nor delivery slots; either channel
+  may receive zero when the other is more relevant. Workspace scoping,
+  coordinate ranking, lifecycle gating, candidate visibility, and explicit
+  memory degradation reporting are unchanged.
 
 - **Added: explicit cold global refresh (2026-07-25).** `daecore refresh
   --all --cold` starts a fresh generation for every registered workspace,

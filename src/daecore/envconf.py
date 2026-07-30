@@ -226,14 +226,15 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_RERANK_CAP': EnvVar(
         'DAECORE_RERANK_CAP', int, 0,
-        'Fixed cross-encoder score-depth override (eval / escape hatch). '
-        '0 (default) selects the K-relative depth max(2*top_k, 50), which '
-        'always exceeds the cut so rerank can promote into the visible window',
+        'Cross-encoder score-depth override (eval / escape hatch), clamped '
+        'to the hard 50-pair production ceiling. Positive values lower the '
+        'depth; 0 (default) selects the ceiling. No value can exceed 50',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_KEYWORD_CAP': EnvVar(
         'DAECORE_RERANK_KEYWORD_CAP', int, 10,
-        'Max keyword-shape rerank docs (0 = no cap); evaluated operating point',
+        'Max keyword-shape rerank docs, clamped to the hard 50-pair ceiling '
+        '(0 selects the ceiling); evaluated operating point',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_KEYWORD_MODE': EnvVar(

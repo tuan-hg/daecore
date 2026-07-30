@@ -45,9 +45,9 @@ applies.
 | `DAECORE_EVAL_CANDIDATE_LOW_SCORE` | float | `0.45` | Score below which a candidate is flagged as weak-recall |
 | `DAECORE_EVAL_CANDIDATE_UNDERFILLED_FLOOR` | int | `3` | Minimum chunk count below which the response is flagged underfilled |
 | `DAECORE_LIVE_REINDEX_DEBUG` | bool | `False` | Verbose live-reindex tracing |
-| `DAECORE_NEAR_DUP_SHADOW` | str | `metadata` | Shadow capture of write-time near-duplicate gate decisions: `off`/`0` disables, `metadata` (default) records content-free evidence rows so the suppression rate accrues, `full` additionally captures the suppressed candidate wording verbatim for a labeling campaign — an explicit opt-in because the sink is plaintext outside the encrypted store. Unrecognized values read as `metadata`. Capture is observation only and never changes what the gate does |
-| `DAECORE_NEAR_DUP_SHADOW_PATH` | Path | _(unset)_ | Override near_dup_shadow.jsonl path |
+| `DAECORE_NEAR_DUP_SHADOW` | str | `metadata` | Shadow capture of write-time near-duplicate gate decisions: "off"/"0" disables, "metadata" (default) records content-free evidence rows so the suppression rate accrues, "full" additionally captures the suppressed candidate wording verbatim for a labeling campaign — an explicit opt-in because the sink is plaintext outside the encrypted store. Unrecognized values read as "metadata". Capture is observation only and never changes what the gate does |
 | `DAECORE_NEAR_DUP_SHADOW_MAX_BYTES` | int | `67108864` | Byte cap for near_dup_shadow.jsonl. At the cap capture saturates (new rows drop, surfaced on stderr and in the report) rather than rotating away old evidence. <= 0 removes the bound |
+| `DAECORE_NEAR_DUP_SHADOW_PATH` | Path | _(unset)_ | Override near_dup_shadow.jsonl path |
 | `DAECORE_PROFILE_BUILD` | bool | `False` | Emit index-build stage profile events |
 | `DAECORE_PROFILE_LOG_PATH` | Path | _(unset)_ | Override profile.log path |
 | `DAECORE_PROFILE_RECALL` | bool | `False` | Emit per-recall profile events |
@@ -102,11 +102,11 @@ applies.
 | `DAECORE_RECALL_FOREIGN_FLOOR` | float | `-1.0` | Dense-cosine floor a FOREIGN-workspace row must clear to be admitted under the "global" posture; local rows are floor-exempt. -1.0 (default) means "use the embedder-calibrated early-exit floor" (_dense_thresholds_for). Any value in [0,1] overrides with an explicit floor. Eval-tuned. |
 | `DAECORE_RECALL_LOCAL_BOOST` | float | `0.5` | Additive rank-pseudo-score boost applied to active-workspace (local) rows under the "global" cross-workspace posture, in normalized rank space (each row scores (len-index)/len in (0,1]); 0.5 lifts a local row by half the full rank span. Conservative entry value; eval-tuned. 0 disables the boost (pure relevance). |
 | `DAECORE_RERANKER` | str | _(unset)_ | Reranker model ID (env overrides daecore.toml when set) |
-| `DAECORE_RERANK_CAP` | int | `0` | Fixed cross-encoder score-depth override (eval / escape hatch). 0 (default) selects the K-relative depth max(2*top_k, 50), which always exceeds the cut so rerank can promote into the visible window |
+| `DAECORE_RERANK_CAP` | int | `0` | Cross-encoder score-depth override (eval / escape hatch), clamped to the hard 50-pair production ceiling. Positive values lower the depth; 0 (default) selects the ceiling. No value can exceed 50 |
 | `DAECORE_RERANK_DECISION_CACHE_SEC` | int | `60` | GPU/CPU decision cache TTL |
 | `DAECORE_RERANK_FUNCWORD_THRESHOLD` | float | `0.2` | Function-word ratio at/above which a query classifies as question-shape; 0.20 sits between keyword extracts (~6%) and full questions (~30%) measured on internal keyword vs question query samples |
 | `DAECORE_RERANK_GPU_THRESHOLD` | int | `5` | Min docs to trigger GPU rerank |
-| `DAECORE_RERANK_KEYWORD_CAP` | int | `10` | Max keyword-shape rerank docs (0 = no cap); evaluated operating point |
+| `DAECORE_RERANK_KEYWORD_CAP` | int | `10` | Max keyword-shape rerank docs, clamped to the hard 50-pair ceiling (0 selects the ceiling); evaluated operating point |
 | `DAECORE_RERANK_KEYWORD_MODE` | str | `cap` | Keyword-shape rerank gate: skip \| cap \| off; cap preserves the rerank lane keyword MRR lift while bounding fused-order disruption |
 | `DAECORE_RERANK_MODE` | str | `replace` | Rerank mode: replace (default; cross-encoder reorder) \| off (disable) |
 | `DAECORE_RERANK_STICKY_CPU_SECONDS` | int | `300` | Sticky-CPU window after GPU failure |

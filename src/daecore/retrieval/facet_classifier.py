@@ -18,8 +18,10 @@ def parse_frontmatter(text: str | None) -> dict[str, str]:
     """Extract facet + temporal keys from a leading YAML frontmatter block,
     lowercased. Returns {} when there is no frontmatter or none of the keys are
     present. Regex-only (no YAML dep) — matches the builtin parser's frontmatter
-    style. ``type`` drives facet routing; ``date`` and ``updated`` feed the
-    corpus-date resolver (lowercasing a YYYY-MM-DD value is a no-op).
+    style. ``type`` assigns the chunk's facet label (consumed by
+    facet-filtered recall and facet-weighted ranking); ``date`` and
+    ``updated`` feed the corpus-date resolver (lowercasing a YYYY-MM-DD
+    value is a no-op).
     """
     if not text:
         return {}

@@ -4,32 +4,29 @@ A recall draws from two structurally distinct channels of one index: corpus
 rows (workspace-scoped, coordinate-ranked) and projected store memory
 (installation-global, ranked on relevance alone). They are separate because
 their admission and lifecycle rules differ — not because they need separate
-pipelines. This module carries the per-channel retrieval parameters through a
-single fused pass and owns the policy that cuts the fused order to one budget.
+pipelines or compute allowances. This module carries the per-channel
+membership and post-ranking policies through one fused pass and owns the
+policy that cuts the fused order to one result budget.
 
-The channel guarantee lives in the SCORING WINDOW, not in the result list.
-Corpus rows outnumber memory rows by roughly an order of magnitude, so a
-relevance-only window would let volume starve memory candidates out of being
-scored at all. Each channel therefore gets its own working window (computed by
-the searcher's ordinary window formula) and the cross-encoder scores the union
-in one batch, which is what puts both channels on one comparable scale.
-Selection over that scale is relevance-first: `channel` labels a result, it
-never ranks one.
+Candidate generation forms one relevance-ordered union across corpus and
+generated memory. The cross-encoder scores at most the first 50 candidates of
+that combined order. There is no per-channel rerank window or scoring quota:
+`channel` labels a result and selects the policy applied after scoring, but it
+never grants rank priority or model capacity.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
 
+RERANK_MAX = 50
+
 # The conditional per-channel floor was RETIRED 2026-07-27. It guaranteed a
-# channel presence in the RESULT LIST, which contradicts the two sentences
-# above it: the channel guarantee belongs to the scoring window, and `channel`
-# labels a result rather than ranking one. Nothing bounded the rank gap it
-# would bridge — measured, it evicted corpus results ranked 4th and 5th for
-# memory ranked 41st and 42nd — so it demoted better evidence to satisfy a
-# quota. The volume asymmetry it was reaching for is already solved upstream by
-# the per-channel scoring window, which guarantees memory is SCORED; what
-# happens after that is an ordinary relevance comparison.
+# channel presence in the result list. Nothing bounded the rank gap it would
+# bridge — measured, it evicted corpus results ranked 4th and 5th for memory
+# ranked 41st and 42nd — so it demoted better evidence to satisfy a quota. The
+# same rule now applies to cross-encoder access: the combined retrieval order,
+# not channel identity, decides which 50 candidates are scored.
 
 
 @dataclass(frozen=True)
@@ -45,9 +42,8 @@ class RerankChannel:
 
     ``top_k`` is the channel's downstream candidate/output depth. It may be
     wider than the recall budget to absorb reconstitution or live-store
-    lifecycle attrition. ``rerank_top_k`` is the independent return-depth basis
-    used to size the cross-encoder window; when omitted it defaults to
-    ``top_k`` for callers that do not over-fetch.
+    lifecycle attrition. It does not reserve cross-encoder capacity; the
+    reranker consumes one combined, relevance-ordered window.
     """
 
     name: str
@@ -58,7 +54,6 @@ class RerankChannel:
     oci_config: Any = None
     local_workspace_ids: tuple[str, ...] | None = None
     foreign_floor: float | None = None
-    rerank_top_k: int | None = None
 
 
 class FusedSearchResults(dict[str, list[dict]]):
