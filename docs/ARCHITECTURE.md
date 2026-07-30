@@ -75,8 +75,10 @@ serving       server ─→ retrieval, memory, storage, agentic, workspace,
               ui     ─→ storage, config, observability
 
 operator      cli · doctor · setup     (wide by design — they wire to the
-                                        subsystems they front; Doctor's
-                                        coordinate-schema check compares config,
+                                        subsystems they front; the
+                                        coordinate-schema auditor — retained
+                                        unregistered, reserved for a deeper
+                                        audit mode — compares config,
                                         memory, and storage, reaching
                                         retrieval only via lazy imports)
 
