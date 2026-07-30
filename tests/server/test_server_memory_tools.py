@@ -666,8 +666,6 @@ class BriefBudgetTests(unittest.TestCase):
                           return_value=([], None)) as fake_search, \
              patch.object(server, '_search_corpus',
                           side_effect=AssertionError('split corpus pass used')), \
-             patch.object(server, '_search_source',
-                          side_effect=AssertionError('per-source fanout used')), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \

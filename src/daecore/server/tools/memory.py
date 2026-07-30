@@ -1,6 +1,6 @@
 """Memory MCP tools: recall_memory, remember, brief.
 
-Patchable parent-module helpers (_embed, _search_source, etc.) are resolved
+Patchable parent-module helpers (_embed, _search_corpus, etc.) are resolved
 through the module at call time so patch.object(server, ...) in tests works.
 The @mcp.tool() decorator fires at import time using the `mcp` instance created
 early in daecore.server.__init__ before this module is loaded.

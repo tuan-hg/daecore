@@ -357,8 +357,8 @@ class CollectTermsTests(unittest.TestCase):
         )
 
 
-class SearchSourceQueryVariantTests(unittest.TestCase):
-    def test_search_source_passes_decomposed_query_variants(self):
+class SearchCorpusQueryVariantTests(unittest.TestCase):
+    def test_search_corpus_passes_decomposed_query_variants(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         from daecore.config import FusionConfig
 
@@ -366,6 +366,9 @@ class SearchSourceQueryVariantTests(unittest.TestCase):
         calls = {}
 
         class _FakeSearcher:
+            def _rowids_for_facets(self, *_args, **_kwargs):
+                return {1, 2, 3}
+
             def hybrid_search(self, query_text, query_embedding, **kwargs):
                 calls['query_text'] = query_text
                 calls['query_embedding'] = query_embedding
@@ -382,17 +385,19 @@ class SearchSourceQueryVariantTests(unittest.TestCase):
         old_get_searcher = server._get_searcher
         old_get_model = server._get_model
         try:
-            server._get_config = lambda: types.SimpleNamespace(fusion=FusionConfig())
+            server._get_config = lambda: types.SimpleNamespace(
+                fusion=FusionConfig(),
+                sources=(),
+                index_signature=lambda: 'sig-1',
+            )
             server._get_searcher = lambda: _FakeSearcher()
             server._get_model = lambda: _FakeModel()
-            out = server._search_source(
+            out = server._search_corpus(
                 query,
                 'full-emb',
-                source_filter='lessons',
                 top_k=5,
                 top_n=20,
                 dense_threshold=0.35,
-                reconstitute=False,
             )
         finally:
             server._get_config = old_get_config
@@ -419,11 +424,14 @@ class SearchSourceQueryVariantTests(unittest.TestCase):
             ['What caused webhook retries'],
         )
 
-    def test_search_source_attaches_evidence_contract(self):
+    def test_search_corpus_attaches_evidence_contract(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         from daecore.config import FusionConfig
 
         class _FakeSearcher:
+            def _rowids_for_facets(self, *_args, **_kwargs):
+                return {1, 2, 3}
+
             def hybrid_search(self, *_args, **_kwargs):
                 return [{
                     'chunk_id': 'abc123',
@@ -440,18 +448,17 @@ class SearchSourceQueryVariantTests(unittest.TestCase):
         try:
             server._get_config = lambda: types.SimpleNamespace(
                 fusion=FusionConfig(),
+                sources=(),
                 index_signature=lambda: 'sig-1',
             )
             server._get_searcher = lambda: _FakeSearcher()
             server._get_model = lambda: types.SimpleNamespace(embed=lambda texts: iter([]))
-            out = server._search_source(
+            out = server._search_corpus(
                 'query',
                 'emb',
-                source_filter='lessons',
                 top_k=5,
                 top_n=20,
                 dense_threshold=0.35,
-                reconstitute=False,
             )
         finally:
             server._get_config = old_get_config
@@ -463,6 +470,10 @@ class SearchSourceQueryVariantTests(unittest.TestCase):
         self.assertEqual(evidence['source_path'], 'docs/lessons.md')
         self.assertEqual(evidence['retrieval_pipeline'], 'hybrid_rerank')
         self.assertEqual(evidence['index_signature'], 'sig-1')
+        # Corpus rows never carry pending memory obligations; pending_projection
+        # belongs to the generated-memory channel exclusively.
+        self.assertNotIn('pending_projection', out[0])
+        self.assertNotIn('pending_projection', evidence)
 
     def test_search_corpus_uses_one_unfiltered_global_search(self):
         server, _ = _load_server_with_config(_BASIC_TOML)

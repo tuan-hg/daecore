@@ -67,18 +67,6 @@ class StableIdTests:
         assert a == b
 
 
-class PerSourceProjectionLeakTests:
-    def test_search_source_body_does_not_add_pending_memory(self):
-        """Corpus source recall must not union pending memory obligations."""
-        src = (ROOT / 'src' / 'daecore' / 'server' / 'search.py').read_text(encoding='utf-8')
-        start = src.find('def _search_source(')
-        assert start >= 0
-        end = src.find('def _search_corpus(', start)
-        assert end > start
-        body = src[start:end]
-        assert 'pending_projection' not in body
-
-
 class WorkspaceIdOnRowTests:
     def test_to_searcher_row_includes_workspace_id(self, tmp_path):
         from daecore.memory.index_projection import record_to_chunk

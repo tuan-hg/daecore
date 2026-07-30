@@ -1400,7 +1400,7 @@ class SemanticSearcher:
 
         ``per_tool`` carries per-operation facet-weight (lambda) overrides and
         is EMPTY on the global/reflex path. Wiring per-op weights globally here
-        would collide with the narrow-pool ``_search_source`` tool names
+        would collide with the narrow-pool per-source recall tools
         (``recall_<source>``) and silently re-rank the reflex source-profile
         regime with weights it was never calibrated for. The full-pool
         operation path passes ``oci_ranker.OPERATION_COEFFICIENTS`` as a

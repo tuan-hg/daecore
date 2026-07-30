@@ -6,18 +6,6 @@ from daecore.memory.schema import MemoryRecord, MemoryTier
 
 MAX_HALF_LIFE_MULTIPLIER = 4.0
 
-CONFLICT_SIGNAL_WEIGHTS: dict[str, float] = {
-    'negation_asymmetry': 0.50,
-    'antonym_pair': 0.55,
-    'semantic_divergence': 0.50,
-    'numeric_disagreement': 0.55,
-    'supersession_marker': 0.30,
-}
-
-CONFLICT_FLAG_THRESHOLD = 0.50
-CONFLICT_MIN_SHARED_TERMS = 3
-SEMANTIC_DIVERGENCE_COSINE_THRESHOLD = 0.70
-
 
 def max_half_life_hours(tier: MemoryTier) -> float:
     from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS

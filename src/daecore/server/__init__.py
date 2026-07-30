@@ -124,7 +124,6 @@ from daecore.server.search import (
     _search_corpus_timeline,
     _search_history_merged,
     _search_recall_channels,
-    _search_source,
     _search_timeline_merged,
     _workspace_rowids_for,
 )

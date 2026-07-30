@@ -170,47 +170,6 @@ def _query_variant_pairs(query_text: str, query_embedding) -> list[tuple[str, ob
     return query_variant_pairs(_s._get_model(), query_text, query_embedding)
 
 
-def _search_source(
-    query_text: str,
-    query_embedding,
-    *,
-    source_filter: str,
-    top_k: int,
-    top_n: int,
-    dense_threshold: float,
-    reconstitute: bool,
-    workspace_ids=None,
-    local_workspace_ids=None,
-    foreign_floor=None,
-):
-    import daecore.server as _s
-    from daecore.retrieval.oci_ranker import QueryContext
-
-    config = _s._get_config()
-    inner_top_k = max(top_k * 3, top_k + 10) if reconstitute else top_k
-    raw = _s._get_searcher().hybrid_search(
-        query_text,
-        query_embedding,
-        source_filter=source_filter,
-        top_k=inner_top_k,
-        top_n=top_n,
-        dense_threshold=dense_threshold,
-        fusion=config.fusion.mode,
-        alpha=config.fusion.alpha,
-        query_variants=_query_variant_pairs(query_text, query_embedding),
-        workspace_rowids=_workspace_rowids_for(workspace_ids, config),
-        local_workspace_ids=local_workspace_ids,
-        foreign_floor=foreign_floor,
-        oci_context=QueryContext(tool=f'recall_{source_filter}'),
-    )
-    if reconstitute:
-        raw = _reconstitute_errors_entries(raw)
-    # Per-source recalls query specific corpora; generated memory is composed
-    # through its own canonical-store channel and must not appear under another
-    # source's authority.
-    return attach_evidence(raw[:top_k], config, pipeline='hybrid_rerank')
-
-
 @dataclass(frozen=True)
 class _CorpusRecallPolicy:
     """Shared corpus membership and ranking policy for recall operations."""
