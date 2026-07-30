@@ -75,6 +75,41 @@ def test_registry_names_are_unique():
     assert 'setup-context-binding' in names
 
 
+def test_every_submodule_check_is_reexported_and_stamped():
+    """A ``_check_*`` moved into a submodule must be re-exported AND stamped.
+
+    The facade stamps re-exported check functions to its own ``__name__``;
+    the registry pins above only see functions carrying that stamp. A check
+    left off the facade's hand-maintained stamp tuple is therefore invisible
+    to them — re-exported or not — and an unregistered check would ship
+    silently. This sweep walks the real submodules and requires both halves
+    for every check function defined in the package family.
+    """
+    import importlib
+    import pkgutil
+
+    package_prefix = checks.__name__ + '.'
+    for mod_info in pkgutil.iter_modules(checks.__path__):
+        sub = importlib.import_module(package_prefix + mod_info.name)
+        for name, obj in inspect.getmembers(sub, inspect.isfunction):
+            if not name.startswith('_check_'):
+                continue
+            # Skip functions imported into the submodule from outside the
+            # checks package (their __module__ is neither the facade nor a
+            # checks submodule).
+            if obj.__module__ != checks.__name__ and not obj.__module__.startswith(
+                package_prefix
+            ):
+                continue
+            assert getattr(checks, name, None) is obj, (
+                f'{mod_info.name}.{name} is not re-exported by the facade'
+            )
+            assert obj.__module__ == checks.__name__, (
+                f'{mod_info.name}.{name} is missing from the facade '
+                f'__module__ stamp tuple'
+            )
+
+
 def test_find_check_resolves_every_registered_name():
     """Every registered name must resolve through :func:`find_check`."""
     for name, fn, _arg_kind in checks.CHECK_REGISTRY:

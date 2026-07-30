@@ -1,0 +1,352 @@
+"""Static renderers: headers, steps, reports, summaries, panels, formatting.
+
+The flat-minimal register — hierarchy from weight and dimming, quiet success,
+anomalies carry glyphs. Everything here settles immediately; live rows belong
+to :mod:`daecore.term.lifecycle` and :mod:`daecore.term.progress`, which this
+module cooperates with through the live-region accessors.
+
+Calls to ``term_width`` from this module resolve through the package
+attribute at call time: tests patch ``term.term_width`` and the patched
+verdict must flow into row geometry here.
+"""
+from __future__ import annotations
+
+import math
+import re
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
+
+from daecore.term.capabilities import _resolve, glyph, style, use_unicode
+from daecore.term.live_region import (
+    _active_lifecycle_rail,
+    _resume_lifecycle_rail,
+    _suspend_lifecycle_rail,
+)
+
+_ANSI_RE = re.compile('\x1b\\[[0-9;]*m')  # strip SGR codes when measuring width
+
+_STATUS = {
+    'ok': ('✓', ('green',)),
+    'fail': ('✗', ('red',)),
+    'warn': ('▲', ('yellow',)),   # caution: applicable-but-degraded, distinct from skip
+    'skip': ('‒', ('dim',)),      # not-applicable: muted, not a caution color
+    'info': ('·', ('cyan',)),
+}
+
+
+# The flat-minimal register aligns elapsed/context to a row edge: the real
+# terminal width, capped so ultra-wide terminals don't strand the right column
+# far from its line, floored so a garbage width never collapses the gap.
+_DESIGN_WIDTH = 80
+_COMMAND_T0: ContextVar[float | None] = ContextVar('daecore_command_t0', default=None)
+
+
+@contextmanager
+def command_timing():
+    """Scope flat-command elapsed metadata to one CLI dispatch."""
+    token = _COMMAND_T0.set(time.monotonic())
+    try:
+        yield
+    finally:
+        _COMMAND_T0.reset(token)
+
+
+def _term_width(stream=None) -> int:
+    """``term_width`` through the package attribute — patched in tests."""
+    from daecore import term as _pkg
+
+    return _pkg.term_width(stream)
+
+
+def _row_width(stream) -> int:
+    # ``term_width`` already applies the 24-column safety floor.  Do not
+    # silently widen a genuinely narrow terminal: right-aligned metadata must
+    # stay inside the operator's viewport.
+    return min(_term_width(stream), _DESIGN_WIDTH)
+
+
+def _visible_len(text: str) -> int:
+    """Column count of ``text`` with SGR escape codes stripped."""
+    return len(_ANSI_RE.sub('', text))
+
+
+def _align_right(left: str, right_part: str, stream) -> str:
+    """``left`` + spaces + ``right_part`` pinned at the row edge (≥2-space gap)."""
+    gap = _row_width(stream) - _visible_len(left) - _visible_len(right_part)
+    return f'{left}{" " * max(2, gap)}{right_part}'
+
+
+def _emit_text(stream, text: str) -> None:
+    """Write ordinary terminal output without corrupting a live rail row."""
+    rail = _suspend_lifecycle_rail(stream)
+    try:
+        stream.write(text)
+        stream.flush()
+    finally:
+        _resume_lifecycle_rail(rail)
+
+
+def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
+    """A blank line then a bold ``title`` with ``subtitle`` right-aligned dim.
+
+    Flat-minimal register: hierarchy comes from weight and dimming alone — no
+    accent mark, no border. The brand wordmark belongs to ``brand_banner`` (rare
+    moments); everyday verbs stay typographic.
+    """
+    s = _resolve(stream)
+    left = style(title, 'bold', stream=s)
+    if subtitle:
+        line = _align_right(left, style(subtitle, 'dim', stream=s), s)
+    else:
+        line = left
+    _emit_text(s, '\n' + line + '\n')
+
+
+def block(text: str, *, stream=None) -> None:
+    """Emit a complete human-rendered block without adding terminal chrome.
+
+    Use this for specialist renderers that already own their internal headings,
+    blank lines, indentation, and status marks. The terminal boundary preserves
+    that hierarchy byte-for-byte and only supplies a final newline when the
+    rendered block does not already have one.
+    """
+    s = _resolve(stream)
+    rendered = str(text)
+    _emit_text(s, rendered if rendered.endswith('\n') else rendered + '\n')
+
+
+def step(
+    status: str,
+    label: str,
+    *,
+    detail: str | None = None,
+    elapsed: str | None = None,
+    persistent: bool = False,
+    stream=None,
+) -> None:
+    """One step line: success is quiet, anomalies carry a glyph.
+
+    ``status`` is ok | fail | warn | skip | info. An ``ok`` line renders as
+    plain text with no glyph — the verb's terminal verdict (``summary``)
+    carries the one success mark. Every other status prefixes its mark.
+    ``detail`` renders as a dim ``— reason`` after the label; ``elapsed``
+    right-aligns dim at the row edge. Inside a lifecycle rail, routine
+    ``ok``/``info`` events borrow the live row and disappear at the next
+    event. Set ``persistent=True`` only for durable receipts, granted
+    approvals, undo commands, and required recovery/next-action guidance.
+    """
+    s = _resolve(stream)
+    rail = _active_lifecycle_rail(s)
+    if rail is not None and status in {'ok', 'info'} and not persistent:
+        rail._show_transient(label, detail)
+        return
+    if status == 'ok':
+        body = f'  {label}'
+    else:
+        mark_ch, codes = _STATUS.get(status, ('·', ()))
+        mark = style(glyph(mark_ch, s), *codes, stream=s)
+        body = f'  {mark} {label}'
+    if detail:
+        body += ' ' + style(f'{glyph("—", s)} {detail}', 'dim', stream=s)
+    line = _align_right(body, style(elapsed, 'dim', stream=s), s) if elapsed else body
+    _emit_text(s, line.rstrip() + '\n')
+
+
+def fix_hint(command: str, *, stream=None) -> None:
+    """The next-action line: ``    fix: <command>`` — accent label, dim command.
+
+    The one convention every ``✗``/``▲`` with a remedy follows: the error
+    itself names the exact command, so dependency ordering and repair are
+    taught by the output rather than by documentation.
+    """
+    s = _resolve(stream)
+    _emit_text(
+        s,
+        '    ' + style('fix:', 'cyan', stream=s) + ' '
+        + style(command, 'dim', stream=s) + '\n',
+    )
+
+
+def _wrap_text(text: str, width: int) -> list[str]:
+    """Greedy word-wrap ``text`` to ``width`` visible columns.
+
+    Breaks on spaces; a single token longer than ``width`` (a long path/URL) is
+    hard-split so it still fits the column. Always returns at least one line.
+    """
+    if width <= 0 or len(text) <= width:
+        return [text]
+    lines: list[str] = []
+    cur = ''
+    for word in text.split(' '):
+        while len(word) > width:
+            if cur:
+                lines.append(cur)
+                cur = ''
+            lines.append(word[:width])
+            word = word[width:]
+        if not cur:
+            cur = word
+        elif len(cur) + 1 + len(word) <= width:
+            cur = f'{cur} {word}'
+        else:
+            lines.append(cur)
+            cur = word
+    lines.append(cur)
+    return lines
+
+
+def report(rows, *, stream=None) -> None:
+    """Aligned status rows — ``  ✓ label   detail`` — the checklist shape.
+
+    Unlike step lines, every row keeps its status glyph: in a checklist the
+    per-row state IS the data. Labels pad to one column; details render dim
+    beside them. A detail too long for the line wraps with a hanging indent
+    on an interactive terminal; a captured/redirected stream gets one
+    un-wrapped line per row, so piped and CI output stays stable and
+    grep-able. On a terminal too narrow for the aligned column the detail
+    stacks beneath its label instead.
+
+    ``rows`` is a sequence of ``(status, label, detail)``; ``status`` keys
+    into the shared glyph/color map (ok | fail | warn | skip | info).
+    """
+    s = _resolve(stream)
+    norm = [
+        (st, str(label), '' if detail is None else str(detail))
+        for st, label, detail in rows
+    ]
+    if not norm:
+        return
+    label_w = max(len(label) for _, label, _ in norm)
+    try:
+        is_tty = bool(s.isatty())
+    except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
+        is_tty = False
+    # Geometry: '  ' + mark + ' ' + padded label + '  ' before the detail.
+    value_col = label_w + 6
+    cont_indent = ' ' * value_col
+    tw = _term_width(s)
+    # Below this much room for the detail, the aligned two-column layout would
+    # crush it into a few-char ribbon (long labels eat the width on a narrow
+    # terminal). Fall back to a stacked layout so it stays readable at ANY width.
+    _MIN_VALUE_W = 24
+    stacked = is_tty and (tw - value_col) < _MIN_VALUE_W
+    out: list[str] = []
+    for st, label, detail in norm:
+        mark_ch, codes = _STATUS.get(st, ('·', ()))
+        mark = style(glyph(mark_ch, s), *codes, stream=s)
+        # A label that alone overflows a narrow terminal is clipped so the
+        # status line never soft-wraps under the glyph.
+        lbl = _truncate(label, tw - 4) if (is_tty and 4 + len(label) > tw) else label
+        if not detail:
+            out.append(f'  {mark} {lbl}')
+            continue
+        if stacked:
+            # Status + label on one line; the detail wraps onto indented
+            # continuation lines below — no crushed right column.
+            out.append(f'  {mark} {lbl}')
+            indent = '      '
+            vw = max(8, tw - len(indent))
+            out.extend(indent + style(c, 'dim', stream=s) for c in _wrap_text(detail, vw))
+            continue
+        head = f'  {mark} {label.ljust(label_w)}  '
+        value_w = max(16, tw - value_col) if is_tty else 0
+        chunks = _wrap_text(detail, value_w) if value_w else [detail]
+        out.append(head + style(chunks[0], 'dim', stream=s))
+        out.extend(cont_indent + style(c, 'dim', stream=s) for c in chunks[1:])
+    _emit_text(s, '\n'.join(out) + '\n')
+
+
+def summary(text: str, *, elapsed: str | None = None, ok: bool = True, stream=None) -> None:
+    """A blank line then the terminal verdict: bold ``✔ text`` (``✗`` when not
+    ok) with the elapsed right-aligned dim — the one success glyph of a verb
+    run in the quiet-success register."""
+    s = _resolve(stream)
+    if elapsed is None:
+        started = _COMMAND_T0.get()
+        elapsed = _fmt_secs(max(0.0, time.monotonic() - started)) if started else '0.0s'
+    mark = glyph('✔' if ok else '✗', s)
+    codes = ('green', 'bold') if ok else ('red', 'bold')
+    body = style(f'{mark} {text}', *codes, stream=s)
+    line = _align_right(body, style(elapsed, 'dim', stream=s), s)
+    _emit_text(s, '\n' + line + '\n')
+
+
+def _truncate(text: str, width: int, ell: str = '…') -> str:
+    """Clip ``text`` to ``width`` visible columns, ellipsizing if it overflows."""
+    if width <= 0:
+        return ''
+    if len(text) <= width:
+        return text
+    if width <= len(ell):
+        return text[:width]
+    return text[:width - len(ell)] + ell
+
+
+def panel(
+    title: str,
+    rows,
+    *,
+    title_styles=('bold',),
+    label_styles=('dim',),
+    stream=None,
+) -> None:
+    """A flat titled block: a bold title, then aligned ``label  value`` rows.
+
+    The box border is retired (flat-minimal register) — hierarchy comes from
+    weight and dimming. Each row is ``(label, value)`` or ``(label, value,
+    value_styles)``; the third element colors just that value (e.g. green
+    ``ready`` / red ``down``). Labels render dim and right-align to one
+    column; values clamp to the terminal width with ``…``.
+    """
+    s = _resolve(stream)
+    ell = '…' if use_unicode(s) else '...'
+    norm = [
+        (str(r[0]), str(r[1]), tuple(r[2]) if len(r) >= 3 and r[2] else ())
+        for r in rows
+    ]
+    label_w = max((len(k) for k, _, _ in norm), default=0)
+    tw = _term_width(s)
+    t = _truncate(str(title), max(8, tw - 1), ell)
+    out = ['', style(t, *title_styles, stream=s)]
+    for k, v, vstyles in norm:
+        prefix = f'  {k.rjust(label_w)}  '
+        v_clipped = _truncate(v, max(0, tw - len(prefix)), ell)
+        out.append(
+            style(prefix, *label_styles, stream=s)
+            + (style(v_clipped, *vstyles, stream=s) if vstyles else v_clipped)
+        )
+    _emit_text(s, '\n'.join(out) + '\n')
+
+
+def _fmt_secs(seconds: float) -> str:
+    if seconds >= 60:
+        m, s = divmod(int(round(seconds)), 60)
+        return f'{m}m {s:02d}s'
+    return f'{seconds:.1f}s'
+
+
+def _fmt_eta_coarse(seconds: float) -> str:
+    if seconds < 5:
+        return ''
+    if seconds < 60:
+        return f'~{int(round(seconds / 5) * 5)}s'
+    if seconds < 3600:
+        return f'~{max(1, int(round(seconds / 60)))} min'
+    total_minutes = int(round(seconds / 60))
+    hours, minutes = divmod(total_minutes, 60)
+    return f'~{hours}h {minutes}m'
+
+
+def format_duration_ms_with_seconds(raw: Any, *, placeholder: str = '?') -> str:
+    """Render milliseconds with a seconds equivalent for non-technical readers."""
+    if raw is None:
+        return placeholder
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return placeholder
+    if not math.isfinite(value) or value < 0:
+        return placeholder
+    return f'{value:.0f} ms ({value / 1000.0:.2f}s)'

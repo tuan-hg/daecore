@@ -555,3 +555,187 @@ def _check_setup_template_drift(project_root: Path) -> DoctorFinding:
         f'{sample}{suffix}. '
         'Run `daecore setup --refresh-templates` to update.',
     )
+
+
+def _windows_path_remediation(bin_dir: str) -> str:
+    """Registry-direct PATH persistence — deliberately NOT `pipx ensurepath`,
+    which no-ops whenever the directory is already on the SESSION path."""
+    return (
+        f"Run in any current PowerShell, then open a NEW terminal: "
+        f"$add = '{bin_dir}'; "
+        f"$entries = ([Environment]::GetEnvironmentVariable('Path','User') "
+        f"-split ';') | Where-Object {{ $_ }}; "
+        f"if ($add -notin $entries) {{ "
+        f"[Environment]::SetEnvironmentVariable('Path', "
+        f"(($entries + $add) -join ';'), 'User') }}"
+    )
+
+
+def _persisted_windows_path_entries() -> set[str] | None:
+    """User+machine PATH as PERSISTED in the registry (lowercased,
+    %var%-expanded). None off-Windows or when the registry is unreadable.
+
+    `shutil.which` consults only the SESSION PATH, which lies in exactly
+    the failing case: an install script that prepends the bin dir
+    in-session makes `pipx ensurepath` no-op ("already in PATH") without
+    persisting anything — the running session works, and every FRESH
+    shell reports "daecore is not recognized".
+    """
+    import os
+    import sys
+
+    if sys.platform != 'win32':
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+    entries: set[str] = set()
+    for root, subkey in (
+        (winreg.HKEY_CURRENT_USER, 'Environment'),
+        (
+            winreg.HKEY_LOCAL_MACHINE,
+            r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment',
+        ),
+    ):
+        try:
+            with winreg.OpenKey(root, subkey) as key:
+                value, _kind = winreg.QueryValueEx(key, 'Path')
+        except OSError:
+            continue
+        for part in str(value).split(';'):
+            part = os.path.expandvars(part).strip().rstrip('\\').lower()
+            if part:
+                entries.add(part)
+    return entries or None
+
+
+def _shim_predates_redirect_entry(shim: Path) -> bool | None:
+    """Best-effort: does the on-PATH ``daecore`` still embed the pre-redirect entry?
+
+    Console-script launchers carry their entry import as readable text — POSIX
+    scripts are plain text and the pip Windows launcher appends its generated
+    shim uncompressed — so a byte scan distinguishes the redirect stub
+    (``_daecore_entry``) from the legacy direct entry (``daecore.cli``). On
+    Windows the pipx bin dir holds COPIES refreshed only by pipx-level
+    operations: a raw ``pip install`` into the venv regenerates
+    ``Scripts/daecore.exe`` but leaves the PATH copy embedding the old entry,
+    which then bypasses ``runtime/current`` forever. POSIX pipx typically
+    symlinks the bin entry, so the scan reads the current script there and
+    simply never fires. Returns True for a confirmed legacy shim,
+    False for the stub, None when unreadable or neither marker is visible
+    (an opaque launcher — stay silent rather than guess).
+    """
+    try:
+        data = shim.read_bytes()[:4_000_000]
+    except OSError:
+        return None
+    if b'_daecore_entry' in data:
+        return False
+    if b'daecore.cli' in data:
+        return True
+    return None
+
+
+def _check_daecore_on_path() -> DoctorFinding:
+    """Verify the `daecore` shim is invokable from a FRESH shell — and, when it
+    is, that it still carries the runtime-redirect entry point (a stale pipx
+    bin copy resolves and runs fine but silently pins the CLI to its install
+    venv; see ``_shim_predates_redirect_entry``).
+
+    Two distinct PATH failure shapes both end in "term 'daecore' is not
+    recognized" for the operator:
+
+    - Shim on disk but absent from the session PATH: the classic pipx
+      ensurepath degradation (e.g. a space in the Windows profile path
+      makes pipx warn and skip the PATH step).
+    - Shim resolvable in THIS session but its directory never persisted
+      to the user/machine PATH: an installer that prepends the dir
+      in-session makes ``pipx ensurepath`` no-op as "already in PATH",
+      so the current session works and only fresh shells break.
+
+    Custom ``PIPX_BIN_DIR`` locations are honored when probing the disk.
+    """
+    import os
+    import shutil
+    import sys
+
+    # The registry and shim probes resolve through the checks package at call
+    # time; tests patch `checks._persisted_windows_path_entries` and
+    # `checks._shim_predates_redirect_entry` to script PATH states.
+    from daecore.doctor import checks as _pkg
+
+    found = shutil.which('daecore')
+    if found:
+        bin_dir = str(Path(found).parent)
+        persisted = _pkg._persisted_windows_path_entries()
+        if persisted is not None and bin_dir.rstrip('\\').lower() not in persisted:
+            return DoctorFinding(
+                'daecore-on-path',
+                'WARN',
+                f'daecore resolves at {found} in THIS session, but {bin_dir} '
+                f'is not on the persisted user/machine PATH — a fresh shell '
+                f'will report "daecore is not recognized". '
+                f'{_windows_path_remediation(bin_dir)}',
+            )
+        if _pkg._shim_predates_redirect_entry(Path(found)):
+            return DoctorFinding(
+                'daecore-on-path',
+                'WARN',
+                f'daecore at {found} predates the runtime-redirect entry — it always '
+                f'runs its original install venv and never follows runtime/current, '
+                f'so updates flip the pointer while this command keeps executing the '
+                f'old code. Run `pipx install --force daecore` (or your original '
+                f'install spec) once to refresh it.',
+            )
+        return DoctorFinding('daecore-on-path', 'OK', f'daecore shim on PATH at {found}')
+
+    # Shim absent from session PATH. Where should it be?
+    home = Path.home()
+    exe_name = 'daecore.exe' if sys.platform == 'win32' else 'daecore'
+    candidates = []
+    pipx_bin = os.environ.get('PIPX_BIN_DIR')
+    if pipx_bin:
+        candidates.append(Path(pipx_bin) / exe_name)
+    if sys.platform == 'win32':
+        candidates += [
+            home / '.local' / 'bin' / 'daecore.exe',
+            home / 'AppData' / 'Roaming' / 'Python' / 'Scripts' / 'daecore.exe',
+        ]
+    else:
+        candidates.append(home / '.local' / 'bin' / 'daecore')
+
+    on_disk = next((p for p in candidates if p.exists()), None)
+    if on_disk is None:
+        return DoctorFinding(
+            'daecore-on-path',
+            'SKIP',
+            'daecore shim not found in any expected pipx bin location; '
+            'CLI may not have been installed via pipx.',
+        )
+
+    bin_dir = str(on_disk.parent)
+    persisted = _pkg._persisted_windows_path_entries()
+    if persisted is not None and bin_dir.rstrip('\\').lower() in persisted:
+        return DoctorFinding(
+            'daecore-on-path',
+            'OK',
+            f'daecore shim at {on_disk} is on the persisted PATH; this '
+            f'session predates the PATH change — fresh shells resolve it.',
+        )
+    if sys.platform == 'win32':
+        remediation = _windows_path_remediation(bin_dir)
+    else:
+        remediation = (
+            f'Add {bin_dir} to your shell PATH (or run `pipx ensurepath` '
+            f'and reopen the shell).'
+        )
+
+    return DoctorFinding(
+        'daecore-on-path',
+        'WARN',
+        f'daecore shim exists at {on_disk} but is not on PATH for the '
+        f'current process. A fresh shell would not find `daecore <verb>` — '
+        f'invoke via `python -m daecore <verb>` until the PATH fix below '
+        f'lands. {remediation}',
+    )

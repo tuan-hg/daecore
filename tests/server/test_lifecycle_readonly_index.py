@@ -149,6 +149,21 @@ def test_get_searcher_preserves_reloaded_embedder_mismatch_without_rebuild(
     assert scheduled == []
 
 
+def test_real_drift_exceptions_carry_the_package_module_identity():
+    """The module/name fallback must match the REAL classes, not only fakes.
+
+    `_is_index_drift_error` compares ``cls.__module__`` against the string
+    ``'daecore.storage'``; the classes are defined in ``storage/profiles.py``
+    and restamped by the facade. A move or rename that drops the restamp
+    makes the fallback dead while the fake-class test above still passes.
+    """
+    from daecore import storage
+
+    for cls in (storage.EmbedderMismatchError, storage.SchemaMismatchError):
+        assert cls.__module__ == "daecore.storage"
+        assert lifecycle._is_index_drift_error(cls("drift"))
+
+
 def test_get_searcher_deduplicates_opt_in_stale_background_rebuild(monkeypatch, tmp_path):
     index_path = tmp_path / "index.db"
     _sqlite_index(index_path, rows=1)

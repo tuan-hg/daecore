@@ -1,0 +1,136 @@
+"""Live-region ownership: one animated row per stream, plus the log bridge.
+
+The registries here are the package's mutable singletons. Each is owned by
+this module and mutated only in place (`add`/`discard`/item set/`pop`), so
+the facade's re-exported bindings never go stale. The one REBOUND singleton
+— the live-log bridge — is deliberately homed in the package dict instead
+(``term._LOG_BRIDGE``): attach/detach rebind it through the package
+attribute so facade readers always observe the current instance.
+"""
+from __future__ import annotations
+
+import logging
+import sys
+
+# One live region (spinner, bar, phase row, or lifecycle rail) per stream.
+# Lifecycle rails also register here so ordinary term output can suspend and
+# redraw the active row instead of writing through it.
+_LIVE_STREAMS: set[int] = set()
+_ACTIVE_LIFECYCLE_RAILS: dict[int, object] = {}
+
+# The Rich console hosting each stream's live region. A log record that would
+# otherwise hit the raw stream must print through THIS console so it scrolls
+# cleanly above the animated row (see _LiveLogBridge); a raw write would land
+# on the row itself and leave a stale copy behind on every repaint.
+_LIVE_CONSOLES: dict[int, object] = {}
+
+
+def _active_lifecycle_rail(stream):
+    """Return the rail that owns ``stream`` or its shared foreground TTY."""
+    rail = _ACTIVE_LIFECYCLE_RAILS.get(id(stream))
+    if rail is None:
+        try:
+            shares_foreground_terminal = bool(stream.isatty())
+        except Exception:  # noqa: BLE001 - unknown streams cannot share a live cursor
+            shares_foreground_terminal = False
+        if shares_foreground_terminal:
+            candidates = [
+                candidate
+                for candidate in _ACTIVE_LIFECYCLE_RAILS.values()
+                if candidate._tty and not candidate._finished
+            ]
+            if len(candidates) == 1:
+                # stdout and stderr are distinct Python objects but normally
+                # address the same foreground console cursor.
+                rail = candidates[0]
+    return rail
+
+
+def _suspend_lifecycle_rail(stream):
+    rail = _active_lifecycle_rail(stream)
+    was_suspended = bool(rail is not None and rail._suspended)
+    if rail is not None:
+        rail._suspend_for_output()
+    return rail, bool(rail is not None and rail._suspended and not was_suspended)
+
+
+def _resume_lifecycle_rail(token) -> None:
+    rail, suspended_here = token
+    if rail is not None and suspended_here:
+        rail._resume_after_output()
+
+
+class _LiveLogBridge(logging.Handler):
+    """Carry stray log records over the active live region, never through it.
+
+    The CLI configures no logging, so a library warning emitted mid-build
+    (e.g. the shape-detection band mirror) falls to ``logging.lastResort`` —
+    a raw write to ``sys.stderr``. While a Rich live region is animating on
+    that stream, a raw write lands on the bar row itself and every repaint
+    then leaves a stale copy of the bar behind: duplicated rows, flickering
+    spinner and ETA. While any live region is active this handler owns such
+    records instead and prints them through the console hosting the region,
+    which scrolls them cleanly above the row. Semantics mirror lastResort:
+    WARNING threshold, bare message, plain-stderr fallback when the region's
+    console is not available (e.g. a suspended rail).
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = self.format(record)
+            console = None
+            for stream in (sys.stderr, sys.stdout):
+                console = _LIVE_CONSOLES.get(id(stream))
+                if console is not None:
+                    break
+            if console is not None:
+                console.print(message)
+            else:
+                sys.stderr.write(message + '\n')
+                sys.stderr.flush()
+        except Exception:  # noqa: BLE001 — logging must never break the work
+            pass
+
+
+def _attach_log_bridge() -> None:
+    """Own lastResort's records while a live region animates.
+
+    Attached only when the root logger has no handlers — exactly the case
+    where lastResort would fire. An application-configured logging stack
+    keeps full ownership of its records and is never double-printed.
+    """
+    # The bridge binding lives in the package dict (`term._LOG_BRIDGE`) and is
+    # rebound through it so facade readers always see the current instance.
+    from daecore import term as _pkg
+
+    root = logging.getLogger()
+    if _pkg._LOG_BRIDGE is not None or root.handlers:
+        return
+    bridge = _LiveLogBridge(level=logging.WARNING)
+    root.addHandler(bridge)
+    _pkg._LOG_BRIDGE = bridge
+
+
+def _detach_log_bridge() -> None:
+    from daecore import term as _pkg
+
+    if _pkg._LOG_BRIDGE is not None:
+        logging.getLogger().removeHandler(_pkg._LOG_BRIDGE)
+        _pkg._LOG_BRIDGE = None
+
+
+def _acquire_live(stream) -> bool:
+    key = id(stream)
+    if key in _LIVE_STREAMS:
+        return False
+    if not _LIVE_STREAMS:
+        _attach_log_bridge()
+    _LIVE_STREAMS.add(key)
+    return True
+
+
+def _release_live(stream) -> None:
+    _LIVE_STREAMS.discard(id(stream))
+    _LIVE_CONSOLES.pop(id(stream), None)
+    if not _LIVE_STREAMS:
+        _detach_log_bridge()

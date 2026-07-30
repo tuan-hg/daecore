@@ -1,0 +1,463 @@
+"""Schema verification, drift classification, and index metadata reads.
+
+Read-path guards (:func:`verify_schema`, :func:`check_version_drift`) that
+keep serving failures legible, the ``daecore_meta`` key/value accessors, and
+the :class:`IndexProfile` reader that reports one immutable generation's
+identity.
+"""
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+
+from daecore import envconf
+from daecore.storage.model_policy import EMBED_DIM
+from daecore.storage.schema import CHUNK_COLUMNS, SCHEMA_VERSION
+
+CURRENT_CHUNK_COLUMNS = frozenset(CHUNK_COLUMNS)
+
+
+def _count_rows(conn: sqlite3.Connection, table: str) -> int:
+    row = conn.execute(f'SELECT COUNT(*) AS n FROM {table}').fetchone()
+    return int(row['n']) if row else 0
+
+
+def _ensure_meta_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        'CREATE TABLE IF NOT EXISTS daecore_meta (key TEXT PRIMARY KEY, value TEXT)'
+    )
+
+
+class SchemaMismatchError(RuntimeError):
+    """Raised on a read path when on-disk schema doesn't match running code.
+
+    Tells the caller to run `daecore refresh`. Readers call
+    :func:`verify_schema`; ordinary initialization also refuses a populated
+    non-current layout instead of rewriting it in place.
+    """
+
+
+class EmbedderMismatchError(RuntimeError):
+    """Raised when query embedder differs from the embedder that built the index.
+
+    Different embedders produce vectors in incompatible latent spaces, so
+    dense retrieval silently returns garbage when the active model and the
+    indexed model disagree. Both BGE-base and most LoRA fine-tunes produce
+    768-d vectors, so the dim check in `verify_schema` does not catch this
+    — surfacing the model-id mismatch is the only legible signal.
+
+    Recovery: rebuild the index under the active embedder
+    (`daecore refresh`), or set the active embedder to match the indexed
+    one, or explicitly bypass with `DAECORE_ALLOW_EMBEDDER_MISMATCH=1` for
+    forensics on a known-mismatched corpus.
+    """
+
+
+def _chunk_column_diff(cur: sqlite3.Cursor) -> tuple[list[str], list[str]]:
+    actual = {row[1] for row in cur.execute('PRAGMA table_info(chunks)')}
+    return (
+        sorted(CURRENT_CHUNK_COLUMNS - actual),
+        sorted(actual - CURRENT_CHUNK_COLUMNS),
+    )
+
+
+def verify_schema(
+    conn: sqlite3.Connection,
+    embed_dim: int = EMBED_DIM,
+    embedder_model: str | None = None,
+) -> None:
+    """Read-only schema check for `searcher` / `server` paths.
+
+    Raises `SchemaMismatchError` on missing tables, version drift, column
+    drift, or embedder-dim drift. Never mutates the database. The error
+    message names the user-visible recovery action (`daecore refresh`).
+
+    `embed_dim` is the dimension the *current* configured embedder
+    produces. If the stored `embedder_dim` meta differs, the on-disk
+    `vec_chunks` rows are the wrong shape for the current embedder
+    and search would either crash inside sqlite-vec or return garbage
+    similarities — surfacing the mismatch here keeps the failure mode
+    legible.
+    """
+    cur = conn.cursor()
+    chunks_exists = bool(cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"
+    ).fetchone())
+    if not chunks_exists:
+        raise SchemaMismatchError(
+            'Index has no chunks table. Run `daecore refresh` to build the index.'
+        )
+
+    existing_version = get_meta(conn, 'schema_version')
+    if existing_version != str(SCHEMA_VERSION):
+        raise SchemaMismatchError(
+            f'Index schema_version is {existing_version or "pre-versioned"} but '
+            f'this daecore expects v{SCHEMA_VERSION}. Run `daecore refresh` to rebuild.'
+        )
+
+    missing_columns, unexpected_columns = _chunk_column_diff(cur)
+    if missing_columns or unexpected_columns:
+        raise SchemaMismatchError(
+            'Index chunks columns do not match the current schema '
+            f'(missing={missing_columns}, unexpected={unexpected_columns}). '
+            'Run `daecore refresh` to rebuild.'
+        )
+
+    vec_exists = bool(cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='vec_chunks'"
+    ).fetchone())
+    if not vec_exists:
+        raise SchemaMismatchError(
+            'Index has chunks but no vec_chunks table. Run `daecore refresh` to rebuild.'
+        )
+
+    # FTS5 virtual table for the BM25 lane. Without it the searcher
+    # silently degrades to dense-only — recall drops by ~10pp and the
+    # only tell is a missing column in the query plan. Surfacing it
+    # here makes the failure mode legible.
+    fts_exists = bool(cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks_fts'"
+    ).fetchone())
+    if not fts_exists:
+        raise SchemaMismatchError(
+            'Index has chunks but no chunks_fts (FTS5) table. BM25 retrieval '
+            'would silently degrade to dense-only. Run `daecore refresh` to rebuild.'
+        )
+
+    stored_dim_str = get_meta(conn, 'embedder_dim')
+    if stored_dim_str is not None:
+        try:
+            stored_dim = int(stored_dim_str)
+        except ValueError:
+            raise SchemaMismatchError(
+                f'Index meta `embedder_dim` is {stored_dim_str!r}, expected '
+                f'an integer. Run `daecore refresh` to rebuild.'
+            ) from None
+        if stored_dim != embed_dim:
+            raise SchemaMismatchError(
+                f'Index was built with embedder_dim={stored_dim} but the '
+                f'configured embedder produces dim={embed_dim}. The vec_chunks '
+                f'rows are the wrong shape for the current model. '
+                f'Run `daecore refresh` to rebuild.'
+            )
+
+    if embedder_model is not None:
+        # Same-dim embedders (BGE-base 768 vs LoRA-fine-tune 768) live in
+        # different latent spaces; the dim check above is not sufficient.
+        # Override env exists for forensics on a known-mismatched corpus.
+        stored_model = get_meta(conn, 'embedder_model')
+        if (
+            stored_model is not None
+            and stored_model != embedder_model
+            and not envconf.get('DAECORE_ALLOW_EMBEDDER_MISMATCH')
+        ):
+            raise EmbedderMismatchError(
+                f'Index was built with embedder_model={stored_model!r} but the '
+                f'active embedder is {embedder_model!r}. Dense retrieval would '
+                f'return garbage. Run `daecore refresh` to rebuild under the '
+                f'active model, or set the active embedder to match the index, '
+                f'or set `DAECORE_ALLOW_EMBEDDER_MISMATCH=1` to bypass.'
+            )
+
+
+@dataclass(frozen=True)
+class DriftReport:
+    """Typed result of a read-path schema check — what serves, and how loudly.
+
+    The typed sibling of :func:`verify_schema`'s raise-or-pass contract: a
+    :func:`check_version_drift` caller reads the per-lane verdicts directly and
+    never re-derives them. ``dense_usable`` / ``bm25_usable`` gate the two
+    retrieval lanes independently — a structural gap in one need not sink the
+    other — while ``refuse`` marks an index too broken to read at all (the
+    searcher must serve neither lane). ``severity`` is the doctor/exit signal
+    (``ok`` → 0, ``warn`` → 0 with a degraded tag, ``fail`` → refuse); ``kind``
+    names the branch for messages and per-row tests.
+    """
+
+    kind: str
+    severity: str  # 'ok' | 'warn' | 'fail'
+    dense_usable: bool
+    bm25_usable: bool
+    refuse: bool
+    message: str
+
+    @property
+    def is_ok(self) -> bool:
+        return self.kind == 'ok'
+
+    @property
+    def degraded(self) -> bool:
+        """Serving, but not at full fidelity — a WARN the searcher tags."""
+        return not self.is_ok and not self.refuse
+
+
+@dataclass(frozen=True)
+class IndexProfile:
+    """Identity and metadata read from one immutable serving generation."""
+
+    index_path: Path
+    resolved_index_path: Path
+    generation: int | None
+    exists: bool
+    chunk_count: int
+    embedder_model: str | None
+    embedder_dim: str | None
+    index_config_hash: str | None
+    schema_version: str | None
+    indexed_at: str | None
+    last_index_duration_ms: str | None
+    source_counts: dict[str, int]
+    # When the pointer that published this generation was installed — i.e. the
+    # last atomic flip, not when the generation FILE was written. ``None`` for
+    # an unactivated base database that has never been published as a generation.
+    pointer_created_at: float | None = None
+
+
+_OK_REPORT = DriftReport('ok', 'ok', True, True, False, 'schema current')
+
+
+def _table_present(cur: sqlite3.Cursor, name: str) -> bool:
+    return bool(cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,),
+    ).fetchone())
+
+
+def check_version_drift(
+    conn: sqlite3.Connection,
+    embed_dim: int = EMBED_DIM,
+    embedder_model: str | None = None,
+) -> DriftReport:
+    """Classify a read path's schema state into per-lane serving verdicts.
+
+    The non-raising, typed sibling of :func:`verify_schema`: returns a
+    :class:`DriftReport` naming which lanes still serve rather than raising an
+    all-or-nothing error.
+
+    Persistent schema identity is opaque and exact: any token mismatch, missing
+    current column, or retired column refuses both lanes. Reconciliation builds
+    a fresh immutable generation; the steady-state reader never guesses that an
+    older or newer layout is compatible.
+
+    Current-layout lane faults (missing vec/FTS, embedder dimension, or model)
+    may still degrade to the lane that remains serviceable. The structural lane
+    predicates are computed once so compound drift never advertises a lane it
+    cannot serve.
+    """
+    cur = conn.cursor()
+    if not _table_present(cur, 'chunks'):
+        return DriftReport(
+            'missing-chunks', 'fail', False, False, True,
+            'Index has no chunks table. Run `daecore refresh` to build the index.',
+        )
+
+    existing_version = get_meta(conn, 'schema_version')
+    if existing_version != str(SCHEMA_VERSION):
+        return DriftReport(
+            'schema-version', 'fail', False, False, True,
+            f'Index schema_version is {existing_version or "missing"} but this '
+            f'daecore requires {SCHEMA_VERSION}; refusing the non-current layout. '
+            'Run `daecore refresh` to build a current generation.',
+        )
+
+    # Every structural predicate is computed once, up front, with no early
+    # returns between them — the two lane flags below are derived from the
+    # COMPLETE set, never from just whichever condition happens to be
+    # checked first.
+    missing_columns, unexpected_columns = _chunk_column_diff(cur)
+    if missing_columns or unexpected_columns:
+        return DriftReport(
+            'schema-columns', 'fail', False, False, True,
+            'Index chunks columns do not match the current schema '
+            f'(missing={missing_columns}, unexpected={unexpected_columns}); '
+            'refusing the non-current layout. Run `daecore refresh` to rebuild.',
+        )
+    has_vec = _table_present(cur, 'vec_chunks')
+    has_fts = _table_present(cur, 'chunks_fts')
+
+    dim_ok = True
+    dim_message = None
+    stored_dim_str = get_meta(conn, 'embedder_dim')
+    if stored_dim_str is not None:
+        try:
+            stored_dim = int(stored_dim_str)
+        except ValueError:
+            dim_ok = False
+            dim_message = (
+                f'Index meta `embedder_dim` is {stored_dim_str!r}, expected an '
+                f'integer; dense suppressed, serving BM25-only. Run `daecore '
+                f'refresh` to rebuild.'
+            )
+        else:
+            if stored_dim != embed_dim:
+                dim_ok = False
+                dim_message = (
+                    f'Index was built with embedder_dim={stored_dim} but the configured '
+                    f'embedder produces dim={embed_dim}; the vec_chunks rows are the wrong '
+                    f'shape, dense suppressed, serving BM25-only. Run `daecore refresh` to '
+                    f'rebuild.'
+                )
+
+    model_ok = True
+    model_message = None
+    if embedder_model is not None:
+        stored_model = get_meta(conn, 'embedder_model')
+        if (
+            stored_model is not None
+            and stored_model != embedder_model
+            and not envconf.get('DAECORE_ALLOW_EMBEDDER_MISMATCH')
+        ):
+            model_ok = False
+            model_message = (
+                f'Index was built with embedder_model={stored_model!r} but the active '
+                f'embedder is {embedder_model!r}; dense would return garbage, so it is '
+                f'suppressed and BM25 serves. Run `daecore refresh` to rebuild under the '
+                f'active model, or set `DAECORE_ALLOW_EMBEDDER_MISMATCH=1` to bypass.'
+            )
+
+    dense_usable = has_vec and dim_ok and model_ok
+    bm25_usable = has_fts
+
+    if not dense_usable and not bm25_usable:
+        reasons = []
+        if not has_vec:
+            reasons.append('no vec_chunks table')
+        if not has_fts:
+            reasons.append('no chunks_fts table')
+        if not dim_ok:
+            reasons.append('embedder_dim mismatch')
+        if not model_ok:
+            reasons.append('embedder_model mismatch')
+        return DriftReport(
+            'unusable', 'fail', False, False, True,
+            f'Index is present but neither retrieval lane is serviceable '
+            f'({"; ".join(reasons)}). Run `daecore refresh` to rebuild.',
+        )
+
+    if has_vec and has_fts and dim_ok and model_ok:
+        return _OK_REPORT
+
+    # Current-schema lane degradation: the payload layout is known and exact,
+    # but one retrieval implementation is unavailable or incompatible.
+    if not has_vec:
+        return DriftReport(
+            'missing-vec', 'warn', dense_usable, bm25_usable, False,
+            'Index has chunks but no vec_chunks table; serving BM25-only. Run '
+            '`daecore refresh` to rebuild.',
+        )
+    if not has_fts:
+        return DriftReport(
+            'missing-fts', 'warn', dense_usable, bm25_usable, False,
+            'Index has chunks but no chunks_fts (FTS5) table; serving dense-only. '
+            'Run `daecore refresh` to rebuild.',
+        )
+    if not dim_ok:
+        return DriftReport('embedder-dim', 'warn', dense_usable, bm25_usable, False, dim_message)
+    return DriftReport('embedder-model', 'warn', dense_usable, bm25_usable, False, model_message)
+
+
+def get_chunk_count(conn: sqlite3.Connection) -> int:
+    return _count_rows(conn, 'chunks')
+
+
+def get_chunk_counts_by_source(conn: sqlite3.Connection) -> dict[str, int]:
+    """Return ``{source_name: chunk_count}`` for every source in the index.
+
+    Consolidates the inline ``SELECT source, COUNT(*) FROM chunks
+    GROUP BY source`` pattern that appeared across CLI ``stats``,
+    doctor source-quality, server inventory, and the UI server. Callers
+    sort the result themselves; this helper does not impose an order.
+    """
+    rows = conn.execute(
+        'SELECT source, COUNT(*) AS n FROM chunks GROUP BY source'
+    ).fetchall()
+    out: dict[str, int] = {}
+    for row in rows:
+        # Tolerate both Row and tuple result shapes — some callers wrap
+        # connections with row_factory, others do not.
+        name = row[0] if not hasattr(row, 'keys') else row['source']
+        count = row[1] if not hasattr(row, 'keys') else row['n']
+        out[str(name)] = int(count)
+    return out
+
+
+def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
+    """Reserved for future per-DB metadata (e.g. embedder model id).
+
+    Stored in a key/value table created on first set.
+    """
+    _ensure_meta_table(conn)
+    row = conn.execute('SELECT value FROM daecore_meta WHERE key = ?', (key,)).fetchone()
+    return row['value'] if row else None
+
+
+def read_index_profile(
+    index_path: str | Path,
+    *,
+    snapshot=None,
+) -> IndexProfile:
+    """Read index identity and common metadata from one stable generation.
+
+    The function is strict once a database exists: open or metadata failures
+    propagate so each operator surface can apply its own error policy without
+    silently presenting a partial profile as healthy.
+    """
+    from daecore.storage.index_generations import (
+        capture_generation_snapshot,
+    )
+
+    base = Path(index_path)
+    bound = snapshot or capture_generation_snapshot(base)
+    resolved = Path(bound.path)
+    pointer_created_at = bound.pointer_created_at
+    if not resolved.exists():
+        return IndexProfile(
+            index_path=base,
+            resolved_index_path=resolved,
+            generation=bound.generation,
+            exists=False,
+            chunk_count=0,
+            embedder_model=None,
+            embedder_dim=None,
+            index_config_hash=None,
+            schema_version=None,
+            indexed_at=None,
+            last_index_duration_ms=None,
+            source_counts={},
+            pointer_created_at=pointer_created_at,
+        )
+    # The active generation can receive committed projection writes after
+    # publication. Read it through SQLite's WAL-aware path, then prohibit SQL
+    # mutation on this connection. The stricter evidence-only opener remains
+    # reserved for settled snapshots that must not touch the filesystem.
+    # `open_db` resolves through the package attribute at call time; tests
+    # patch `storage.open_db` and must intercept this read.
+    from daecore import storage as _pkg
+
+    conn = _pkg.open_db(resolved)
+    conn.execute('PRAGMA query_only=ON')
+    try:
+        return IndexProfile(
+            index_path=base,
+            resolved_index_path=resolved,
+            generation=bound.generation,
+            exists=True,
+            chunk_count=get_chunk_count(conn),
+            embedder_model=get_meta(conn, 'embedder_model'),
+            embedder_dim=get_meta(conn, 'embedder_dim'),
+            index_config_hash=get_meta(conn, 'config_hash'),
+            schema_version=get_meta(conn, 'schema_version'),
+            indexed_at=get_meta(conn, 'indexed_at'),
+            last_index_duration_ms=get_meta(conn, 'last_index_duration_ms'),
+            source_counts=get_chunk_counts_by_source(conn),
+            pointer_created_at=pointer_created_at,
+        )
+    finally:
+        conn.close()
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    _ensure_meta_table(conn)
+    conn.execute(
+        'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
+        'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        (key, value),
+    )

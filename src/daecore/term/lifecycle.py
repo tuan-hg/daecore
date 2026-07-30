@@ -1,0 +1,617 @@
+"""Lifecycle rails: the connected staged-flow register for foreground verbs.
+
+One spinner row per stream morphs through routine stages; only anomalies and
+granted-approval receipts persist above the closing verdict. Region ownership
+and the rail registry live in :mod:`daecore.term.live_region`; this module
+renders through them.
+"""
+from __future__ import annotations
+
+import time
+
+from daecore.term.capabilities import (
+    _resolve,
+    glyph,
+    style,
+    use_color,
+    use_unicode,
+)
+from daecore.term.live_region import (
+    _ACTIVE_LIFECYCLE_RAILS,
+    _LIVE_CONSOLES,
+    _acquire_live,
+    _active_lifecycle_rail,
+    _release_live,
+    _resume_lifecycle_rail,
+    _suspend_lifecycle_rail,
+)
+from daecore.term.rendering import (
+    _align_right,
+    _fmt_secs,
+    _row_width,
+    _term_width,
+    _truncate,
+    _visible_len,
+    _wrap_text,
+)
+
+_LIFECYCLE_MARKS = {
+    'resolved': ('◇', ('cyan',)),
+    'preflight': ('◇', ('cyan',)),
+    'approval': ('◆', ('cyan', 'bold')),
+    'apply': ('●', ('cyan', 'bold')),
+    'verify': ('◇', ('cyan',)),
+    'ready': ('✓', ('green', 'bold')),
+    'complete': ('✓', ('green', 'bold')),
+    'partial': ('▲', ('yellow', 'bold')),
+    'interrupted': ('■', ('yellow', 'bold')),
+    'failed': ('✗', ('red', 'bold')),
+    'skip': ('○', ('dim',)),
+}
+
+_LIFECYCLE_VERDICTS = {
+    'ready': 'Ready',
+    'memory-ready': 'Memory ready',
+    'complete': 'Success!',
+    'partial': 'Needs attention',
+    'interrupted': 'Cancelled',
+    'failed': 'Failed',
+    'skip': 'Skipped',
+}
+
+# Columns the live state row spends on everything EXCEPT the description, so a
+# description sized against this always fits one physical row:
+#
+#   │ ⠋ <description> 12m 34s
+#   ^ ^ ^            ^^      ^
+#   | | |            ||      `- elapsed, up to 7 cells ("12m 34s", `_fmt_secs`)
+#   | | |            |`-------- Rich's inter-column space
+#   | | `--------------------- spinner glyph + its inter-column space
+#   | `----------------------- `│` prefix + its inter-column space
+#   `------------------------- plus the terminal's final cell, which
+#                              `_start_state_line` deliberately leaves unused
+#
+# 1+1 (prefix) + 1+1 (spinner) + 1 (separator) + 7 (clock) + 1 (final cell) = 13.
+#
+# Under-reserving here is not a cosmetic rounding error. The row overflows the
+# real terminal width, the terminal soft-wraps it onto a second physical line,
+# and a one-row Live then erases only the row it believes it drew — so every
+# repaint lands on a NEW line and the spinner scrolls the screen instead of
+# animating in place.
+_LIVE_ROW_CHROME = 13
+
+
+def _start_state_line(stream, *, prefix: str = ''):
+    """The shared morphing state row: ``⠋ <state>…  3.2s``.
+
+    One live row for a whole phase group — the description and the per-state
+    clock (``t0`` task field) are updated as states change, so operations
+    flow through a single terminal line instead of stacking settled lines.
+    """
+    from rich.progress import Progress as _RichProgress
+    from rich.progress import ProgressColumn, SpinnerColumn
+    from rich.text import Text
+
+    from ._console import console_for
+
+    class _Desc(ProgressColumn):
+        def render(self, task):  # plain Text: labels may contain '[' (paths)
+            return Text(str(task.description), overflow='ellipsis', no_wrap=True)
+
+    class _StateElapsed(ProgressColumn):
+        def render(self, task):
+            t0 = task.fields.get('t0')
+            return Text(_fmt_secs(time.monotonic() - t0) if t0 else '', style='dim')
+
+    class _Prefix(ProgressColumn):
+        def render(self, task):
+            return Text(prefix, style='dim')
+
+    columns = []
+    if prefix:
+        columns.append(_Prefix())
+    columns.extend((
+        SpinnerColumn('dots' if use_unicode(stream) else 'line', style='cyan'),
+        _Desc(),
+        _StateElapsed(),
+    ))
+    # Keep the state region to one physical row and leave the terminal's final
+    # cell unused. Filling that cell can trigger an implicit Windows auto-wrap,
+    # which turns every cursor repaint into another visible row.
+    live_width = max(1, _term_width(stream) - 1)
+    rp = _RichProgress(
+        *columns,
+        console=console_for(stream, width=live_width),
+        transient=True,
+        refresh_per_second=10,
+        redirect_stdout=False,
+        redirect_stderr=False,
+    )
+    rp.start()
+    task_id = rp.add_task('', total=None, t0=time.monotonic())
+    _LIVE_CONSOLES[id(stream)] = rp.console
+    return rp, task_id
+
+
+class LifecycleRail:
+    """Connected lifecycle register for staged or mutating foreground verbs.
+
+    A color UTF-8 TTY gets one spinner row that morphs through routine stages.
+    Only anomalies and granted-approval receipts persist above the closing
+    verdict. Captured and legacy tiers keep the same compact semantic record
+    without cursor movement: start, persistent receipts, final state.
+    """
+
+    def __init__(self, title: str, *, stream=None) -> None:
+        self.title = str(title)
+        self._s = _resolve(stream)
+        try:
+            self._tty = bool(self._s.isatty())
+        except Exception:  # noqa: BLE001 - unknown streams use captured form
+            self._tty = False
+        self._live = self._tty and use_color(self._s) and use_unicode(self._s)
+        self._finished = False
+        self._active: tuple[str, str, str | None] | None = None
+        self._suspended = False
+        self._owns_live = False
+        self._rich = None
+        self._manual_row = False
+        self._activities: list[tuple[str, str | None]] = []
+        self._transient: tuple[str, str | None] | None = None
+        self._t0 = 0.0
+
+    def __enter__(self) -> LifecycleRail:
+        self._t0 = time.monotonic()
+        if self._live and _acquire_live(self._s):
+            self._owns_live = True
+            mark = style(glyph('┌', self._s), 'cyan', stream=self._s)
+            self._s.write(f'{mark}  {style(self.title, "bold", stream=self._s)}\n')
+        else:
+            self._live = False
+            self._s.write(f'  lifecycle: {self.title}\n')
+        _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
+        self._s.flush()
+        return self
+
+    @property
+    def finished(self) -> bool:
+        """Whether a terminal lifecycle verdict has already been rendered."""
+        return self._finished
+
+    def stage(
+        self,
+        kind: str,
+        label: str,
+        *,
+        detail: str | None = None,
+    ) -> None:
+        """Replace the routine live state, persisting only semantic receipts."""
+        kind = str(kind)
+        label = str(label)
+        self._transient = None
+        if self._active is not None:
+            if self._active[0] == 'approval' or self._is_persistent(self._active[0]):
+                self._persist_active()
+            else:
+                # Routine success is history only while it is active. Reuse
+                # the existing Rich row instead of stop/start churn.
+                self._activities.clear()
+        self._active = (kind, label, detail)
+        if self._is_persistent(kind):
+            self._persist_active()
+        else:
+            self._set_live_state(reset_clock=True)
+
+    def approval_granted(self, *, detail: str) -> None:
+        """Settle the active approval row with evidence of granted intent.
+
+        Approval stages begin as prospective prompts and are persisted only
+        when the command advances. Callers use this boundary after a positive
+        decision so the durable receipt describes what was accepted, not what
+        the prompt previously required.
+        """
+        if self._active is None or self._active[0] != 'approval':
+            raise RuntimeError('no active approval stage to settle')
+        kind, label, _prospective_detail = self._active
+        self._active = (kind, label, str(detail))
+        self._persist_active()
+
+    @staticmethod
+    def _is_persistent(kind: str) -> bool:
+        return kind in {'failed', 'partial', 'interrupted', 'skip'}
+
+    def _display_state(self) -> tuple[str, str | None] | None:
+        if self._activities:
+            return self._activities[-1]
+        if self._transient is not None:
+            return self._transient
+        if self._active is None:
+            return None
+        _kind, label, detail = self._active
+        return label, detail
+
+    def _display_text(self) -> str:
+        state = self._display_state()
+        if state is None:
+            return ''
+        label, detail = state
+        body = label
+        if detail:
+            body += f' {glyph("—", self._s)} {detail}'
+        return _truncate(body, max(1, _term_width(self._s) - _LIVE_ROW_CHROME))
+
+    def _active_line(self) -> str:
+        body = self._display_text()
+        width = max(12, _term_width(self._s))
+        return _truncate(body, width)
+
+    def _set_live_state(self, *, reset_clock: bool = False) -> None:
+        if not self._live or self._display_state() is None or self._suspended:
+            return
+        description = self._display_text()
+        if self._rich is None:
+            try:
+                self._rich = _start_state_line(self._s, prefix=glyph('│', self._s))
+            except Exception:  # noqa: BLE001 - display failure must not break command work
+                self._rich = None
+                self._manual_row = True
+                self._s.write(self._active_line())
+                self._s.flush()
+                return
+        rp, task_id = self._rich
+        fields = {'description': description}
+        if reset_clock:
+            fields['t0'] = time.monotonic()
+        try:
+            rp.update(task_id, **fields)
+            rp.refresh()
+        except Exception:  # noqa: BLE001 - preserve work if the animation breaks
+            self._stop_live_row()
+            self._manual_row = True
+            self._s.write(self._active_line())
+            self._s.flush()
+
+    def _erase_active(self) -> None:
+        if self._manual_row and not self._suspended:
+            self._s.write('\r\x1b[2K')
+            self._manual_row = False
+
+    def _stop_live_row(self) -> None:
+        if self._rich is not None:
+            rp, _ = self._rich
+            try:
+                rp.stop()
+            except Exception:  # noqa: BLE001 - teardown cannot change command semantics
+                pass
+            self._rich = None
+        self._erase_active()
+
+    @staticmethod
+    def _settled_kind(kind: str) -> str:
+        if kind == 'approval':
+            return 'apply'
+        if kind in {'failed', 'partial', 'interrupted', 'skip'}:
+            return kind
+        return 'resolved'
+
+    def _persist_active(self) -> None:
+        if self._active is None:
+            return
+        self._stop_live_row()
+        kind, label, detail = self._active
+        if not self._live:
+            line = f'  {kind}: {label}'
+            if detail:
+                line += f' {glyph("—", self._s)} {detail}'
+            self._s.write(line + '\n')
+        else:
+            settled_kind = self._settled_kind(kind)
+            mark_ch, codes = _LIFECYCLE_MARKS.get(settled_kind, ('◇', ('cyan',)))
+            mark = style(glyph(mark_ch, self._s), *codes, stream=self._s)
+            prefix = f'{mark}  {label}'
+            if not detail:
+                self._s.write(prefix + '\n')
+            else:
+                separator = f' {glyph("—", self._s)} '
+                available = max(12, _term_width(self._s) - _visible_len(prefix + separator))
+                chunks = _wrap_text(str(detail), available)
+                self._s.write(prefix + separator + chunks[0] + '\n')
+                connector = style(glyph('│', self._s), 'dim', stream=self._s)
+                continuation = f'{connector}  ' + ' ' * max(0, _visible_len(label) + 2)
+                for chunk in chunks[1:]:
+                    self._s.write(continuation + chunk + '\n')
+        self._active = None
+        self._activities.clear()
+        self._transient = None
+        self._s.flush()
+
+    def _discard_active(self) -> None:
+        self._stop_live_row()
+        self._active = None
+        self._activities.clear()
+        self._transient = None
+
+    def _suspend_for_output(self) -> None:
+        if self._suspended or (self._active is None and not self._activities):
+            return
+        self._stop_live_row()
+        self._suspended = True
+
+    def _resume_after_output(self) -> None:
+        if not self._suspended:
+            return
+        self._suspended = False
+        self._set_live_state()
+
+    def _begin_activity(self, label: str, detail: str | None = None) -> None:
+        """Temporarily replace the active lifecycle description."""
+        self._transient = None
+        self._activities.append((str(label), detail))
+        self._set_live_state(reset_clock=True)
+
+    def _end_activity(self) -> None:
+        if self._activities:
+            self._activities.pop()
+        self._set_live_state(reset_clock=True)
+
+    def _show_transient(self, label: str, detail: str | None = None) -> None:
+        """Show a routine success/info event until the next lifecycle event."""
+        self._transient = (str(label), detail)
+        self._set_live_state(reset_clock=True)
+
+    def _lend_live_region(self) -> bool:
+        """Pause the spinner while a nested measurable bar owns the row."""
+        if not self._live:
+            return False
+        self._stop_live_row()
+        self._suspended = True
+        return True
+
+    def _reclaim_live_region(self) -> None:
+        if self._suspended:
+            self._suspended = False
+        self._set_live_state(reset_clock=True)
+
+    def finish(self, status: str, *, detail: str | None = None) -> None:
+        """Close the rail exactly once with a terminal lifecycle state."""
+        if self._finished:
+            return
+        self._finished = True
+        status = str(status)
+        verdict_text = _LIFECYCLE_VERDICTS.get(status, status.replace('-', ' ').capitalize())
+        elapsed = _fmt_secs(max(0.0, time.monotonic() - self._t0))
+        if not self._live:
+            line = f'  {verdict_text}'
+            if detail:
+                line += f' {glyph("—", self._s)} {detail}'
+            self._s.write(f'{line}  [{elapsed}]\n')
+            self._s.flush()
+            _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s), None)
+            return
+        # The last active row is transient. In particular, an approval that
+        # never advanced must not become a false granted-approval receipt.
+        self._discard_active()
+        connector = style(glyph('│', self._s), 'dim', stream=self._s)
+        mark_ch, codes = _LIFECYCLE_MARKS.get(status, ('', ('dim',)))
+        close = style(glyph('└', self._s), *codes, stream=self._s)
+        verdict = style(
+            f'{glyph(mark_ch, self._s)} {verdict_text}'.strip(),
+            *codes,
+            stream=self._s,
+        )
+        body = f'{close}  {verdict}'
+        elapsed_text = style(elapsed, 'dim', stream=self._s)
+        separator = f' {glyph("—", self._s)} '
+        if detail and (
+            _visible_len(body + separator + detail)
+            + 2
+            + _visible_len(elapsed_text)
+            > _row_width(self._s)
+        ):
+            # Keep the closing verdict and elapsed time on one stable row.
+            # Long receipt text is rendered immediately above it, still inside
+            # the rail, instead of pushing the terminal beyond COLUMNS.
+            detail_prefix = f'{connector}  '
+            available = max(8, _row_width(self._s) - _visible_len(detail_prefix))
+            for chunk in _wrap_text(str(detail), available):
+                self._s.write(detail_prefix + chunk + '\n')
+        elif detail:
+            body += separator + detail
+        self._s.write(_align_right(body, elapsed_text, self._s) + '\n')
+        self._s.flush()
+        _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s), None)
+        if self._owns_live:
+            _release_live(self._s)
+            self._owns_live = False
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if not self._finished:
+            if exc_type is None or (
+                isinstance(exc_type, type) and issubclass(exc_type, KeyboardInterrupt)
+            ):
+                self.finish('interrupted')
+            else:
+                self.finish('failed', detail=str(exc) if exc is not None else exc_type.__name__)
+        return False
+
+
+def lifecycle(title: str, *, stream=None) -> LifecycleRail:
+    """Create the connected staged-flow register for one foreground verb."""
+    return LifecycleRail(title, stream=stream)
+
+
+class ChildFlow:
+    """Render composed child stages without opening or closing a parent rail.
+
+    A parent lifecycle remains the sole owner of dependency-order kinds and
+    the terminal verdict. Child stages become ordinary subordinate detail
+    rows, so a refresh that restarts the daemon cannot jump the parent graph
+    backward from apply to resolved/preflight or emit a second close glyph.
+    """
+
+    def __init__(self, *, stream=None) -> None:
+        self._s = _resolve(stream)
+        self._parent = _active_lifecycle_rail(self._s)
+        try:
+            self._tty = bool(self._s.isatty())
+        except Exception:  # noqa: BLE001 - unknown streams use captured form
+            self._tty = False
+        self._live = self._tty and use_color(self._s) and use_unicode(self._s)
+        self._rich = None
+        self._owns_live = False
+        self._suspended = False
+        self._finished = False
+        self._current: tuple[str, str | None] | None = None
+        self._activities: list[tuple[str, str | None]] = []
+        self.finished = False
+        # A same-process child delegates to the already-active parent rail.
+        # A connected subprocess has no such parent, so register this compact
+        # rail to fold ordinary term.step/task/progress output into its loader.
+        if self._parent is None:
+            _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
+
+    def stage(
+        self,
+        kind: str,
+        label: str,
+        *,
+        detail: str | None = None,
+    ) -> None:
+        if self._finished:
+            return
+        if self._parent is not None:
+            self._parent._show_transient(label, detail)
+            return
+        self._current = (str(label), detail)
+        self._set_live_state(reset_clock=True)
+
+    def finish(self, status: str, *, detail: str | None = None) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        self.finished = True
+        if self._parent is None:
+            self._stop_live_row()
+            if _ACTIVE_LIFECYCLE_RAILS.get(id(self._s)) is self:
+                _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s), None)
+
+    def __enter__(self) -> ChildFlow:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if not self._finished:
+            self.finish('failed' if exc_type is not None else 'complete')
+        return False
+
+    def _display_state(self) -> tuple[str, str | None] | None:
+        if self._activities:
+            return self._activities[-1]
+        return self._current
+
+    def _set_live_state(self, *, reset_clock: bool = False) -> None:
+        state = self._display_state()
+        if not self._live or state is None or self._suspended:
+            return
+        label, detail = state
+        description = label + (f' {glyph("—", self._s)} {detail}' if detail else '')
+        description = _truncate(description, max(12, _term_width(self._s) - 6))
+        if self._rich is None:
+            if not _acquire_live(self._s):
+                self._live = False
+                return
+            self._owns_live = True
+            try:
+                self._rich = _start_state_line(self._s, prefix=glyph('│', self._s))
+            except Exception:  # noqa: BLE001 - rendering cannot break child work
+                _release_live(self._s)
+                self._owns_live = False
+                self._live = False
+                return
+        rp, task_id = self._rich
+        fields = {'description': description}
+        if reset_clock:
+            fields['t0'] = time.monotonic()
+        try:
+            rp.update(task_id, **fields)
+            rp.refresh()
+        except Exception:  # noqa: BLE001 - rendering cannot break child work
+            self._stop_live_row()
+            self._live = False
+
+    def _stop_live_row(self) -> None:
+        if self._rich is not None:
+            rp, _ = self._rich
+            try:
+                rp.stop()
+            except Exception:  # noqa: BLE001 - teardown cannot change semantics
+                pass
+            self._rich = None
+        if self._owns_live:
+            _release_live(self._s)
+            self._owns_live = False
+
+    def _show_transient(self, label: str, detail: str | None = None) -> None:
+        self.stage('event', label, detail=detail)
+
+    def _suspend_for_output(self) -> None:
+        if self._suspended:
+            return
+        self._stop_live_row()
+        self._suspended = True
+
+    def _resume_after_output(self) -> None:
+        if not self._suspended:
+            return
+        self._suspended = False
+        self._set_live_state()
+
+    def _begin_activity(self, label: str, detail: str | None = None) -> None:
+        self._activities.append((str(label), detail))
+        self._set_live_state(reset_clock=True)
+
+    def _end_activity(self) -> None:
+        if self._activities:
+            self._activities.pop()
+        self._set_live_state(reset_clock=True)
+
+    def _lend_live_region(self) -> bool:
+        if not self._live:
+            return False
+        self._stop_live_row()
+        self._suspended = True
+        return True
+
+    def _reclaim_live_region(self) -> None:
+        self._suspended = False
+        self._set_live_state(reset_clock=True)
+
+
+def child_flow(*, stream=None) -> ChildFlow:
+    """Create a subordinate renderer for a composed command."""
+    return ChildFlow(stream=stream)
+
+
+class _SuspendedLiveOutput:
+    """Temporarily clear a lifecycle row around output that bypasses term."""
+
+    def __init__(self, stream=None) -> None:
+        self._s = _resolve(stream)
+        self._token = (None, False)
+
+    def __enter__(self):
+        self._token = _suspend_lifecycle_rail(self._s)
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        _resume_lifecycle_rail(self._token)
+        self._token = (None, False)
+        return False
+
+
+def suspend_live_output(*, stream=None) -> _SuspendedLiveOutput:
+    """Protect the active rail around inherited subprocess/direct output.
+
+    Normal renderers already suspend automatically. Use this only when a
+    child process or third-party library writes directly to the same stream.
+    """
+    return _SuspendedLiveOutput(stream)

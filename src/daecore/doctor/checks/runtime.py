@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from daecore.doctor.checks._common import DoctorFinding
+from daecore.paths import effective_home
 
 
 def _check_python() -> DoctorFinding:
@@ -130,4 +131,147 @@ def _check_scanner_flagged() -> DoctorFinding:
         f'{remembered_flagged} flagged remembered record(s), '
         f'{remembered_unavailable} unscanned record(s). '
         'Review ~/.daecore/quarantine/ and run `daecore install --check-records`.',
+    )
+
+
+def _check_gpu() -> DoctorFinding:
+    """Heuristic GPU-provider detection — informational, never fails."""
+    # Accelerator probes resolve through the checks package at call time;
+    # tests patch `checks.detect_accelerator_status`.
+    from daecore.doctor import checks as _pkg
+
+    status = _pkg.detect_accelerator_status()
+    if status.import_error:
+        return DoctorFinding('gpu', 'WARN', f'onnxruntime not importable ({status.import_error})')
+    if status.accelerated_providers:
+        return DoctorFinding('gpu', 'OK', f'available: {list(status.accelerated_providers)}')
+    plan = _pkg.choose_runtime_install(status)
+    if plan is not None:
+        return DoctorFinding(
+            'gpu',
+            'WARN',
+            'GPU hardware detected but ONNX Runtime is CPU-only; '
+            f'{_pkg.format_runtime_install_hint(plan)}',
+        )
+    notice = _pkg.accelerator_notice(status)
+    if notice:
+        return DoctorFinding('gpu', 'WARN', notice)
+    return DoctorFinding(
+        'gpu',
+        'WARN',
+        'CPU-only ONNX Runtime. Install onnxruntime-directml or onnxruntime-gpu '
+        'for cold-refresh speedup when this machine has a compatible GPU.',
+    )
+
+
+def _check_fs_virtualization(config) -> DoctorFinding:
+    """Render the active-store filesystem verdict and acknowledgement scope."""
+    # The safety probes resolve through the checks package at call time;
+    # tests patch `checks.probe_path_safety` / `checks.read_virtualization_ack`.
+    from daecore.doctor import checks as _pkg
+    from daecore.paths import home
+
+    acknowledgement = _pkg.read_virtualization_ack()
+    targets = [('system_home', home())]
+    store_home = effective_home(config)
+    if store_home != targets[0][1]:
+        targets.append(('effective_store_home', store_home))
+    verdicts = [
+        (scope, _pkg.probe_path_safety(path))
+        for scope, path in targets
+    ]
+
+    def _priority(item) -> int:
+        _scope, candidate = item
+        if candidate.rule == 'retired-marker':
+            return 5
+        if candidate.status == 'indeterminate':
+            return 4
+        if candidate.status == 'unsafe' and not candidate.overridable:
+            return 3
+        if candidate.status == 'unsafe':
+            return 2
+        return 1
+
+    scope, verdict = max(verdicts, key=_priority)
+    scope_text = f'scope={scope}; ' if len(targets) > 1 else ''
+    prefix = (
+        f'Filesystem safety {scope_text}rule={verdict.rule}; '
+        f'final_path={verdict.final_path}; '
+    )
+
+    if verdict.rule == 'retired-marker':
+        return DoctorFinding(
+            'fs-virtualization',
+            'FAIL',
+            prefix
+            + 'override_ack=does not apply. '
+            + verdict.detail
+            + ' This is a retained backup copy; restore or adopt it explicitly '
+            'instead of serving from it.',
+        )
+
+    if verdict.status == 'indeterminate':
+        return DoctorFinding(
+            'fs-virtualization',
+            'FAIL',
+            prefix
+            + 'override_ack=does not apply. Could not verify filesystem safety: '
+            + verdict.detail
+            + ' Move it with `daecore store relocate --to <local path>`.',
+        )
+
+    if verdict.status == 'unsafe' and not verdict.overridable:
+        return DoctorFinding(
+            'fs-virtualization',
+            'FAIL',
+            prefix
+            + 'override_ack=does not apply. '
+            + verdict.detail
+            + ' Move it with `daecore store relocate --to <local path>`.',
+        )
+
+    if verdict.status == 'unsafe' and acknowledgement is not None:
+        kind = str(acknowledgement.get('kind') or 'unknown')
+        path = str(acknowledgement.get('path') or 'unknown path')
+        action_hint = str(
+            acknowledgement.get('action_hint')
+            or 'Move DAECORE_HOME to a local-only path.'
+        )
+        return DoctorFinding(
+            'fs-virtualization',
+            'WARN',
+            prefix
+            + 'override_ack=applies and is present. '
+            'fs_virtualization_acknowledged: install was forced under '
+            f'{kind} at {path}. {action_hint}',
+        )
+
+    if verdict.status == 'unsafe':
+        return DoctorFinding(
+            'fs-virtualization',
+            'FAIL',
+            prefix
+            + 'override_ack=available but not present. '
+            + verdict.detail
+            + ' Re-run install after moving DAECORE_HOME, '
+            'or pass --force-virtualized-fs to acknowledge data-integrity risk. '
+            'Move DAECORE_HOME to a local-only path.',
+        )
+
+    if acknowledgement is not None:
+        kind = str(acknowledgement.get('kind') or 'unknown')
+        path = str(acknowledgement.get('path') or 'unknown path')
+        return DoctorFinding(
+            'fs-virtualization',
+            'WARN',
+            prefix
+            + 'override_ack=present but not applicable to the current safe path. '
+            f'fs_virtualization_acknowledged remains recorded for {kind} at {path}.',
+        )
+
+    return DoctorFinding(
+        'fs-virtualization',
+        'OK',
+        prefix + 'override_ack=not applicable. ' + verdict.detail,
     )

@@ -140,3 +140,204 @@ def _check_mcp_json_template_hash(project_root: Path) -> DoctorFinding:
         'mcp-json-template-hash', 'OK',
         f'.mcp.json matches current daecore setup template (hash={recorded_template_hash})',
     )
+
+
+def _check_codex_cli_config_home(project_root: Path) -> DoctorFinding:
+    """Detect the Codex CLI home mismatch that hides a good Daecore config.
+
+    Daecore setup can write the correct ``[mcp_servers.daecore]`` block,
+    but Codex will still show no tools if the launching environment points
+    Codex at a different home. This check compares ``codex mcp list`` in
+    the current environment with the same command under the config home
+    Daecore manages.
+    """
+    import os as _os
+
+    codex_home_env = _os.environ.get('CODEX_HOME')
+    codex_home = Path(codex_home_env).expanduser() if codex_home_env else Path.home() / '.codex'
+    codex_config = codex_home / 'config.toml'
+    project_config = project_root / '.codex' / 'config.toml'
+
+    has_daecore_config = (
+        _codex_config_mentions_daecore(codex_config)
+        or _codex_config_mentions_daecore(project_config)
+    )
+    if not has_daecore_config:
+        return DoctorFinding('codex-cli-config-home', 'SKIP', 'no Daecore Codex config found')
+
+    # Static host-safety validation FIRST — no subprocess, and no CODEX_HOME
+    # short-circuit. A Daecore MCP server with no transport, or an unparseable
+    # config, makes Codex reject the WHOLE file ("invalid transport") so the CLI
+    # will not launch at all. That is a hard FAIL an operator must heal, and it
+    # must surface even when CODEX_HOME is set or the `codex` binary is absent.
+    for _cfg_path in (codex_config, project_config):
+        _verdict = _codex_config_transport_finding(_cfg_path)
+        if _verdict is not None:
+            return _verdict
+
+    if codex_home_env:
+        return DoctorFinding(
+            'codex-cli-config-home',
+            'OK',
+            f'CODEX_HOME={codex_home}; Codex should read the Daecore config there',
+        )
+
+    # The subprocess probe resolves through the checks package at call time;
+    # tests patch `checks._run_codex_mcp_list` to script its verdicts.
+    from daecore.doctor import checks as _pkg
+
+    rc, out, err = _pkg._run_codex_mcp_list()
+    if rc is None:
+        return DoctorFinding(
+            'codex-cli-config-home',
+            'WARN',
+            f'Daecore Codex config exists at {codex_config}, but Codex CLI '
+            f'could not be checked: {err}',
+        )
+    if rc == 0 and 'daecore' in out:
+        return DoctorFinding('codex-cli-config-home', 'OK', 'Codex CLI lists Daecore without CODEX_HOME')
+
+    override_env = dict(_os.environ)
+    override_env['CODEX_HOME'] = str(codex_home)
+    override_rc, override_out, override_err = _pkg._run_codex_mcp_list(env=override_env)
+    if override_rc == 0 and 'daecore' in override_out:
+        return DoctorFinding(
+            'codex-cli-config-home',
+            'WARN',
+            f'Daecore config is present at {codex_config}, but current '
+            f'`codex mcp list` does not see it. Set CODEX_HOME={codex_home} '
+            f'in the environment that launches Codex, then restart Codex.',
+        )
+
+    detail = (err or out or '').strip()
+    if override_err:
+        detail = f'{detail}; with CODEX_HOME: {override_err}'.strip('; ')
+    # Detect the space-in-home-path EPERM failure machine-agnostically: a shim
+    # that splits the home path on the first space sees only the prefix (e.g.
+    # `C:\Users\First` of `C:\Users\First Last`) and hits EPERM. Match that
+    # truncated prefix for whatever the current user's home actually is.
+    home = str(Path.home())
+    home_prefix_before_space = home.split(' ', 1)[0] if ' ' in home else ''
+    if (
+        'EPERM' in detail
+        and home_prefix_before_space
+        and home_prefix_before_space in detail
+    ):
+        return DoctorFinding(
+            'codex-cli-config-home',
+            'WARN',
+            f'Daecore Codex config exists at {codex_config}, but the `codex` '
+            f'executable on PATH fails before reading MCP config. This usually '
+            f'means a stale Windows shim or path-with-space home mismatch. Put '
+            f'the correct Codex shim earlier on PATH, set CODEX_HOME={codex_home} '
+            f'in the environment that launches Codex, then restart Codex.',
+        )
+    return DoctorFinding(
+        'codex-cli-config-home',
+        'WARN',
+        f'Daecore Codex config exists at {codex_config}, but Codex CLI did '
+        f'not list Daecore. Run `daecore setup --host codex --refresh-templates --yes` '
+        f'and restart Codex. Detail: {detail[:240]}',
+    )
+
+
+def _codex_config_mentions_daecore(path: Path) -> bool:
+    try:
+        text = path.read_text(encoding='utf-8')
+    except OSError:
+        return False
+    return (
+        '[mcp_servers.daecore' in text
+        or '_daecore_owned: codex.mcp_servers.daecore' in text
+    )
+
+
+def _codex_config_transport_finding(path: Path) -> DoctorFinding | None:
+    """Static host-safety verdict for the Daecore block in a Codex config.
+
+    Returns a FAIL when the config is unparseable or the Daecore MCP server has
+    no transport (no ``command``/``url``) — either state makes Codex reject the
+    whole file and refuse to launch — a WARN when the relay script the block
+    points at no longer exists (stale runtime after an update), or None when the
+    file has no Daecore block or the block is healthy. Pure parse; runs no
+    subprocess and never mutates.
+    """
+    import tomllib
+
+    try:
+        raw = path.read_text(encoding='utf-8')
+    except OSError:
+        return None
+    if (
+        'mcp_servers.daecore' not in raw
+        and '_daecore_owned: codex.mcp_servers.daecore' not in raw
+    ):
+        return None
+    heal = 'Run `daecore setup --host codex --yes` to heal.'
+    try:
+        doc = tomllib.loads(raw)
+    except tomllib.TOMLDecodeError as exc:
+        # `daecore setup` cannot repair unparseable TOML — its own parser rejects
+        # the file before the heal path — so do NOT prescribe the heal here.
+        return DoctorFinding(
+            'codex-cli-config-home',
+            'FAIL',
+            f'Codex config at {path} is not valid TOML ({exc}); the Codex CLI '
+            f'cannot load it and will not launch. Hand-fix the TOML syntax error '
+            f'(or remove the file and re-run `daecore setup --host codex --yes`).',
+        )
+    servers = doc.get('mcp_servers')
+    server = servers.get('daecore') if isinstance(servers, dict) else None
+    if not isinstance(server, dict):
+        return None  # mentioned but no resolvable server table — leave to live check
+    cmd = server.get('command')
+    url = server.get('url')
+    if not (str(cmd or '').strip() or str(url or '').strip()):
+        # Missing OR empty (e.g. a template var rendered to '') — no transport.
+        return DoctorFinding(
+            'codex-cli-config-home',
+            'FAIL',
+            f'Codex config at {path} has a Daecore MCP server with no transport '
+            f'(no command / url); Codex rejects the whole config and will not '
+            f'launch. {heal}',
+        )
+    args = server.get('args')
+    if isinstance(args, list):
+        for arg in args:
+            if (
+                isinstance(arg, str)
+                and arg.lower().endswith('.py')
+                and not Path(arg).exists()
+            ):
+                return DoctorFinding(
+                    'codex-cli-config-home',
+                    'WARN',
+                    f'Codex config at {path} points at a Daecore relay script '
+                    f'that no longer exists ({arg}) — likely a stale runtime '
+                    f'after an update. {heal}',
+                )
+    return None
+
+
+def _run_codex_mcp_list(env: dict[str, str] | None = None) -> tuple[int | None, str, str]:
+    import shutil
+    import subprocess
+
+    codex = shutil.which('codex')
+    if not codex:
+        return (None, '', 'codex executable not found on PATH')
+    try:
+        proc = subprocess.run(
+            [codex, 'mcp', 'list'],
+            capture_output=True,
+            text=True,
+            encoding='utf-8', errors='replace',  # codex emits UTF-8; never cp1252-decode on Windows
+            timeout=8,
+            env=env,
+            check=False,
+        )
+    except OSError as exc:
+        return (None, '', f'{type(exc).__name__}: {exc}')
+    except subprocess.TimeoutExpired:
+        return (None, '', 'codex mcp list timed out after 8s')
+    return (proc.returncode, proc.stdout, proc.stderr)
