@@ -1,6 +1,6 @@
 """Archon reconciler framework + v1 reconciler set.
 
-Seven reconcilers register on the framework:
+Six reconcilers register on the framework:
 
   * Fully populated: :class:`DoctorSignalReconciler`,
     :class:`ChainIntegrityReconciler`.
@@ -8,8 +8,8 @@ Seven reconcilers register on the framework:
     :class:`EncryptionReconciler` (encrypted-store doctor checks),
     :class:`EventSchemaReconciler` (semantic conventions).
   * Promotion of the bi-temporal stub: :class:`BiTemporalSkewReconciler`.
-  * Stubs awaiting native implementations:
-    :class:`AnchorFreshnessReconciler`, :class:`FeedbackConsumptionReconciler`.
+  * Stub awaiting a native anchor-freshness implementation:
+    :class:`AnchorFreshnessReconciler`.
 """
 from __future__ import annotations
 
@@ -33,13 +33,11 @@ from daecore.archon.reconcilers.doctor_signal import (
 )
 from daecore.archon.reconcilers.encryption import EncryptionReconciler
 from daecore.archon.reconcilers.event_schema import EventSchemaReconciler
-from daecore.archon.reconcilers.feedback_consumption_stub import FeedbackConsumptionReconciler
 
 # Declarative manifest of every reconciler ``build_default_registry`` is
 # expected to register. Completeness tests derive their cardinality and
 # id-set assertions from this single source of truth.
 EXPECTED_RECONCILER_IDS = (
-    'FeedbackConsumptionReconciler',
     'EventSchemaReconciler',
     'EncryptionReconciler',
     'BiTemporalSkewReconciler',
@@ -50,7 +48,7 @@ EXPECTED_RECONCILER_IDS = (
 
 
 def build_default_registry(bus=None) -> ReconcilerRegistry:
-    """Build a :class:`ReconcilerRegistry` populated with all 7 v1 reconcilers.
+    """Build a :class:`ReconcilerRegistry` populated with all 6 v1 reconcilers.
 
     Daemon startup calls this; tests can construct the registry directly
     for finer-grained assertions.
@@ -64,9 +62,8 @@ def build_default_registry(bus=None) -> ReconcilerRegistry:
     registry.register(EventSchemaReconciler())
     # Promotion from the bi-temporal stub.
     registry.register(BiTemporalSkewReconciler())
-    # Stubs awaiting native implementations.
+    # Stub awaiting a native anchor-freshness implementation.
     registry.register(AnchorFreshnessReconciler())
-    registry.register(FeedbackConsumptionReconciler())
     return registry
 
 
@@ -80,7 +77,6 @@ __all__ = [
     'DriftEvent',
     'EncryptionReconciler',
     'EventSchemaReconciler',
-    'FeedbackConsumptionReconciler',
     'Reconciler',
     'ReconcilerBase',
     'ReconcilerCadence',

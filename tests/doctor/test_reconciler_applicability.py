@@ -29,7 +29,8 @@ def test_wired_event_schema_reconciler_is_applicable():
 
 def test_not_yet_shipped_stubs_are_inapplicable():
     assert salience._reconciler_applicable("AnchorFreshnessReconciler", object()) is False
-    assert salience._reconciler_applicable("FeedbackConsumptionReconciler", object()) is False
+    # Retired ids fall back to the unknown-id default: loud, never SKIP.
+    assert salience._reconciler_applicable("FeedbackConsumptionReconciler", object()) is True
 
 
 def test_unknown_reconciler_defaults_applicable():

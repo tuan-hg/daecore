@@ -14,8 +14,11 @@ if str(SRC) not in sys.path:
 class APTAnalyzerTests(unittest.TestCase):
     def test_proposes_six_remediation_categories(self) -> None:
         from daecore.archon.tuning import APTAnalyzer, PerfRegression
-        analyzer = APTAnalyzer()
         for regression in PerfRegression:
+            # One analyzer per regression: this test asserts playbook
+            # coverage, and a shared analyzer would hit the cross-category
+            # cascade cap that ``propose`` now enforces.
+            analyzer = APTAnalyzer()
             adj = analyzer.propose(regression)
             self.assertEqual(adj.regression, regression)
             self.assertIsNotNone(adj.target_axis)
@@ -85,7 +88,7 @@ class APTAnalyzerTests(unittest.TestCase):
         with self.assertRaises(HardInvariantViolation):
             analyzer._validate_invariants(bad_adj)
 
-    def test_cross_category_cap_enforced(self) -> None:
+    def test_cross_category_cap_enforced_at_proposal_time(self) -> None:
         from daecore.archon.tuning import (
             APTAnalyzer,
             HardInvariantViolation,
@@ -96,10 +99,26 @@ class APTAnalyzerTests(unittest.TestCase):
         analyzer.propose(PerfRegression.RFDP_SIGNAL_DROP)
         # Two distinct → still within cap of 2.
         analyzer.assert_cross_category_cap(max_per_cycle=2)
-        # Third distinct → exceeds cap.
-        analyzer.propose(PerfRegression.STORAGE_GROWTH_DRIFT)
+        # Third distinct category is refused by ``propose`` itself, so a
+        # caller that never invokes the end-of-cycle assertion still cannot
+        # cascade past the cap.
         with self.assertRaises(HardInvariantViolation):
-            analyzer.assert_cross_category_cap(max_per_cycle=2)
+            analyzer.propose(PerfRegression.STORAGE_GROWTH_DRIFT)
+        # A refused proposal consumes no cycle budget.
+        self.assertEqual(len(analyzer.history()), 2)
+        analyzer.assert_cross_category_cap(max_per_cycle=2)
+
+    def test_end_of_cycle_assertion_supports_a_tighter_cap(self) -> None:
+        from daecore.archon.tuning import (
+            APTAnalyzer,
+            HardInvariantViolation,
+            PerfRegression,
+        )
+        analyzer = APTAnalyzer()
+        analyzer.propose(PerfRegression.LATENCY_P95_DRIFT)
+        analyzer.propose(PerfRegression.RFDP_SIGNAL_DROP)
+        with self.assertRaises(HardInvariantViolation):
+            analyzer.assert_cross_category_cap(max_per_cycle=1)
 
 
 class CfgtPotentialAccountTests(unittest.TestCase):

@@ -7,8 +7,6 @@ Operator-only verbs:
  - ``daecore archon acknowledge`` — clear an active breach (TTY +
  confirmation sentence + ``--acknowledge-breach --reason "."``
  flag pair).
- - ``daecore archon feedback submit`` — submit feedback through the intake.
- - ``daecore archon feedback list`` — list recent feedback (operator review).
 """
 from __future__ import annotations
 
@@ -86,10 +84,6 @@ def _human_title(payload: dict[str, Any]) -> str:
         return 'Breach status'
     if 'acknowledged_at' in payload:
         return 'Breach acknowledgement'
-    if 'feedback_id' in payload:
-        return 'Feedback receipt'
-    if 'global' in payload or 'projects' in payload:
-        return 'Feedback log'
     return 'Archon decision log'
 
 
@@ -320,191 +314,9 @@ def cmd_breach_acknowledge(args) -> int:
         return exit_codes.OK
 
 
-# ----------------------------------------------------------------------
-# feedback submit / feedback list
-# ----------------------------------------------------------------------
-
-
-def cmd_feedback_submit(args) -> int:
-    """Submit feedback through the intake pipeline."""
-    home = _resolve_home(args)
-    if not (home / 'meta.enc').exists():
-        _emit_error(
-            args,
-            f'meta.enc not found under {home}; daemon not initialized; '
-            'run `daecore install` first',
-        )
-        return exit_codes.USAGE
-    try:
-        master = _resolve_master_key(home)
-    except Exception as exc:
-        _emit_error(args, str(exc))
-        return exit_codes.USAGE
-    from daecore.archon.bus import ArchonBus
-    from daecore.archon.decisions import DecisionLog
-    from daecore.archon.feedback import (
-        FeedbackIntake,
-        FeedbackKind,
-        FeedbackRateLimitExceeded,
-    )
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_project_key
-    from daecore.storage.meta_store import open_meta_store
-
-    project_backends: dict = {}
-
-    def _project_factory(project_id: str):
-        # Production factory — lazily opens each project's SqlcipherBackend
-        # against its derived key. Mirrors the closure used inside
-        # cmd_verify_chain; consolidating onto a shared helper is a follow-up.
-        if project_id in project_backends:
-            return project_backends[project_id]
-        project_dir = home / 'projects' / project_id
-        pkey = derive_project_key(master, project_id)
-        backend = SqlcipherBackend(project_dir, pkey)
-        project_backends[project_id] = backend
-        return backend
-
-    meta = open_meta_store(home, master)
-    try:
-        bus = ArchonBus()
-        log = DecisionLog(meta, project_backend_factory=_project_factory)
-        intake = FeedbackIntake(bus, decision_log=log)
-        kind_str = args.kind
-        try:
-            kind = FeedbackKind(kind_str)
-        except ValueError:
-            _emit_error(args, f'unknown feedback kind {kind_str!r}; valid: {[k.value for k in FeedbackKind]}')
-            return exit_codes.USAGE
-        try:
-            submission = intake.submit(
-                kind=kind,
-                source=args.source,
-                content=args.content,
-                target_memory_id=getattr(args, 'target_memory_id', None),
-                project_id=getattr(args, 'project_id', None),
-            )
-        except FeedbackRateLimitExceeded as exc:
-            _emit_error(args, str(exc))
-            return exit_codes.FAILED
-        except RuntimeError as exc:
-            # FeedbackIntake re-raises when the audit-write path fails
-            # (e.g., no project_backend_factory for a project_id row).
-            # Without this branch the operator sees a success row that
-            # never persisted.
-            _emit_error(args, f'feedback submit failed audit-log write: {exc}')
-            return exit_codes.FAILED
-        _emit(args, {
-            'ok': True,
-            'feedback_id': submission.feedback_id,
-            'kind': submission.kind.value,
-            'source': submission.source,
-            'submitted_at': submission.submitted_at.isoformat(),
-        })
-        return exit_codes.OK
-    finally:
-        for backend in project_backends.values():
-            try:
-                backend.close()
-            except Exception:
-                pass
-        meta.close()
-
-
-def cmd_feedback_list(args) -> int:
-    """List feedback rows from global + optionally per-project audit logs.
-
-    Default reads only the cross-project ``archon_global`` audit. Per-
-    project feedback writes to each project's ``store.enc.archon_per_project``
-    table through the project backend factory and is invisible here unless the
-    operator passes ``--project-id <id>`` or ``--all-projects``.
-    """
-    home = _resolve_home(args)
-    project_id_arg = getattr(args, 'project_id', None)
-    all_projects = bool(getattr(args, 'all_projects', False))
-    limit = getattr(args, 'limit', 50)
-    # Per-project feedback can exist even when meta.enc has never been
-    # materialized (daemon hasn't written a global event). Don't
-    # short-circuit on meta.enc absence; surface empty global rows and
-    # still enumerate project stores so project-scoped feedback is
-    # reachable from `feedback list --project-id`.
-    has_meta = (home / 'meta.enc').exists()
-    projects_root = home / 'projects'
-    has_projects = projects_root.is_dir() and any(projects_root.iterdir())
-    if not has_meta and not has_projects:
-        _emit(args, {'ok': True, 'global': [], 'projects': {}, 'detail': 'no audit stores found'})
-        return exit_codes.OK
-    try:
-        master = _resolve_master_key(home)
-    except Exception as exc:
-        _emit_error(args, str(exc))
-        return exit_codes.USAGE
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_project_key
-    from daecore.storage.meta_store import open_meta_store
-
-    meta = open_meta_store(home, master) if has_meta else None
-    project_backends: list = []
-    try:
-        result: dict[str, Any] = {'ok': True, 'global': [], 'projects': {}}
-        # Global audit log — empty when meta.enc doesn't exist yet.
-        if meta is not None:
-            global_rows = meta.read_archon_global(
-                kind='accept_feedback', limit=limit,
-            )
-            result['global'] = global_rows
-        # Decide which project stores to enumerate.
-        project_ids: list[str] = []
-        if project_id_arg:
-            project_ids = [project_id_arg]
-        elif all_projects:
-            projects_root = home / 'projects'
-            if projects_root.is_dir():
-                for project_dir in sorted(projects_root.iterdir()):
-                    if not project_dir.is_dir():
-                        continue
-                    if (project_dir / 'store.enc').is_file():
-                        project_ids.append(project_dir.name)
-        for pid in project_ids:
-            project_dir = home / 'projects' / pid
-            if not (project_dir / 'store.enc').is_file():
-                continue
-            try:
-                pkey = derive_project_key(master, pid)
-                backend = SqlcipherBackend(project_dir, pkey)
-                project_backends.append(backend)
-                rows = backend.read_archon_per_project(limit=limit)
-                feedback_rows = [
-                    r for r in rows
-                    if r.get('kind') == 'accept_feedback'
-                ]
-                result['projects'][pid] = feedback_rows
-            except Exception as exc:
-                result['projects'][pid] = {'error': str(exc)}
-                result['ok'] = False
-        # Total row count across all surfaces for operator scanability.
-        per_project_count = sum(
-            len(v) for v in result['projects'].values()
-            if isinstance(v, list)
-        )
-        result['row_count'] = len(result['global']) + per_project_count
-        _emit(args, result)
-        return exit_codes.OK if result.get('ok', True) else exit_codes.FAILED
-    finally:
-        for backend in project_backends:
-            try:
-                backend.close()
-            except Exception:
-                pass
-        if meta is not None:
-            meta.close()
-
-
 __all__ = [
     'BREACH_ACKNOWLEDGE_SENTENCE',
     'cmd_archon_log',
     'cmd_breach_acknowledge',
     'cmd_breach_status',
-    'cmd_feedback_list',
-    'cmd_feedback_submit',
 ]

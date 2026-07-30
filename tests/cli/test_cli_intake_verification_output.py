@@ -132,17 +132,6 @@ def test_archon_typed_confirmation_is_stderr_chrome(
     ("handler", "args"),
     [
         (
-            archon_commands.cmd_feedback_submit,
-            SimpleNamespace(
-                kind="general",
-                source="operator",
-                content="feedback",
-                target_memory_id=None,
-                project_id=None,
-                format="json",
-            ),
-        ),
-        (
             verify_commands.cmd_verify_inclusion,
             SimpleNamespace(
                 decision_id="missing",
@@ -160,7 +149,7 @@ def test_archon_typed_confirmation_is_stderr_chrome(
             ),
         ),
     ],
-    ids=["feedback-submit", "verify-inclusion", "verify-anchor"],
+    ids=["verify-inclusion", "verify-anchor"],
 )
 def test_missing_audit_store_names_install_prerequisite(
     tmp_path, capsys, handler, args,

@@ -51,21 +51,19 @@ class ReconcilerStateContractTests(unittest.TestCase):
 class StubReconcilerTests(unittest.TestCase):
     def test_stubs_register_and_emit_not_observing(self) -> None:
         # The salience firing engine no longer has a reconciler (explicit-rule
-        # machinery was removed). The two below remain stubs awaiting native
-        # implementations; they emit NOT_OBSERVING (no observation supplier)
+        # machinery was removed) and feedback consumption retired with the
+        # feedback intake. Anchor freshness remains a stub awaiting its native
+        # implementation; it emits NOT_OBSERVING (no observation supplier)
         # rather than a dishonest IN_SYNC.
         from daecore.archon.reconcilers import (
             AnchorFreshnessReconciler,
-            FeedbackConsumptionReconciler,
             ReconcilerState,
         )
-        for cls in (AnchorFreshnessReconciler,
-                    FeedbackConsumptionReconciler):
-            r = cls()
-            ev = r.evaluate()
-            self.assertEqual(ev.state, ReconcilerState.NOT_OBSERVING)
-            self.assertEqual(ev.reconciler_id, cls.__name__)
-            self.assertIn('stub', (ev.detail or '').lower())
+        r = AnchorFreshnessReconciler()
+        ev = r.evaluate()
+        self.assertEqual(ev.state, ReconcilerState.NOT_OBSERVING)
+        self.assertEqual(ev.reconciler_id, AnchorFreshnessReconciler.__name__)
+        self.assertIn('stub', (ev.detail or '').lower())
 
 
 class EncryptionReconcilerRetrofitTests(unittest.TestCase):
@@ -414,29 +412,29 @@ class RegistryDispatchTests(unittest.TestCase):
     def test_registry_evaluates_all_and_emits_to_bus(self) -> None:
         from daecore.archon.bus import ArchonBus, EventType
         from daecore.archon.reconcilers import (
-            FeedbackConsumptionReconciler,
+            AnchorFreshnessReconciler,
             ReconcilerRegistry,
         )
         bus = ArchonBus()
         captured = []
         bus.subscribe(captured.append, event_type=EventType.RECONCILER_STATE)
         registry = ReconcilerRegistry(bus=bus)
-        registry.register(FeedbackConsumptionReconciler())
+        registry.register(AnchorFreshnessReconciler())
         evals = registry.evaluate_all()
         self.assertEqual(len(evals), 1)
         bus.drain()
         self.assertEqual(len(captured), 1)
-        self.assertEqual(captured[0].reconciler_id, 'FeedbackConsumptionReconciler')
+        self.assertEqual(captured[0].reconciler_id, 'AnchorFreshnessReconciler')
 
     def test_registry_rejects_duplicate_id(self) -> None:
         from daecore.archon.reconcilers import (
-            FeedbackConsumptionReconciler,
+            AnchorFreshnessReconciler,
             ReconcilerRegistry,
         )
         registry = ReconcilerRegistry()
-        registry.register(FeedbackConsumptionReconciler())
+        registry.register(AnchorFreshnessReconciler())
         with self.assertRaises(ValueError):
-            registry.register(FeedbackConsumptionReconciler())
+            registry.register(AnchorFreshnessReconciler())
 
     def test_registry_handles_evaluate_exception_gracefully(self) -> None:
         """Reconciler whose evaluate() raises → registry emits REPAIR_STARTED."""
@@ -490,7 +488,7 @@ class CompletenessAndAuditTests(unittest.TestCase):
     def test_subscribe_reconciler_audit_persists_evaluations(self) -> None:
         from daecore.archon.bus import ArchonBus
         from daecore.archon.reconcilers import (
-            FeedbackConsumptionReconciler,
+            AnchorFreshnessReconciler,
             ReconcilerRegistry,
             subscribe_reconciler_audit,
         )
@@ -498,11 +496,11 @@ class CompletenessAndAuditTests(unittest.TestCase):
         sunk: list = []
         subscribe_reconciler_audit(bus, sunk.append)
         registry = ReconcilerRegistry(bus=bus)
-        registry.register(FeedbackConsumptionReconciler())
+        registry.register(AnchorFreshnessReconciler())
         registry.evaluate_all()
         bus.drain()
         self.assertEqual(len(sunk), 1)
-        self.assertEqual(sunk[0].reconciler_id, 'FeedbackConsumptionReconciler')
+        self.assertEqual(sunk[0].reconciler_id, 'AnchorFreshnessReconciler')
 
 
 if __name__ == '__main__':  # pragma: no cover

@@ -1,6 +1,6 @@
 """Archon decision loop + audit log writer.
 
-Archon's repair, breach-response, feedback-intake, tuning, and forget
+Archon's repair, breach-response, tuning, and forget
 flows all produce :class:`ArchonDecision` records — one per discrete
 action. Each decision is recorded immutably to either:
 
@@ -61,7 +61,6 @@ class ArchonAction(str):
     ARCHIVE = 'archive'
     ROUTE_EXTERNAL = 'route_external'
     TUNE_THRESHOLD = 'tune_threshold'
-    ACCEPT_FEEDBACK = 'accept_feedback'
     CHAIN_ANCHOR_GENESIS = 'chain_anchor_genesis'
     CHAIN_ANCHOR_RESET = 'chain_anchor_reset'
     BREACH_ACKNOWLEDGE = 'breach_acknowledge'

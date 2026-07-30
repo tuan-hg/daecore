@@ -121,7 +121,6 @@ _ARCHON_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'log': VisibilityClass.OPERATOR,
     'breach': VisibilityClass.OPERATOR,
     'acknowledge': VisibilityClass.OPERATOR,
-    'feedback': VisibilityClass.OPERATOR,
 }
 
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -444,8 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
         'archon',
         help=_help_for(
             'archon',
-            'Browse the Archon decision log; inspect, acknowledge, and submit '
-            'feedback on breaches',
+            'Browse the Archon decision log; inspect and acknowledge breaches',
         ),
     )
     archon_sub = archon_p.add_subparsers(dest='archon_cmd', required=True)
@@ -1157,7 +1155,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verify_anchor_p.set_defaults(verify_func=_cli.cmd_anchor_export)
 
-    # --- archon: decision log, breach handling, feedback ---------------------
+    # --- archon: decision log, breach handling -------------------------------
     archon_log_p = archon_sub.add_parser('log', help='Browse the cross-project Archon decision log')
     archon_log_p.add_argument('--home', help='Daecore home directory')
     archon_log_p.add_argument('--kind', help='Filter by decision kind')
@@ -1200,37 +1198,6 @@ def build_parser() -> argparse.ArgumentParser:
         help=_unstable_json_help('markdown'),
     )
     archon_ack_p.set_defaults(archon_func=_cli.cmd_breach_acknowledge)
-
-    archon_feedback_p = archon_sub.add_parser('feedback', help='Submit or list Archon feedback')
-    archon_feedback_sub = archon_feedback_p.add_subparsers(dest='feedback_cmd', required=True)
-    feedback_submit_p = archon_feedback_sub.add_parser('submit', help='Submit feedback through the intake')
-    feedback_submit_p.add_argument('--home', help='Daecore home directory')
-    feedback_submit_p.add_argument('--kind', required=True, help='Feedback kind')
-    feedback_submit_p.add_argument('--source', required=True, help='Submitter id (operator or agent)')
-    feedback_submit_p.add_argument('--content', required=True, help='Feedback content (free text)')
-    feedback_submit_p.add_argument('--target-memory-id', dest='target_memory_id', help='Memory id the feedback targets')
-    feedback_submit_p.add_argument('--project-id', dest='project_id', help='Project scope (optional)')
-    feedback_submit_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help('markdown'),
-    )
-    feedback_submit_p.set_defaults(archon_func=_cli.cmd_feedback_submit)
-    feedback_list_p = archon_feedback_sub.add_parser('list', help='List recent feedback rows')
-    feedback_list_p.add_argument('--home', help='Daecore home directory')
-    feedback_list_p.add_argument('--limit', type=int, default=50, help='Cap rows returned (default 50)')
-    feedback_list_p.add_argument(
-        '--project-id', dest='project_id',
-        help='Also list feedback rows from the named project store',
-    )
-    feedback_list_p.add_argument(
-        '--all-projects', dest='all_projects', action='store_true',
-        help='Also list feedback from every discovered per-project store',
-    )
-    feedback_list_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help('markdown'),
-    )
-    feedback_list_p.set_defaults(archon_func=_cli.cmd_feedback_list)
 
     # --- Daemon & console -----------------------------------------------------
     serve_p = sub.add_parser(

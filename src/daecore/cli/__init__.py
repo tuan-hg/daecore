@@ -32,8 +32,6 @@ from daecore.cli.archon_commands import (
     cmd_archon_log,
     cmd_breach_acknowledge,
     cmd_breach_status,
-    cmd_feedback_list,
-    cmd_feedback_submit,
 )
 from daecore.cli.backup_commands import cmd_backup, cmd_restore
 from daecore.cli.common import _load_config

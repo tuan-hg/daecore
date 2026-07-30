@@ -14,7 +14,7 @@ not during publish, so a slow subscriber never blocks the hot path of
 
 Backpressure :
 
- - Routine events (HEALTH / DECISION / METRIC / FEEDBACK / ANOMALY)
+ - Routine events (HEALTH / DECISION / METRIC / ANOMALY)
  enter a bounded deque; overflow drops the oldest routine event
  silently. Counter exposed via :meth:`overflow_count` so doctor can
  surface ``archon_bus_overflow`` when the rate is sustained.
@@ -64,7 +64,6 @@ class EventType(str, Enum):
     HEALTH = 'health'
     DECISION = 'decision'
     ANOMALY = 'anomaly'
-    FEEDBACK = 'feedback'
     METRIC = 'metric'
     BREACH_SIGNAL = 'breach_signal'
     LAYER_CRASH = 'layer_crash'

@@ -45,7 +45,7 @@ _CLI_PATHS = (
     "runtime rollback", "runtime versions", "runtime warm", "runtime hosts",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
     "verify anchor", "archon log", "archon breach", "archon acknowledge",
-    "archon feedback submit", "archon feedback list", "refresh", "absorb", "discover",
+    "refresh", "absorb", "discover",
     "use", "setup", "install", "uninstall", "disable", "version", "update",
     "reconcile", "restart", "enable", "status", "doctor", "serve",
     "maintenance status", "maintenance recover", "_context-bind",
@@ -307,7 +307,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "verify anchor": _READ,
     "archon log": _READ,
     "archon breach": _READ,
-    "archon feedback list": _READ,
     "discover": _READ,
     "console": _READ,
     "search": _READ,
@@ -335,7 +334,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     },
     "memory bootstrap-golden": _STORE_WRITE,
     "memory revert-correction": _STORE_WRITE,
-    "archon feedback submit": _STORE_WRITE,
     "archon acknowledge": _STORE_WRITE,
     "memory decay": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
     "memory synthesize": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
@@ -764,8 +762,6 @@ def cli_entrypoint_path(args: Any) -> str:
         child = getattr(args, f"{cmd}_cmd", None)
         if cmd == "report" and child == "observability":
             child = f"observability {getattr(args, 'observability_cmd', '')}".strip()
-        if cmd == "archon" and child == "feedback":
-            child = f"feedback {getattr(args, 'feedback_cmd', '')}".strip()
         if cmd == "store" and child == "import":
             child = f"import {getattr(args, 'import_cmd', '')}".strip()
         return f"{cmd} {child}".strip()

@@ -203,8 +203,8 @@ class DecisionLogTests(unittest.TestCase):
         bus = ArchonBus()
         subscribe_decision_audit(bus, log)
         decision = make_decision(
-            action=ArchonAction.ACCEPT_FEEDBACK,
-            rationale='operator submitted feedback',
+            action=ArchonAction.TUNE_THRESHOLD,
+            rationale='threshold tuned within bounded delta',
         )
         bus.publish(event(
             layer=LayerId.ARCHON,

@@ -193,7 +193,6 @@ def _check_salience_relay(config, project_root: Path) -> DoctorFinding:
 # the wiring regressed — exactly the blindness that must surface loud.
 _NOT_YET_APPLICABLE_RECONCILERS: frozenset[str] = frozenset({
     'AnchorFreshnessReconciler',
-    'FeedbackConsumptionReconciler',
 })
 
 
@@ -201,8 +200,8 @@ def _reconciler_applicable(reconciler_id: str, config) -> bool:
     """Whether a reconciler's monitored capability is applicable on this install.
 
     Deliberately minimal — a fuller activation-manifest / monitoring-mode split
-    is intentionally deferred. Two stub reconcilers await their native
-    capability and are not-yet-applicable, so their expected NOT_OBSERVING
+    is intentionally deferred. The anchor-freshness stub awaits its native
+    capability and is not-yet-applicable, so its expected NOT_OBSERVING
     renders SKIP. Every other expected reconciler is applicable, and an UNKNOWN
     reconciler defaults to applicable so a missing observation stays loud
     rather than silently skipped.
@@ -230,7 +229,16 @@ def _check_reconciler_readback(config) -> DoctorFinding:
     positive typed inapplicability (the capability is unavailable) maps to SKIP.
     All-IN_SYNC is OK. A missing snapshot is SKIP (the daemon never ran a
     reconciler iteration here); an unreadable snapshot is WARN, never a crash.
+
+    RETIRED ids — snapshot rows whose id this build's registry no longer
+    contains (a pre-upgrade snapshot after a reconciler was removed) — are
+    excluded from the drift/not-observing buckets and the counts: they are
+    stale bookkeeping the next daemon iteration rewrites away, and `daecore
+    report inspect reconcilers` cannot explain a component the registry does
+    not hold. Their LOUD states still surface, though: a persisted breach
+    claim does not stop mattering because its reporter was retired.
     """
+    from daecore.archon.reconcilers import EXPECTED_RECONCILER_IDS
     from daecore.archon.reconcilers._base import _DOCTOR_VISIBLE_STATES
     from daecore.cli.inspect_commands import RECONCILER_SNAPSHOT_RELATIVE
 
@@ -271,11 +279,19 @@ def _check_reconciler_readback(config) -> DoctorFinding:
     loud: list[str] = []
     drifted: list[str] = []
     not_observing: list[str] = []
+    recognized_count = 0
     for rid, entry in reconcilers.items():
         state = entry.get('state') if isinstance(entry, dict) else None
         if state in doctor_visible_values:
+            # Loud regardless of retirement: see the docstring.
             loud.append(str(rid))
-        elif state == 'DRIFT_DETECTED':
+            continue
+        if str(rid) not in EXPECTED_RECONCILER_IDS:
+            # A retired id's stale row must not become an ACTIVATION naming
+            # a component that no longer exists (and cannot be inspected).
+            continue
+        recognized_count += 1
+        if state == 'DRIFT_DETECTED':
             drifted.append(str(rid))
         elif state == 'NOT_OBSERVING':
             not_observing.append(str(rid))
@@ -315,16 +331,16 @@ def _check_reconciler_readback(config) -> DoctorFinding:
             f'reconciler DRIFT_DETECTED: {", ".join(sorted(drifted))} — '
             'a reconciler reports drift; run `daecore report inspect reconcilers` to review.',
         )
-    if inapplicable_no_obs and len(inapplicable_no_obs) == len(reconcilers):
-        # Every registered reconciler is a not-yet-applicable capability: the
+    if inapplicable_no_obs and len(inapplicable_no_obs) == recognized_count:
+        # Every recognized reconciler is a not-yet-applicable capability: the
         # whole reconciler surface does not apply on this install.
         return DoctorFinding(
             'reconciler-readback', 'SKIP',
             f'{", ".join(inapplicable_no_obs)} not observing — the monitored '
             'capability is not applicable on this install yet',
         )
-    healthy = len(reconcilers) - len(inapplicable_no_obs)
-    ok_msg = f'{len(reconcilers)} reconciler(s) IN_SYNC'
+    healthy = recognized_count - len(inapplicable_no_obs)
+    ok_msg = f'{recognized_count} reconciler(s) IN_SYNC'
     if inapplicable_no_obs:
         ok_msg = (
             f'{healthy} reconciler(s) IN_SYNC; {len(inapplicable_no_obs)} not '

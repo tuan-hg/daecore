@@ -143,7 +143,6 @@ class ArchonActionContractTests(unittest.TestCase):
             ArchonAction.ARCHIVE,
             ArchonAction.ROUTE_EXTERNAL,
             ArchonAction.TUNE_THRESHOLD,
-            ArchonAction.ACCEPT_FEEDBACK,
             ArchonAction.CHAIN_ANCHOR_GENESIS,
             ArchonAction.CHAIN_ANCHOR_RESET,
             ArchonAction.BREACH_ACKNOWLEDGE,

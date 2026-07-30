@@ -299,15 +299,56 @@ class TestReconcilerReadback:
         assert finding.status == 'OK'
 
     def test_warn_on_drift(self, tmp_path):
-        # DRIFT_DETECTED is advisory (WARN), NOT exit-1 ACTIVATION.
+        # DRIFT_DETECTED is advisory (WARN), NOT exit-1 ACTIVATION. The id
+        # must be a REGISTERED reconciler: rows from ids the registry no
+        # longer holds are stale bookkeeping and are excluded entirely.
         self._write_snapshot(tmp_path, {
-            'SomeReconciler': {'state': 'DRIFT_DETECTED'},
-            'Other': {'state': 'IN_SYNC'},
+            'EventSchemaReconciler': {'state': 'DRIFT_DETECTED'},
+            'DoctorSignalReconciler': {'state': 'IN_SYNC'},
         })
         finding = _check_reconciler_readback(self._cfg(tmp_path))
         assert finding.status == 'WARN'
         assert 'DRIFT_DETECTED' in finding.message
-        assert 'SomeReconciler' in finding.message
+        assert 'EventSchemaReconciler' in finding.message
+
+    def test_retired_id_in_a_pre_upgrade_snapshot_is_not_an_activation(self, tmp_path):
+        # A snapshot written by a previous build can carry a reconciler this
+        # build no longer registers (e.g. the retired feedback-consumption
+        # stub). Its NOT_OBSERVING must not become an exit-1 ACTIVATION
+        # naming a component `report inspect reconcilers` cannot explain —
+        # the next daemon iteration rewrites the snapshot without it.
+        self._write_snapshot(tmp_path, {
+            'EventSchemaReconciler': {'state': 'IN_SYNC'},
+            'EncryptionReconciler': {'state': 'IN_SYNC'},
+            'BiTemporalSkewReconciler': {'state': 'IN_SYNC'},
+            'DoctorSignalReconciler': {'state': 'IN_SYNC'},
+            'ChainIntegrityReconciler': {'state': 'IN_SYNC'},
+            'AnchorFreshnessReconciler': {'state': 'NOT_OBSERVING'},
+            'FeedbackConsumptionReconciler': {'state': 'NOT_OBSERVING'},
+        })
+        finding = _check_reconciler_readback(self._cfg(tmp_path))
+        assert finding.status == 'OK'
+        assert 'FeedbackConsumptionReconciler' not in finding.message
+        assert '5 reconciler(s) IN_SYNC' in finding.message
+
+    def test_retired_id_drift_is_stale_bookkeeping_not_a_warn(self, tmp_path):
+        self._write_snapshot(tmp_path, {
+            'FeedbackConsumptionReconciler': {'state': 'DRIFT_DETECTED'},
+            'ChainIntegrityReconciler': {'state': 'IN_SYNC'},
+        })
+        finding = _check_reconciler_readback(self._cfg(tmp_path))
+        assert finding.status == 'OK'
+
+    def test_retired_id_breach_still_surfaces_loud(self, tmp_path):
+        # A persisted breach claim does not stop mattering because its
+        # reporter was retired or renamed between builds.
+        self._write_snapshot(tmp_path, {
+            'FeedbackConsumptionReconciler': {'state': 'BREACH_SIGNAL'},
+            'ChainIntegrityReconciler': {'state': 'IN_SYNC'},
+        })
+        finding = _check_reconciler_readback(self._cfg(tmp_path))
+        assert finding.status == 'ACTIVATION'
+        assert 'FeedbackConsumptionReconciler' in finding.message
 
     def test_activation_on_breach(self, tmp_path):
         # BREACH_SIGNAL is loud (ACTIVATION) and outranks drift.
@@ -358,12 +399,11 @@ class TestReconcilerReadback:
         assert 'ChainIntegrityReconciler' in finding.message
 
     def test_skip_when_all_reconcilers_not_observing_and_inapplicable(self, tmp_path):
-        # The two stub reconcilers await their native phases: their NOT_OBSERVING
+        # The anchor-freshness stub awaits its native phase: its NOT_OBSERVING
         # is positive typed inapplicability, so with nothing else registered the
         # whole reconciler surface is SKIP (not applicable), never a loud gate.
         self._write_snapshot(tmp_path, {
             'AnchorFreshnessReconciler': {'state': 'NOT_OBSERVING'},
-            'FeedbackConsumptionReconciler': {'state': 'NOT_OBSERVING'},
         })
         finding = _check_reconciler_readback(self._cfg(tmp_path))
         assert finding.status == 'SKIP'

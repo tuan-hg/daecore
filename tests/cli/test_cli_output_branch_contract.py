@@ -55,8 +55,6 @@ def _assert_data_channel(rendered: str, *, fmt: str, title: str) -> None:
         ("log", "json", "Archon decision log"),
         ("breach", "markdown", "Breach status"),
         ("breach", "json", "Breach status"),
-        ("feedback-list", "markdown", "Feedback log"),
-        ("feedback-list", "json", "Feedback log"),
     ],
 )
 def test_archon_read_zero_state_uses_exact_data_channel(
@@ -73,13 +71,6 @@ def test_archon_read_zero_state_uses_exact_data_channel(
             archon_commands.cmd_breach_status,
             SimpleNamespace(home=str(tmp_path), format=fmt),
         ),
-        "feedback-list": (
-            archon_commands.cmd_feedback_list,
-            SimpleNamespace(
-                home=str(tmp_path), limit=50, project_id=None,
-                all_projects=False, format=fmt,
-            ),
-        ),
     }
     handler, args = handlers[leaf]
 
@@ -88,38 +79,6 @@ def test_archon_read_zero_state_uses_exact_data_channel(
     captured = capsys.readouterr()
     assert captured.err == ""
     _assert_data_channel(captured.out, fmt=fmt, title=title)
-
-
-@pytest.mark.parametrize("fmt", ["markdown", "json"])
-def test_archon_feedback_submit_success_uses_exact_data_channel(
-    tmp_path, monkeypatch, capsys, fmt,
-):
-    from daecore.storage.meta_store import open_meta_store
-
-    master = b"\xa5" * 32
-    with _store_scope():
-        meta = open_meta_store(tmp_path, master)
-        meta.read_archon_global()
-        meta.close()
-    monkeypatch.setattr(archon_commands, "_resolve_master_key", lambda _home: master)
-
-    with _store_scope('daecore.cli.archon.feedback.submit'):
-        code = archon_commands.cmd_feedback_submit(
-            SimpleNamespace(
-                home=str(tmp_path),
-                kind="general",
-                source="operator",
-                content="The retrieval receipt needs a clearer source label.",
-                target_memory_id=None,
-                project_id=None,
-                format=fmt,
-            )
-        )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert captured.err == ""
-    _assert_data_channel(captured.out, fmt=fmt, title="Feedback receipt")
 
 
 @pytest.mark.parametrize("fmt", ["markdown", "json"])

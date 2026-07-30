@@ -178,53 +178,20 @@ def test_prune_failure_reaches_shared_dispatch_boundary(
         prune_commands.cmd_prune(SimpleNamespace(apply=True))
 
 
-@pytest.mark.parametrize("verb", ["log", "feedback-list"])
-def test_archon_read_commands_return_empty_without_audit_stores(
-    tmp_path, capsys, verb,
-):
+def test_archon_log_returns_empty_without_audit_stores(tmp_path, capsys):
     from daecore.cli import archon_commands
 
-    if verb == "log":
-        code = archon_commands.cmd_archon_log(
-            SimpleNamespace(
-                home=str(tmp_path), kind=None, since=None, limit=None, format="json",
-            )
+    code = archon_commands.cmd_archon_log(
+        SimpleNamespace(
+            home=str(tmp_path), kind=None, since=None, limit=None, format="json",
         )
-        payload = json.loads(capsys.readouterr().out)
-        assert payload["rows"] == []
-    else:
-        code = archon_commands.cmd_feedback_list(
-            SimpleNamespace(
-                home=str(tmp_path), limit=50, project_id=None,
-                all_projects=False, format="json",
-            )
-        )
-        payload = json.loads(capsys.readouterr().out)
-        assert payload["global"] == []
-        assert payload["projects"] == {}
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["rows"] == []
     assert code == exit_codes.OK
 
 
-def test_archon_feedback_submit_requires_initialized_audit_store(tmp_path, capsys):
-    from daecore.cli.archon_commands import cmd_feedback_submit
-
-    code = cmd_feedback_submit(SimpleNamespace(
-        home=str(tmp_path),
-        kind="general",
-        source="operator",
-        content="feedback",
-        target_memory_id=None,
-        project_id=None,
-        format="json",
-    ))
-
-    assert code == exit_codes.USAGE
-    assert "daemon not initialized" in json.loads(capsys.readouterr().out)["error"]
-
-
-@pytest.mark.parametrize(
-    "verb", ["acknowledge", "log", "feedback-list", "feedback-submit"]
-)
+@pytest.mark.parametrize("verb", ["acknowledge", "log"])
 def test_archon_keystore_failure_is_designed_command_error(
     monkeypatch, tmp_path, capsys, verb,
 ):
@@ -245,22 +212,9 @@ def test_archon_keystore_failure_is_designed_command_error(
             non_interactive=True,
             confirm_sentence=archon_commands.BREACH_ACKNOWLEDGE_SENTENCE,
         ))
-    elif verb == "log":
+    else:
         code = archon_commands.cmd_archon_log(SimpleNamespace(
             **common, kind=None, since=None, limit=None,
-        ))
-    elif verb == "feedback-list":
-        code = archon_commands.cmd_feedback_list(SimpleNamespace(
-            **common, limit=50, project_id=None, all_projects=False,
-        ))
-    else:
-        code = archon_commands.cmd_feedback_submit(SimpleNamespace(
-            **common,
-            kind="general",
-            source="operator",
-            content="feedback",
-            target_memory_id=None,
-            project_id=None,
         ))
 
     assert code == exit_codes.USAGE

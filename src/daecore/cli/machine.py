@@ -110,7 +110,6 @@ UNSTABLE: frozenset[str] = frozenset({
     'verify events', 'verify chain', 'verify inclusion',
     'verify checkpoint', 'verify anchor',
     'archon log', 'archon breach', 'archon acknowledge',
-    'archon feedback submit', 'archon feedback list',
     'maintenance status', 'maintenance recover',
     'remember', 'brief',
     'memory search', 'memory budget', 'memory graph',
