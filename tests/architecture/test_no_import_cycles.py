@@ -47,7 +47,16 @@ BASELINE_COMPONENTS = (
         'daecore.cli.maintenance_commands',
         'daecore.cli.memory_commands',
         'daecore.cli.native_import_commands',
+        # The parser package (R5.1 split): the facade plus the submodules with
+        # module-level edges back into daecore.cli (suggest/dispatch import
+        # exit_codes; groups imports dispatch; builder imports groups).
+        # `parser.entry` and `parser.visibility` deliberately stay OUT of the
+        # ring — their daecore.cli reads are call-time only.
         'daecore.cli.parser',
+        'daecore.cli.parser.builder',
+        'daecore.cli.parser.dispatch',
+        'daecore.cli.parser.groups',
+        'daecore.cli.parser.suggest',
         'daecore.cli.portable_commands',
         'daecore.cli.prune_commands',
         'daecore.cli.reconcile_commands',

@@ -138,7 +138,16 @@ def test_guard_json_call_emits_one_error_envelope_and_returns_failure():
 
 
 def test_unstable_json_help_uses_one_shared_notice_and_sentence_boundary():
+    # One shared notice constant across the WHOLE parser package — a second
+    # hand-written copy in any submodule is the drift this pins against.
+    import importlib
+    import pkgutil
+
     source = inspect.getsource(parser_module)
+    for submodule in pkgutil.walk_packages(
+        parser_module.__path__, prefix=f'{parser_module.__name__}.'
+    ):
+        source += inspect.getsource(importlib.import_module(submodule.name))
     assert source.count('JSON output is best-effort and not part of the') == 1
 
     root = build_parser()

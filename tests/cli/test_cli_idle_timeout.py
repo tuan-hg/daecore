@@ -21,15 +21,28 @@ def _stub_sqlite_vec():
 
 _stub_sqlite_vec()
 
-# The canonical argparse default — validated against the source string below.
+# The canonical argparse default — validated against the built parser below.
 _EXPECTED_DEFAULT = 28800
 
 
 class ArgparseDefaultTests:
     def test_default_constant_is_28800(self):
-        """Source contains 'default=28800' for --idle-timeout-sec."""
-        cli_src = (ROOT / 'src' / 'daecore' / 'cli' / 'parser.py').read_text(encoding='utf-8')
-        assert 'default=28800' in cli_src, (
+        """The built parser's --idle-timeout-sec argparse default is 28800."""
+        import argparse
+
+        from daecore.cli.parser import build_parser
+
+        root = build_parser()
+        sub = next(
+            action for action in root._actions
+            if isinstance(action, argparse._SubParsersAction)
+        )
+        serve = sub.choices['serve']
+        idle_action = next(
+            action for action in serve._actions
+            if action.dest == 'idle_timeout_sec'
+        )
+        assert idle_action.default == _EXPECTED_DEFAULT, (
             "Expected argparse default=28800 for --idle-timeout-sec"
         )
 
