@@ -37,6 +37,12 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = REPO_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET  # noqa: E402
+
 TRAINING_DIR = REPO_ROOT / "eval" / "private" / "training_sets"
 POOL_PAIRS_PATH = TRAINING_DIR / "ft_pool_pairs.jsonl"
 INDEX_DB = Path.home() / ".claude" / "daecore" / "index.db"
@@ -49,10 +55,11 @@ ONNX_DIR_OUT = REPO_ROOT / "models" / "gte-modernbert-lora"
 
 # Distillation sets (graded teacher), built by
 # eval/scripts/retrieval/build_distill_trainset.py. Train and dev are SEPARATE
-# files; the trainer never splits internally so dev-checkpoint selection stays
-# honest.
-_DEFAULT_DISTILL_TRAIN = TRAINING_DIR / "distill_train.jsonl"
-_DEFAULT_DISTILL_DEV = TRAINING_DIR / "distill_dev.jsonl"
+# files; the builder removes cross-split source lineage and the trainer never
+# splits internally, so dev-checkpoint selection stays honest.
+_DISTILL_SET_DIR = TRAINING_DIR / "retrieval_v8"
+_DEFAULT_DISTILL_TRAIN = _DISTILL_SET_DIR / "train.jsonl"
+_DEFAULT_DISTILL_DEV = _DISTILL_SET_DIR / "dev.jsonl"
 
 BASE_MODEL = "Alibaba-NLP/gte-modernbert-base"
 # ModernBERT LoRA target: "all-linear" lets peft discover every nn.Linear,
@@ -79,7 +86,7 @@ LORA_ALPHA = 32
 LORA_DROPOUT = 0.1
 LR = 2e-5
 WARMUP_STEPS = 50
-MAX_LENGTH = 512
+MAX_LENGTH = DENSE_SEQUENCE_BUDGET
 # Distillation temperature (mirrors the reranker). Softens teacher and student
 # distributions so the loss carries the full graded shape; T^2 in the loss keeps
 # the gradient magnitude ~constant across T.
@@ -100,6 +107,17 @@ SIM_SCALE = 20.0
 INFONCE_SCALE = SIM_SCALE
 INFONCE_BATCH = 8
 SHUFFLE_SEED = 13
+
+
+def _tokenize_texts(tokenizer, texts: list[str]):
+    """Tokenize training text with the exact served input geometry."""
+    return tokenizer(
+        texts,
+        truncation=True,
+        max_length=MAX_LENGTH,
+        padding=True,
+        return_tensors="pt",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -485,6 +503,7 @@ def cmd_train(args) -> None:
     # pyarrow MUST load before torch on Windows + CUDA — torch's shared libs
     # clash with pyarrow's loader at the first datasets import otherwise.
     import os as _os
+
     import pyarrow  # noqa: F401
     # Expandable-segments allocator mitigates CUDA address-space fragmentation
     # on long fp16 LoRA runs (seen as CUBLAS_STATUS_EXECUTION_FAILED near the
@@ -514,9 +533,9 @@ def cmd_train(args) -> None:
     # one-row-at-a-time distillation. An explicit --batch overrides either.
     batch = getattr(args, 'batch', None) or (INFONCE_BATCH if objective == "infonce" else TRAIN_BATCH)
 
-    # Train and dev are SEPARATE files (graded-teacher distill sets). No internal
-    # split — a held-out dev keeps checkpoint selection honest, unlike a slice
-    # of the same base-mined pool.
+    # Train and dev are SEPARATE, source-lineage-isolated graded-teacher sets.
+    # No internal split: a random slice would leak source families and passage
+    # revisions into checkpoint selection.
     train_rows = [json.loads(line) for line in train_file.open(encoding="utf-8") if line.strip()]
     dev_rows = [json.loads(line) for line in dev_file.open(encoding="utf-8") if line.strip()]
     print(f"training on {len(train_rows)} rows from {train_file}; "
@@ -564,7 +583,7 @@ def cmd_train(args) -> None:
         peft_model.gradient_checkpointing_enable(
             gradient_checkpointing_kwargs={"use_reentrant": False})
 
-    def _encode(texts: list[str]) -> "torch.Tensor":
+    def _encode(texts: list[str]) -> torch.Tensor:
         """CLS-pool + L2-normalize embeddings for `texts`, mirroring serving.
 
         LoraOnnxEmbedder serves the raw backbone's last_hidden_state CLS token
@@ -573,13 +592,7 @@ def cmd_train(args) -> None:
         ignoring SentenceTransformer's own pooling module, which never enters the
         export/serve path. CLS is position 0, so no attention-mask pooling math.
         """
-        enc = tok(
-            texts,
-            truncation=True,
-            max_length=MAX_LENGTH,
-            padding=True,
-            return_tensors="pt",
-        )
+        enc = _tokenize_texts(tok, texts)
         enc = {k: v.to(dev) for k, v in enc.items()}
         out = peft_model(**enc)
         cls = out.last_hidden_state[:, 0, :]
@@ -643,6 +656,7 @@ def cmd_export(args) -> None:
     # when pyarrow loads after. Importing inline (not via `optimum-cli` binary)
     # with pyarrow already loaded sidesteps the ordering bug.
     import os as _os
+
     import pyarrow  # noqa: F401
 
     if not MERGED_DIR.exists():
@@ -709,7 +723,7 @@ def cmd_export(args) -> None:
     from scripts._ft_onnx import quantize_to_int8
     quantize_to_int8(fp32_path, int8_path)
     print(f"exported ONNX bundle to {ONNX_DIR_OUT}", file=sys.stderr)
-    print(f"  bundle id: daecore/gte-modernbert-lora", file=sys.stderr)
+    print("  bundle id: daecore/gte-modernbert-lora", file=sys.stderr)
     print(f"  serve via: DAECORE_LORA_ONNX_DIR={ONNX_DIR_OUT}", file=sys.stderr)
 
 

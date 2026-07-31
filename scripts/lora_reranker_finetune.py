@@ -1,7 +1,7 @@
 """LoRA fine-tuning of gte-reranker-modernbert-base for Daecore retrieval.
 
 Objective: listwise soft-label distillation from a graded LLM teacher. Each
-train row carries ~12 candidates, each with a teacher_score in 0..3 (3=direct
+train row carries a judged candidate list, each with a teacher_score in 0..3 (3=direct
 answer, 2=partial, 1=topical distractor, 0=unrelated). The student cross-encoder
 scores all candidates jointly and is trained to match the teacher's soft
 distribution over them (temperature-scaled soft cross-entropy), not merely to
@@ -34,16 +34,21 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = REPO_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET  # noqa: E402
+
 # Graded-teacher distillation sets: train/dev built by
 # eval/scripts/retrieval/build_distill_trainset.py. Train and dev are SEPARATE
-# files (the builder holds out a seeded dev split) — the trainer never splits
-# internally, so dev-checkpoint selection is honest.
-_DEFAULT_TRAIN_FILE = (
-    REPO_ROOT / "eval" / "private" / "training_sets" / "distill_train.jsonl"
+# files (the builder holds out source-lineage-isolated dev components) — the
+# trainer never splits internally, so dev-checkpoint selection is honest.
+_TRAINING_SET_DIR = (
+    REPO_ROOT / "eval" / "private" / "training_sets" / "retrieval_v8"
 )
-_DEFAULT_DEV_FILE = (
-    REPO_ROOT / "eval" / "private" / "training_sets" / "distill_dev.jsonl"
-)
+_DEFAULT_TRAIN_FILE = _TRAINING_SET_DIR / "train.jsonl"
+_DEFAULT_DEV_FILE = _TRAINING_SET_DIR / "dev.jsonl"
 
 WORKSPACE = (
     REPO_ROOT / "eval" / "private" / "training_sets"
@@ -53,6 +58,7 @@ MERGED_DIR = WORKSPACE / "gte_reranker_merged"
 ONNX_DIR_OUT = REPO_ROOT / "models" / "gte-reranker-modernbert-lora"
 
 BASE_MODEL = "Alibaba-NLP/gte-reranker-modernbert-base"
+BASE_REVISION = "f7481e6055501a30fb19d090657df9ec1f79ab2c"
 LORA_TARGET_MODULES = "all-linear"
 LORA_R = 16
 LORA_ALPHA = 32
@@ -60,17 +66,30 @@ LORA_DROPOUT = 0.1
 TRAIN_EPOCHS = 2
 TRAIN_BATCH = 8   # (query, candidate) pairs are long; keep memory pressure low
 LR = 1e-5
-MAX_LENGTH = 512
+MAX_LENGTH = DENSE_SEQUENCE_BUDGET
 # Distillation temperature. Softens both the teacher's score distribution and
 # the student's logits so the loss carries the teacher's full graded shape (a 3
 # vs a 2 vs a 1), not just an argmax. T^2 in the loss keeps the gradient
 # magnitude ~constant across T (Hinton et al. KD convention).
 TEMP = 2.0
+SEED = 12
 
 
 # ---------------------------------------------------------------------------
 # train
 # ---------------------------------------------------------------------------
+
+def _tokenize_pairs(tokenizer, query: str, passages: list[str]):
+    """Tokenize one listwise row with the exact served input geometry."""
+    return tokenizer(
+        [query] * len(passages),
+        passages,
+        truncation=True,
+        max_length=MAX_LENGTH,
+        padding=True,
+        return_tensors="pt",
+    )
+
 
 def _ndcg_at_10(scores, teacher) -> float:
     """Graded NDCG@10 of a ranking induced by `scores` against `teacher` gains.
@@ -127,6 +146,7 @@ def cmd_train(args) -> None:
     # pyarrow before torch — same load-order guard as lora_retrain.py.
     import copy
     import os as _os
+
     import pyarrow  # noqa: F401
     _os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
@@ -147,12 +167,12 @@ def cmd_train(args) -> None:
     batch = getattr(args, 'batch', TRAIN_BATCH)
     temp = getattr(args, 'temp', TEMP)
     loss_mode = getattr(args, 'loss', 'flat')   # 'flat' = unweighted soft-CE (gate winner); 'gain'/'lambda' = alternatives
+    seed = getattr(args, 'seed', SEED)
     print(f"loss mode: {loss_mode}", file=sys.stderr)
 
-    # Train and dev are SEPARATE files (the builder holds out a seeded dev
-    # split). No internal shuffle/split — a held-out dev avoids the trap of a
-    # dev sliced from the same pool as train, which saturates at hit@1=1.0 by
-    # construction and gives a useless checkpoint signal.
+    # Train and dev are SEPARATE, source-lineage-isolated files. No internal
+    # split: a random slice of the same source families and passage revisions
+    # would leak model supervision into checkpoint selection.
     train_rows = [json.loads(line) for line in train_file.open(encoding="utf-8") if line.strip()]
     dev_rows = [json.loads(line) for line in dev_file.open(encoding="utf-8") if line.strip()]
     print(f"training on {len(train_rows)} rows from {train_file}; "
@@ -162,11 +182,19 @@ def cmd_train(args) -> None:
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     amp = dev.type == "cuda"
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
     print(f"device: {dev}", file=sys.stderr)
 
-    tok = AutoTokenizer.from_pretrained(BASE_MODEL)
+    tok = AutoTokenizer.from_pretrained(
+        BASE_MODEL,
+        revision=BASE_REVISION,
+    )
     base_model = AutoModelForSequenceClassification.from_pretrained(
-        BASE_MODEL, num_labels=1,
+        BASE_MODEL,
+        revision=BASE_REVISION,
+        num_labels=1,
     ).to(dev)
 
     # ModernBERT LoRA: "all-linear" finds every nn.Linear automatically.
@@ -234,14 +262,7 @@ def cmd_train(args) -> None:
 
             texts = [c["text"] for c in candidates]
             # Tokenise all (query, candidate) pairs for this row together.
-            encodings = tok(
-                [row["query"]] * len(candidates),
-                texts,
-                truncation=True,
-                max_length=MAX_LENGTH,
-                padding=True,
-                return_tensors="pt",
-            )
+            encodings = _tokenize_pairs(tok, row["query"], texts)
             encodings = {k: v.to(dev) for k, v in encodings.items()}
 
             with torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=amp):
@@ -306,14 +327,7 @@ def cmd_train(args) -> None:
                     continue
                 texts = [c["text"] for c in candidates]
                 teacher = [c["teacher_score"] for c in candidates]
-                encodings = tok(
-                    [row["query"]] * len(candidates),
-                    texts,
-                    truncation=True,
-                    max_length=MAX_LENGTH,
-                    padding=True,
-                    return_tensors="pt",
-                )
+                encodings = _tokenize_pairs(tok, row["query"], texts)
                 encodings = {k: v.to(dev) for k, v in encodings.items()}
                 with torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=amp):
                     logits = model(**encodings).logits.squeeze(-1)
@@ -352,6 +366,7 @@ def cmd_train(args) -> None:
 
 def cmd_export(args) -> None:
     import os as _os
+
     import pyarrow  # noqa: F401
 
     if not MERGED_DIR.exists():
@@ -391,7 +406,7 @@ def cmd_export(args) -> None:
     from scripts._ft_onnx import quantize_to_int8
     quantize_to_int8(fp32_path, int8_path)
     print(f"exported bundle to {ONNX_DIR_OUT}", file=sys.stderr)
-    print(f"  bundle id: daecore/gte-reranker-modernbert-lora", file=sys.stderr)
+    print("  bundle id: daecore/gte-reranker-modernbert-lora", file=sys.stderr)
     print(f"  serve via: DAECORE_LORA_RERANKER_DIR={ONNX_DIR_OUT}", file=sys.stderr)
 
 
@@ -419,6 +434,7 @@ def main() -> None:
                          help="gradient-accumulation step count (not tokeniser batch)")
     p_train.add_argument("--temp", type=float, default=TEMP,
                          help="distillation temperature for the soft-CE loss")
+    p_train.add_argument("--seed", type=int, default=SEED)
     p_train.add_argument("--loss", choices=("gain", "flat", "lambda"), default="flat",
                          help="flat=unweighted soft-CE (default, gate winner); gain=relevance-weighted "
                               "(lost the gate); lambda=LambdaRank pairwise NDCG-direct")
@@ -435,6 +451,7 @@ def main() -> None:
     p_all.add_argument("--lr", type=float, default=LR)
     p_all.add_argument("--batch", type=int, default=TRAIN_BATCH)
     p_all.add_argument("--temp", type=float, default=TEMP)
+    p_all.add_argument("--seed", type=int, default=SEED)
     p_all.add_argument("--loss", choices=("gain", "flat", "lambda"), default="flat")
 
     args = ap.parse_args()
