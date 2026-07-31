@@ -27,8 +27,8 @@ from typing import Literal
 # broken) and WARN (non-blocking advisory): an unwired-but-applicable layer
 # must never read as success. ACTIVATION fails the doctor run (exit-1) and
 # renders at the TOP of the three-state surface. See doctor/three_state.py
-# (top band) and cli/daemon_commands.py cmd_doctor (exit gate, all three
-# render paths).
+# (top band) and cli/daemon_commands/doctor.py cmd_doctor (exit gate, all
+# three render paths).
 DoctorStatus = Literal['OK', 'WARN', 'FAIL', 'SKIP', 'INFO', 'ACTIVATION']
 
 # Canonical names for every check registered in

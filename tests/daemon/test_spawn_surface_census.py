@@ -122,7 +122,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'subprocess.Popen',
     )
 
-    serve = _function_source('src/daecore/cli/daemon_commands.py', 'cmd_serve')
+    serve = _function_source('src/daecore/cli/daemon_commands/serve.py', 'cmd_serve')
     assert 'acquire_lifecycle_lease' in serve
     assert 'LifecycleMode.STARTUP' in serve
     assert serve.count('maintenance_artifact_spawn_refusal()') == 2
@@ -130,7 +130,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'maintenance_artifact_spawn_refusal()',
     )
     serve_window = _function_source(
-        'src/daecore/cli/daemon_commands.py',
+        'src/daecore/cli/daemon_commands/serve.py',
         '_cmd_serve_with_lifecycle_lease',
     )
     assert serve_window.index('tmp.replace(pidfile)') < serve_window.index(

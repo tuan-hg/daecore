@@ -204,12 +204,21 @@ class LayeringContractTests(unittest.TestCase):
             paths = _leaf_paths(leaf)
             self.assertTrue(paths, f"ROOT_LEAVES names a missing module/package: {leaf}")
             for path in paths:
-                imports = _daecore_imports(path)
+                # A leaf that grew into a package may import its OWN
+                # submodules (facade assembly) — that stays inside the leaf
+                # and is not a layering edge. Every other daecore.* import
+                # remains forbidden.
+                own = f"daecore.{leaf}"
+                imports = {
+                    target for target in _daecore_imports(path)
+                    if target != own and not target.startswith(f"{own}.")
+                }
                 self.assertEqual(
                     imports,
                     set(),
                     f"root leaf {path.relative_to(SRC).as_posix()} must not import "
-                    f"daecore code at module level; found: {sorted(imports)}",
+                    f"daecore code outside itself at module level; "
+                    f"found: {sorted(imports)}",
                 )
 
     def test_module_level_edges_match_allowed_table(self):

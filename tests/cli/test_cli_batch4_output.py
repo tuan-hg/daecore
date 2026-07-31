@@ -11,7 +11,7 @@ import pytest
 from daecore.cli import exit_codes
 
 _OWNED_MODULES = (
-    "daemon_commands.py",
+    "daemon_commands",  # package: every module inside is owned
     "restart_commands.py",
     "runtime_commands.py",
     "setup_commands.py",
@@ -27,23 +27,26 @@ def test_batch4_owned_modules_have_no_direct_output_calls():
     offenders: list[str] = []
     for name in _OWNED_MODULES:
         path = cli_root / name
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if isinstance(node.func, ast.Name) and node.func.id == "print":
-                offenders.append(f"{name}:{node.lineno}:print")
-                continue
-            if not isinstance(node.func, ast.Attribute) or node.func.attr != "write":
-                continue
-            owner = node.func.value
-            if (
-                isinstance(owner, ast.Attribute)
-                and isinstance(owner.value, ast.Name)
-                and owner.value.id == "sys"
-                and owner.attr in {"stdout", "stderr"}
-            ):
-                offenders.append(f"{name}:{node.lineno}:sys.{owner.attr}.write")
+        targets = sorted(path.rglob("*.py")) if path.is_dir() else [path]
+        for target in targets:
+            label = target.relative_to(cli_root).as_posix()
+            tree = ast.parse(target.read_text(encoding="utf-8"), filename=str(target))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                if isinstance(node.func, ast.Name) and node.func.id == "print":
+                    offenders.append(f"{label}:{node.lineno}:print")
+                    continue
+                if not isinstance(node.func, ast.Attribute) or node.func.attr != "write":
+                    continue
+                owner = node.func.value
+                if (
+                    isinstance(owner, ast.Attribute)
+                    and isinstance(owner.value, ast.Name)
+                    and owner.value.id == "sys"
+                    and owner.attr in {"stdout", "stderr"}
+                ):
+                    offenders.append(f"{label}:{node.lineno}:sys.{owner.attr}.write")
     assert not offenders, "direct output calls require classification:\n" + "\n".join(
         offenders
     )

@@ -3156,29 +3156,30 @@ def test_mutating_memory_leaf_interrupts_render_abort(
 
 
 def test_memory_commands_have_no_direct_output_calls():
-    path = (
+    pkg_dir = (
         Path(__file__).resolve().parents[2]
         / "src"
         / "daecore"
         / "cli"
-        / "memory_commands.py"
+        / "memory_commands"
     )
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     offenders: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        if isinstance(node.func, ast.Name) and node.func.id == "print":
-            offenders.append(f"{node.lineno}:print")
-        elif isinstance(node.func, ast.Attribute) and node.func.attr == "write":
-            owner = node.func.value
-            if (
-                isinstance(owner, ast.Attribute)
-                and isinstance(owner.value, ast.Name)
-                and owner.value.id == "sys"
-                and owner.attr in {"stdout", "stderr"}
-            ):
-                offenders.append(f"{node.lineno}:sys.{owner.attr}.write")
+    for path in sorted(pkg_dir.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name) and node.func.id == "print":
+                offenders.append(f"{path.name}:{node.lineno}:print")
+            elif isinstance(node.func, ast.Attribute) and node.func.attr == "write":
+                owner = node.func.value
+                if (
+                    isinstance(owner, ast.Attribute)
+                    and isinstance(owner.value, ast.Name)
+                    and owner.value.id == "sys"
+                    and owner.attr in {"stdout", "stderr"}
+                ):
+                    offenders.append(f"{path.name}:{node.lineno}:sys.{owner.attr}.write")
     assert not offenders, "direct output calls require classification:\n" + "\n".join(
         offenders
     )

@@ -1,6 +1,6 @@
 """`status --json` / `doctor --json` machine contract.
 
-Exercises the status and doctor surfaces in ``daemon_commands.py``:
+Exercises the status and doctor surfaces in the ``daemon_commands`` package:
 ``status --json`` reports lifecycle/daemon state; ``doctor --json`` reports
 health-check findings. Both now wrap their existing payload in the versioned
 envelope (additive-only -- no field dropped or renamed). ``ok`` reflects

@@ -14,7 +14,10 @@ from daecore.server import lifecycle
 ROOT = Path(__file__).resolve().parents[2]
 
 _MUTATION_UNITS = {
-    "src/daecore/cli/daemon_commands.py": {
+    # A directory key spans every module in the package: the loops live in
+    # services.py, but the exactly-one contract must also catch a duplicate
+    # registration added in a sibling module.
+    "src/daecore/cli/daemon_commands": {
         'background_mutation_unit("daemon-scheduler")',
         'background_mutation_unit("package-convergence")',
         'background_mutation_unit("archon-reconcilers")',
@@ -42,7 +45,10 @@ _MUTATION_UNITS = {
 
 def test_every_autonomous_mutation_lane_has_one_named_quiescence_unit():
     for relative_path, required_calls in _MUTATION_UNITS.items():
-        source = (ROOT / relative_path).read_text(encoding="utf-8")
+        target = ROOT / relative_path
+        files = sorted(target.rglob("*.py")) if target.is_dir() else [target]
+        assert files, f"{relative_path} matched no source files"
+        source = "".join(path.read_text(encoding="utf-8") for path in files)
         for call in required_calls:
             assert source.count(call) == 1, f"{relative_path} must contain exactly one {call}"
 

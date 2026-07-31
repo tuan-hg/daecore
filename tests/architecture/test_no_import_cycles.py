@@ -39,6 +39,16 @@ BASELINE_COMPONENTS = (
         'daecore.cli.backup_commands',
         'daecore.cli.context_binding_commands',
         'daecore.cli.daemon_commands',
+        # The daemon_commands package (R5.2 split): the facade plus the
+        # submodules with module-level edges back into daecore.cli
+        # (status/doctor import exit_codes+machine; lifecycle imports
+        # exit_codes; serve imports data+exit_codes). `key_cache` and
+        # `services` deliberately stay OUT of the ring — no daecore.cli
+        # imports survive in them.
+        'daecore.cli.daemon_commands.doctor',
+        'daecore.cli.daemon_commands.lifecycle',
+        'daecore.cli.daemon_commands.serve',
+        'daecore.cli.daemon_commands.status',
         'daecore.cli.discover_commands',
         'daecore.cli.event_commands',
         'daecore.cli.forget_commands',
@@ -46,6 +56,15 @@ BASELINE_COMPONENTS = (
         'daecore.cli.inspect_commands',
         'daecore.cli.maintenance_commands',
         'daecore.cli.memory_commands',
+        # The memory_commands package (R5.3 split): the facade plus every
+        # domain module — all five keep module-level edges back into
+        # daecore.cli (data/exit_codes/machine/common; golden also imports
+        # retrieval_commands for _query_variant_pairs).
+        'daecore.cli.memory_commands.common',
+        'daecore.cli.memory_commands.golden',
+        'daecore.cli.memory_commands.inventory',
+        'daecore.cli.memory_commands.reclassify',
+        'daecore.cli.memory_commands.verbs',
         'daecore.cli.native_import_commands',
         # The parser package (R5.1 split): the facade plus the submodules with
         # module-level edges back into daecore.cli (suggest/dispatch import

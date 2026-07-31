@@ -18,7 +18,7 @@ Policies (kind -> what is pruned and when):
   reclassify_backup
       Family retention over the backup sets ``daecore memory reclassify``
       (memory/facet_restamp.py:backup_store, called from
-      cli/memory_commands.py:cmd_reclassify) leaves behind.
+      cli/memory_commands/reclassify.py:cmd_reclassify) leaves behind.
       A reclassify run gets its own ``reclassify-<UTC stamp>`` directory
       under ``<home>/backups/``. The family keeps the newest set unconditionally, keeps
       the 2nd/3rd newest unless they are more than 30 days old, and always

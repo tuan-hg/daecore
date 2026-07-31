@@ -105,18 +105,21 @@ class ScannerFlagPersistenceTests:
 class WarmupNonBlockingTests:
     def test_cli_source_spawns_warmup_on_thread(self):
         """The delegated serve lifecycle hands warmup to a daemon thread."""
-        src = (ROOT / 'src' / 'daecore' / 'cli' / 'daemon_commands.py').read_text(encoding='utf-8')
-        start = src.find('def _cmd_serve_with_lifecycle_lease(')
-        assert start >= 0
-        end = src.find('\ndef ', start + 1)
-        body = src[start:end] if end > 0 else src[start:]
+        import inspect
 
-        assert 'target=_preflight_warmup' in body, (
+        from daecore.cli import daemon_commands
+
+        body = inspect.getsource(daemon_commands._cmd_serve_with_lifecycle_lease)
+
+        assert 'target=_pkg._preflight_warmup' in body, (
             'the serve lifecycle must hand warmup to a background thread so a cold '
             'model load cannot exceed the launcher readiness budget'
         )
         direct_call_lines = [
             ln for ln in body.splitlines()
-            if ln.strip().startswith(('_preflight_warmup(', '_preflight_embed_warmup('))
+            if ln.strip().startswith((
+                '_preflight_warmup(', '_preflight_embed_warmup(',
+                '_pkg._preflight_warmup(', '_pkg._preflight_embed_warmup(',
+            ))
         ]
         assert not direct_call_lines
