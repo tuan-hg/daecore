@@ -355,7 +355,7 @@
 "tests/memory/test_mirror_fade_exemption.py": 168,
 "tests/memory/test_mirror_reconcile.py": 86,
 "tests/memory/test_monotonic_observed_at.py": 179,
-"tests/memory/test_native_import.py": 1307,
+"tests/memory/test_native_import.py": 1373,
 "tests/memory/test_near_dup_dedup.py": 334,
 "tests/memory/test_near_dup_shadow_capture.py": 724,
 "tests/memory/test_projection_outbox.py": 487,

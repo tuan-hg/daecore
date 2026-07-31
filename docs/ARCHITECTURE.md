@@ -110,7 +110,7 @@ Placement rules:
 Documented exceptions:
 
 - `memory ⇄ inference` is a deliberate two-package pair —
-  `memory/native_import.py` warms the write classifier while
+  `memory/native_import/` warms the write classifier while
   `inference/comprehension_classifier.py` reads `CLASSIFIER_FACETS` from
   memory's coordinate schema. Breaking the cycle requires extracting the
   facet constants; until then both halves are pinned in the table.

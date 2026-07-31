@@ -568,6 +568,72 @@ def test_consent_routes_do_not_scan_native_source_trees(tmp_path, monkeypatch):
     ]
 
 
+def test_refresh_reaches_a_scan_seam_patched_on_the_package(tmp_path, monkeypatch):
+    """The scan seam must intercept through the package at call time.
+
+    A de-routed bare-name call inside `intake` would still scan correctly but
+    bypass a package-level patch, silently un-patching every test that swaps
+    the scanner out — so the interception itself is the asserted behavior.
+    """
+    from daecore.memory import native_import as ni
+
+    scans: list[tuple[Path, str]] = []
+
+    def fake_scan(path, kind):
+        scans.append((path, kind))
+        return [], False
+
+    monkeypatch.setattr(ni, '_scan_importable_files', fake_scan)
+    source = ni.NativeMemorySource(
+        kind=SOURCE_CODEX,
+        path=tmp_path / 'memories',
+        files=(),
+        consent_key='codex',
+    )
+
+    refreshed = ni.refresh_native_memory_source(source)
+
+    assert scans == [(tmp_path / 'memories', SOURCE_CODEX)]
+    assert refreshed.files == ()
+    assert refreshed.readable is False
+
+
+def test_consent_write_guard_acquires_the_package_lock_object(tmp_path, monkeypatch):
+    """The write guard must serialize on the package-level lock at call time.
+
+    Cross-module lock identity is a concurrency invariant: a module-local or
+    freshly created lock would still satisfy every functional test while
+    letting two writers interleave, so acquisition of the shared package
+    object is the asserted behavior.
+    """
+    import threading
+
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    (fake_home / '.daecore').mkdir()
+
+    class RecordingLock:
+        def __init__(self):
+            self.entered = 0
+            self._lock = threading.RLock()
+
+        def __enter__(self):
+            self.entered += 1
+            return self._lock.__enter__()
+
+        def __exit__(self, *exc):
+            return self._lock.__exit__(*exc)
+
+    recorder = RecordingLock()
+    monkeypatch.setattr(ni, '_CONSENT_WRITE_LOCK', recorder)
+
+    with ni._consent_write_guard():
+        pass
+
+    assert recorder.entered == 1, 'guard did not serialize on the package lock'
+
+
 def test_resync_reestablishes_a_dormant_record_with_an_unchanged_source(
     tmp_path, monkeypatch,
 ):
