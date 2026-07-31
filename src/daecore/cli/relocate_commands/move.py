@@ -32,11 +32,8 @@ Each step is fenced behind a module-level helper so tests can
 monkeypatch the daemon-stop / restart machinery without spinning up a
 real process.
 """
-
 from __future__ import annotations
 
-import filecmp
-import hashlib
 import json
 import os
 import shutil
@@ -57,7 +54,6 @@ from daecore.cli.relocation_state import (
     RelocationResidual,
     RelocationStateError,
     classify_relocation_residual,
-    copy_relocation_payload,
     normalize_relocation_path,
     payload_tree_sha256,
     publish_final_receipt,
@@ -66,12 +62,13 @@ from daecore.cli.relocation_state import (
     read_relocation_marker,
     relocation_paths_equal,
     relocation_staging_path,
-    remove_relocation_residual,
 )
 from daecore.paths import home as daecore_home
-from daecore.storage.fs_safety import invalidate_path, probe_path_safety
+from daecore.storage.fs_safety import invalidate_path
 
 _DAEMON_STOP_TIMEOUT = 5.0
+
+
 _DAEMON_POLL_INTERVAL = 0.1
 
 
@@ -118,6 +115,7 @@ class RelocateResult:
 
 
 def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
+    import daecore.cli.relocate_commands as _pkg
     source = normalize_relocation_path(source)
     target = normalize_relocation_path(target)
     source_final = source.resolve(strict=False)
@@ -174,7 +172,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             action_hint="Preserve the target and inspect its relocation state.",
         )
     probe_target = target.parent if residual and residual.location == "target" else target
-    verdict = probe_path_safety(probe_target)
+    verdict = _pkg.probe_path_safety(probe_target)
     if verdict.status != "safe":
         return RelocatePlan(
             source=source,
@@ -500,7 +498,8 @@ def relocate_home(
         the backup's retired marker so a crashed move's backup binds to
         the exact operation that made it.
     """
-    plan = plan_relocate_home(source, target)
+    import daecore.cli.relocate_commands as _pkg
+    plan = _pkg.plan_relocate_home(source, target)
     if not plan.allowed:
         return RelocateResult(plan.source, plan.target, False, dry_run, plan.reason)
     if dry_run:
@@ -548,7 +547,7 @@ def relocate_home(
         before_move()
     target.parent.mkdir(parents=True, exist_ok=True)
     if plan.residual is not None:
-        remove_relocation_residual(
+        _pkg.remove_relocation_residual(
             plan.residual,
             source=source,
             target=target,
@@ -560,7 +559,7 @@ def relocate_home(
 
     move_journal_id = journal_id or uuid.uuid4().hex
     staging = relocation_staging_path(target)
-    same_filesystem = _same_filesystem(source, target.parent)
+    same_filesystem = _pkg._same_filesystem(source, target.parent)
     if same_filesystem:
         publish_relocation_marker(
             source,
@@ -584,7 +583,7 @@ def relocate_home(
             payload_sha256=None,
         )
         source_payload_sha256 = payload_tree_sha256(source)
-        copy_relocation_payload(source, staging)
+        _pkg.copy_relocation_payload(source, staging)
         staged_payload_sha256 = payload_tree_sha256(staging)
         if staged_payload_sha256 != source_payload_sha256:
             raise RelocationStateError("relocation staging payload does not match the source")
@@ -656,6 +655,7 @@ def _maintenance_recovery_pending() -> bool:
 
 
 def cmd_relocate_home(args) -> int:
+    import daecore.cli.relocate_commands as _pkg
     source = normalize_relocation_path(Path(args.from_path) if args.from_path else daecore_home())
     target = normalize_relocation_path(Path(args.to))
     update_profile = bool(getattr(args, "update_profile", False))
@@ -664,13 +664,13 @@ def cmd_relocate_home(args) -> int:
 
     def execute() -> RelocateResult:
         if dry_run:
-            return relocate_home(
+            return _pkg.relocate_home(
                 source,
                 target,
                 dry_run=True,
                 update_profile=update_profile,
             )
-        return _relocate_home_fenced(
+        return _pkg._relocate_home_fenced(
             source,
             target,
             update_profile=update_profile,
@@ -705,7 +705,7 @@ def cmd_relocate_home(args) -> int:
         return 0 if result.moved or result.dry_run else 1
 
     with term.lifecycle("daecore store relocate", stream=sys.stdout) as flow:
-        plan = plan_relocate_home(source, target)
+        plan = _pkg.plan_relocate_home(source, target)
         flow.stage(
             "resolved",
             "Resolved relocation plan",
@@ -822,6 +822,7 @@ def _relocate_home_fenced(
     *,
     update_profile: bool,
 ) -> RelocateResult:
+    import daecore.cli.relocate_commands as _pkg
     from daecore.daemon.maintenance.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.operations.runtime import domain_operation_scope
@@ -863,7 +864,7 @@ def _relocate_home_fenced(
                 cutover_started = True
 
             try:
-                result = relocate_home(
+                result = _pkg.relocate_home(
                     source,
                     target,
                     dry_run=False,
@@ -913,656 +914,13 @@ def _relocate_home_fenced(
                     "superseded_relocation_journal_id": result.superseded_journal_id,
                 }
             )
-            profile_updated = _update_shell_profile(target) if update_profile else False
+            profile_updated = _pkg._update_shell_profile(target) if update_profile else False
             daemon_restarted = False
             if daemon_was_running and not (target / "disabled").is_file():
-                daemon_restarted = restart_daemon(target)
+                daemon_restarted = _pkg.restart_daemon(target)
             return replace(
                 result,
                 daemon_stopped=daemon_was_running,
                 daemon_restarted=daemon_restarted,
                 profile_updated=profile_updated,
             )
-
-
-def _journal_bound_backups(source: Path, journal_id: str) -> list[Path]:
-    """Backups next to ``source`` whose retired marker binds this journal."""
-    matches: list[Path] = []
-    for candidate in sorted(source.parent.glob(f"{source.name}.backup-*")):
-        marker = candidate / "daecore.retired.json"
-        if not candidate.is_dir() or not marker.is_file():
-            continue
-        try:
-            payload = json.loads(marker.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            continue
-        if (
-            isinstance(payload, dict)
-            and payload.get("reason") == "relocate-backup"
-            and payload.get("journal_id") == journal_id
-            and isinstance(payload.get("source"), str)
-            and relocation_paths_equal(payload["source"], source)
-        ):
-            matches.append(candidate)
-    return matches
-
-
-@dataclass(frozen=True)
-class _RelocationRecoveryTarget:
-    location: str
-    path: Path | None
-    payload_sha256: str | None
-    needs_inert_marker: bool
-    preserve: bool = False
-
-    def evidence_dict(self) -> dict[str, object]:
-        return {
-            "location": self.location,
-            "payload_sha256": self.payload_sha256,
-            "disposition": (
-                "absent" if self.path is None else "preserve" if self.preserve else "remove"
-            ),
-        }
-
-
-def _relocation_preserved_path(target: Path, journal_id: str, location: str) -> Path:
-    return target.parent / (f".{target.name}.daecore-relocate-preserved-{journal_id}-{location}")
-
-
-def _backup_relocation_target(
-    backup: Path,
-    *,
-    source: Path,
-    journal_id: str,
-) -> Path:
-    from daecore.operations.recovery import OperationRecoveryError
-
-    try:
-        value = json.loads((backup / "daecore.retired.json").read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise OperationRecoveryError("relocation recovery backup marker is unreadable") from exc
-    target = value.get("target") if isinstance(value, dict) else None
-    if (
-        not isinstance(value, dict)
-        or value.get("reason") != "relocate-backup"
-        or not isinstance(value.get("source"), str)
-        or not relocation_paths_equal(value["source"], source)
-        or value.get("journal_id") != journal_id
-        or not isinstance(target, str)
-        or not target
-    ):
-        raise OperationRecoveryError("relocation recovery backup marker is invalid")
-    return normalize_relocation_path(Path(target))
-
-
-def _legacy_receipt_matches(target: Path, source: Path) -> bool:
-    """Validate an older unsealed relocation receipt when one is present."""
-    from daecore.operations.recovery import OperationRecoveryError
-
-    path = target / "relocation.json"
-    try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
-        return False
-    except OSError as exc:
-        raise OperationRecoveryError("relocation target receipt is unreadable") from exc
-    try:
-        value = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
-        raise OperationRecoveryError("relocation target receipt is corrupt") from exc
-    if not isinstance(value, dict):
-        raise OperationRecoveryError("relocation target receipt is invalid")
-    if value.get("schema_version") == 1:
-        return False
-    if (
-        not isinstance(value.get("source"), str)
-        or not isinstance(value.get("target"), str)
-        or not relocation_paths_equal(value["source"], source)
-        or not relocation_paths_equal(value["target"], target)
-    ):
-        raise OperationRecoveryError("legacy relocation target receipt belongs to another move")
-    return True
-
-
-def _target_payload_is_subset_of_backup(
-    backup: Path,
-    target_path: Path,
-    *,
-    error,
-) -> bool:
-    from daecore.operations.rollback_snapshot import tree_snapshot_entries
-
-    excluded = {"daecore.retired.json", "relocation.json"}
-    backup_entries = {
-        entry.relative_path: entry
-        for entry in tree_snapshot_entries(
-            backup,
-            label="relocation backup payload",
-            error=error,
-            excluded_relative_paths=excluded,
-            allow_empty=True,
-        )
-    }
-    target_entries = tree_snapshot_entries(
-        target_path,
-        label="relocation target payload",
-        error=error,
-        excluded_relative_paths=excluded,
-        allow_empty=True,
-    )
-    return all(backup_entries.get(entry.relative_path) == entry for entry in target_entries)
-
-
-def _recovery_target_state(
-    backup: Path,
-    *,
-    source: Path,
-    journal_id: str,
-) -> _RelocationRecoveryTarget:
-    from daecore.operations.recovery import OperationRecoveryError
-
-    target = _backup_relocation_target(
-        backup,
-        source=source,
-        journal_id=journal_id,
-    )
-    staging = relocation_staging_path(target)
-    present: list[tuple[str, Path, bool]] = []
-    for location, path in (("staging", staging), ("target", target)):
-        preserved = _relocation_preserved_path(target, journal_id, location)
-        original_present = os.path.lexists(path)
-        preserved_present = os.path.lexists(preserved)
-        if original_present and preserved_present:
-            raise OperationRecoveryError(
-                f"relocation recovery found both live and preserved {location} state"
-            )
-        if original_present:
-            present.append((location, path, False))
-        elif preserved_present:
-            present.append((location, preserved, True))
-    if len(present) > 1:
-        raise OperationRecoveryError("relocation recovery found multiple target-side copies")
-    if not present:
-        return _RelocationRecoveryTarget("absent", None, None, False)
-
-    location, path, already_preserved = present[0]
-    if already_preserved:
-        return _RelocationRecoveryTarget(
-            location,
-            path,
-            None,
-            False,
-            preserve=True,
-        )
-    if path.is_symlink() or not path.is_dir():
-        return _RelocationRecoveryTarget(
-            location,
-            path,
-            None,
-            False,
-            preserve=True,
-        )
-
-    try:
-        marker = read_relocation_marker(path)
-        payload_sha256 = payload_tree_sha256(path)
-        payload_subset = _target_payload_is_subset_of_backup(
-            backup,
-            path,
-            error=OperationRecoveryError,
-        )
-    except (OperationRecoveryError, RelocationStateError, OSError):
-        return _RelocationRecoveryTarget(
-            location,
-            path,
-            None,
-            False,
-            preserve=True,
-        )
-
-    if marker is not None:
-        if (
-            not relocation_paths_equal(marker.source, source)
-            or not relocation_paths_equal(marker.target, target)
-            or marker.journal_id != journal_id
-        ):
-            raise OperationRecoveryError("relocation target marker belongs to another operation")
-        if marker.payload_sha256 is not None and marker.payload_sha256 != payload_sha256:
-            return _RelocationRecoveryTarget(
-                location,
-                path,
-                None,
-                False,
-                preserve=True,
-            )
-        receipt_path = path / "relocation.json"
-        if receipt_path.exists():
-            try:
-                value = json.loads(receipt_path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeError, json.JSONDecodeError):
-                return _RelocationRecoveryTarget(
-                    location,
-                    path,
-                    None,
-                    False,
-                    preserve=True,
-                )
-            if isinstance(value, dict) and value.get("schema_version") == 1:
-                try:
-                    receipt = read_final_receipt(path)
-                except RelocationStateError:
-                    return _RelocationRecoveryTarget(
-                        location,
-                        path,
-                        None,
-                        False,
-                        preserve=True,
-                    )
-                if receipt is None or (
-                    not relocation_paths_equal(receipt.source, source)
-                    or not relocation_paths_equal(receipt.target, target)
-                    or receipt.journal_id != journal_id
-                    or receipt.payload_sha256 != payload_sha256
-                ):
-                    return _RelocationRecoveryTarget(
-                        location,
-                        path,
-                        None,
-                        False,
-                        preserve=True,
-                    )
-            else:
-                try:
-                    _legacy_receipt_matches(path, source)
-                except OperationRecoveryError:
-                    return _RelocationRecoveryTarget(
-                        location,
-                        path,
-                        None,
-                        False,
-                        preserve=True,
-                    )
-        return _RelocationRecoveryTarget(
-            location,
-            path,
-            payload_sha256 if payload_subset else None,
-            False,
-            preserve=not payload_subset,
-        )
-
-    receipt = None
-    receipt_path = path / "relocation.json"
-    if receipt_path.exists():
-        try:
-            value = json.loads(receipt_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            return _RelocationRecoveryTarget(
-                location,
-                path,
-                None,
-                False,
-                preserve=True,
-            )
-        if isinstance(value, dict) and value.get("schema_version") == 1:
-            try:
-                receipt = read_final_receipt(path)
-            except RelocationStateError:
-                return _RelocationRecoveryTarget(
-                    location,
-                    path,
-                    None,
-                    False,
-                    preserve=True,
-                )
-        else:
-            try:
-                _legacy_receipt_matches(path, source)
-            except OperationRecoveryError:
-                return _RelocationRecoveryTarget(
-                    location,
-                    path,
-                    None,
-                    False,
-                    preserve=True,
-                )
-
-    if receipt is not None:
-        if (
-            not relocation_paths_equal(receipt.source, source)
-            or not relocation_paths_equal(receipt.target, target)
-            or receipt.journal_id != journal_id
-            or receipt.payload_sha256 != payload_sha256
-        ):
-            return _RelocationRecoveryTarget(
-                location,
-                path,
-                None,
-                False,
-                preserve=True,
-            )
-    return _RelocationRecoveryTarget(
-        location,
-        path,
-        payload_sha256 if payload_subset else None,
-        payload_subset,
-        preserve=not payload_subset,
-    )
-
-
-def _relocation_recovery_artifact(
-    backup: Path,
-    *,
-    source: Path,
-    journal_id: str,
-    rollback_family,
-) -> tuple[str, _RelocationRecoveryTarget]:
-    backup_sha256 = rollback_family.snapshot_sha256(backup)
-    target_state = _recovery_target_state(
-        backup,
-        source=source,
-        journal_id=journal_id,
-    )
-    encoded = json.dumps(
-        {
-            "schema_version": 1,
-            "backup_sha256": backup_sha256,
-            "target": target_state.evidence_dict(),
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=True,
-    ).encode("ascii")
-    return hashlib.sha256(encoded).hexdigest(), target_state
-
-
-def _restore_backup_if_absent(backup: Path, source: Path) -> None:
-    """Restore missing backup paths and refuse any divergent survivor.
-
-    The fence barred writers between the identity freeze and the backup
-    copy. A path present on both sides must therefore still match exactly;
-    silently retaining anything else would reopen a state not represented by
-    the sealed backup. The retired marker names the BACKUP as inert and must
-    not travel into the restored live home.
-    """
-    for path in sorted(backup.rglob("*")):
-        relative = path.relative_to(backup)
-        if relative.parts[0] == "daecore.retired.json":
-            continue
-        destination = source / relative
-        destination_present = os.path.lexists(destination)
-        if path.is_symlink():
-            target = os.readlink(path)
-            if destination_present:
-                if not destination.is_symlink() or os.readlink(destination) != target:
-                    raise RuntimeError(
-                        f"relocation recovery path conflicts with the sealed backup: {relative}"
-                    )
-                continue
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            os.symlink(target, destination, target_is_directory=path.is_dir())
-            continue
-        if path.is_dir():
-            if destination_present:
-                if destination.is_symlink() or not destination.is_dir():
-                    raise RuntimeError(
-                        f"relocation recovery path conflicts with the sealed backup: {relative}"
-                    )
-                continue
-            destination.mkdir(parents=True, exist_ok=True)
-            continue
-        if not path.is_file():
-            raise RuntimeError(
-                f"relocation recovery snapshot contains an unsupported path: {relative}"
-            )
-        if destination_present:
-            if (
-                destination.is_symlink()
-                or not destination.is_file()
-                or not filecmp.cmp(path, destination, shallow=False)
-            ):
-                raise RuntimeError(
-                    f"relocation recovery path conflicts with the sealed backup: {relative}"
-                )
-            continue
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, destination)
-
-
-def _reactivate_restored_source(
-    source: Path,
-    *,
-    target: Path,
-    journal_id: str,
-) -> None:
-    """Remove only the exact relocation marker owned by this rollback."""
-    marker = source / "daecore.retired.json"
-    if not marker.exists():
-        return
-    record = read_relocation_marker(source)
-    if (
-        record is None
-        or record.journal_id != journal_id
-        or not relocation_paths_equal(record.source, source)
-        or not relocation_paths_equal(record.target, target)
-    ):
-        raise RuntimeError("relocation recovery source marker belongs to another operation")
-    marker.unlink()
-    invalidate_path(source)
-
-
-class _HomeRelocationRecoveryAdapter:
-    """Restore the journal-bound pre-move backup of an interrupted relocate.
-
-    A crash mid-move leaves the current home matching neither the frozen
-    pre-move nor the selected post-move identity. The pre-move backup and
-    exact target-side payload are the durable evidence. Apply makes any
-    surviving target inert before restoring the source; finalize rechecks
-    both artifacts and removes the owned residual before reopening.
-    """
-
-    @staticmethod
-    def _rollback_family():
-        from daecore.operations.recovery import OperationRecoveryError
-        from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
-
-        return RollbackSnapshotFamily(
-            label="relocation",
-            operation_type="daecore.cli.store.relocate.apply",
-            error=OperationRecoveryError,
-        )
-
-    @staticmethod
-    def _bound_backup(config, request) -> Path:
-        from daecore.operations.recovery import OperationRecoveryError
-
-        source_root = getattr(config, "repo_root", None)
-        if source_root is None:
-            raise OperationRecoveryError(
-                "relocation recovery requires the relocation identity config"
-            )
-        source = Path(source_root)
-        backups = _journal_bound_backups(source, request.journal_id)
-        if len(backups) != 1:
-            raise OperationRecoveryError(
-                "relocation recovery requires exactly one journal-bound "
-                f"pre-move backup next to {source}; found {len(backups)} — "
-                "restore the pre-move backup manually if the marker was lost"
-            )
-        return backups[0]
-
-    @classmethod
-    def inspect(cls, config, request):
-        from daecore.operations.recovery import (
-            OperationRecoveryError,
-            OperationRecoveryPlan,
-        )
-
-        if (
-            request.operation_type != "daecore.cli.store.relocate.apply"
-            or request.journal_kind != "home-relocation-v1"
-        ):
-            raise OperationRecoveryError("home relocation recovery lineage is invalid")
-        backup = cls._bound_backup(config, request)
-        source = Path(config.repo_root)
-        artifact_sha256, target_state = _relocation_recovery_artifact(
-            backup,
-            source=source,
-            journal_id=request.journal_id,
-            rollback_family=cls._rollback_family(),
-        )
-        if target_state.preserve:
-            target = _backup_relocation_target(
-                backup,
-                source=source,
-                journal_id=request.journal_id,
-            )
-            preserved = _relocation_preserved_path(
-                target,
-                request.journal_id,
-                target_state.location,
-            )
-            reason = (
-                "target-side state not represented by the sealed backup will "
-                f"be preserved at {preserved} before rollback"
-            )
-        else:
-            reason = (
-                "the journal-bound pre-move backup and target-side state prove "
-                "one safe rollback to the sealed entry identity"
-            )
-        return OperationRecoveryPlan(
-            request=request,
-            disposition="roll_back",
-            resume_phase="rollback",
-            expected_identity_sha256=request.frozen_identity_sha256,
-            artifact_sha256=artifact_sha256,
-            reason=reason,
-        )
-
-    @classmethod
-    def apply(cls, config, plan, *, operation_context) -> None:
-        from daecore.operations.contract import Authority, Effect
-        from daecore.operations.errors import OperationAuthorityError
-        from daecore.operations.recovery import OperationRecoveryError
-
-        if operation_context.descriptor.operation_type != plan.request.operation_type:
-            raise OperationRecoveryError(
-                "home relocation recovery context belongs to another operation"
-            )
-        try:
-            operation_context.require(Authority.CONFIGURATION, Effect.REPLACE)
-            operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
-            operation_context.require(
-                Authority.RECOVERY_ARTIFACT,
-                Effect.MUTATE,
-            )
-            backup = cls._bound_backup(config, plan.request)
-            source = Path(config.repo_root)
-            target = _backup_relocation_target(
-                backup,
-                source=source,
-                journal_id=plan.request.journal_id,
-            )
-            artifact_sha256, target_state = _relocation_recovery_artifact(
-                backup,
-                source=source,
-                journal_id=plan.request.journal_id,
-                rollback_family=cls._rollback_family(),
-            )
-            if artifact_sha256 != plan.artifact_sha256:
-                raise OperationRecoveryError(
-                    "the relocation recovery evidence changed after adjudication"
-                )
-            if target_state.preserve:
-                if target_state.path is None:
-                    raise OperationRecoveryError("relocation target evidence is incomplete")
-                preserved = _relocation_preserved_path(
-                    target,
-                    plan.request.journal_id,
-                    target_state.location,
-                )
-                if target_state.path != preserved:
-                    if os.path.lexists(preserved):
-                        raise OperationRecoveryError(
-                            "relocation preserved-target path is already occupied"
-                        )
-                    os.replace(target_state.path, preserved)
-            elif target_state.needs_inert_marker:
-                if target_state.path is None or target_state.payload_sha256 is None:
-                    raise OperationRecoveryError("relocation target evidence is incomplete")
-                publish_relocation_marker(
-                    target_state.path,
-                    source=source,
-                    target=target,
-                    journal_id=plan.request.journal_id,
-                    state="residual",
-                    payload_sha256=target_state.payload_sha256,
-                )
-            source.mkdir(parents=True, exist_ok=True)
-            from daecore.memory.access_lock import store_access
-
-            with store_access(source, operation="store relocate recovery"):
-                _restore_backup_if_absent(backup, source)
-                _reactivate_restored_source(
-                    source,
-                    target=target,
-                    journal_id=plan.request.journal_id,
-                )
-        except (OperationAuthorityError, OSError, RuntimeError) as exc:
-            raise OperationRecoveryError(
-                f"home relocation rollback could not be applied: {exc}"
-            ) from exc
-
-    @classmethod
-    def finalize(cls, config, plan, *, operation_context) -> None:
-        from daecore.operations.contract import Authority, Effect
-        from daecore.operations.errors import OperationAuthorityError
-        from daecore.operations.recovery import OperationRecoveryError
-
-        try:
-            operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
-            backup = cls._bound_backup(config, plan.request)
-            source = Path(config.repo_root)
-            artifact_sha256, target_state = _relocation_recovery_artifact(
-                backup,
-                source=source,
-                journal_id=plan.request.journal_id,
-                rollback_family=cls._rollback_family(),
-            )
-            if artifact_sha256 != plan.artifact_sha256:
-                raise OperationRecoveryError(
-                    "the relocation recovery evidence changed before finalize"
-                )
-            if target_state.path is not None and not target_state.preserve:
-                target = _backup_relocation_target(
-                    backup,
-                    source=source,
-                    journal_id=plan.request.journal_id,
-                )
-                residual = classify_relocation_residual(source, target)
-                if residual is None or residual.path != target_state.path:
-                    raise OperationRecoveryError("relocation target is not inert at finalize")
-                remove_relocation_residual(
-                    residual,
-                    source=source,
-                    target=target,
-                )
-        except (OperationAuthorityError, OSError, RuntimeError) as exc:
-            raise OperationRecoveryError(
-                f"home relocation rollback could not be finalized: {exc}"
-            ) from exc
-
-
-HOME_RELOCATION_RECOVERY_ADAPTER = _HomeRelocationRecoveryAdapter()
-
-
-__all__ = [
-    "HOME_RELOCATION_RECOVERY_ADAPTER",
-    "RelocatePlan",
-    "RelocateResult",
-    "cmd_relocate_home",
-    "plan_relocate_home",
-    "relocate_home",
-    "restart_daemon",
-    "stop_daemon",
-]

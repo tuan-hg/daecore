@@ -195,8 +195,8 @@ def _base_python_executable() -> str | None:
     ExecutablePath lives under the venv root, so a venv-launched relay is swept
     mid-update and the host does not auto-reconnect. The venv's base interpreter
     (``sys._base_executable`` / ``base_prefix``) lives outside the venv, so it
-    survives the sweep. Mirrors ``update_commands._base_python`` -- the detached
-    updater already runs under that interpreter successfully.
+    survives the sweep -- the detached updater already runs under that
+    interpreter successfully.
 
     Returns None when the runtime is not a venv (base == prefix) or the base
     interpreter cannot be located; the caller then falls back to the venv

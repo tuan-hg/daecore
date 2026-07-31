@@ -795,7 +795,7 @@ def test_runtime_hosts_json_remains_plain_pipe_safe_data(monkeypatch, capsys):
 def test_batch_owned_modules_have_no_direct_output_calls():
     repo_root = Path(__file__).resolve().parents[2]
     owned = (
-        "retrieval_commands.py",
+        "retrieval_commands",
         "explain_commands.py",
         "inspect_commands.py",
         "discover_commands.py",
@@ -806,21 +806,29 @@ def test_batch_owned_modules_have_no_direct_output_calls():
     offenders = []
     for name in owned:
         path = repo_root / "src" / "daecore" / "cli" / name
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if isinstance(node.func, ast.Name) and node.func.id == "print":
-                offenders.append(f"{name}:{node.lineno}:print")
-            elif isinstance(node.func, ast.Attribute) and node.func.attr == "write":
-                owner = node.func.value
-                if (
-                    isinstance(owner, ast.Attribute)
-                    and isinstance(owner.value, ast.Name)
-                    and owner.value.id == "sys"
-                    and owner.attr in {"stdout", "stderr"}
-                ):
-                    offenders.append(f"{name}:{node.lineno}:sys.{owner.attr}.write")
+        targets = sorted(path.rglob("*.py")) if path.is_dir() else [path]
+        assert targets, f"{name} matched no source files"
+        for target in targets:
+            label = (
+                f"{name}/{target.relative_to(path).as_posix()}"
+                if path.is_dir()
+                else name
+            )
+            tree = ast.parse(target.read_text(encoding="utf-8"), filename=str(target))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                if isinstance(node.func, ast.Name) and node.func.id == "print":
+                    offenders.append(f"{label}:{node.lineno}:print")
+                elif isinstance(node.func, ast.Attribute) and node.func.attr == "write":
+                    owner = node.func.value
+                    if (
+                        isinstance(owner, ast.Attribute)
+                        and isinstance(owner.value, ast.Name)
+                        and owner.value.id == "sys"
+                        and owner.attr in {"stdout", "stderr"}
+                    ):
+                        offenders.append(f"{label}:{node.lineno}:sys.{owner.attr}.write")
     assert not offenders, "direct output calls require classification:\n" + "\n".join(
         offenders
     )

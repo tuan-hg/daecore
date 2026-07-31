@@ -80,8 +80,22 @@ BASELINE_COMPONENTS = (
         'daecore.cli.prune_commands',
         'daecore.cli.reconcile_commands',
         'daecore.cli.relocate_commands',
+        # The relocate_commands package (structure split): the facade plus
+        # `move`, which keeps module-level edges back into daecore.cli
+        # (data/exit_codes/relocation_state). `recovery` deliberately stays
+        # OUT of the ring — its daecore imports (cli.relocation_state,
+        # storage.fs_safety) sit outside the CLI ring, so no cycle forms.
+        'daecore.cli.relocate_commands.move',
         'daecore.cli.restart_commands',
         'daecore.cli.retrieval_commands',
+        # The retrieval_commands package (structure split): the facade plus
+        # all four domain modules — each keeps module-level edges back into
+        # daecore.cli (exit_codes at minimum; search additionally imports
+        # refresh for the shared residency guard).
+        'daecore.cli.retrieval_commands.refresh',
+        'daecore.cli.retrieval_commands.reports',
+        'daecore.cli.retrieval_commands.search',
+        'daecore.cli.retrieval_commands.warm',
         'daecore.cli.setup_commands',
         'daecore.cli.ui_commands',
         'daecore.cli.update_commands',

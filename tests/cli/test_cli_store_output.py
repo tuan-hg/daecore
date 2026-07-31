@@ -28,7 +28,7 @@ _OWNED_MODULES = (
     "forget_commands.py",
     "portable_commands.py",
     "prune_commands.py",
-    "relocate_commands.py",
+    "relocate_commands",
 )
 
 
@@ -38,23 +38,31 @@ def test_owned_store_modules_have_no_direct_output_calls():
     offenders: list[str] = []
     for name in _OWNED_MODULES:
         path = cli_root / name
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if isinstance(node.func, ast.Name) and node.func.id == "print":
-                offenders.append(f"{name}:{node.lineno}:print")
-                continue
-            if not isinstance(node.func, ast.Attribute) or node.func.attr != "write":
-                continue
-            owner = node.func.value
-            if (
-                isinstance(owner, ast.Attribute)
-                and isinstance(owner.value, ast.Name)
-                and owner.value.id == "sys"
-                and owner.attr in {"stdout", "stderr"}
-            ):
-                offenders.append(f"{name}:{node.lineno}:sys.{owner.attr}.write")
+        targets = sorted(path.rglob("*.py")) if path.is_dir() else [path]
+        assert targets, f"{name} matched no source files"
+        for target in targets:
+            label = (
+                f"{name}/{target.relative_to(path).as_posix()}"
+                if path.is_dir()
+                else name
+            )
+            tree = ast.parse(target.read_text(encoding="utf-8"), filename=str(target))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                if isinstance(node.func, ast.Name) and node.func.id == "print":
+                    offenders.append(f"{label}:{node.lineno}:print")
+                    continue
+                if not isinstance(node.func, ast.Attribute) or node.func.attr != "write":
+                    continue
+                owner = node.func.value
+                if (
+                    isinstance(owner, ast.Attribute)
+                    and isinstance(owner.value, ast.Name)
+                    and owner.value.id == "sys"
+                    and owner.attr in {"stdout", "stderr"}
+                ):
+                    offenders.append(f"{label}:{node.lineno}:sys.{owner.attr}.write")
     assert not offenders, "direct output calls require classification:\n" + "\n".join(
         offenders
     )

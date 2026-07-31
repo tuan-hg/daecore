@@ -1,31 +1,13 @@
-"""Retrieval, indexing, warmup, and explain CLI commands."""
+"""The refresh command: index lifecycle, offline rebuild, and recovery."""
 from __future__ import annotations
 
 import os
 import sys
 import time
-from contextlib import nullcontext
-from datetime import UTC
 from pathlib import Path
 
 from daecore import envconf, term
-from daecore.cli import data, exit_codes
-from daecore.cli.common import _load_config
-from daecore.term import format_duration_ms_with_seconds
-
-
-def _query_variant_pairs(model, query_text: str, query_embedding) -> list[tuple[str, object]]:
-    from daecore.retrieval import query_variant_pairs
-
-    return query_variant_pairs(model, query_text, query_embedding)
-
-
-# Snippet window + sentence-boundary truncation. 500 chars gives the
-# user enough context to judge relevance without dumping a wall of text
-# per hit. Cutting at a sentence boundary near the limit keeps the tail
-# readable instead of slicing mid-word.
-_SNIPPET_WINDOW = 500
-_SNIPPET_BOUNDARY_LOOKBACK = 120  # search this far back from cap for a boundary
+from daecore.cli import exit_codes
 
 
 def _approved_install_config_matches(config) -> bool:
@@ -45,10 +27,6 @@ def _approved_install_config_matches(config) -> bool:
         stream=sys.stderr,
     )
     return False
-
-
-def _format_duration_ms(raw: str | float | None) -> str:
-    return format_duration_ms_with_seconds(raw, placeholder='?')
 
 
 def _render_refresh_partial_warnings(
@@ -82,49 +60,6 @@ def _render_refresh_partial_warnings(
     if publication_incomplete or memory_projection_degraded:
         term.fix_hint('daecore refresh --all', stream=sys.stderr)
 
-
-def _truncate_at_sentence_boundary(text: str, max_chars: int = _SNIPPET_WINDOW) -> str:
-    text = (text or '').strip()
-    if len(text) <= max_chars:
-        return text
-    head = text[:max_chars]
-    # Prefer a paragraph break, then sentence-ending punctuation, then a space.
-    cut_window = head[max(0, max_chars - _SNIPPET_BOUNDARY_LOOKBACK):]
-    offset = max_chars - len(cut_window)
-    for boundary in ('\n\n', '. ', '! ', '? ', '\n'):
-        idx = cut_window.rfind(boundary)
-        if idx >= 0:
-            return (head[:offset + idx + len(boundary)]).rstrip() + ' …'
-    # Fallback: last whitespace before the cap.
-    idx = head.rfind(' ')
-    if idx > 0:
-        return head[:idx].rstrip() + ' …'
-    return head + '…'
-
-
-def _format_search_hit(r: dict) -> str:
-    """Render one CLI search result with a date + score + section header.
-
-    Shows both `title` and `section_path` when they're distinct so the
-    user can locate the chunk inside the file. Snippet uses sentence-
-    boundary truncation at 500 chars.
-    """
-    score = r.get('score')
-    score_str = f"{score:.3f}" if isinstance(score, int | float) else "bm25  "
-    date = r.get('date') or '          '  # 10-char placeholder so columns align
-    source = r.get('source', '?')
-    title = r.get('title') or ''
-    section = r.get('section_path') or ''
-    if title and section and title != section:
-        label = f"{title} -- {section}"
-    else:
-        label = title or section or '?'
-    snippet = _truncate_at_sentence_boundary(r.get('text') or '')
-    return (
-        f"\n[{score_str}] {date} ({source}) {label}\n"
-        f"  {r.get('source_path', '?')}\n"
-        f"  {snippet}"
-    )
 
 def _refresh_workspace_root(args) -> Path:
     """Resolve the workspace root `refresh` acts on, mirroring `load_config`'s
@@ -267,6 +202,7 @@ def _cmd_refresh(
     workspace_config_overrides=None,
     registry_override=None,
 ):
+    import daecore.cli.retrieval_commands as _pkg
     from daecore import term
     from daecore.inference.accelerator import accelerator_notice
     cold = bool(getattr(args, 'cold', False))
@@ -294,13 +230,13 @@ def _cmd_refresh(
             _print_no_workspace_registered(stream=sys.stderr)
             return exit_codes.FAILED
     else:
-        if not _require_registered_workspace(args):
+        if not _pkg._require_registered_workspace(args):
             return exit_codes.FAILED
     # `config_override` (the daemon convergence pass) pins this rebuild to the
     # exact config the pass planned against; the operator path passes None and
     # resolves from `args` as before.
-    config = config_override if config_override is not None else _load_config(args)
-    if not _approved_install_config_matches(config):
+    config = config_override if config_override is not None else _pkg._load_config(args)
+    if not _pkg._approved_install_config_matches(config):
         return exit_codes.FAILED
     frozen_inputs = None
     snapshot_path = os.environ.get('DAECORE_INSTALL_REFRESH_SNAPSHOT')
@@ -802,6 +738,7 @@ def _cmd_refresh_offline(
     """
     import uuid
 
+    import daecore.cli.retrieval_commands as _pkg
     from daecore.daemon.maintenance.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
@@ -832,7 +769,7 @@ def _cmd_refresh_offline(
             )
             with fence:
                 try:
-                    result = _run_offline_rebuild(
+                    result = _pkg._run_offline_rebuild(
                         config,
                         fence,
                         reembed_only=reembed_only,
@@ -938,477 +875,3 @@ def _cmd_refresh_offline(
         if memory_projection_degraded or publication_incomplete
         else exit_codes.OK
     )
-
-
-def cmd_search(args):
-    from daecore import storage
-    from daecore.retrieval.indexer import (
-        _index_is_stale,
-        build_index,
-        make_embedder,
-        query_path_providers,
-    )
-    from daecore.retrieval.searcher import SemanticSearcher
-    from daecore.storage.index_generations import index_exists
-
-    config = _load_config(args)
-    db_path = config.index_path
-    if not index_exists(db_path):
-        term.step('fail', 'no index', stream=sys.stderr)
-        term.fix_hint('daecore refresh', stream=sys.stderr)
-        term.summary('search failed', ok=False, stream=sys.stderr)
-        return exit_codes.FAILED
-
-    # Staleness check: source mtimes or config-hash drift since the last
-    # build. Without this the CLI happily searches an out-of-date or
-    # cross-config index. The MCP server has the same check; keeping
-    # CLI in parity prevents the two surfaces from diverging silently.
-    if _index_is_stale(config):
-        if bool(envconf.get('DAECORE_AUTO_REFRESH_ON_STALE')):
-            term.step(
-                'info', 'index is stale',
-                detail='auto-refreshing (DAECORE_AUTO_REFRESH_ON_STALE=1)',
-                stream=sys.stderr,
-            )
-            from daecore.inference.residency import ResidencyEscalationRequired
-
-            try:
-                build_index(config)
-            except ResidencyEscalationRequired as exc:
-                return _refuse_live_residency_escalation(exc)
-        else:
-            term.step(
-                'warn', 'index is stale',
-                detail='search results may be out of date', stream=sys.stderr,
-            )
-            term.fix_hint('daecore refresh', stream=sys.stderr)
-
-    try:
-        searcher = SemanticSearcher(
-            str(db_path),
-            embedder_model=config.embedder_model,
-            reranker_model=config.reranker_model,
-            announce_drift=False,
-        )
-    except storage.SchemaMismatchError as e:
-        term.step('warn', 'index schema mismatch', detail=str(e), stream=sys.stderr)
-        term.fix_hint('daecore refresh', stream=sys.stderr)
-        term.summary('search deferred until the index is rebuilt', ok=False, stream=sys.stderr)
-        return exit_codes.DRIFT
-    try:
-        drift_report = getattr(searcher, 'drift_report', None)
-        degraded = bool(drift_report and drift_report.degraded)
-        if degraded:
-            term.step(
-                'warn', 'index degraded', detail=drift_report.message,
-                stream=sys.stderr,
-            )
-            term.fix_hint('daecore reconcile', stream=sys.stderr)
-
-        model = make_embedder(
-            providers=query_path_providers(),
-            model_id=config.embedder_model,
-        )
-        q_emb = list(model.embed([storage.EMBED_QUERY_PREFIX + args.query]))[0]
-
-        if args.pipeline == 'dense':
-            results = searcher.search(
-                q_emb, source_filter=args.source, threshold=args.threshold,
-                max_results=args.top_k,
-            )
-        else:
-            results = searcher.hybrid_search(
-                args.query, q_emb, source_filter=args.source,
-                top_k=args.top_k, top_n=max(args.top_k * 4, 20),
-                dense_threshold=args.threshold,
-                fusion=config.fusion.mode, alpha=config.fusion.alpha,
-                query_variants=_query_variant_pairs(model, args.query, q_emb),
-            )
-
-        # A dense pool the lane could not serve at full depth silently omits
-        # whatever a source filter would have admitted past the cut, so it is
-        # reported alongside the results rather than left to the result count.
-        # Reported, NOT folded into `degraded`: exit 3 (DRIFT) is contract-
-        # documented as "reconcile-clearable drift", and a corpus-size ceiling
-        # is not something `daecore reconcile` can change — mapping it there
-        # gave every large-corpus search a permanently non-zero exit with no
-        # clearing action.
-        dense_degradation = getattr(searcher, 'dense_degradation', None)
-        if dense_degradation is not None:
-            term.step(
-                'warn', 'dense recall truncated',
-                detail=dense_degradation.message, stream=sys.stderr,
-            )
-
-        if not results:
-            # The default 0.30 threshold is the most common reason a
-            # query returns nothing; suggest the relaxation up front so
-            # the user doesn't have to read the help to diagnose.
-            term.step(
-                'info', 'no matches above threshold',
-                detail=(
-                    'try `--threshold 0.20` to relax the cut, or '
-                    '`--pipeline dense` to skip the BM25-fusion floor'
-                ),
-                stream=sys.stdout,
-            )
-            term.summary('no search matches found', stream=sys.stdout)
-            return exit_codes.DRIFT if degraded else exit_codes.OK
-
-        for r in results:
-            data.emit(_format_search_hit(r))
-        return exit_codes.DRIFT if degraded else exit_codes.OK
-    finally:
-        searcher.close()
-
-
-def cmd_stats(args):
-    from daecore import storage
-    from daecore.retrieval.strategy import (
-        assess_index_scale,
-        describe_strategy,
-        select_index_strategy,
-    )
-
-    config = _load_config(args)
-    profile = storage.read_index_profile(config.index_path)
-    db_path = profile.resolved_index_path
-    if not profile.exists:
-        term.step('fail', 'no index', stream=sys.stderr)
-        term.fix_hint('daecore refresh', stream=sys.stderr)
-        term.summary('stats report failed', ok=False, stream=sys.stderr)
-        return exit_codes.FAILED
-
-    n = profile.chunk_count
-    model = profile.embedder_model
-    dim = profile.embedder_dim
-    schema_version = profile.schema_version
-    config_hash = profile.index_config_hash
-    indexed_at = profile.indexed_at
-    last_index_duration_ms = profile.last_index_duration_ms
-
-    # Show the resolved (config-or-env) reranker, not just the env
-    # default — otherwise a daecore.toml override won't be visible here.
-    meta_rows = [
-        ('generation', str(profile.generation) if profile.generation is not None else 'legacy'),
-        ('chunks', f"{n}"),
-        ('embedder', f"{model} (dim={dim})"),
-        ('index config hash', config_hash or '(unstamped)'),
-        ('reranker', config.reranker_model),
-        ('schema', schema_version),
-    ]
-    if indexed_at:
-        ago = time.time() - float(indexed_at)
-        human = (
-            f"{int(ago)}s ago" if ago < 60 else
-            f"{int(ago/60)}m ago" if ago < 3600 else
-            f"{int(ago/3600)}h ago" if ago < 86400 else
-            f"{int(ago/86400)}d ago"
-        )
-        meta_rows.append(('indexed', human))
-    meta_rows.append(('last index', _format_duration_ms(last_index_duration_ms)))
-
-    term.header("daecore report stats", str(db_path), stream=sys.stdout)
-    term.panel("index", meta_rows, stream=sys.stdout)
-
-    if profile.source_counts:
-        term.header("by source", stream=sys.stdout)
-        for source, count in sorted(
-            profile.source_counts.items(), key=lambda item: (-item[1], item[0])
-        ):
-            term.step('info', source, detail=f"{count}", stream=sys.stdout)
-
-        # Zero chunks but the index file exists — the user ran refresh
-        # but every source resolved to an empty set. Same hint as
-        # cmd_refresh, surfaced here for users who hit `stats` first.
-    if n == 0:
-        term.step(
-            'skip', "0 chunks indexed",
-            detail="`[[sources]]` paths probably match nothing; "
-                   "run `daecore refresh` to see resolved paths and globs",
-            stream=sys.stdout,
-        )
-
-    strategy = select_index_strategy(n)
-    term.header("strategy", str(strategy), stream=sys.stdout)
-    term.step('info', describe_strategy(strategy), stream=sys.stdout)
-    scale = assess_index_scale(n)
-    if scale.notice is not None:
-        term.step('warn', 'scale evidence required', detail=scale.notice, stream=sys.stdout)
-    term.summary('index statistics ready', stream=sys.stdout)
-    return exit_codes.OK
-
-
-def cmd_warm(args, *, config_override=None, connected: bool = False):
-    # Pre-download the resolved (config-or-env) models, not the env-time
-    # defaults — otherwise users with a TOML LoRA config would download
-    # bge-base unnecessarily and never download their LoRA.
-    from daecore import storage, term
-    from daecore.inference.comprehension_classifier import (
-        CLASSIFIER_BUNDLE,
-        _classifier_bundle_dir,
-        _classifier_staged_ok,
-    )
-    from daecore.inference.warm import (
-        models_already_warm,
-        record_warm,
-        warm_classifier,
-        warm_embedder,
-        warm_reranker,
-    )
-    config = config_override if config_override is not None else _load_config(args)
-    if not _approved_install_config_matches(config):
-        return exit_codes.FAILED
-    embedder = config.embedder_model
-    reranker = config.reranker_model
-    # `cmd_setup` runs the same allow-list check that `make_embedder` /
-    # `make_reranker` enforce at runtime. Without it, a user with
-    # `DAECORE_EMBED_MODEL=evil/typosquat` would download a malicious
-    # model at setup time before the runtime guard had a chance to fire.
-    try:
-        storage._check_model_allowed(
-            embedder, storage.ALLOWED_EMBEDDER_MODELS, 'embedder',
-        )
-        storage._check_model_allowed(
-            reranker, storage.ALLOWED_RERANKER_MODELS, 'reranker',
-        )
-    except ValueError as e:
-        term.step('fail', 'model not allowed', detail=str(e), stream=sys.stdout)
-        term.fix_hint('daecore report info', stream=sys.stdout)
-        return exit_codes.FAILED
-    def _classifier_staged() -> bool:
-        try:
-            return _classifier_staged_ok(_classifier_bundle_dir(), CLASSIFIER_BUNDLE)
-        except Exception:  # noqa: BLE001 — an unresolvable bundle dir means "not staged"
-            return False
-
-    # Skip the cold load entirely only when ALL bundles are present. The
-    # classifier is part of "warm" now (the doctor remediation points users
-    # here), so its staged state gates the skip alongside the embedder/reranker
-    # cache — the configured model id is the version key, so a model change
-    # re-warms.
-    emb_rer_warm = models_already_warm(embedder, reranker)
-    clf_staged = _classifier_staged()
-    if emb_rer_warm and clf_staged:
-        if not connected:
-            term.summary('models already warm -- nothing to download', stream=sys.stdout)
-        return exit_codes.OK
-    lifecycle = (
-        nullcontext(None)
-        if connected
-        else term.lifecycle('daecore runtime warm', stream=sys.stdout)
-    )
-    with lifecycle as flow:
-        if flow is not None:
-            flow.stage(
-                'resolved',
-                'Resolve model bundles',
-                detail='embedder + reranker + comprehension classifier',
-            )
-            flow.stage(
-                'preflight',
-                'Validate model allowlist and cache',
-                detail='download only missing approved bundles',
-            )
-        t0 = time.perf_counter()
-        # A cold first warm downloads the model bundle over the network and then
-        # cold-loads it — seconds to minutes with nothing to show. term.task
-        # keeps each blocking download visibly alive.
-        if emb_rer_warm:
-            term.step('skip', 'embedder', detail=f'{embedder} (cached)', stream=sys.stdout)
-            term.step('skip', 'reranker', detail=f'{reranker} (cached)', stream=sys.stdout)
-        else:
-            if flow is not None:
-                flow.stage('apply', 'Warm embedder bundle', detail=str(embedder))
-            with term.task('embedder', stream=sys.stdout) as t:
-                try:
-                    warm_embedder(embedder)
-                    t.stop(detail=str(embedder))
-                except Exception as exc:
-                    t.stop('fail', detail=f'download failed: {exc}')
-                    term.fix_hint('daecore runtime warm', stream=sys.stdout)
-                    if flow is not None:
-                        flow.finish(
-                            'failed',
-                            detail='embedder cache could not be verified',
-                        )
-                    return exit_codes.FAILED
-            if flow is not None:
-                flow.stage('apply', 'Warm reranker bundle', detail=str(reranker))
-            with term.task('reranker', stream=sys.stdout) as t:
-                try:
-                    warm_reranker(reranker)
-                    t.stop(detail=str(reranker))
-                except Exception as exc:
-                    t.stop('fail', detail=f'download failed: {exc}')
-                    term.fix_hint('daecore runtime warm', stream=sys.stdout)
-                    if flow is not None:
-                        flow.finish(
-                            'failed',
-                            detail='reranker cache could not be verified',
-                        )
-                    return exit_codes.FAILED
-            record_warm(embedder, reranker)
-        # Classifier staging is fail-soft: deterministic stamping remains.
-        if clf_staged:
-            term.step(
-                'skip',
-                'classifier',
-                detail='comprehension-classifier (cached)',
-                stream=sys.stdout,
-            )
-        else:
-            if flow is not None:
-                flow.stage(
-                    'apply',
-                    'Warm classifier bundle',
-                    detail='comprehension-classifier',
-                )
-            with term.task('classifier', stream=sys.stdout) as t:
-                warm_classifier(config)
-                if _classifier_staged():
-                    t.stop(detail='comprehension-classifier')
-                else:
-                    t.stop('warn', detail='staging failed; facet stamping degraded')
-                    term.fix_hint('daecore runtime warm', stream=sys.stdout)
-        elapsed = term._fmt_secs(time.perf_counter() - t0)
-        if flow is not None:
-            flow.stage('verify', 'Verify warmed bundles', detail='cache receipts current')
-            flow.finish('complete', detail=f'models cached in {elapsed}')
-        return exit_codes.OK
-
-def cmd_explain(args):
-    """Explain why Daecore retrieved each result for a query."""
-    from daecore.agentic import explain_query, render_explain_markdown
-    from daecore.cli.explain_commands import cmd_explain_memory
-    from daecore.memory import MemoryStore
-
-    config = _load_config(args)
-    if str(args.query).startswith('mem_') and MemoryStore(config).get(args.query) is not None:
-        return cmd_explain_memory(args)
-    try:
-        report = explain_query(
-            config,
-            args.query,
-            source=args.source,
-            top_k=args.top_k,
-            threshold=args.threshold,
-            pipeline=args.pipeline,
-        )
-    except ValueError as e:
-        term.step('fail', 'query cannot be explained', detail=str(e), stream=sys.stderr)
-        term.fix_hint('daecore report explain --help', stream=sys.stderr)
-        return exit_codes.FAILED
-    if args.format != 'json' and report.get('error') == 'index_missing':
-        term.step('fail', 'no index', stream=sys.stderr)
-        term.fix_hint('daecore refresh', stream=sys.stderr)
-        return exit_codes.FAILED
-    if args.format != 'json' and report.get('error') == 'index_schema_mismatch':
-        term.step(
-            'warn', 'index schema mismatch', detail=report.get('detail'),
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore refresh', stream=sys.stderr)
-        return exit_codes.DRIFT
-    if args.format == 'json':
-        data.emit_json(report)
-        if report.get('error') == 'index_schema_mismatch':
-            return exit_codes.DRIFT
-    else:
-        data.emit(render_explain_markdown(report))
-    return 0 if not report.get('error') else 1
-
-
-def cmd_oci_report(args):
-    """Render the coordinate-ranking counterfactual report from the query log."""
-    from datetime import datetime, timedelta
-
-    from daecore.observability.oci_report import (
-        analyze_entries,
-        join_engagement,
-        render_engagement,
-        render_report,
-    )
-    from daecore.observability.query_log import read_entries
-
-    days = max(1, int(getattr(args, 'days', 7) or 7))
-    since = datetime.now(UTC) - timedelta(days=days)
-    entries, _total = read_entries(since=since)
-    tool = getattr(args, 'tool', None)
-    if tool:
-        entries = [e for e in entries if e.get('tool') == tool]
-    stats = analyze_entries(entries)
-    label = f"last {days}d" + (f", tool={tool}" if tool else "")
-    out = render_report(stats, window_label=label)
-
-    if stats['with_layers']:
-        config = _load_config(args)
-
-        def _content_for(chunk_ids):
-            # Fail-soft: the engagement section is an enhancement to the
-            # report, never a dependency — a missing or schema-stale index
-            # must not discard the already-computed stats above.
-            try:
-                from daecore.storage.index_generations import index_exists
-                if not index_exists(config.index_path):
-                    return {}
-                from daecore import storage
-                conn = storage.open_db(str(config.index_path))
-                try:
-                    ids = list(chunk_ids)
-                    found: dict[str, str] = {}
-                    for start in range(0, len(ids), 500):
-                        batch = ids[start:start + 500]
-                        placeholders = ','.join('?' * len(batch))
-                        for row in conn.execute(
-                            f'SELECT id, content FROM chunks WHERE id IN ({placeholders})',
-                            batch,
-                        ):
-                            found[row['id']] = row['content'] or ''
-                    return found
-                finally:
-                    conn.close()
-            except Exception:  # noqa: BLE001
-                return {}
-
-        engagement = join_engagement(entries, _content_for)
-        out += "\n" + "\n".join(render_engagement(engagement))
-
-    data.emit(out)
-    return exit_codes.OK
-
-
-def cmd_routing_report(args):
-    """Render the routing / adoption report from the query log."""
-    from datetime import datetime, timedelta
-
-    from daecore.observability.query_log import read_entries
-    from daecore.observability.routing_report import (
-        build_routing_report,
-        render_routing_report,
-    )
-
-    days = max(0, int(getattr(args, 'days', 0) or 0))
-    since = None
-    label = 'all logged'
-    if days > 0:
-        since = datetime.now(UTC) - timedelta(days=days)
-        label = f'last {days}d'
-    entries, _total = read_entries(since=since)
-    data.emit(render_routing_report(build_routing_report(entries), window_label=label))
-    return exit_codes.OK
-
-
-def cmd_observability_reset(args):
-    """Clear the query log (telemetry reset). Wraps query_log.truncate()."""
-    from daecore.observability.query_log import log_path, truncate
-
-    path = log_path()
-    if truncate():
-        term.summary(f'query log cleared ({path})', stream=sys.stdout)
-        return exit_codes.OK
-    # truncate() already printed the OSError detail to stderr.
-    term.step('fail', 'query log could not be cleared', detail=str(path), stream=sys.stderr)
-    term.fix_hint('daecore doctor', stream=sys.stderr)
-    term.summary('query log reset failed', ok=False, stream=sys.stderr)
-    return exit_codes.FAILED

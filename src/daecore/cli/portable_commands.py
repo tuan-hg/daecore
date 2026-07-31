@@ -1083,17 +1083,6 @@ def _apply_encrypted_import(
     )
 
 
-def _has_existing_projects(daecore_home: Path) -> bool:
-    """Detect any encrypted store artifact under the installation home."""
-    projects_root = daecore_home / 'projects'
-    if not projects_root.is_dir():
-        return False
-    for project_dir in projects_root.iterdir():
-        if (project_dir / 'store.enc').is_file():
-            return True
-    return False
-
-
 def _global_memory_store_exists(daecore_home: Path) -> bool:
     """Return whether the fixed installation-global memory store exists."""
 

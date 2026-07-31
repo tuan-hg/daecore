@@ -157,8 +157,10 @@ class HomeRelocationRecoveryTests:
         config, source, _backup, target = interrupted_move
         plan = ADAPTER.inspect(config, _request())
         real_restore = relocate_commands._restore_backup_if_absent
+        restores: list[Path] = []
 
         def observe_restore(backup: Path, restore_source: Path) -> None:
+            restores.append(backup)
             assert restore_source == source
             marker = read_relocation_marker(target)
             assert marker is not None
@@ -176,6 +178,11 @@ class HomeRelocationRecoveryTests:
             plan,
             operation_context=current_operation_context(),
         )
+
+        # The routed seam must actually fire: a de-routed bare-name call in
+        # recovery.py would still restore correctly but bypass this patch,
+        # leaving every assertion inside the wrapper unexecuted.
+        assert restores, "_restore_backup_if_absent patch was not reached"
 
     def test_recovery_preserves_extra_legacy_target_paths(
         self,

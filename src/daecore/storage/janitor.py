@@ -229,7 +229,7 @@ _QUARANTINED_GENERATION_RE = re.compile(
 
 # ---------------------------------------------------------------------------
 # Cross-platform PID liveness (no signal sent) -- mirrors the convention
-# already used independently in cli/relocate_commands.py,
+# already used independently in cli/relocate_commands/move.py,
 # observability/mcp_connections.py, and scripts/mcp_launcher.py. Each of
 # those modules keeps its own local copy rather than importing a sibling's
 # private helper; this module follows the same established pattern.
