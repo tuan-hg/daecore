@@ -137,3 +137,24 @@ def inspect_memory_record(
             args={'memory_id': memory_id},
         ))
     return payload
+
+
+def record_safety_counts() -> tuple[int, int]:
+    """Return scanner-flagged/unavailable counts from the canonical store."""
+    store = None
+    try:
+        from daecore.config import load_config
+
+        store = MemoryStore(load_config(), create=False)
+        records = store.list_records(include_inactive=True)
+        return (
+            sum(r.metadata.get('scanner_flagged') is True for r in records),
+            sum(r.metadata.get('scanner_unavailable') is True for r in records),
+        )
+    except Exception:  # noqa: BLE001 — install/doctor reporting stays best-effort
+        return 0, 0
+    finally:
+        if store is not None:
+            close = getattr(store.backend, 'close', None)
+            if callable(close):
+                close()

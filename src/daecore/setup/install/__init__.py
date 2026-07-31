@@ -1,0 +1,1517 @@
+"""One-shot bootstrap: `daecore install` runs the full new-workspace flow.
+
+Orchestrates the six individual verbs (init → warm → setup → absorb →
+refresh → doctor) so the repeatable package bootstrap reaches a working,
+agent-wired, indexed workspace with a single workspace command. Each step is
+delegated to the corresponding `cmd_*` handler so power users running
+the verbs individually see the same behaviour.
+
+Idempotent: re-running on an already-configured workspace re-checks
+each step, only acting when something has drifted. Failures in earlier
+steps don't auto-abort later ones — the orchestrator reports a
+summary and exits 1 if any required step failed.
+
+The implementation lives in this package's modules — `planning` (plan
+resolution and validation), `apply` (step runners and apply functions),
+`readiness` (daemon liveness, MCP probe, convergence), `native_memory`
+(store detection, bundle adoption, source intake), and `fs_safety` (path
+safety preflight) — while this `__init__` remains the sole import and
+patch surface: it re-exports every function those modules define, and
+their bodies resolve the patched collaborator seams back through
+`daecore.setup.install` at call time, so patches on those names keep
+intercepting. Helpers outside that seam roster bind module-locally;
+patch the owning module to intercept them.
+"""
+from __future__ import annotations
+
+import argparse
+
+# Module objects reached through this namespace (subprocess.run and time.sleep
+# are patched via ``install.subprocess`` / ``install.time``); the sibling
+# modules import them directly, and mutating the shared module object reaches
+# their call sites too.
+import subprocess  # noqa: F401
+import sys
+import time  # noqa: F401
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from daecore import term
+
+# Patch seam owned by this namespace: the fs-safety module resolves it back
+# through ``daecore.setup.install`` at call time.
+from daecore.setup.fs_probe import write_virtualization_ack  # noqa: F401
+from daecore.setup.install.apply import (  # noqa: F401
+    _append_audit_log,
+    _apply_accelerator_install_plan,
+    _apply_doctor_install_plan,
+    _apply_drift_audit_plan,
+    _apply_init_install_plan,
+    _apply_refresh_install_plan,
+    _apply_refresh_install_plan_inner,
+    _apply_resolved_setup_plan,
+    _apply_warm_install_plan,
+    _apply_workspace_intake_plan,
+    _autofix_orphans,
+    _cleanup_install_refresh_inputs,
+    _confirm_absorb_workspace,
+    _drift_audit,
+    _run_absorb,
+    _run_doctor,
+    _run_init,
+    _run_refresh,
+    _run_setup,
+    _run_step_in_fresh_runtime,
+    _run_warm,
+    _runtime_config_after_intake,
+    _runtime_config_for_registry,
+    _safe_call,
+)
+from daecore.setup.install.fs_safety import (  # noqa: F401
+    _apply_fs_install_plan,
+    _resolve_fs_install_plan,
+    _run_fs_virtualization_preflight,
+    probe_path_safety,
+)
+from daecore.setup.install.native_memory import (  # noqa: F401
+    _adopt_orphaned_bundle,
+    _apply_native_memory_plan,
+    _confirm_native_memory_sources,
+    _detect_and_report_memory_store,
+    _finalize_orphaned_bundle,
+    _print_native_memory_sources,
+    _prompt_native_memory_sources,
+    _resolve_native_memory_plan,
+    _run_native_memory_import,
+)
+from daecore.setup.install.planning import (  # noqa: F401
+    _approve_install_plan,
+    _blocked_install_dependencies,
+    _default_runtime_config,
+    _freeze_install_dependencies,
+    _install_corpus_applicability,
+    _install_setup_unmet_postconditions,
+    _new_discovery_inputs_since_indexed,
+    _orphan_target_filenames,
+    _print_install_plan,
+    _read_path_preimage,
+    _refresh_install_plan_currentness,
+    _resolve_accelerator_install_plan,
+    _resolve_drift_audit_plan,
+    _resolve_init_install_plan,
+    _resolve_runtime_config_plan,
+    _resolve_setup_hosts,
+    _resolve_setup_plan,
+    _resolve_workspace_intake_plan,
+    _validate_init_install_plan,
+    _validate_runtime_config_plan,
+)
+from daecore.setup.install.readiness import (  # noqa: F401
+    _ensure_install_daemon,
+    _install_retry_command,
+    _install_tombstone_for_readiness,
+    _pending_install_reconciliations,
+    _probe_mcp_readiness,
+    _release_uninstall_tombstone_after_readiness,
+    _verify_install_readiness,
+    _wait_for_install_convergence,
+)
+
+# Steps and their default skip flags. Ordering matters — earlier steps
+# create state that later steps consume (init → workspace config ack; warm →
+# embedder cache; setup → host hooks; absorb → register cwd as workspace #1;
+# refresh → build the registered workspace's index; doctor reads everything
+# above to verify). `absorb` must precede `refresh`: registration is what makes
+# the --rebuild-global refresh have a workspace to build.
+STEP_NAMES = ('init', 'warm', 'setup', 'absorb', 'refresh', 'doctor')
+_CMD_WARM_REQUIRED_ATTRS = ('config',)
+_CMD_REFRESH_REQUIRED_ATTRS = (
+    'full',
+    'dry_run',
+    'verbose',
+    'config',
+    'delta',
+    'sources',
+)
+_CMD_DOCTOR_REQUIRED_ATTRS = ('json', 'config')
+_REFRESH_WORKSPACE_ID_ENV = 'DAECORE_REFRESH_WORKSPACE_ID'
+_INSTALL_CONFIG_FINGERPRINT_ENV = 'DAECORE_INSTALL_CONFIG_FINGERPRINT'
+
+
+@dataclass(frozen=True)
+class InstallOptions:
+    """Resolved flags for one `daecore install` run."""
+
+    skip: frozenset[str]
+    yes: bool
+    refresh_templates: bool
+    project_root: Path
+    config_path: Path | None
+    host: tuple[str, ...]
+    scope: str | None
+    allow_editable_runtime: bool = False
+    force_virtualized_fs: bool = False
+    confirm_detected: bool = False
+    plan_file: Path | None = None
+    interactive_host_selection: bool = False
+
+
+@dataclass
+class StepResult:
+    """One node outcome: required state or a non-blocking ``advisory``."""
+
+    name: str
+    status: str
+    rc: int = 0
+    note: str = ''
+
+
+@dataclass(frozen=True)
+class McpReadinessProbe:
+    """Evidence collected through one real MCP client session."""
+
+    initialized: bool = False
+    tool_names: tuple[str, ...] = ()
+    missing_tools: tuple[str, ...] = ()
+    unexpected_tools: tuple[str, ...] = ()
+    health_ok: bool = False
+    health_text: str = ''
+    memory_ok: bool = False
+    error: str | None = None
+
+    @property
+    def verified(self) -> bool:
+        return (
+            self.initialized
+            and not self.missing_tools
+            and not self.unexpected_tools
+            and self.health_ok
+            and self.memory_ok
+            and self.error is None
+        )
+
+
+@dataclass(frozen=True)
+class InstallReadiness:
+    """Honest completion state for the one-shot install workflow."""
+
+    status: str
+    verified: bool
+    exit_code: int
+    detail: str
+    retry_command: str | None = None
+
+
+@dataclass(frozen=True)
+class HostActivationEvidence:
+    """Host-owned proof that may establish activation in a running session.
+
+    System-plane MCP evidence deliberately does not qualify.  Callers must
+    name a host-session evidence class; the receipt builder accepts only the
+    explicit classes below as positive proof.
+    """
+
+    evidence_class: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class HostActivationReceipt:
+    """Machine-safe activation facet for one selected setup host."""
+
+    host: str
+    activation: str
+    evidence_class: str
+    next_action: str
+
+    def as_dict(self) -> dict[str, str]:
+        """Return the stable data shape used by machine receipt renderers."""
+        return {
+            'host': self.host,
+            'activation': self.activation,
+            'evidence_class': self.evidence_class,
+            'next_action': self.next_action,
+        }
+
+
+@dataclass(frozen=True)
+class PlanApplyOutcome:
+    """Outcome of a non-step plan node applied before the main verb chain."""
+
+    ok: bool
+    detail: str = ''
+
+
+@dataclass(frozen=True)
+class AcceleratorApplyOutcome:
+    """Approved runtime-remediation result and cold-step execution posture."""
+
+    ok: bool
+    fresh_runtime_required: bool = False
+    detail: str = ''
+
+
+@dataclass(frozen=True)
+class NativeMemoryPlan:
+    """Explicit native-memory source selection resolved before install approval."""
+
+    discovered: tuple[Any, ...] = ()
+    selected: tuple[Any, ...] = ()
+    newly_selected: tuple[Any, ...] = ()
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class DriftAuditPlan:
+    """Exact orphan targets the automatic drift repair may remove."""
+
+    orphan_names: tuple[str, ...] = ()
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class FsInstallPlan:
+    """Filesystem safety verdict with an optional deferred acknowledgement."""
+
+    finding: Any | None = None
+    refusal: str | None = None
+
+
+@dataclass(frozen=True)
+class AcceleratorInstallPlan:
+    """Read-only accelerator decision frozen into the install intent."""
+
+    runtime_plan: Any | None = None
+    notice: str | None = None
+    refusal: str | None = None
+
+
+@dataclass(frozen=True)
+class InitInstallPlan:
+    """Exact daecore.toml acknowledgement/backup action."""
+
+    path: Path
+    action: str
+    expected_exists: bool
+    expected_hash: str | None
+    backup_path: Path | None = None
+    detail: str = ''
+    refusal: str | None = None
+
+
+@dataclass(frozen=True)
+class RuntimeConfigPlan:
+    """Frozen model/source configuration consumed by warm and refresh."""
+
+    config: Any | None = None
+    source_path: Path | None = None
+    source_exists: bool = False
+    source_hash: str | None = None
+    ambient_config: Path | None = None
+    embed_env: str | None = None
+    reranker_env: str | None = None
+    fingerprint: str | None = None
+    refusal: str | None = None
+
+
+@dataclass(frozen=True)
+class WorkspaceIntakePlan:
+    """Read-only workspace registration decision bounded to one root."""
+
+    status: str
+    root: Path
+    detail: str
+    entry: Any | None = None
+
+
+@dataclass(frozen=True)
+class RefreshInstallPlan:
+    """Approved single-workspace refresh blast-radius ceiling."""
+
+    root: Path
+    workspace_id: str
+    runtime_config: RuntimeConfigPlan
+    registry: Any | None = None
+    workspace_configs: tuple[tuple[str, Any], ...] = ()
+    frozen_inputs: Any | None = None
+    build_mode: str = 'scoped'
+    action: str = 'refresh'
+    detail: str = 'workspace index requires refresh'
+
+
+@dataclass(frozen=True)
+class InstallPlan:
+    """Approved intent DAG for one install invocation.
+
+    Concrete actions that depend on predecessor output may resolve later, but
+    operator choices, host/scope ceilings, source selection, skip set, and
+    required postconditions are frozen here.
+    """
+
+    options: InstallOptions
+    fs: FsInstallPlan
+    init: InitInstallPlan
+    runtime_config: RuntimeConfigPlan
+    accelerator: AcceleratorInstallPlan
+    native_memory: NativeMemoryPlan
+    drift_audit: DriftAuditPlan
+    orphan_manifest: dict | None
+    setup: Any | None
+    setup_hosts: tuple[str, ...]
+    workspace_intake: WorkspaceIntakePlan
+    refresh: RefreshInstallPlan | None
+    nodes: tuple[str, ...]
+    dependencies: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+    @property
+    def dependency_map(self) -> dict[str, tuple[str, ...]]:
+        """Return the frozen prerequisite edges for this approved intent."""
+        return dict(self.dependencies)
+
+
+_INSTALL_NODE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
+    'init': (),
+    'accelerator': ('init',),
+    'filesystem': ('init',),
+    'native-memory': ('filesystem',),
+    'drift-audit': ('filesystem',),
+    'warm': ('init', 'accelerator', 'filesystem'),
+    'setup': ('init', 'filesystem'),
+    'absorb': ('init', 'filesystem'),
+    'refresh': ('warm', 'absorb'),
+    'daemon+mcp': ('warm', 'setup', 'absorb', 'refresh', 'native-memory'),
+    'doctor': ('daemon+mcp',),
+}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Argparse surface for `daecore install`. Reused by tests + delegate."""
+    from daecore.cli.help_screens import DesignedVerbParser
+
+    p = DesignedVerbParser(
+        prog='daecore install',
+        description=(
+            'Bootstrap a working Daecore install in one shot -- '
+            'init, warm, setup, absorb, refresh, doctor.'
+        ),
+        epilog=(
+            'Completion: ready or memory-ready exits 0; operator-selected partial '
+            'exits 4; required-stage failure exits 1; invalid usage exits 2.'
+        ),
+    )
+    p.add_argument(
+        '--skip',
+        action='append',
+        choices=list(STEP_NAMES),
+        default=[],
+        help='Skip one or more steps. Repeatable.',
+    )
+    p.add_argument('--yes', action='store_true',
+                   help=(
+                       'Approve affirmative binary prompts for the already-resolved '
+                       'install actions. Does not select native-memory sources.'
+                   ))
+    p.add_argument(
+        '--confirm-detected',
+        action='store_true',
+        help=(
+            'Select every newly detected external Claude/Codex memory source for '
+            'import. This is the explicit unattended source-selection contract.'
+        ),
+    )
+    p.add_argument(
+        '--refresh-templates',
+        action='store_true',
+        help='Run setup with --refresh-templates.',
+    )
+    selector = p.add_mutually_exclusive_group()
+    selector.add_argument(
+        '--host',
+        action='append',
+        choices=[
+            'agents_md', 'claude_md', 'claude', 'codex', 'cursor', 'copilot',
+            'detected',
+        ],
+        default=[],
+        help=(
+            'Select one or more exact setup hosts. Repeatable. Use `detected` '
+            'to explicitly accept detection-backed picker defaults.'
+        ),
+    )
+    selector.add_argument(
+        '--plan', type=Path,
+        help='Resolve install host selection and setup policy from a setup YAML plan.',
+    )
+    p.add_argument(
+        '--scope',
+        choices=['project', 'user'],
+        help='Pass-through to the setup step.',
+    )
+    p.add_argument(
+        '--allow-editable-runtime',
+        action='store_true',
+        help=(
+            'Pass through to setup. Use only when deliberately wiring MCP '
+            'hosts to an editable Daecore development checkout.'
+        ),
+    )
+    p.add_argument(
+        '--force-virtualized-fs',
+        action='store_true',
+        help=(
+            'Override only the name-based OneDrive/Dropbox/Google Drive '
+            'advisory. Writes a permanent doctor warning; does not override network, '
+            'cloud-tagged, unknown, or indeterminate filesystems.'
+        ),
+    )
+    p.add_argument(
+        '--project-root',
+        type=Path,
+        default=Path.cwd(),
+        help='Project root (defaults to CWD).',
+    )
+    p.add_argument('--config', type=Path, help='Path to daecore.toml.')
+    p.add_argument(
+        '--check-records',
+        action='store_true',
+        help=(
+            'Scan the canonical memory store for flagged and scanner-unavailable '
+            'records. Exits 0 when none are found, 1 if any.'
+        ),
+    )
+    return p
+
+
+def _record_safety_counts() -> tuple[int, int]:
+    """Return scanner-flagged/unavailable counts from the canonical store."""
+    try:
+        from daecore.memory.inspection import record_safety_counts
+
+        return record_safety_counts()
+    except Exception:  # noqa: BLE001 — install/doctor reporting stays best-effort
+        return 0, 0
+
+
+def _count_flagged_records() -> int:
+    return _record_safety_counts()[0]
+
+
+def _count_unavailable_records() -> int:
+    return _record_safety_counts()[1]
+
+
+def cmd_check_records(argv: list[str] | None = None) -> int:
+    """Scan the canonical store for scanner safety markers.
+
+    Exits 0 when neither flagged nor unscanned records are found, 1 if any
+    are found. Unscanned records were admitted while the security extras were
+    not installed; they carry `_daecore_scanner_unavailable` / `metadata.scanner_unavailable`.
+    """
+    flagged, unavailable = _record_safety_counts()
+    if flagged == 0 and unavailable == 0:
+        term.step(
+            'ok',
+            'check-records',
+            detail='0 flagged records, 0 unscanned records -- OK',
+            stream=sys.stdout,
+        )
+        return 0
+    parts = []
+    if flagged:
+        parts.append(f'{flagged} flagged record(s) found — review ~/.daecore/quarantine/')
+    if unavailable:
+        parts.append(
+            f'{unavailable} unscanned record(s) found — install security extras '
+            'and re-index or re-remember affected content'
+        )
+    term.step(
+        'warn',
+        'check-records',
+        detail=f'{"; ".join(parts)}.',
+        stream=sys.stdout,
+    )
+    return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry — parses argv and runs the orchestrator."""
+    args = build_parser().parse_args(argv)
+    if args.check_records:
+        return cmd_check_records()
+    interactive_host_selection = (
+        sys.stdin.isatty()
+        and not args.yes
+        and not args.host
+        and args.plan is None
+    )
+    if not args.host and args.plan is None and not interactive_host_selection:
+        term.step(
+            'fail',
+            'install host selection required',
+            detail=(
+                'unattended installs must repeat --host with exact names, pass '
+                '--host detected, or supply --plan'
+            ),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore install --host detected --yes', stream=sys.stderr)
+        return 2
+    opts = InstallOptions(
+        skip=frozenset(args.skip),
+        yes=bool(args.yes),
+        refresh_templates=bool(args.refresh_templates),
+        project_root=args.project_root.resolve(),
+        config_path=args.config,
+        host=tuple(args.host),
+        scope=args.scope,
+        allow_editable_runtime=bool(args.allow_editable_runtime),
+        force_virtualized_fs=bool(args.force_virtualized_fs),
+        confirm_detected=bool(args.confirm_detected),
+        plan_file=args.plan,
+        interactive_host_selection=interactive_host_selection,
+    )
+    return run_install(opts)
+
+
+def run_install(opts: InstallOptions) -> int:
+    """Render one connected lifecycle rail around the install orchestrator."""
+    with term.lifecycle('daecore install', stream=sys.stdout) as flow:
+        rc = _run_install(opts, flow=flow)
+        if not flow.finished:
+            flow.finish(
+                'complete' if rc == 0 else 'failed',
+                detail='install exited before final readiness verification',
+            )
+        return rc
+
+
+def _run_install(opts: InstallOptions, *, flow) -> int:
+    """Resolve, approve, apply, and verify the one-shot install intent DAG.
+
+    Before walking the steps, adopt an orphaned memory bundle (from a prior
+    `daecore uninstall`) and probe the canonical encrypted authority so a
+    `daecore uninstall && daecore install` round-trip is lossless. Retired
+    plaintext store artifacts refuse the install before any partial mutation;
+    encrypted schema/key failures remain fail-closed on the store's own open
+    path.
+    """
+    from daecore.daemon.uninstall_transaction import (
+        RecoveryStatus,
+        recover_uninstall_transaction,
+    )
+
+    recovery = recover_uninstall_transaction()
+    if recovery.status in {RecoveryStatus.FAILED, RecoveryStatus.PENDING}:
+        flow.stage('preflight', 'Prior uninstall recovery', detail='refused')
+        term.step(
+            'fail',
+            'install cannot supersede a recovery-required uninstall',
+            detail=recovery.reason,
+            stream=sys.stderr,
+        )
+        return 1
+    if recovery.status in {RecoveryStatus.RECOVERED, RecoveryStatus.ROLLED_BACK}:
+        flow.stage('preflight', 'Prior uninstall recovery', detail=recovery.reason)
+        term.step(
+            'ok',
+            'prior uninstall recovery applied',
+            detail=recovery.reason,
+            persistent=True,
+            stream=sys.stdout,
+        )
+
+    _print_banner(opts)
+    fs_plan = _resolve_fs_install_plan(opts)
+    if fs_plan.refusal:
+        flow.stage('preflight', 'Filesystem safety', detail='refused')
+        term.step(
+            'fail',
+            'filesystem safety preflight refused install',
+            detail=fs_plan.refusal.strip(),
+            stream=sys.stderr,
+        )
+        return 1
+    flow.stage('preflight', 'Filesystem safety', detail='passed')
+    # Adopt an orphaned memory bundle (from a prior `daecore uninstall`) BEFORE
+    # provisioning. Suppress the ordinary presence banner once adoption has
+    # already announced the restore.
+    orphan_manifest = _adopt_orphaned_bundle()
+    try:
+        _detect_and_report_memory_store(quiet=orphan_manifest is not None)
+    except Exception as exc:  # noqa: BLE001 - safety preflight fails closed
+        flow.stage('preflight', 'Memory-store compatibility', detail='refused')
+        term.step(
+            'fail',
+            'memory-store detection failed',
+            detail=f'{type(exc).__name__}: {exc}; nothing was changed',
+            stream=sys.stderr,
+        )
+        return 1
+    flow.stage('preflight', 'Memory-store compatibility', detail='passed')
+
+    init_plan = _resolve_init_install_plan(opts)
+    if init_plan.refusal:
+        flow.stage('preflight', 'Workspace config', detail='refused')
+        term.step('fail', 'init preflight failed', detail=init_plan.refusal, stream=sys.stderr)
+        return 1
+    runtime_config = _resolve_runtime_config_plan(opts, init_plan)
+    if runtime_config.refusal:
+        flow.stage('preflight', 'Runtime config', detail='refused')
+        term.step(
+            'fail', 'runtime config preflight failed',
+            detail=runtime_config.refusal, stream=sys.stderr,
+        )
+        return 1
+    flow.stage(
+        'preflight',
+        'Runtime config',
+        detail=(
+            f'{runtime_config.config.embedder_model}; '
+            f'{len(runtime_config.config.sources)} source rule(s)'
+        ),
+    )
+
+    # Resolve the accelerator node before approval. Runtime replacement is an
+    # apply action, not a preflight write: declining the whole plan must leave
+    # the Python environment untouched. If an approved replacement lands, a
+    # fresh process resolves the remaining concrete actions from the same
+    # frozen choices and blast-radius ceilings.
+    accelerator_needed = next(
+        (n for n in STEP_NAMES if n in ('warm', 'refresh') and n not in opts.skip),
+        None,
+    )
+    accelerator_plan = (
+        _resolve_accelerator_install_plan(opts)
+        if accelerator_needed is not None
+        else AcceleratorInstallPlan()
+    )
+    if accelerator_plan.refusal is not None:
+        flow.stage('preflight', 'Accelerator runtime', detail='refused')
+        term.step(
+            'fail',
+            'accelerator preflight failed',
+            detail=accelerator_plan.refusal,
+            stream=sys.stderr,
+        )
+        return 1
+    flow.stage(
+        'preflight',
+        'Accelerator runtime',
+        detail=(
+            f'will install {getattr(accelerator_plan.runtime_plan, "package", "recommended runtime")}'
+            if accelerator_plan.runtime_plan is not None
+            else 'current runtime accepted'
+        ),
+    )
+
+    if opts.interactive_host_selection:
+        flow.stage(
+            'resolved',
+            'Select agent hosts',
+            detail='space toggles selection · enter confirms',
+        )
+    setup_plan, setup_error = _resolve_setup_plan(opts)
+    if setup_error:
+        flow.stage('preflight', 'Host setup', detail='refused')
+        term.step(
+            'fail',
+            'setup preflight failed',
+            detail=setup_error,
+            stream=sys.stderr,
+        )
+        return 1
+    setup_hosts = setup_plan.selected_hosts if setup_plan is not None else ()
+
+    # Native source selection is intentionally separate from binary approval.
+    # It is read-only until the whole plan below is approved.
+    native_plan = _resolve_native_memory_plan(opts)
+    drift_plan = _resolve_drift_audit_plan(opts.project_root)
+    workspace_plan = (
+        WorkspaceIntakePlan('skipped', opts.project_root, '--skip flag')
+        if 'absorb' in opts.skip
+        else _resolve_workspace_intake_plan(opts)
+    )
+    refresh_plan = None
+    if 'refresh' not in opts.skip:
+        from daecore.workspace.identity import identify_workspace
+
+        refresh_identity = identify_workspace(opts.project_root)
+        refresh_plan = RefreshInstallPlan(
+            root=opts.project_root,
+            workspace_id=refresh_identity.workspace_id,
+            runtime_config=runtime_config,
+        )
+        refresh_current, refresh_detail = _refresh_install_plan_currentness(
+            refresh_plan,
+        )
+        refresh_plan = replace(
+            refresh_plan,
+            action='skip-current' if refresh_current else 'refresh',
+            detail=refresh_detail,
+        )
+        if refresh_plan.action == 'refresh':
+            from daecore.retrieval.indexer import _workspace_refresh_requires_global
+            from daecore.setup.refresh_snapshot import resolve_frozen_refresh_inputs
+            from daecore.workspace.registry import Registry, load_registry
+
+            registry = load_registry()
+            intake_entry = workspace_plan.entry
+            if (
+                intake_entry is not None
+                and workspace_plan.status in {'register', 'deferred'}
+                and registry.get(intake_entry.workspace_id) is None
+            ):
+                registry = Registry(
+                    workspaces=(*registry.workspaces, intake_entry),
+                    registry_version=registry.registry_version,
+                )
+            target_entry = registry.get(refresh_identity.workspace_id)
+            if target_entry is not None:
+                projected_config = _runtime_config_for_registry(runtime_config, registry)
+                global_build = _workspace_refresh_requires_global(
+                    projected_config,
+                    registry,
+                    refresh_identity.workspace_id,
+                )
+                workspace_ids = tuple(
+                    entry.workspace_id
+                    for entry in (
+                        registry.workspaces if global_build else (target_entry,)
+                    )
+                )
+                try:
+                    with term.task(
+                        'freezing approved refresh sources',
+                        stream=sys.stderr,
+                    ):
+                        frozen_inputs = resolve_frozen_refresh_inputs(
+                            registry,
+                            workspace_ids,
+                            embedder_model=projected_config.embedder_model,
+                        )
+                except Exception as exc:  # noqa: BLE001 - approval must fail closed
+                    flow.stage('preflight', 'Refresh source snapshot', detail='refused')
+                    term.step(
+                        'fail',
+                        'refresh source snapshot failed',
+                        detail=f'{type(exc).__name__}: {exc}',
+                        stream=sys.stderr,
+                    )
+                    return 1
+                refresh_plan = replace(
+                    refresh_plan,
+                    registry=registry,
+                    workspace_configs=tuple(frozen_inputs.workspace_configs.items()),
+                    frozen_inputs=frozen_inputs,
+                    build_mode='global' if global_build else 'scoped',
+                    detail=(
+                        f'{refresh_plan.detail}; frozen {len(workspace_ids)} '
+                        f'workspace source plan(s)'
+                    ),
+                )
+    resolved_opts = replace(opts, host=setup_hosts)
+    selected_steps = tuple(name for name in STEP_NAMES if name not in opts.skip)
+    nodes = tuple(name for name in selected_steps if name == 'init')
+    if accelerator_plan.runtime_plan is not None:
+        nodes += ('accelerator',)
+    nodes += ('filesystem', 'native-memory', 'drift-audit')
+    nodes += tuple(
+        name
+        for name in selected_steps
+        if name not in {'init', 'doctor'}
+    )
+    nodes += ('daemon+mcp',)
+    if 'doctor' in selected_steps:
+        nodes += ('doctor',)
+    dependencies = _freeze_install_dependencies(nodes)
+    plan = InstallPlan(
+        options=resolved_opts,
+        fs=fs_plan,
+        init=init_plan,
+        runtime_config=runtime_config,
+        accelerator=accelerator_plan,
+        native_memory=native_plan,
+        drift_audit=drift_plan,
+        orphan_manifest=orphan_manifest,
+        setup=setup_plan,
+        setup_hosts=setup_hosts,
+        workspace_intake=workspace_plan,
+        refresh=refresh_plan,
+        nodes=nodes,
+        dependencies=dependencies,
+    )
+    flow.stage(
+        'resolved',
+        'Resolved install intent',
+        detail=f'{len(nodes)} nodes; {len(setup_hosts)} hosts; '
+               f'{len(native_plan.selected)} native sources',
+    )
+    _print_install_plan(plan)
+    flow.stage(
+        'approval',
+        'Approval',
+        detail='--yes' if opts.yes else 'interactive confirmation',
+    )
+    approved, approval_rc = _approve_install_plan(plan)
+    if not approved:
+        _cleanup_install_refresh_inputs(plan)
+        flow.finish('interrupted', detail='operator approval not granted')
+        return approval_rc
+    flow.approval_granted(
+        detail='--yes approval recorded' if opts.yes else 'interactive approval granted',
+    )
+
+    # No mutation is allowed above this boundary. Interactive approval and
+    # --yes both flow through the exact same frozen plan below.
+    init_stale = _validate_init_install_plan(plan.init)
+    config_stale = _validate_runtime_config_plan(plan.runtime_config)
+    if init_stale or config_stale:
+        detail = init_stale or config_stale or 'unknown preimage mismatch'
+        term.step(
+            'fail',
+            'approved install plan is stale',
+            detail=f'{detail}; install made no changes',
+            stream=sys.stderr,
+        )
+        flow.finish(
+            'failed',
+            detail='approved install plan no longer matches disk; nothing changed',
+        )
+        _cleanup_install_refresh_inputs(plan)
+        return 1
+    if plan.setup is not None:
+        from daecore.setup.cli import validate_setup_plan
+
+        setup_stale = validate_setup_plan(plan.setup)
+        if setup_stale:
+            term.step(
+                'fail',
+                'approved setup subplan is stale',
+                detail=f'{setup_stale}; install made no changes',
+                stream=sys.stderr,
+            )
+            flow.finish(
+                'failed',
+                detail='approved host plan no longer matches disk; nothing changed',
+            )
+            _cleanup_install_refresh_inputs(plan)
+            return 1
+    flow.stage('apply', 'Apply approved plan', detail='unchanged intent DAG')
+    results: list[StepResult] = []
+    if 'init' in opts.skip:
+        results.append(StepResult(name='init', status='skipped', note='--skip flag'))
+        _print_step_skipped('init')
+    else:
+        _print_step_header('init')
+        init_rc = _apply_init_install_plan(plan.init)
+        results.append(StepResult(
+            name='init',
+            status='ok' if init_rc == 0 else 'failed',
+            rc=init_rc,
+        ))
+        if init_rc != 0:
+            flow.finish('failed', detail='requested init action was not applied')
+            _cleanup_install_refresh_inputs(plan)
+            return 1
+    accelerator_outcome = _apply_accelerator_install_plan(
+        plan.accelerator,
+        plan.options,
+    )
+    if 'accelerator' in plan.nodes:
+        results.append(StepResult(
+            name='accelerator',
+            status='ok' if accelerator_outcome.ok else 'failed',
+            rc=0 if accelerator_outcome.ok else 1,
+            note=accelerator_outcome.detail,
+        ))
+    if not accelerator_outcome.ok:
+        flow.finish('failed', detail=accelerator_outcome.detail)
+        _cleanup_install_refresh_inputs(plan)
+        return 1
+    fs_rc = _apply_fs_install_plan(plan.fs)
+    results.append(StepResult(
+        name='filesystem',
+        status='ok' if fs_rc is None else 'failed',
+        rc=0 if fs_rc is None else fs_rc,
+    ))
+    if fs_rc is not None:
+        _cleanup_install_refresh_inputs(plan)
+        return 1
+    native_outcome = _apply_native_memory_plan(
+        plan.native_memory,
+        project_root=plan.options.project_root,
+    )
+    results.append(StepResult(
+        name='native-memory',
+        status=(
+            'ok'
+            if native_outcome is None or native_outcome.ok
+            else 'failed'
+        ),
+        rc=0 if native_outcome is None or native_outcome.ok else 1,
+        note=native_outcome.detail if native_outcome is not None else '',
+    ))
+    drift_outcome = _apply_drift_audit_plan(
+        plan.options.project_root,
+        plan.drift_audit,
+    )
+    results.append(StepResult(
+        name='drift-audit',
+        status=(
+            'ok'
+            if drift_outcome is None or drift_outcome.ok
+            else 'advisory'
+        ),
+        note=drift_outcome.detail if drift_outcome is not None else '',
+    ))
+
+    approved_opts = replace(plan.options, yes=True)
+
+    def execute_step(name: str) -> StepResult:
+        _print_step_header(name)
+        try:
+            if name != 'init':
+                init_post_stale = _validate_init_install_plan(
+                    plan.init,
+                    after_apply=True,
+                )
+                if init_post_stale:
+                    return StepResult(
+                        name=name,
+                        status='failed',
+                        rc=1,
+                        note=init_post_stale,
+                    )
+            if name == 'warm':
+                if accelerator_outcome.fresh_runtime_required:
+                    rc = _run_step_in_fresh_runtime(
+                        name,
+                        approved_opts,
+                        runtime_config=plan.runtime_config,
+                    )
+                else:
+                    rc = _apply_warm_install_plan(plan.runtime_config)
+            elif name == 'absorb':
+                rc = _apply_workspace_intake_plan(
+                    plan.workspace_intake,
+                    approved_opts,
+                )
+            elif name == 'setup':
+                rc = _apply_resolved_setup_plan(
+                    plan.setup,
+                    allow_completed_uninstall=True,
+                )
+            elif name == 'refresh':
+                rc = _apply_refresh_install_plan(
+                    plan.refresh,
+                    approved_opts,
+                    fresh_runtime=accelerator_outcome.fresh_runtime_required,
+                )
+            elif name == 'doctor':
+                rc = _apply_doctor_install_plan(
+                    approved_opts,
+                    plan.runtime_config,
+                )
+            else:
+                runner = _STEP_RUNNERS[name]
+                rc = runner(approved_opts)
+        except SystemExit as exc:
+            rc = int(exc.code) if isinstance(exc.code, int) else 1
+        except Exception as exc:  # noqa: BLE001 — surface anything as a step failure
+            term.step(
+                'fail',
+                f'step {name!r} raised',
+                detail=str(exc),
+                stream=sys.stderr,
+            )
+            return StepResult(name=name, status='failed', rc=1, note=str(exc))
+        if name == 'setup' and rc == 0:
+            preserved, refused = _install_setup_unmet_postconditions(plan.setup)
+            if refused:
+                return StepResult(
+                    name=name,
+                    status='failed',
+                    rc=1,
+                    note=(
+                        'selected host targets were refused because ownership '
+                        f'could not be proven: {", ".join(refused)}'
+                    ),
+                )
+            if preserved:
+                return StepResult(
+                    name=name,
+                    status='skipped',
+                    rc=4,
+                    note=(
+                        'approved preservation of customized host content: '
+                        f'{", ".join(preserved)}; rerun with --refresh-templates'
+                    ),
+                )
+        return StepResult(
+            name=name,
+            status='ok' if rc == 0 else 'failed',
+            rc=rc,
+        )
+
+    # Doctor is deliberately delayed until after the daemon + MCP proof so it
+    # checks the final live topology rather than a pre-start intermediate state.
+    for name in (step for step in STEP_NAMES if step not in ('init', 'doctor')):
+        if name in opts.skip:
+            results.append(StepResult(name=name, status='skipped',
+                                       note='--skip flag'))
+            _print_step_skipped(name)
+            continue
+        blockers = _blocked_install_dependencies(plan, name, results)
+        if blockers:
+            detail = f'blocked by prerequisite: {", ".join(blockers)}'
+            results.append(StepResult(
+                name=name,
+                status='blocked',
+                rc=1,
+                note=detail,
+            ))
+            _print_step_blocked(name, blockers)
+            continue
+        results.append(execute_step(name))
+
+    install_transaction_id, tombstone_error = _install_tombstone_for_readiness()
+    if 'doctor' not in opts.skip:
+        flow.stage('verify', 'Live readiness', detail='daemon -> MCP -> doctor')
+
+    dependency_blockers = list(
+        _blocked_install_dependencies(plan, 'daemon+mcp', results)
+    )
+    requested_skips = [
+        result.name for result in results if result.status == 'skipped'
+    ]
+    if 'doctor' in opts.skip:
+        requested_skips.append('doctor')
+    if dependency_blockers or requested_skips or tombstone_error is not None:
+        reasons: list[str] = []
+        if dependency_blockers:
+            reasons.append(
+                'blocked by prerequisite: '
+                f'{", ".join(dependency_blockers)}'
+            )
+        if requested_skips:
+            reasons.append(
+                'live readiness withheld by requested skip: '
+                f'{", ".join(requested_skips)}'
+            )
+        if tombstone_error is not None:
+            reasons.append('blocked by uninstall recovery')
+        detail = '; '.join(reasons)
+        results.append(StepResult(
+            name='daemon+mcp',
+            status='blocked',
+            rc=1,
+            note=detail,
+        ))
+        term.step('skip', 'daemon+mcp', detail=detail, stream=sys.stdout)
+    if 'doctor' in opts.skip:
+        results.append(StepResult(name='doctor', status='skipped', note='--skip flag'))
+        _print_step_skipped('doctor')
+
+    readiness = (
+        InstallReadiness(
+            'failed',
+            False,
+            1,
+            tombstone_error,
+            _install_retry_command(plan.options),
+        )
+        if tombstone_error is not None
+        else _verify_install_readiness(
+            plan.options,
+            results,
+            corpus_applicable=_install_corpus_applicability(plan),
+            runtime_config=plan.runtime_config,
+            install_transaction_id=install_transaction_id,
+        )
+    )
+    if not any(result.name == 'daemon+mcp' for result in results):
+        daemon_ok = (
+            readiness.status in {'ready', 'memory-ready'}
+            and readiness.verified
+            and readiness.exit_code == 0
+        )
+        results.append(StepResult(
+            name='daemon+mcp',
+            status='ok' if daemon_ok else 'failed',
+            rc=0 if daemon_ok else 1,
+            note=readiness.detail,
+        ))
+
+    if 'doctor' not in opts.skip:
+        if readiness.status in {'ready', 'memory-ready'} and readiness.exit_code == 0:
+            doctor_blockers = _blocked_install_dependencies(
+                plan,
+                'doctor',
+                results,
+            )
+            if doctor_blockers:
+                doctor_result = StepResult(
+                    name='doctor',
+                    status='blocked',
+                    rc=1,
+                    note=(
+                        'blocked by prerequisite: '
+                        f'{", ".join(doctor_blockers)}'
+                    ),
+                )
+                _print_step_blocked('doctor', doctor_blockers)
+            else:
+                doctor_result = execute_step('doctor')
+        else:
+            doctor_result = StepResult(
+                name='doctor',
+                status='blocked',
+                rc=1,
+                note=f'blocked by live readiness: {readiness.status}',
+            )
+            _print_step_blocked('doctor', ('daemon+mcp',))
+        results.append(doctor_result)
+        if doctor_result.status == 'failed':
+            readiness = InstallReadiness(
+                'failed',
+                False,
+                1,
+                f'doctor exited {doctor_result.rc}; readiness not established',
+                'daecore doctor',
+            )
+
+    finalization = _finalize_orphaned_bundle(orphan_manifest, readiness)
+    if finalization is not None and not finalization.ok:
+        readiness = InstallReadiness(
+            'failed',
+            readiness.verified,
+            1,
+            f'live readiness verified, but {finalization.detail}',
+            _install_retry_command(plan.options),
+        )
+    if (
+        install_transaction_id is not None
+        and readiness.status in {'ready', 'memory-ready'}
+        and readiness.exit_code == 0
+    ):
+        tombstone_error = _release_uninstall_tombstone_after_readiness(
+            install_transaction_id,
+        )
+        if tombstone_error is not None:
+            readiness = InstallReadiness(
+                'failed',
+                readiness.verified,
+                1,
+                tombstone_error,
+                _install_retry_command(plan.options),
+            )
+    host_activations = _build_host_activation_receipts(plan.setup, results)
+    _print_summary(
+        plan.options,
+        results,
+        readiness,
+        render_verdict=False,
+        host_activations=host_activations,
+    )
+    if readiness.status in {'ready', 'memory-ready'} and readiness.exit_code == 0:
+        with term.suspend_live_output(stream=sys.stdout):
+            term.brand_banner(
+                tagline=(
+                    'ready for agent sessions'
+                    if readiness.status == 'ready'
+                    else 'memory ready'
+                ),
+                stream=sys.stdout,
+            )
+    flow.finish(readiness.status, detail=readiness.detail)
+    _cleanup_install_refresh_inputs(plan)
+    if any(r.status == 'failed' for r in results):
+        return 1
+    return readiness.exit_code
+
+
+def _print_banner(opts: InstallOptions) -> None:
+    rows = [
+        ('project root', str(opts.project_root)),
+        ('steps', ', '.join(s for s in STEP_NAMES if s not in opts.skip)),
+    ]
+    if opts.skip:
+        rows.append(('skipping', ', '.join(sorted(opts.skip))))
+    term.panel('context', rows, stream=sys.stdout)
+    # `language:` substring is load-bearing for the default-language disclosure.
+    term.step(
+        'info',
+        'language: English-focused retrieval by default',
+        detail='Alibaba-NLP/gte-modernbert-base + daecore/gte-reranker-modernbert · '
+               'set a multilingual model config for non-English corpora',
+        stream=sys.stdout,
+    )
+    # Layer 4 injection scanner disclosure.
+    # Static disclosure (scanner always ships); the flagged-records warning
+    # is elevated to a fail line once the workspace has flagged records.
+    flagged = _count_flagged_records()
+    if flagged > 0:
+        term.step(
+            'fail',
+            'Layer 4 injection scanner: flagged records',
+            detail=f'review canonical memory paths · '
+                   f'`daecore install --check-records` ({flagged} flagged)',
+            stream=sys.stdout,
+        )
+    else:
+        term.step(
+            'ok',
+            'Layer 4 injection scanner active',
+            detail='no flagged records detected',
+            stream=sys.stdout,
+        )
+
+
+def _print_step_header(name: str) -> None:
+    # A lightweight section marker, not a second banner: the install banner
+    # owns the one `◆` header for the whole command (matching the house
+    # one-header-per-verb style); each step is a `[name]` section line above
+    # its delegated output.
+    term.step('info', f'[{name}]', stream=sys.stdout)
+
+
+def _print_step_skipped(name: str) -> None:
+    term.step('skip', name, detail='--skip flag', stream=sys.stdout)
+
+
+def _print_step_blocked(name: str, blockers: tuple[str, ...]) -> None:
+    term.step(
+        'skip',
+        name,
+        detail=f'blocked by prerequisite: {", ".join(blockers)}',
+        stream=sys.stdout,
+    )
+
+
+_HOST_ACTIVATION_LABELS = {
+    'claude': 'Claude Code',
+    'codex': 'Codex CLI',
+    'cursor': 'Cursor',
+    'agents_md': 'AGENTS.md',
+    'claude_md': 'CLAUDE.md',
+    'copilot': 'GitHub Copilot',
+}
+
+_HOST_NEW_SESSION_ACTIONS = {
+    'claude': 'start a new Claude Code session',
+    'codex': 'start a new Codex CLI session',
+    'cursor': 'start a new Cursor session',
+    'agents_md': 'start a new agent session in this workspace',
+    'claude_md': 'start a new Claude Code session in this workspace',
+    'copilot': 'start a new GitHub Copilot chat in this workspace',
+}
+
+_ACTIVE_HOST_EVIDENCE_CLASSES = frozenset({
+    'host_session_probe',
+    'host_runtime_receipt',
+})
+
+
+def _host_plan_changes_configuration(setup_plan: Any, host_plan: Any) -> bool:
+    """Return whether successful apply changes startup-loaded host content."""
+    from daecore.setup.merge import MergeAction
+
+    changed_actions = {
+        MergeAction.CREATE,
+        MergeAction.MERGE_SECTION,
+        MergeAction.MERGE_KEYS,
+        MergeAction.STALE_REFRESH,
+    }
+    if any(item.merge_plan.action in changed_actions for item in host_plan.items):
+        return True
+    return bool(
+        (setup_plan.options.refresh_templates or setup_plan.options.force)
+        and any(
+            item.merge_plan.action is MergeAction.CUSTOMIZED
+            for item in host_plan.items
+        )
+    )
+
+
+def _build_host_activation_receipts(
+    setup_plan: Any | None,
+    results: list[StepResult],
+    *,
+    host_evidence: dict[str, HostActivationEvidence] | None = None,
+) -> tuple[HostActivationReceipt, ...]:
+    """Build one truthful activation facet per selected setup host.
+
+    The setup plan indicates whether startup-loaded configuration changed; it
+    does not indicate whether an external IDE or agent session reloaded it.
+    Only an explicit host-owned evidence class can establish ``active``.
+    """
+    if setup_plan is None:
+        return ()
+    evidence_by_host = host_evidence or {}
+    setup_result = next(
+        (result for result in results if result.name == 'setup'),
+        None,
+    )
+    receipts: list[HostActivationReceipt] = []
+    for host_plan in setup_plan.host_plans:
+        if not host_plan.enabled:
+            continue
+        host = host_plan.host
+        session_action = _HOST_NEW_SESSION_ACTIONS.get(
+            host,
+            f'start a new {host} session',
+        )
+        evidence = evidence_by_host.get(host)
+        if (
+            evidence is not None
+            and evidence.evidence_class in _ACTIVE_HOST_EVIDENCE_CLASSES
+            and evidence.detail.strip()
+        ):
+            receipts.append(HostActivationReceipt(
+                host=host,
+                activation='active',
+                evidence_class=evidence.evidence_class,
+                next_action='none',
+            ))
+            continue
+        if setup_result is None or setup_result.status != 'ok':
+            customized_preserved = bool(
+                setup_result is not None
+                and setup_result.status == 'skipped'
+                and '--refresh-templates' in setup_result.note
+            )
+            receipts.append(HostActivationReceipt(
+                host=host,
+                activation='unknown',
+                evidence_class=(
+                    'customized_content_preserved'
+                    if customized_preserved
+                    else 'setup_failed'
+                    if setup_result is not None and setup_result.status == 'failed'
+                    else 'setup_not_applied'
+                ),
+                next_action=(
+                    f'run `daecore install --host {host} --refresh-templates`'
+                    if customized_preserved
+                    else f'rerun `daecore install --host {host}`'
+                ),
+            ))
+            continue
+        if _host_plan_changes_configuration(setup_plan, host_plan):
+            receipts.append(HostActivationReceipt(
+                host=host,
+                activation='restart_required',
+                evidence_class='configuration_changed',
+                next_action=session_action,
+            ))
+            continue
+        receipts.append(HostActivationReceipt(
+            host=host,
+            activation='unknown',
+            evidence_class='host_session_unobserved',
+            next_action=f'{session_action} and verify Daecore tools',
+        ))
+    return tuple(receipts)
+
+
+def _print_host_activation_receipts(
+    receipts: tuple[HostActivationReceipt, ...],
+) -> None:
+    """Render a compact, evidence-labelled host activation receipt."""
+    if not receipts:
+        return
+    term.step('info', 'host activation', stream=sys.stdout)
+    status_by_activation = {
+        'active': 'ok',
+        'restart_required': 'warn',
+        'unknown': 'info',
+    }
+    for receipt in receipts:
+        label = _HOST_ACTIVATION_LABELS.get(receipt.host, receipt.host)
+        term.step(
+            status_by_activation.get(receipt.activation, 'info'),
+            label,
+            detail=(
+                f'{receipt.activation} · {receipt.evidence_class} · '
+                f'{receipt.next_action}'
+            ),
+            persistent=True,
+            stream=sys.stdout,
+        )
+
+
+def _print_summary(
+    opts: InstallOptions,
+    results: list[StepResult],
+    readiness: InstallReadiness,
+    *,
+    render_verdict: bool = True,
+    host_activations: tuple[HostActivationReceipt, ...] = (),
+) -> None:
+    # No second `◆` banner — the install banner owns the only header. A light
+    # section marker introduces the consolidated step roll-up; the `✔`/`✗`
+    # summary footer below closes the command.
+    term.step('info', 'install summary', stream=sys.stdout)
+    _status_map = {
+        'ok': 'ok',
+        'advisory': 'warn',
+        'skipped': 'skip',
+        'blocked': 'skip',
+        'failed': 'fail',
+    }
+    for r in results:
+        term.step(
+            _status_map.get(r.status, 'info'),
+            r.name,
+            detail=(r.note or None),
+            stream=sys.stdout,
+        )
+    _print_host_activation_receipts(host_activations)
+    failed = [r for r in results if r.status == 'failed']
+    if failed or readiness.exit_code:
+        if render_verdict:
+            term.summary(
+                f'partial — {readiness.detail}',
+                ok=False,
+                stream=sys.stdout,
+            )
+        if readiness.retry_command:
+            term.fix_hint(readiness.retry_command, stream=sys.stdout)
+    elif readiness.status == 'partial':
+        if render_verdict:
+            term.summary(f'partial — {readiness.detail}', stream=sys.stdout)
+    elif readiness.status == 'memory-ready':
+        if render_verdict:
+            term.summary(f'memory-ready — {readiness.detail}', stream=sys.stdout)
+        term.step(
+            'info',
+            'next',
+            detail='add indexable workspace docs, then run `daecore refresh`',
+            persistent=True,
+            stream=sys.stdout,
+        )
+    else:
+        if render_verdict:
+            term.summary(
+                f'ready — {readiness.detail}',
+                stream=sys.stdout,
+            )
+        if 'setup' not in opts.skip:
+            term.step(
+                'info',
+                'host session',
+                detail='restart only already-open agent sessions to load changed MCP config',
+                persistent=True,
+                stream=sys.stdout,
+            )
+
+
+_STEP_RUNNERS = {
+    'init': _run_init,
+    'warm': _run_warm,
+    'setup': _run_setup,
+    'absorb': _run_absorb,
+    'refresh': _run_refresh,
+    'doctor': _run_doctor,
+}

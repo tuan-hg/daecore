@@ -30,7 +30,7 @@
 "tests/cli/test_absorb_command.py": 522,
 "tests/cli/test_archon_commands.py": 244,
 "tests/cli/test_cli.py": 243,
-"tests/cli/test_cli_approval_contract.py": 337,
+"tests/cli/test_cli_approval_contract.py": 344,
 "tests/cli/test_cli_backup.py": 209,
 "tests/cli/test_cli_batch4_output.py": 142,
 "tests/cli/test_cli_data_output.py": 432,

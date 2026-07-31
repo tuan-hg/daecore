@@ -98,16 +98,23 @@ def _internal_yes_argv_builders() -> set[str]:
 def test_internal_yes_argv_builder_census_is_exact() -> None:
     assert _internal_yes_argv_builders() == {
         'src/daecore/cli/update_commands.py::_refresh_host_configs',
-        'src/daecore/setup/install.py::_install_retry_command',
+        'src/daecore/setup/install/readiness.py::_install_retry_command',
     }
 
 
 def test_delegated_setup_and_install_surfaces_use_shared_output_boundaries() -> None:
     """Delegated command modules are CLI surfaces, not an output-census escape."""
     offenders: list[str] = []
+    # The install package is walked, not enumerated: a future submodule must
+    # not ship outside this census.
+    install_modules = sorted(
+        p.relative_to(ROOT).as_posix()
+        for p in (ROOT / 'src' / 'daecore' / 'setup' / 'install').glob('*.py')
+    )
+    assert len(install_modules) >= 6, 'install package census went vacuous'
     for relative in (
         'src/daecore/setup/cli.py',
-        'src/daecore/setup/install.py',
+        *install_modules,
     ):
         path = ROOT / relative
         tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
