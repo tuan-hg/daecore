@@ -3,8 +3,8 @@
 The detector classifies each file's shape from its raw text and dispatches to
 the matching per-shape extractor in `builtin.py`
 (`parse_dated_entries` / `parse_dated_incidents` / `parse_sections` /
-`parse_titled_sections`, plus `parse_jsonl_records` / `parse_plaintext_blocks`
-by extension).
+`parse_titled_sections`, plus `parse_jsonl_records` / `parse_csv_records` /
+`parse_json_document` / `parse_plaintext_blocks` by extension).
 
 The current scope is shape detection plus dispatch to the existing regex
 extractors. Future extractors can replace the regex implementation behind the
@@ -12,6 +12,7 @@ same dispatcher contract.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from dataclasses import dataclass, field
@@ -20,18 +21,29 @@ from typing import Any, Literal
 
 from daecore.parsers import (
     ChunkDict,
+    ExtractionOutcome,
+    ParseDisposition,
     builtin,
     induced_rules,
-    read_source_text,
     register,
+    register_outcome,
+    resolve_source_path,
 )
 
 logger = logging.getLogger(__name__)
 
 Shape = Literal[
     'dated_entries', 'dated_incidents', 'titled_sections', 'sections',
-    'jsonl_records', 'plaintext_blocks', 'unknown',
+    'jsonl_records', 'csv_records', 'json_document', 'plaintext_blocks', 'unknown',
 ]
+
+# Formats with an explicit, tested dispatch contract. This is broader than
+# convention discovery: NDJSON, CSV, and ordinary JSON are intentionally
+# declared-source only so alternate streams, package/config JSON, and bulk
+# datasets are not swept accidentally.
+AUTO_PARSER_SUFFIXES: frozenset[str] = frozenset(
+    {'.md', '.txt', '.jsonl', '.ndjson', '.csv', '.json'}
+)
 
 # Confidence bands by the top-2 RELATIVE detection margin (see `detect_shape`):
 # CONFIDENT (margin ≥ τ_high), LOW (τ_low ≤ margin < τ_high), and ABSTAIN
@@ -68,14 +80,70 @@ class ShapeVerdict:
     runner_up: Shape | None = None
     evidence: tuple[str, ...] = field(default_factory=tuple)
 
+
+@dataclass(frozen=True)
+class ParseOutcome:
+    """Evidence-bearing admission result for one parser input."""
+
+    chunks: list[ChunkDict]
+    verdict: ShapeVerdict
+    disposition: ParseDisposition
+    reason: str
+    input_content_hash: str | None
+    input_bytes: int | None
+    records_seen: int = 0
+    records_emitted: int = 0
+    skipped_records: int = 0
+    malformed_records: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        """Content-free operational projection for indexing results/logs."""
+        return {
+            'disposition': self.disposition,
+            'reason': self.reason,
+            'input_content_hash': self.input_content_hash,
+            'input_bytes': self.input_bytes,
+            'shape': self.verdict.shape,
+            'band': self.verdict.band,
+            'records_seen': self.records_seen,
+            'records_emitted': self.records_emitted,
+            'skipped_records': self.skipped_records,
+            'malformed_records': self.malformed_records,
+        }
+
 # Shape detection scores independent graded signals over a widened 32 KB head
-# (catches structure below a large preamble — the G1 case — vs the old 8 KB
-# window). The argmax shape wins; the top-2 RELATIVE margin is the confidence.
+# so structure below a large preamble is not missed by the former 8 KB window.
+# The argmax shape wins; the top-2 RELATIVE margin is the confidence.
 # This replaces the older ordered first-match chain, which matched a broad shape
 # (sections) before its more specific one. NOTE: a compacted archive is detected
 # by labelled-bullet DENSITY + its `## Archived` group header (near the top), NOT
 # by the window size — its only `## date - Title` header can sit past 32 KB.
 _HEAD_BYTES = 32768
+
+
+@dataclass(frozen=True)
+class _InputInspection:
+    head: str
+    sha256: str
+    byte_count: int
+
+
+def _inspect_input(filepath: Path) -> _InputInspection:
+    """Hash an input with bounded memory while retaining only its detector head."""
+    digest = hashlib.sha256()
+    head = bytearray()
+    byte_count = 0
+    with resolve_source_path(filepath).open('rb') as handle:
+        while block := handle.read(64 * 1024):
+            digest.update(block)
+            byte_count += len(block)
+            if len(head) < _HEAD_BYTES:
+                head.extend(block[:_HEAD_BYTES - len(head)])
+    return _InputInspection(
+        head=bytes(head).decode('utf-8', errors='replace'),
+        sha256=digest.hexdigest(),
+        byte_count=byte_count,
+    )
 
 # Signal patterns. Bullet patterns are indent-tolerant (`^\s*-`) so nested /
 # indented incident bullets are not missed. `_INCIDENT_HEADER` mirrors the
@@ -180,6 +248,10 @@ def detect_shape(path: Path, content: str) -> ShapeVerdict:
     suffix = path.suffix.lower()
     if suffix in ('.jsonl', '.ndjson'):
         return ShapeVerdict('jsonl_records', 'CONFIDENT', score=1.0, evidence=(f'ext:{suffix}',))
+    if suffix == '.csv':
+        return ShapeVerdict('csv_records', 'CONFIDENT', score=1.0, evidence=('ext:.csv',))
+    if suffix == '.json':
+        return ShapeVerdict('json_document', 'CONFIDENT', score=1.0, evidence=('ext:.json',))
     if suffix == '.txt':
         return ShapeVerdict('plaintext_blocks', 'CONFIDENT', score=1.0, evidence=('ext:.txt',))
 
@@ -209,53 +281,101 @@ def detect_shape(path: Path, content: str) -> ShapeVerdict:
     )
 
 
-@register('auto')
-def parse_auto(
+def _list_extraction(chunks: list[ChunkDict]) -> ExtractionOutcome:
+    if chunks:
+        return ExtractionOutcome(chunks, 'parsed', 'chunks_emitted')
+    return ExtractionOutcome([], 'empty', 'no_indexable_content')
+
+
+def _extract_for_verdict(
     filepath: Path,
     source_name: str,
     options: dict[str, Any],
     repo_root: Path,
-) -> list[ChunkDict]:
-    """Auto-detect shape and dispatch to the matching per-shape extractor.
-
-    Empty/unreadable file → empty chunk list (matches existing extractor
-    behaviour on OSError / empty content).
-
-    `options` is forwarded verbatim to the dispatched extractor; per-shape
-    options that don't apply (e.g. `labels` on a `sections` file) are
-    ignored by that extractor.
-    """
-    try:
-        content = read_source_text(filepath)
-    except OSError:
-        return []
-    if not content.strip():
-        return []
-
-    verdict = detect_shape(filepath, content)
+    verdict: ShapeVerdict,
+) -> ExtractionOutcome:
+    """Dispatch one supported shape while retaining extractor diagnostics."""
     shape = verdict.shape
-
     if shape == 'dated_entries':
-        chunks = builtin.parse_dated_entries(filepath, source_name, options, repo_root)
-    elif shape == 'dated_incidents':
-        chunks = builtin.parse_dated_incidents(filepath, source_name, options, repo_root)
-    elif shape == 'titled_sections':
-        chunks = builtin.parse_titled_sections(filepath, source_name, options, repo_root)
-    elif shape == 'sections':
-        chunks = builtin.parse_sections(filepath, source_name, options, repo_root)
-    elif shape == 'jsonl_records':
-        chunks = builtin.parse_jsonl_records(filepath, source_name, options, repo_root)
-    elif shape == 'plaintext_blocks':
-        chunks = builtin.parse_plaintext_blocks(filepath, source_name, options, repo_root)
-    else:
-        # ABSTAIN (verdict.shape == 'unknown'): no shape signal fired. Dispatch
-        # to the safe-superset `sections` extractor — it splits any over-cap
-        # body into `part N/M` chunks, so it never emits an oversized blob, and
-        # this is a strictly better outcome than dropping the file. The verdict
-        # records band=ABSTAIN so doctor + the loud log below surface it.
-        chunks = builtin.parse_sections(
+        return _list_extraction(
+            builtin.parse_dated_entries(filepath, source_name, options, repo_root)
+        )
+    if shape == 'dated_incidents':
+        return _list_extraction(
+            builtin.parse_dated_incidents(filepath, source_name, options, repo_root)
+        )
+    if shape == 'titled_sections':
+        return _list_extraction(
+            builtin.parse_titled_sections(filepath, source_name, options, repo_root)
+        )
+    if shape == 'sections':
+        return _list_extraction(
+            builtin.parse_sections(filepath, source_name, options, repo_root)
+        )
+    if shape == 'jsonl_records':
+        return builtin.parse_jsonl_records_outcome(
             filepath, source_name, options, repo_root,
         )
+    if shape == 'csv_records':
+        return builtin.parse_csv_records_outcome(
+            filepath, source_name, options, repo_root,
+        )
+    if shape == 'json_document':
+        return builtin.parse_json_document_outcome(
+            filepath, source_name, options, repo_root,
+        )
+    if shape == 'plaintext_blocks':
+        return _list_extraction(
+            builtin.parse_plaintext_blocks(filepath, source_name, options, repo_root)
+        )
+    # ABSTAIN routes to the existing safe Markdown superset.
+    return _list_extraction(
+        builtin.parse_sections(filepath, source_name, options, repo_root)
+    )
+
+
+@register_outcome('auto')
+def parse_auto_outcome(
+    filepath: Path,
+    source_name: str,
+    options: dict[str, Any],
+    repo_root: Path,
+) -> ParseOutcome:
+    """Auto-detect and parse one file with explicit zero-chunk evidence.
+
+    Input hashing streams the admitted bytes, so even a rejected size-bound
+    file has a stable identity without requiring whole-file materialization.
+    """
+    try:
+        inspection = _inspect_input(filepath)
+    except OSError:
+        verdict = ShapeVerdict(
+            'unknown',
+            'ABSTAIN',
+            score=0.0,
+            margin=0.0,
+            evidence=('input_unreadable',),
+        )
+        return ParseOutcome(
+            [], verdict, 'unreadable', 'input_unreadable', None, None,
+        )
+
+    verdict = detect_shape(filepath, inspection.head)
+    shape = verdict.shape
+    if inspection.byte_count == 0:
+        return ParseOutcome(
+            [],
+            verdict,
+            'empty',
+            'empty_input',
+            inspection.sha256,
+            inspection.byte_count,
+        )
+
+    extraction = _extract_for_verdict(
+        filepath, source_name, options, repo_root, verdict,
+    )
+    chunks = extraction.chunks
 
     # Fail-loud: an admitted file chunked under a non-confident verdict is
     # surfaced immediately (operator-reviewable), never silently. The durable
@@ -282,4 +402,26 @@ def parse_auto(
         parser_name='auto',
         verdict=verdict,
     )
-    return chunks
+    return ParseOutcome(
+        chunks=chunks,
+        verdict=verdict,
+        disposition=extraction.disposition,
+        reason=extraction.reason,
+        input_content_hash=inspection.sha256,
+        input_bytes=inspection.byte_count,
+        records_seen=extraction.records_seen,
+        records_emitted=extraction.records_emitted,
+        skipped_records=extraction.skipped_records,
+        malformed_records=extraction.malformed_records,
+    )
+
+
+@register('auto')
+def parse_auto(
+    filepath: Path,
+    source_name: str,
+    options: dict[str, Any],
+    repo_root: Path,
+) -> list[ChunkDict]:
+    """Compatibility surface returning only chunks from ``parse_auto_outcome``."""
+    return parse_auto_outcome(filepath, source_name, options, repo_root).chunks

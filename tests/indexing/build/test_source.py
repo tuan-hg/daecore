@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from types import SimpleNamespace
 
 from daecore.auto_init.walker import DiscoveryContentSnapshotStore
@@ -34,6 +35,50 @@ def test_logical_windows_never_split_section_fragments():
         ["first", "second"],
         ["other"],
     ]
+
+
+def test_workspace_window_build_logs_a_typed_zero_chunk_outcome(
+    monkeypatch,
+    tmp_path,
+    caplog,
+) -> None:
+    source_file = tmp_path / "empty.txt"
+    source_file.write_text("", encoding="utf-8")
+    source = SimpleNamespace(
+        name="docs",
+        parser="auto",
+        parser_options={},
+        path=str(source_file),
+        path_glob=None,
+        glob=None,
+        recursive=False,
+        exclude_globs=(),
+    )
+    config = SimpleNamespace(
+        repo_root=tmp_path,
+        sources=(source,),
+        discovery_content_snapshot_store=None,
+        workspace_id="ws-test",
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.indexer._scan_and_filter_auto_chunks",
+        lambda chunks: chunks,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="daecore.retrieval.indexer"):
+        windows = list(
+            build_source.iter_workspace_chunk_windows(
+                config,
+                include_auto=True,
+                enrich=False,
+                max_groups=10,
+            )
+        )
+
+    assert windows == []
+    assert "parser-outcome" in caplog.text
+    assert "disposition=empty" in caplog.text
+    assert "reason=empty_input" in caplog.text
 
 
 def test_induction_preserves_existing_sidecar_when_no_chunk_has_parser_trace(

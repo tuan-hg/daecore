@@ -3,7 +3,7 @@
 The walker is the model-free filesystem substrate the corpus-admission cascade
 consumes (`daecore.admission`). These tests pin its contract directly -- skip
 dirs (including the new eval/ tests/ path-reject of knowledge-shaped fixtures),
-oversize-CHANGELOG / empty-file guards, root-level files, and the .md/.txt/.jsonl
+oversize-CHANGELOG / empty-file guards, root-level files, and supported prose/data
 extension allow-list. The legacy parser-shape inference / naming / emitter tests
 were removed with that deleted code; this file preserves the still-live walker
 contract.
@@ -134,18 +134,27 @@ def test_keeps_root_level_md(tmp_path):
     assert "CONTRIBUTING.md" in paths
 
 
-def test_discovers_txt_and_jsonl_extensions(tmp_path):
-    # The walker is shape-agnostic: .md/.txt/.jsonl are all discoverable (the
-    # admission data-dump sniff, not the walker, rejects a junk .jsonl).
+def test_discovers_convention_safe_extensions_only(tmp_path):
+    # Structured CSV/JSON are valid for declared sources, but automatic
+    # convention discovery stays narrow so config files and datasets are not
+    # swept into ordinary workspaces merely because the parser can read them.
     _seed(tmp_path, {
         "docs/a.md": "# md",
         "docs/b.txt": "plain text note",
         "docs/c.jsonl": '{"q": "a question"}\n',
-        "docs/d.py": "print('not indexable')",
+        "docs/d.csv": "id,summary\n1,a useful record\n",
+        "docs/e.json": '{"summary": "a useful record"}\n',
+        "docs/f.ndjson": '{"q": "declared-only stream"}\n',
+        "docs/g.py": "print('not indexable')",
     })
     paths = {c.rel_path for c in discover_candidates(tmp_path)[0]}
     assert {"docs/a.md", "docs/b.txt", "docs/c.jsonl"} <= paths
-    assert "docs/d.py" not in paths
+    assert {
+        "docs/d.csv",
+        "docs/e.json",
+        "docs/f.ndjson",
+        "docs/g.py",
+    }.isdisjoint(paths)
     assert INDEXABLE_SUFFIXES == frozenset({".md", ".txt", ".jsonl"})
 
 

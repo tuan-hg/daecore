@@ -153,9 +153,13 @@ WALK_DEPTH_CAP: int = 6
 LARGE_CHANGELOG_BYTES: int = 100_000
 
 # Extensions the walker considers indexable. The universal `auto` parser
-# detects each file's shape (markdown variants / plain text / JSONL) at
-# index time, so all three are discoverable; the data-dump sniff in the
-# admission cascade (not the walker) is what rejects a junk .jsonl. The
+# detects each convention-safe file's shape (markdown variants / plain text /
+# JSONL) at index time. NDJSON, CSV, and ordinary JSON remain available to
+# explicit declared sources through that parser, but are intentionally not
+# swept by convention discovery: broad structured-data walking would pull
+# alternate streams, configuration, and machine datasets into ordinary
+# workspaces. The data-dump sniff in the
+# admission cascade (not the walker) rejects junk among discovered forms. The
 # walker stays shape-agnostic: its only job is finding plausibly-indexable
 # prose without dragging in build artifacts.
 INDEXABLE_SUFFIXES: frozenset[str] = frozenset({'.md', '.txt', '.jsonl'})

@@ -339,12 +339,15 @@ class JsonlRecordsTests(unittest.TestCase):
         self.assertEqual(chunks[0]['title'], 'First valid record with enough text to clear floor')
         self.assertEqual(chunks[1]['title'], 'Third valid record with enough text to clear floor')
 
-    def test_short_record_dropped(self):
-        # Rendered as "x: 1" (5 chars) — below the 30-char floor.
+    def test_short_record_keeps_its_record_identity(self):
+        # Structured records do not inherit the prose section floor: dropping
+        # a valid row would erase both its content and its source-row identity.
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 's.jsonl', '{"x": 1}\n')
             chunks = builtin.parse_jsonl_records(f, 's', {}, Path(tmp))
-        self.assertEqual(chunks, [])
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]['content'], 'x: 1')
+        self.assertEqual(chunks[0]['section_path'], 'record_1')
 
     def test_iso_timestamp_normalized_to_date(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -364,6 +367,104 @@ class JsonlRecordsTests(unittest.TestCase):
             chunks = builtin.parse_jsonl_records(f, 's', {}, Path(tmp))
         paths = [c['section_path'] for c in chunks]
         self.assertEqual(paths, ['record_1', 'record_2', 'record_3'])
+
+
+class CsvRecordsTests(unittest.TestCase):
+    """parse_csv_records: strict tabular parsing with header context."""
+
+    def _write(self, tmp, name, content):
+        p = Path(tmp) / name
+        p.write_text(content, encoding='utf-8')
+        return p
+
+    def test_rows_keep_column_names_and_quoted_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(
+                tmp,
+                'assets.csv',
+                'asset_id,location,status,detail\n'
+                'A-17,"North yard, bay 2",open,"Seal inspection is overdue"\n'
+                'A-18,South yard,closed,"Replacement completed and verified"\n',
+            )
+            chunks = builtin.parse_csv_records(f, 'assets', {}, Path(tmp))
+        self.assertEqual(len(chunks), 1)
+        self.assertIn('asset_id: A-17', chunks[0]['content'])
+        self.assertIn('location: North yard, bay 2', chunks[0]['content'])
+        self.assertEqual(chunks[0]['section_path'], 'rows_1_2')
+
+    def test_row_group_limit_is_deterministic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(
+                tmp,
+                'records.csv',
+                'id,summary\n'
+                '1,First record contains enough descriptive material\n'
+                '2,Second record contains enough descriptive material\n',
+            )
+            options = {'csv_rows_per_chunk': 1}
+            first = builtin.parse_csv_records(f, 'records', options, Path(tmp))
+            second = builtin.parse_csv_records(f, 'records', options, Path(tmp))
+        self.assertEqual(first, second)
+        self.assertEqual([chunk['section_path'] for chunk in first], ['rows_1_1', 'rows_2_2'])
+
+    def test_inconsistent_rows_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(
+                tmp,
+                'broken.csv',
+                'id,name,status\n1,one,open\n2,two\n',
+            )
+            chunks = builtin.parse_csv_records(f, 'records', {}, Path(tmp))
+        self.assertEqual(chunks, [])
+
+
+class JsonDocumentTests(unittest.TestCase):
+    """parse_json_document: deterministic JSON-pointer record units."""
+
+    def _write(self, tmp, name, content):
+        p = Path(tmp) / name
+        p.write_text(content, encoding='utf-8')
+        return p
+
+    def test_small_object_is_one_pointer_root_chunk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(
+                tmp,
+                'catalog.json',
+                '{"name":"Orion catalog","owner":{"team":"field systems"},'
+                '"status":"active","summary":"Tracks deployed sensor packages"}',
+            )
+            chunks = builtin.parse_json_document(f, 'catalog', {}, Path(tmp))
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]['section_path'], 'json /')
+        self.assertIn('/owner/team: field systems', chunks[0]['content'])
+        self.assertEqual(chunks[0]['title'], 'Orion catalog')
+
+    def test_top_level_array_is_split_into_record_units(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(
+                tmp,
+                'tickets.json',
+                '[{"id":1,"summary":"First customer issue with enough detail"},'
+                '{"id":2,"summary":"Second customer issue with enough detail"}]',
+            )
+            chunks = builtin.parse_json_document(f, 'tickets', {}, Path(tmp))
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual([chunk['section_path'] for chunk in chunks], ['json /0', 'json /1'])
+        self.assertIn('/0/summary: First customer issue', chunks[0]['content'])
+
+    def test_malformed_and_scalar_documents_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            malformed = self._write(tmp, 'bad.json', '{not-json')
+            scalar = self._write(tmp, 'scalar.json', '"not a document collection"')
+            self.assertEqual(
+                builtin.parse_json_document(malformed, 'json', {}, Path(tmp)),
+                [],
+            )
+            self.assertEqual(
+                builtin.parse_json_document(scalar, 'json', {}, Path(tmp)),
+                [],
+            )
 
 
 class PlaintextBlocksTests(unittest.TestCase):
@@ -446,6 +547,12 @@ class ShapeDetectorExtensionTests(unittest.TestCase):
     def test_txt_extension(self):
         self.assertEqual(self._detect('notes.txt', 'some text'), 'plaintext_blocks')
 
+    def test_csv_extension(self):
+        self.assertEqual(self._detect('records.csv', 'id,name\n1,one\n'), 'csv_records')
+
+    def test_json_extension(self):
+        self.assertEqual(self._detect('records.json', '{}'), 'json_document')
+
     def test_extension_wins_over_content_signals(self):
         # A `.txt` file containing what LOOKS like markdown should still
         # route to plaintext_blocks because the user's file extension is
@@ -494,6 +601,28 @@ class JsonlPlaintextDispatchTests(unittest.TestCase):
             )
             via_auto = auto.parse_auto(f, 'stream', {}, Path(tmp))
             direct = builtin.parse_jsonl_records(f, 'stream', {}, Path(tmp))
+        self.assertEqual(self._strip_parser_trace(via_auto), direct)
+
+    def test_dispatch_to_csv_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(
+                tmp,
+                'records.csv',
+                'id,summary\n1,First record has enough useful descriptive text\n',
+            )
+            via_auto = auto.parse_auto(f, 'records', {}, Path(tmp))
+            direct = builtin.parse_csv_records(f, 'records', {}, Path(tmp))
+        self.assertEqual(self._strip_parser_trace(via_auto), direct)
+
+    def test_dispatch_to_json_document(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(
+                tmp,
+                'records.json',
+                '{"summary":"One ordinary JSON document with useful descriptive text"}',
+            )
+            via_auto = auto.parse_auto(f, 'records', {}, Path(tmp))
+            direct = builtin.parse_json_document(f, 'records', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
 

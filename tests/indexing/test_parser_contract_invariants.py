@@ -16,7 +16,8 @@ across the whole built-in extractor family at once:
 
 Post-cutover: only 'auto' is registered in the parsers registry; the named
 extractors (parse_dated_entries, parse_dated_incidents, parse_sections,
-parse_titled_sections, parse_jsonl_records, parse_plaintext_blocks) are
+parse_titled_sections, parse_jsonl_records, parse_csv_records,
+parse_json_document, parse_plaintext_blocks) are
 auto's internal dispatch targets. This suite calls them directly.
 """
 from __future__ import annotations
@@ -50,7 +51,7 @@ _REPRESENTATIVE_INPUTS: dict[str, tuple] = {
         builtin.parse_dated_incidents,
         'errors.md',
         '## 2026-04-01 - Sample incident\n\n'
-        '- **Issue:** the thing broke in production and we lost data\n'
+        '- **Issue:** the service failed in production and data was lost\n'
         '- **Fix:** added the missing null check plus a regression test\n',
     ),
     'sections': (
@@ -73,7 +74,18 @@ _REPRESENTATIVE_INPUTS: dict[str, tuple] = {
     'jsonl_records': (
         builtin.parse_jsonl_records,
         'records.jsonl',
-        '{"issue": "the thing broke in production and we lost a lot of data", '
+        '{"issue": "the service failed in production and caused substantial data loss", '
+        '"date": "2026-01-01"}\n',
+    ),
+    'csv_records': (
+        builtin.parse_csv_records,
+        'records.csv',
+        'id,issue,date\n1,the service failed in production and data was lost,2026-01-01\n',
+    ),
+    'json_document': (
+        builtin.parse_json_document,
+        'records.json',
+        '{"issue": "the service failed in production and caused substantial data loss", '
         '"date": "2026-01-01"}\n',
     ),
     'plaintext_blocks': (

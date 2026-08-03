@@ -31,7 +31,6 @@ from daecore.inference.providers import (
 )
 from daecore.observability import profile_io as _profile_io
 from daecore.parsers import expand_paths
-from daecore.parsers.builtin import collect_for_source
 from daecore.retrieval.ingest_governor import (
     _default_ram_pct_fn,  # noqa: F401 — patched via indexer
     _ingest_ram_cap_pct,  # noqa: F401 — resolved via indexer
@@ -1015,22 +1014,68 @@ def _collect_chunks(config: Config) -> list[dict]:
     return raw
 
 
-def _collect_source_chunks(config: Config, source) -> list[dict]:
-    """Parse one source from its frozen membership when a build plan exists."""
-    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
-    if snapshot_store is None:
-        return collect_for_source(source, config.repo_root)
+def _parse_source_path(source, path: Path, repo_root: Path):
+    """Parse one path and consume any evidence-bearing parser outcome."""
     from daecore.parsers import get as get_parser
+    from daecore.parsers import get_outcome
 
-    parser = get_parser(source.parser)
-    chunks: list[dict] = []
-    for path in snapshot_store.planned_source_paths(config.repo_root, source.name):
-        chunks.extend(parser(
+    outcome_parser = get_outcome(source.parser)
+    if outcome_parser is None:
+        parser = get_parser(source.parser)
+        return list(parser(
             path,
             source.name,
             source.parser_options,
+            repo_root,
+        )), None
+
+    outcome = outcome_parser(
+        path,
+        source.name,
+        source.parser_options,
+        repo_root,
+    )
+    if (
+        outcome.disposition != 'parsed'
+        or not outcome.chunks
+        or outcome.malformed_records
+        or outcome.skipped_records
+    ):
+        logging.getLogger(__name__).warning(
+            'parser-outcome path=%s disposition=%s reason=%s shape=%s '
+            'records=%d emitted=%d skipped=%d malformed=%d hash=%s',
+            path,
+            outcome.disposition,
+            outcome.reason,
+            outcome.verdict.shape,
+            outcome.records_seen,
+            outcome.records_emitted,
+            outcome.skipped_records,
+            outcome.malformed_records,
+            outcome.input_content_hash or '-',
+        )
+    return list(outcome.chunks), outcome
+
+
+def _collect_source_chunks(config: Config, source) -> list[dict]:
+    """Parse one source from its frozen membership when a build plan exists."""
+    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+    paths = (
+        snapshot_store.planned_source_paths(config.repo_root, source.name)
+        if snapshot_store is not None
+        else expand_paths(
+            source.path,
+            source.path_glob,
+            source.glob,
+            source.recursive,
             config.repo_root,
-        ))
+            exclude_globs=source.exclude_globs,
+        )
+    )
+    chunks: list[dict] = []
+    for path in paths:
+        parsed, _outcome = _parse_source_path(source, path, config.repo_root)
+        chunks.extend(parsed)
     return chunks
 
 
@@ -1944,6 +1989,7 @@ def delta_update_for_file(
     source_path_str = normalize_source_path(abs_path, repo_root)
 
     parsed_chunks: list[dict] = []
+    parse_outcome = None
     if file_exists:
         match = _matching_source(config, abs_path)
         if match is None:
@@ -1954,10 +2000,8 @@ def delta_update_for_file(
                 'chunk_count': 0,
             }
         source, source_path_str = match
-        from daecore.parsers import get as get_parser
-        parser = get_parser(source.parser)
-        parsed_chunks = list(
-            parser(abs_path, source.name, source.parser_options, repo_root)
+        parsed_chunks, parse_outcome = _parse_source_path(
+            source, abs_path, repo_root,
         )
         # Per-chunk enrichment (LoRA span classifier) must run on the
         # delta path too — otherwise an edit produces a chunk shape that
@@ -2019,6 +2063,9 @@ def delta_update_for_file(
             'source_path': source_path_str,
             'inserted': 0, 'deleted': 0, 'unchanged': 0,
             'chunk_count': 0,
+            'parse_outcome': (
+                parse_outcome.to_dict() if parse_outcome is not None else None
+            ),
         }
 
     conn = storage.open_db(db_path)
@@ -2251,6 +2298,9 @@ def delta_update_for_file(
             'chunk_count': storage.get_chunk_count(conn),
             'inserted_ids': inserted_ids,
             'deleted_ids': deleted_ids,
+            'parse_outcome': (
+                parse_outcome.to_dict() if parse_outcome is not None else None
+            ),
             # True when an unchanged chunk's facet-filter columns moved on a
             # zero-insert edit (for example, a frontmatter state flip) — the
             # watcher uses it to invalidate the searcher's facet-rowid cache,

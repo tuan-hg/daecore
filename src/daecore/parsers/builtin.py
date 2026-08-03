@@ -14,16 +14,29 @@ names; it detects the shape per file and calls the matching extractor here:
   parse_titled_sections   H1/frontmatter doc-title + H2 section chunker. ADR-style
                           with optional YAML frontmatter handling.
   parse_jsonl_records     One chunk per JSONL record (`.jsonl`/`.ndjson`).
+  parse_csv_records       Strict header-aware CSV row groups (`.csv`).
+  parse_json_document     JSON-pointer document/record units (`.json`).
   parse_plaintext_blocks  Fixed-size overlapping blocks (`.txt`).
 """
 from __future__ import annotations
 
+import csv
 import json
+import os
 import re
+from collections import deque
 from pathlib import Path
 from typing import Any
 
-from daecore.parsers import ChunkDict, expand_paths, read_source_text, relpath
+from daecore.parsers import (
+    ChunkDict,
+    ExtractionOutcome,
+    expand_paths,
+    open_source_text,
+    read_source_text,
+    relpath,
+    resolve_source_path,
+)
 
 # ----------------------------------------------------------------------------
 # Helpers shared by parsers
@@ -612,6 +625,7 @@ def parse_titled_sections(
 _JSONL_DATE_KEYS = ('date', 'ts', 'created_at', 'timestamp', 'event_date')
 _JSONL_TITLE_KEYS = ('title', 'summary', 'name', 'subject')
 _JSONL_TYPE_KEYS = ('type', 'severity', 'category', 'kind', 'event_type', 'event')
+_JSON_DOCUMENT_TITLE_KEYS = ('title', 'name', 'subject', 'summary')
 
 
 def _render_jsonl_record(record: Any, prefix: str = '', max_depth: int = 4) -> list[str]:
@@ -663,13 +677,13 @@ def _jsonl_normalize_date(raw: str | None) -> str | None:
     return None
 
 
-def parse_jsonl_records(
+def parse_jsonl_records_outcome(
     filepath: Path,
     source_name: str,
     options: dict[str, Any],
     repo_root: Path,
-) -> list[ChunkDict]:
-    """One chunk per JSONL record. Record fields → typed metadata.
+) -> ExtractionOutcome:
+    """Stream one chunkable unit per JSONL row with file-level diagnostics.
 
     The embedder sees a flattened `key: value` text rendering of each record,
     NOT raw JSON, so similarity matches natural prose rather than JSON syntax.
@@ -678,47 +692,536 @@ def parse_jsonl_records(
     Typed metadata extracted opportunistically (first non-None wins, see
     `_JSONL_*_KEYS` tuples).
 
-    Malformed lines (non-JSON or non-object) are skipped. Records shorter
-    than 30 chars of rendered text are dropped (matches the section parser
-    floor).
+    A malformed JSON row and a valid non-object row are both excluded, but they
+    remain distinguishable in the returned counts. Short object records retain
+    their row identity rather than disappearing under a prose-oriented floor.
     """
+    del options
     chunks: list[ChunkDict] = []
     rel = relpath(filepath, repo_root)
+    records_seen = 0
+    records_emitted = 0
+    skipped_records = 0
+    malformed_records = 0
     try:
-        lines = read_source_text(filepath).splitlines()
+        with open_source_text(filepath, newline='') as handle:
+            for line_number, line in enumerate(handle, start=1):
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                records_seen += 1
+                try:
+                    record = json.loads(stripped)
+                except (json.JSONDecodeError, RecursionError):
+                    malformed_records += 1
+                    continue
+                if not isinstance(record, dict):
+                    skipped_records += 1
+                    continue
+
+                rendered = '\n'.join(_render_jsonl_record(record))
+                if not rendered.strip():
+                    skipped_records += 1
+                    continue
+
+                date = _jsonl_normalize_date(_jsonl_extract(record, _JSONL_DATE_KEYS))
+                title = _jsonl_extract(record, _JSONL_TITLE_KEYS)
+                entry_type = _jsonl_extract(record, _JSONL_TYPE_KEYS)
+
+                _append_sized_chunks(
+                    chunks,
+                    source=source_name,
+                    source_path=rel,
+                    content=rendered,
+                    section_path=f'record_{line_number}',
+                    date=date,
+                    title=title,
+                    type=entry_type,
+                )
+                records_emitted += 1
     except OSError:
+        return ExtractionOutcome([], 'unreadable', 'input_unreadable')
+
+    counts = {
+        'records_seen': records_seen,
+        'records_emitted': records_emitted,
+        'skipped_records': skipped_records,
+        'malformed_records': malformed_records,
+    }
+    if chunks:
+        reason = (
+            'jsonl_parsed_with_issues'
+            if malformed_records or skipped_records
+            else 'chunks_emitted'
+        )
+        return ExtractionOutcome(chunks, 'parsed', reason, **counts)
+    if not records_seen:
+        return ExtractionOutcome([], 'empty', 'jsonl_empty', **counts)
+    if malformed_records:
+        return ExtractionOutcome([], 'malformed', 'jsonl_no_valid_records', **counts)
+    return ExtractionOutcome([], 'unsupported', 'jsonl_no_object_records', **counts)
+
+
+def parse_jsonl_records(
+    filepath: Path,
+    source_name: str,
+    options: dict[str, Any],
+    repo_root: Path,
+) -> list[ChunkDict]:
+    """Compatibility surface returning only emitted JSONL chunks."""
+    return parse_jsonl_records_outcome(
+        filepath, source_name, options, repo_root,
+    ).chunks
+
+
+# ----------------------------------------------------------------------------
+# csv_records — strict header-aware groups of tabular rows.
+# ----------------------------------------------------------------------------
+
+_CSV_DEFAULT_ROWS_PER_CHUNK = 25
+_CSV_MAX_ROWS_PER_CHUNK = 1_000
+_CSV_MAX_COLUMNS = 128
+
+
+def _csv_rows_per_chunk(options: dict[str, Any]) -> int:
+    raw = options.get('csv_rows_per_chunk', _CSV_DEFAULT_ROWS_PER_CHUNK)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return _CSV_DEFAULT_ROWS_PER_CHUNK
+    return min(_CSV_MAX_ROWS_PER_CHUNK, max(1, raw))
+
+
+def _render_csv_row(header: list[str], row: list[str], row_number: int) -> str:
+    lines = [f'row: {row_number}']
+    lines.extend(
+        f'{column}: {value.strip()}'
+        for column, value in zip(header, row, strict=True)
+    )
+    return '\n'.join(lines)
+
+
+def _split_plain_value(value: str, max_chars: int) -> list[str]:
+    """Split an opaque scalar without inventing Markdown atomic semantics."""
+    if max_chars < 1:
+        raise ValueError('scalar split budget must be positive')
+    if not value:
+        return ['']
+    return [value[start:start + max_chars] for start in range(0, len(value), max_chars)]
+
+
+def _render_oversized_csv_row(
+    header: list[str],
+    row: list[str],
+    row_number: int,
+) -> list[str]:
+    """Bound a giant row while repeating its record and header identity."""
+    prefix = f'row: {row_number}\ncolumns: {", ".join(header)}\n'
+    if len(prefix) >= MAX_SECTION_CHARS:
         return []
 
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        try:
-            record = json.loads(stripped)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(record, dict):
+    rendered: list[str] = []
+    current: list[str] = []
+    current_length = len(prefix)
+
+    def flush() -> None:
+        nonlocal current_length
+        if current:
+            rendered.append(prefix + '\n'.join(current))
+            current.clear()
+            current_length = len(prefix)
+
+    for column, raw_value in zip(header, row, strict=True):
+        value = raw_value.strip()
+        line = f'{column}: {value}'
+        separator = 1 if current else 0
+        if current_length + separator + len(line) <= MAX_SECTION_CHARS:
+            current.append(line)
+            current_length += separator + len(line)
             continue
 
-        rendered = '\n'.join(_render_jsonl_record(record))
-        if len(rendered) < 30:
-            continue
+        flush()
+        value_budget = MAX_SECTION_CHARS - len(prefix) - len(column) - 34
+        if value_budget < 1:
+            return []
+        parts = _split_plain_value(value, value_budget)
+        for index, part in enumerate(parts, start=1):
+            continuation = (
+                f'\ncontinuation: {index}/{len(parts)}'
+                if len(parts) > 1
+                else ''
+            )
+            rendered.append(prefix + f'{column}: {part}' + continuation)
+    flush()
+    return rendered
 
-        date = _jsonl_normalize_date(_jsonl_extract(record, _JSONL_DATE_KEYS))
-        title = _jsonl_extract(record, _JSONL_TITLE_KEYS)
-        entry_type = _jsonl_extract(record, _JSONL_TYPE_KEYS)
 
+def parse_csv_records_outcome(
+    filepath: Path,
+    source_name: str,
+    options: dict[str, Any],
+    repo_root: Path,
+) -> ExtractionOutcome:
+    """Parse a conventional header-first CSV into bounded row groups.
+
+    Every row is rendered as column-labelled text, so the header context stays
+    in the embedding input. Empty rows are ignored. A missing, duplicate, or
+    over-wide header and any inconsistent data-row width reject the whole file;
+    silently shifting values into the wrong columns is worse than no chunks.
+    """
+    rel = relpath(filepath, repo_root)
+    title = Path(filepath).stem
+    limit = _csv_rows_per_chunk(options)
+    chunks: list[ChunkDict] = []
+    group: list[tuple[int, str]] = []
+    group_chars = 0
+    records_seen = 0
+    records_emitted = 0
+    skipped_records = 0
+
+    def flush() -> None:
+        nonlocal group_chars
+        if not group:
+            return
+        start = group[0][0]
+        end = group[-1][0]
         _append_sized_chunks(
             chunks,
             source=source_name,
             source_path=rel,
-            content=rendered,
-            section_path=f'record_{i + 1}',
-            date=date,
+            content='\n\n'.join(rendered for _number, rendered in group),
+            section_path=f'rows_{start}_{end}',
             title=title,
-            type=entry_type,
+            type='csv-records',
         )
-    return chunks
+        group.clear()
+        group_chars = 0
+
+    header: list[str] | None = None
+    try:
+        with open_source_text(filepath, newline='') as handle:
+            reader = csv.reader(handle, strict=True)
+            for row in reader:
+                if not any(cell.strip() for cell in row):
+                    skipped_records += 1
+                    continue
+                if header is None:
+                    header = [cell.strip() for cell in row]
+                    if header:
+                        header[0] = header[0].lstrip('\ufeff')
+                    if len(header) > _CSV_MAX_COLUMNS:
+                        return ExtractionOutcome(
+                            [], 'malformed', 'csv_header_too_wide',
+                            skipped_records=skipped_records,
+                        )
+                    if any(not column for column in header):
+                        return ExtractionOutcome(
+                            [], 'malformed', 'csv_blank_header',
+                            skipped_records=skipped_records,
+                        )
+                    normalized = [column.casefold() for column in header]
+                    if len(set(normalized)) != len(normalized):
+                        return ExtractionOutcome(
+                            [], 'malformed', 'csv_duplicate_header',
+                            skipped_records=skipped_records,
+                        )
+                    if len(f'row: 1\ncolumns: {", ".join(header)}\n') >= MAX_SECTION_CHARS:
+                        return ExtractionOutcome(
+                            [], 'malformed', 'csv_header_render_too_large',
+                            skipped_records=skipped_records,
+                        )
+                    continue
+
+                records_seen += 1
+                if len(row) != len(header):
+                    return ExtractionOutcome(
+                        [],
+                        'malformed',
+                        'csv_inconsistent_row_width',
+                        records_seen=records_seen,
+                        skipped_records=skipped_records,
+                        malformed_records=1,
+                    )
+
+                row_number = records_seen
+                rendered = _render_csv_row(header, row, row_number)
+                if len(rendered) > MAX_SECTION_CHARS:
+                    flush()
+                    continuations = _render_oversized_csv_row(
+                        header, row, row_number,
+                    )
+                    if not continuations:
+                        return ExtractionOutcome(
+                            [],
+                            'malformed',
+                            'csv_header_render_too_large',
+                            records_seen=records_seen,
+                            skipped_records=skipped_records,
+                            malformed_records=1,
+                        )
+                    for index, content in enumerate(continuations, start=1):
+                        section_path = (
+                            f'row_{row_number} (part {index}/{len(continuations)})'
+                            if len(continuations) > 1
+                            else f'row_{row_number}'
+                        )
+                        chunks.append(_to_chunk(
+                            source=source_name,
+                            source_path=rel,
+                            content=content,
+                            section_path=section_path,
+                            title=title,
+                            type='csv-records',
+                        ))
+                    records_emitted += 1
+                    continue
+
+                separator = 2 if group else 0
+                if group and (
+                    len(group) >= limit
+                    or group_chars + separator + len(rendered) > MAX_SECTION_CHARS
+                ):
+                    flush()
+                    separator = 0
+                group.append((row_number, rendered))
+                group_chars += separator + len(rendered)
+                records_emitted += 1
+    except (csv.Error, UnicodeError):
+        return ExtractionOutcome(
+            [],
+            'malformed',
+            'csv_malformed',
+            records_seen=records_seen,
+            skipped_records=skipped_records,
+            malformed_records=1,
+        )
+    except OSError:
+        return ExtractionOutcome([], 'unreadable', 'input_unreadable')
+
+    flush()
+    counts = {
+        'records_seen': records_seen,
+        'records_emitted': records_emitted,
+        'skipped_records': skipped_records,
+    }
+    if header is None:
+        return ExtractionOutcome([], 'empty', 'csv_empty', **counts)
+    if not records_seen:
+        return ExtractionOutcome([], 'empty', 'csv_no_data_rows', **counts)
+    return ExtractionOutcome(chunks, 'parsed', 'chunks_emitted', **counts)
+
+
+def parse_csv_records(
+    filepath: Path,
+    source_name: str,
+    options: dict[str, Any],
+    repo_root: Path,
+) -> list[ChunkDict]:
+    """Compatibility surface returning only emitted CSV chunks."""
+    return parse_csv_records_outcome(
+        filepath, source_name, options, repo_root,
+    ).chunks
+
+
+# ----------------------------------------------------------------------------
+# json_document — ordinary JSON as deterministic JSON-pointer units.
+# ----------------------------------------------------------------------------
+
+JSON_MAX_INPUT_BYTES = 16 * 1024 * 1024
+
+
+def _json_pointer_token(value: object) -> str:
+    return str(value).replace('~', '~0').replace('/', '~1')
+
+
+class _JsonPointerTooLong(ValueError):
+    pass
+
+
+def _json_child_pointer(pointer: str, token: object) -> str:
+    return f'{pointer.rstrip("/")}/{_json_pointer_token(token)}'
+
+
+def _json_scalar_lines(pointer: str, value: Any) -> list[str]:
+    """Render a scalar with its exact pointer repeated on every continuation."""
+    rendered = (
+        value
+        if isinstance(value, str)
+        else json.dumps(value, ensure_ascii=False, sort_keys=True)
+    )
+    prefix = f'{pointer}: '
+    if len(prefix) >= MAX_SECTION_CHARS:
+        raise _JsonPointerTooLong(pointer)
+    if len(prefix) + len(rendered) <= MAX_SECTION_CHARS:
+        return [prefix + rendered]
+
+    value_budget = MAX_SECTION_CHARS - len(prefix) - 32
+    if value_budget < 1:
+        raise _JsonPointerTooLong(pointer)
+    parts = _split_plain_value(rendered, value_budget)
+    return [
+        prefix + part + f'\ncontinuation: {index}/{len(parts)}'
+        for index, part in enumerate(parts, start=1)
+    ]
+
+
+def _json_semantic_units(document: dict | list) -> list[tuple[str, Any, list[str]]]:
+    """Flatten JSON without merging independent array records.
+
+    Top-level array items always remain independent. Nested arrays containing
+    objects/arrays are also record collections; scalar-only nested arrays stay
+    with their owning object so small semantic siblings can share one chunk.
+    Traversal is iterative, avoiding a second Python recursion limit after the
+    decoder accepts a deeply nested document.
+    """
+    pending: deque[tuple[str, Any]] = deque()
+    if isinstance(document, list):
+        pending.extend((f'/{index}', item) for index, item in enumerate(document))
+    else:
+        pending.append(('/', document))
+
+    units: list[tuple[str, Any, list[str]]] = []
+    while pending:
+        unit_pointer, unit_value = pending.popleft()
+        stack: list[tuple[str, Any]] = [(unit_pointer, unit_value)]
+        lines: list[str] = []
+        child_units: list[tuple[str, Any]] = []
+        while stack:
+            pointer, value = stack.pop()
+            if isinstance(value, dict):
+                if not value:
+                    lines.extend(_json_scalar_lines(pointer, {}))
+                    continue
+                children = [
+                    (_json_child_pointer(pointer, key), value[key])
+                    for key in sorted(value, key=str)
+                ]
+                stack.extend(reversed(children))
+                continue
+            if isinstance(value, list):
+                if not value:
+                    lines.extend(_json_scalar_lines(pointer, []))
+                    continue
+                children = [
+                    (_json_child_pointer(pointer, index), item)
+                    for index, item in enumerate(value)
+                ]
+                if any(isinstance(item, dict | list) for item in value):
+                    child_units.extend(children)
+                else:
+                    stack.extend(reversed(children))
+                continue
+            lines.extend(_json_scalar_lines(pointer, value))
+
+        if lines:
+            units.append((unit_pointer, unit_value, lines))
+        pending.extend(child_units)
+    return units
+
+
+def _pack_json_lines(lines: list[str]) -> list[str]:
+    """Pack already-bounded pointer lines without splitting any line."""
+    parts: list[str] = []
+    current: list[str] = []
+    current_length = 0
+    for line in lines:
+        if len(line) > MAX_SECTION_CHARS:
+            raise ValueError('JSON pointer line exceeds rendered-unit cap')
+        separator = 1 if current else 0
+        if current and current_length + separator + len(line) > MAX_SECTION_CHARS:
+            parts.append('\n'.join(current))
+            current = []
+            current_length = 0
+            separator = 0
+        current.append(line)
+        current_length += separator + len(line)
+    if current:
+        parts.append('\n'.join(current))
+    return parts
+
+
+def parse_json_document_outcome(
+    filepath: Path,
+    source_name: str,
+    options: dict[str, Any],
+    repo_root: Path,
+) -> ExtractionOutcome:
+    """Parse ordinary JSON into deterministic JSON-pointer record units.
+
+    Object scalar siblings stay within their semantic record. Array records do
+    not merge merely to meet a character floor. Every scalar continuation
+    repeats its RFC-6901 pointer, and both input and rendered units are bounded.
+    """
+    del options
+    try:
+        with resolve_source_path(filepath).open('rb') as handle:
+            if os.fstat(handle.fileno()).st_size > JSON_MAX_INPUT_BYTES:
+                return ExtractionOutcome([], 'unsupported', 'json_input_too_large')
+            raw = handle.read(JSON_MAX_INPUT_BYTES + 1)
+    except OSError:
+        return ExtractionOutcome([], 'unreadable', 'input_unreadable')
+    if len(raw) > JSON_MAX_INPUT_BYTES:
+        return ExtractionOutcome([], 'unsupported', 'json_input_too_large')
+    content = raw.decode('utf-8', errors='replace')
+    if not content.strip():
+        return ExtractionOutcome([], 'empty', 'empty_input')
+    try:
+        document = json.loads(content)
+    except (json.JSONDecodeError, UnicodeError, RecursionError):
+        return ExtractionOutcome([], 'malformed', 'json_malformed', malformed_records=1)
+    if not isinstance(document, dict | list):
+        return ExtractionOutcome([], 'unsupported', 'json_scalar_root')
+    if not document:
+        return ExtractionOutcome([], 'empty', 'json_empty_document')
+
+    rel = relpath(filepath, repo_root)
+    chunks: list[ChunkDict] = []
+    records_emitted = 0
+    try:
+        units = _json_semantic_units(document)
+    except _JsonPointerTooLong:
+        return ExtractionOutcome([], 'unsupported', 'json_pointer_too_long')
+    for pointer, value, lines in units:
+        parts = _pack_json_lines(lines)
+        if not parts:
+            continue
+        record = value if isinstance(value, dict) else {}
+        date = _jsonl_normalize_date(_jsonl_extract(record, _JSONL_DATE_KEYS))
+        title = _jsonl_extract(record, _JSON_DOCUMENT_TITLE_KEYS) or Path(filepath).stem
+        entry_type = _jsonl_extract(record, _JSONL_TYPE_KEYS)
+        for index, rendered in enumerate(parts, start=1):
+            section_path = f'json {pointer}'
+            if len(parts) > 1:
+                section_path += f' (part {index}/{len(parts)})'
+            chunks.append(_to_chunk(
+                source=source_name,
+                source_path=rel,
+                content=rendered,
+                section_path=section_path,
+                date=date,
+                title=title,
+                type=entry_type,
+            ))
+        records_emitted += 1
+    if not chunks:
+        return ExtractionOutcome([], 'empty', 'json_no_renderable_values')
+    return ExtractionOutcome(
+        chunks,
+        'parsed',
+        'chunks_emitted',
+        records_seen=records_emitted,
+        records_emitted=records_emitted,
+    )
+
+
+def parse_json_document(
+    filepath: Path,
+    source_name: str,
+    options: dict[str, Any],
+    repo_root: Path,
+) -> list[ChunkDict]:
+    """Compatibility surface returning only emitted ordinary-JSON chunks."""
+    return parse_json_document_outcome(
+        filepath, source_name, options, repo_root,
+    ).chunks
 
 
 # ----------------------------------------------------------------------------

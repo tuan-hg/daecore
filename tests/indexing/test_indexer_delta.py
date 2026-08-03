@@ -7,7 +7,7 @@ without an ONNX runtime or network download.  sqlite-vec is used as-is
 
 Pinned contracts:
   - Return dict keys: action, source_path, inserted, deleted, unchanged,
-    chunk_count, inserted_ids, deleted_ids.
+    chunk_count, inserted_ids, deleted_ids, and parse_outcome when parsing ran.
   - `created`  — new file produces N chunks; inserted_ids is non-empty.
   - `modified` — existing file re-chunked; deleted chunks removed, new inserted.
   - `deleted`  — chunks for path removed; dst-side orphan refs cleaned up.
@@ -18,6 +18,7 @@ Pinned contracts:
 """
 from __future__ import annotations
 
+import hashlib
 import tempfile
 import time
 import unittest
@@ -406,6 +407,33 @@ class DeltaUpdateTests(unittest.TestCase):
         self.assertEqual(len(r["inserted_ids"]), 0)
         self.assertEqual(len(r["deleted_ids"]), 0)
         self.assertEqual(_chunk_count(self.cfg.index_path), 2)
+
+    def test_malformed_structured_file_returns_parse_outcome_evidence(self) -> None:
+        malformed = self.repo / "docs" / "broken.csv"
+        malformed.write_text('id,detail\n1,"unterminated\n', encoding="utf-8")
+        csv_cfg = replace(
+            self.cfg,
+            sources=(
+                SourceConfig(
+                    name="tables",
+                    path_glob="docs/**/*.csv",
+                    parser="auto",
+                    recursive=True,
+                ),
+            ),
+        )
+
+        with _stub_embedder():
+            result = indexer.delta_update_for_file(csv_cfg, malformed)
+
+        self.assertEqual(result["action"], "created")
+        self.assertEqual(result["inserted"], 0)
+        self.assertEqual(result["parse_outcome"]["disposition"], "malformed")
+        self.assertEqual(result["parse_outcome"]["reason"], "csv_malformed")
+        self.assertEqual(
+            result["parse_outcome"]["input_content_hash"],
+            hashlib.sha256(malformed.read_bytes()).hexdigest(),
+        )
 
     # ------------------------------------------------------------------
     # 6. rollback

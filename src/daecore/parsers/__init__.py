@@ -7,24 +7,30 @@ dicts with the contract `storage.insert_chunk` expects: `source` (str),
 `source_path` (str, repo-relative posix), `content` (str), and optional `date`,
 `type`, `title`, `section_path`, `metadata`.
 
-To support a new shape: add an extractor in `builtin.py`, a detection signal +
-dispatch branch in `auto.py`, and a corpus fixture + label in `eval/parser/`.
+To support a new shape: add an extractor in `builtin.py`, an extension rule or
+detection signal plus dispatch branch in `auto.py`, and representative contract
+coverage. Markdown shape changes additionally require a labelled parser corpus
+fixture because they alter confidence scoring.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from daecore import envconf
 
 ChunkDict = dict[str, Any]
 Parser = Callable[[Path, str, dict[str, Any], Path], list[ChunkDict]]
+ParseDisposition = Literal['parsed', 'empty', 'unreadable', 'malformed', 'unsupported']
+OutcomeParser = Callable[[Path, str, dict[str, Any], Path], Any]
 PARSER_CONTRACT_VERSION = 1
 
 _REGISTRY: dict[str, Parser] = {}
+_OUTCOME_REGISTRY: dict[str, OutcomeParser] = {}
 _SOURCE_PATH_OVERRIDES: ContextVar[Mapping[Path, Path] | None] = ContextVar(
     'daecore_source_text_overrides',
     default=None,
@@ -41,13 +47,45 @@ def source_text_overrides(mapping: Mapping[Path, Path]):
         _SOURCE_PATH_OVERRIDES.reset(token)
 
 
-def read_source_text(filepath: Path) -> str:
-    """Read parser input, preferring an admission-frozen content snapshot."""
+@dataclass(frozen=True)
+class ExtractionOutcome:
+    """Extractor result before the auto parser adds shape and byte evidence."""
+
+    chunks: list[ChunkDict]
+    disposition: ParseDisposition
+    reason: str
+    records_seen: int = 0
+    records_emitted: int = 0
+    skipped_records: int = 0
+    malformed_records: int = 0
+
+
+def resolve_source_path(filepath: Path) -> Path:
+    """Resolve the bytes parsers must read for a logical source path."""
     overrides = _SOURCE_PATH_OVERRIDES.get()
     resolved = Path(filepath).resolve()
     if overrides is not None and resolved in overrides:
         resolved = overrides[resolved]
+    return resolved
+
+
+def read_source_text(filepath: Path) -> str:
+    """Read parser input, preferring an admission-frozen content snapshot."""
+    resolved = resolve_source_path(filepath)
     return resolved.read_text(encoding='utf-8', errors='replace')
+
+
+@contextmanager
+def open_source_text(filepath: Path, *, newline: str | None = None):
+    """Stream parser text from the same frozen source used by whole-file reads."""
+    resolved = resolve_source_path(filepath)
+    with resolved.open(
+        'r',
+        encoding='utf-8',
+        errors='replace',
+        newline=newline,
+    ) as handle:
+        yield handle
 
 
 def register(name: str):
@@ -64,6 +102,16 @@ def register(name: str):
     return _decorator
 
 
+def register_outcome(name: str):
+    """Register the evidence-bearing companion for a list-compatible parser."""
+    def _decorator(fn: OutcomeParser) -> OutcomeParser:
+        if name in _OUTCOME_REGISTRY:
+            raise ValueError(f"parser outcome {name!r} already registered")
+        _OUTCOME_REGISTRY[name] = fn
+        return fn
+    return _decorator
+
+
 def get(name: str) -> Parser:
     """Look up a parser by name. Raises KeyError if missing."""
     if name not in _REGISTRY:
@@ -71,6 +119,11 @@ def get(name: str) -> Parser:
             f"parser {name!r} is not registered. Available: {sorted(_REGISTRY)}"
         )
     return _REGISTRY[name]
+
+
+def get_outcome(name: str) -> OutcomeParser | None:
+    """Return a parser's evidence-bearing companion when it provides one."""
+    return _OUTCOME_REGISTRY.get(name)
 
 
 def names() -> list[str]:
