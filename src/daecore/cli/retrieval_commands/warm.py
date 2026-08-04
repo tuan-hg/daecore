@@ -81,6 +81,7 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
                 detail='download only missing approved bundles',
             )
         t0 = time.perf_counter()
+        reranker_available = True
         # A cold first warm downloads the model bundle over the network and then
         # cold-loads it — seconds to minutes with nothing to show. term.task
         # keeps each blocking download visibly alive.
@@ -110,15 +111,30 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
                     warm_reranker(reranker)
                     t.stop(detail=str(reranker))
                 except Exception as exc:
-                    t.stop('fail', detail=f'download failed: {exc}')
-                    term.fix_hint('daecore runtime warm', stream=sys.stdout)
-                    if flow is not None:
-                        flow.finish(
-                            'failed',
-                            detail='reranker cache could not be verified',
+                    if getattr(exc, 'degradation_code', None) == (
+                        'reranker-provider-unavailable'
+                    ):
+                        reranker_available = False
+                        t.stop(
+                            'warn',
+                            detail=(
+                                f'skipped: {exc}; search will serve fusion-only'
+                            ),
                         )
-                    return exit_codes.FAILED
-            record_warm(embedder, reranker)
+                    else:
+                        t.stop('fail', detail=f'download failed: {exc}')
+                        term.fix_hint('daecore runtime warm', stream=sys.stdout)
+                        if flow is not None:
+                            flow.finish(
+                                'failed',
+                                detail='reranker cache could not be verified',
+                            )
+                        return exit_codes.FAILED
+            # The marker represents both configured inference bundles. A
+            # provider-skipped reranker is not warm, and recording it would
+            # suppress the retry after CUDA becomes available.
+            if reranker_available:
+                record_warm(embedder, reranker)
         # Classifier staging is fail-soft: deterministic stamping remains.
         if clf_staged:
             term.step(
@@ -144,5 +160,10 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
         elapsed = term._fmt_secs(time.perf_counter() - t0)
         if flow is not None:
             flow.stage('verify', 'Verify warmed bundles', detail='cache receipts current')
-            flow.finish('complete', detail=f'models cached in {elapsed}')
+            detail = (
+                f'models cached in {elapsed}'
+                if emb_rer_warm or reranker_available
+                else f'available models cached in {elapsed}; reranker skipped'
+            )
+            flow.finish('complete', detail=detail)
         return exit_codes.OK

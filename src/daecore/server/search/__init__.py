@@ -48,6 +48,7 @@ from daecore.server.search.clamps import (  # noqa: F401
     _MCP_DEFAULT_THRESHOLD,
     _MCP_MAX_QUERY_CHARS,
     _MCP_MAX_RESULTS,
+    QueryTooLongError,
     _clamp_max_results,
     _clamp_query,
     _clamp_threshold,

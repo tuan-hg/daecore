@@ -272,7 +272,7 @@ def _seed_store_meta(config, key, value):
 def test_stored_fingerprints_no_index_yields_none_fingerprints(tmp_path, monkeypatch):
     args = _fp_args(tmp_path, monkeypatch)
     fp = rc._stored_fingerprints(args)
-    assert fp == {'schema_version': None, 'embedder_model': None, 'classifier_version': None}
+    assert fp == {'schema_version': None, 'embedder_fingerprint': None, 'classifier_version': None}
     # Zero-state pin: reading fingerprints on a never-installed home is a pure
     # probe — it must not lazily provision a memory store to answer.
     assert not (tmp_path / 'mem').exists()
@@ -298,7 +298,7 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
 
     assert fingerprints == {
         'schema_version': None,
-        'embedder_model': None,
+        'embedder_fingerprint': None,
         'classifier_version': None,
     }
 
@@ -313,24 +313,17 @@ def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeyp
     try:
         storage.init_schema(conn)
         storage.set_meta(conn, 'schema_version', str(storage.SCHEMA_VERSION))
-        storage.set_meta(conn, 'embedder_model', 'gte')
+        storage.set_meta(conn, 'embedder_fingerprint', 'embed-fp')
         storage.set_meta(conn, 'classifier_version', 'clf-v1')
         conn.commit()
     finally:
         conn.close()
     _seed_store_meta(config, 'classifier_version', 'clf-v1')
 
-    # The embedder anchor is a composite `<model>|maxseq=<clamp>` (mirrors
-    # `_embedder_package_fp`): the stored bare model id plus its resolved dense
-    # clamp, so the reconcile fingerprint is geometry-aware. Derive the expected
-    # clamp through the same helper so this stays correct if the registry's
-    # default `max_seq_len` changes.
-    from daecore.config.schema import _effective_embedder_max_seq
-    expected_embedder = f'gte|maxseq={_effective_embedder_max_seq("gte")}'
     fp = rc._stored_fingerprints(args)
     assert fp == {
         'schema_version': str(storage.SCHEMA_VERSION),
-        'embedder_model': expected_embedder,
+        'embedder_fingerprint': 'embed-fp',
         'classifier_version': 'clf-v1',
     }
 
@@ -379,7 +372,7 @@ def test_stored_fingerprints_no_index_trusts_store_classifier_anchor(tmp_path, m
     # schema/embedder stay None (no index to read them from) -- those self-heal
     # via the index `refresh` builds; only the classifier axis could get stuck.
     assert fp['schema_version'] is None
-    assert fp['embedder_model'] is None
+    assert fp['embedder_fingerprint'] is None
 
 
 # --- eligibility: absence is not drift ---------------------------------------
@@ -534,13 +527,13 @@ def test_package_fingerprints_threads_config_to_embedder():
     from types import SimpleNamespace
 
     from daecore.cli.update_reconcile import RECONCILE_RULES
-    from daecore.config.schema import _effective_embedder_max_seq
+    from daecore.inference.model_registry import embed_model_fingerprint
 
     embedder_rule = next(r for r in RECONCILE_RULES if r.name == 'embedder')
     cfg = SimpleNamespace(embedder_model='explicit-model-xyz')
     fps = rc._package_fingerprints((embedder_rule,), cfg)
-    expected = f'explicit-model-xyz|maxseq={_effective_embedder_max_seq("explicit-model-xyz")}'
-    assert fps['embedder_model'] == expected
+    expected = embed_model_fingerprint('explicit-model-xyz')
+    assert fps['embedder_fingerprint'] == expected
 
 
 def test_store_classifier_probe_opens_read_only(monkeypatch):

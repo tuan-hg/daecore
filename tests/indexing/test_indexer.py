@@ -652,6 +652,71 @@ class FastEmbedCacheRepairTests(unittest.TestCase):
             cache_dir=cache,
         )
 
+    def test_missing_onnx_artifact_is_downloaded_then_load_retried(self):
+        model_id = 'BAAI/bge-base-en-v1.5'
+        sentinel = object()
+
+        class _FakeTextEmbedding:
+            calls = 0
+
+            @classmethod
+            def list_supported_models(cls):
+                return [{
+                    'model': model_id,
+                    'model_file': 'model_optimized.onnx',
+                    'sources': {'hf': 'qdrant/bge-base-en-v1.5-onnx-q'},
+                }]
+
+            def __new__(cls, *_args, **_kwargs):
+                cls.calls += 1
+                if cls.calls == 1:
+                    raise RuntimeError(
+                        'NO_SUCHFILE: Load model from C:/cache/'
+                        'model_optimized.onnx failed: File does not exist',
+                    )
+                if cls.calls == 2:
+                    raise ValueError(
+                        'Could not find special_tokens_map.json in '
+                        'C:/cache/incomplete-snapshot',
+                    )
+                return sentinel
+
+        with (
+            tempfile.TemporaryDirectory() as cache,
+            mock.patch.dict(
+                os.environ,
+                {'FASTEMBED_CACHE_PATH': cache, 'HF_HUB_OFFLINE': ''},
+            ),
+            mock.patch('fastembed.TextEmbedding', _FakeTextEmbedding),
+            mock.patch('huggingface_hub.hf_hub_download') as download,
+            mock.patch.object(
+                indexer, '_maybe_cap_dml_batch', side_effect=lambda value, *_a, **_k: value,
+            ),
+            mock.patch.object(
+                indexer, '_maybe_cap_cpu_batch', side_effect=lambda value, *_a, **_k: value,
+            ),
+        ):
+            result = indexer.make_embedder(
+                providers=['CPUExecutionProvider'],
+                model_id=model_id,
+            )
+
+        self.assertIs(result, sentinel)
+        self.assertEqual(_FakeTextEmbedding.calls, 3)
+        self.assertEqual(download.call_count, 2)
+        download.assert_has_calls([
+            mock.call(
+                repo_id='qdrant/bge-base-en-v1.5-onnx-q',
+                filename='model_optimized.onnx',
+                cache_dir=cache,
+            ),
+            mock.call(
+                repo_id='qdrant/bge-base-en-v1.5-onnx-q',
+                filename='special_tokens_map.json',
+                cache_dir=cache,
+            ),
+        ])
+
 
 class LoraTokenizerSwapTests(unittest.TestCase):
     """Regression guard for the `transformers.AutoTokenizer` →

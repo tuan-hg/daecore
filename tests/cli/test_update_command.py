@@ -872,6 +872,19 @@ class CmdUpdateFlowTests(unittest.TestCase):
             for c in calls
         ), calls)
 
+    def test_cuda_flavor_restores_the_verified_runtime_requirement(self):
+        rc, calls, _, _ = self._run_full(
+            reconcile_rc=0, gpu_probes=('onnxruntime-gpu', None),
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(any(
+            c[-2:] == [
+                'install',
+                'onnxruntime-gpu[cuda,cudnn]==1.24.4',
+            ]
+            for c in calls
+        ), calls)
+
     def test_surviving_gpu_flavor_is_not_reinstalled(self):
         rc, calls, _, _ = self._run_full(
             reconcile_rc=0, gpu_probes=('onnxruntime-directml', 'onnxruntime-directml'),

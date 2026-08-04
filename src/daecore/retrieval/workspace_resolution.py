@@ -103,6 +103,10 @@ def _autodetect_workspace_config(
     # memo into the ONE build-local embedder session the pipeline embed pass also
     # uses, so admission and embed never hold two sessions at once (residency).
     _model_holder: list = []
+    from daecore.inference.model_registry import embed_model_fingerprint
+
+    effective_model = embedder_model or storage.EMBED_MODEL
+    model_fingerprint = embed_model_fingerprint(effective_model)
 
     def _embed_fn(texts: list[str]):
         if embed_lease is not None:
@@ -110,7 +114,7 @@ def _autodetect_workspace_config(
         if not _model_holder:
             _model_holder.append(_ix.make_embedder(
                 providers=_ix._embedder_providers(),
-                model_id=embedder_model or storage.EMBED_MODEL,
+                model_id=effective_model,
             ))
         model = _model_holder[0]
         return list(model.embed(texts, batch_size=_ix.EMBED_BATCH_SIZE, parallel=None))
@@ -142,15 +146,14 @@ def _autodetect_workspace_config(
                 report = _admission.classify_workspace(
                     root, embed_fn=_embed_fn,
                     embedder_fingerprint=(
-                        embedder_model or storage.EMBED_MODEL
-                        if persistent_admission_cache else None
+                        model_fingerprint if persistent_admission_cache else None
                     ),
                     capture_content_snapshot=True,
                 )
         else:
             report = _admission.classify_workspace(
                 root, embed_fn=None,
-                embedder_fingerprint=embedder_model or storage.EMBED_MODEL,
+                embedder_fingerprint=model_fingerprint,
             )
         snapshot_store = report.content_snapshot_store
         if not embed_for_admission and snapshot_store is not None:
@@ -394,6 +397,9 @@ def _discovery_lane_report(
     from daecore.retrieval import indexer as _ix
 
     _model_holder: list = []
+    from daecore.inference.model_registry import embed_model_fingerprint
+
+    effective_model = embedder_model or storage.EMBED_MODEL
 
     def _embed_fn(texts: list[str]):
         if embed_lease is not None:
@@ -401,13 +407,13 @@ def _discovery_lane_report(
         if not _model_holder:
             _model_holder.append(_ix.make_embedder(
                 providers=_ix._embedder_providers(),
-                model_id=embedder_model or storage.EMBED_MODEL,
+                model_id=effective_model,
             ))
         model = _model_holder[0]
         return list(model.embed(texts, batch_size=_ix.EMBED_BATCH_SIZE, parallel=None))
 
     fingerprint = (
-        embedder_model or storage.EMBED_MODEL
+        embed_model_fingerprint(effective_model)
         if persistent_admission_cache else None
     )
     try:

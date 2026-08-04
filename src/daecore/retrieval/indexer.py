@@ -817,7 +817,7 @@ _FASTEMBED_MISSING_ARTIFACT_RE = re.compile(
 def _repair_fastembed_missing_artifact(
     text_embedding_cls,
     model_id: str,
-    error: ValueError,
+    error: Exception,
 ) -> bool:
     """Fetch one artifact omitted by a stale FastEmbed cache snapshot.
 
@@ -828,12 +828,7 @@ def _repair_fastembed_missing_artifact(
     an allow-listed FastEmbed model with a declared Hugging Face source, and
     retry construction once.
     """
-    match = _FASTEMBED_MISSING_ARTIFACT_RE.search(str(error))
-    if match is None:
-        return False
-    filename = match.group(1)
-    if filename not in _FASTEMBED_REQUIRED_TOKENIZER_ARTIFACTS:
-        return False
+    error_text = str(error)
 
     import os
     import tempfile
@@ -854,6 +849,23 @@ def _repair_fastembed_missing_artifact(
         return False
     if not repo_id:
         return False
+
+    match = _FASTEMBED_MISSING_ARTIFACT_RE.search(error_text)
+    filename = match.group(1) if match is not None else None
+    declared_model_file = description.get('model_file')
+    if filename not in _FASTEMBED_REQUIRED_TOKENIZER_ARTIFACTS:
+        missing_model = (
+            isinstance(declared_model_file, str)
+            and declared_model_file in error_text
+            and 'NO_SUCHFILE' in error_text
+            and (
+                "File doesn't exist" in error_text
+                or 'File does not exist' in error_text
+            )
+        )
+        if not missing_model:
+            return False
+        filename = declared_model_file
 
     cache_dir = os.environ.get('FASTEMBED_CACHE_PATH') or str(
         Path(tempfile.gettempdir()) / 'fastembed_cache',
@@ -937,12 +949,21 @@ def make_embedder(providers=None, model_id: str | None = None):
             **kwargs,
         )
 
-    try:
-        result = _load_fastembed()
-    except ValueError as exc:
-        if not _repair_fastembed_missing_artifact(TextEmbedding, effective, exc):
-            raise
-        result = _load_fastembed()
+    repair_limit = len(_FASTEMBED_REQUIRED_TOKENIZER_ARTIFACTS) + 1
+    for attempt in range(repair_limit + 1):
+        try:
+            result = _load_fastembed()
+            break
+        except Exception as exc:  # noqa: BLE001 — exact missing-file matcher below
+            if (
+                attempt >= repair_limit
+                or not _repair_fastembed_missing_artifact(
+                    TextEmbedding,
+                    effective,
+                    exc,
+                )
+            ):
+                raise
     _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
     _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
     result = _maybe_cap_dml_batch(result, providers, model_id=effective)
@@ -1241,10 +1262,12 @@ def _reconcile_discovered_admission(
         ))
 
     try:
+        from daecore.inference.model_registry import embed_model_fingerprint
+
         current_report = admission.classify_workspace(
             Path(config.repo_root),
             embed_fn=_embed_fn,
-            embedder_fingerprint=config.embedder_model,
+            embedder_fingerprint=embed_model_fingerprint(config.embedder_model),
             capture_content_snapshot=False,
         )
     except Exception as exc:
@@ -3333,7 +3356,13 @@ def _reembed_core(
             for rowid, vec in zip(rowids, vectors, strict=True):
                 storage.insert_chunk_vector(conn, rowid, vec)
             from daecore.config.schema import _effective_embedder_max_seq
+            from daecore.inference.model_registry import embed_model_fingerprint
             storage.set_meta(conn, 'embedder_model', effective_embedder)
+            storage.set_meta(
+                conn,
+                'embedder_fingerprint',
+                embed_model_fingerprint(effective_embedder),
+            )
             storage.set_meta(conn, 'embedder_dim', str(effective_dim))
             storage.set_meta(
                 conn, 'embedder_max_seq',
@@ -4855,6 +4884,12 @@ def _build_workspace_rows_into(
                         conn, chunk=c, embedding=emb, now_epoch=now_epoch,
                     )
                 storage.set_meta(conn, 'embedder_model', effective_embedder)
+                from daecore.inference.model_registry import embed_model_fingerprint
+                storage.set_meta(
+                    conn,
+                    'embedder_fingerprint',
+                    embed_model_fingerprint(effective_embedder),
+                )
                 storage.set_meta(conn, 'embedder_dim', str(effective_dim))
                 storage.set_meta(
                     conn, 'embedder_max_seq',

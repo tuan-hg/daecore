@@ -85,10 +85,12 @@ For local reranker LoRA bundles, set `DAECORE_LORA_RERANKER_DIR`.
 
 ### Model selection — defaults vs LoRA opt-in
 
-By default, Daecore uses zero-config CPU models:
+By default, Daecore uses zero-config local models:
 
 - Embedder: `Alibaba-NLP/gte-modernbert-base` (fastembed-served)
-- Reranker: `daecore/gte-reranker-modernbert` (torch-free int8 ONNX bundle, staged on first use)
+- Reranker: `daecore/gte-reranker-modernbert` (torch-free FP16 ONNX bundle,
+  staged on first use and served on CUDA; fusion order is retained when CUDA
+  is unavailable)
 
 Both defaults are English-focused. Non-English corpora can be indexed,
 but configure and evaluate a multilingual model before relying on
@@ -104,9 +106,9 @@ DAECORE_RERANKER=daecore/<bundle-name>
 DAECORE_LORA_RERANKER_DIR=<path-to-reranker-bundle>
 ```
 
-The LoRA-path modules (`lora_bundle`, `lora_embedder`, `lora_reranker`)
-are **dormant in v1.0**: the wheel does not ship a default bundle.
-The wiring is retained so externally produced bundles remain usable.
+The default reranker and externally produced LoRA rerankers share the same
+torch-free ONNX serving path. Custom LoRA bundles remain opt-in and are never
+inferred from a model or directory name alone.
 
 ### `[fusion]`
 
@@ -201,7 +203,7 @@ value.
 | `DAECORE_FUSION_MODE` | `rrf` or `tm2c2`. |
 | `DAECORE_FUSION_ALPHA` | Dense weight for tm2c2. |
 | `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK` | Permit the machine-derived development key when no strong key backend is available. |
-| `DAECORE_USE_GPU` | `dml` (DirectX 12) or `cuda`. Bulk indexer only — query path stays on CPU. |
+| `DAECORE_USE_GPU` | Provider override: `cuda`, `dml` / `directml`, or `cpu` / `off`. Bulk embedding follows the selected provider; single-query embedding stays on CPU. The registered default reranker runs only on CUDA. |
 | `DAECORE_EMBED_BATCH_SIZE` | Default 32. |
 | `DAECORE_ALLOW_OUTSIDE_REPO` | `1` to disable repo-root containment on `[[sources]]` paths. NOT recommended (anything indexed becomes recallable via MCP). |
 | `DAECORE_ALLOW_ARBITRARY_MODELS` | `1` to bypass the embedder/reranker model allow-list. Only do this if you trust the source. |

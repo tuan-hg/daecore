@@ -46,7 +46,7 @@ pip show daecore | grep -i location
 If the `daecore` CLI and `python` resolve to different envs, activate the
 right one or `pip install daecore` into the env you're using.
 
-### `pip install` resolves `onnxruntime` and `onnxruntime-directml` (or `-gpu`) together
+### `pip install` resolves multiple ONNX Runtime packages together
 
 **Cause:** `fastembed` depends on the CPU distribution name
 `onnxruntime`, while DirectML/CUDA wheels ship parallel packages that
@@ -62,13 +62,18 @@ daecore doctor --fix --yes
 Manual equivalent:
 
 ```bash
+python -m pip uninstall -y onnxruntime-directml onnxruntime-gpu
 python -m pip install onnxruntime
-python -m pip install --force-reinstall --no-deps onnxruntime-directml
-# Linux/NVIDIA: use onnxruntime-gpu for the second command instead.
+python -m pip install "onnxruntime-gpu[cuda,cudnn]==1.24.4"  # NVIDIA + default reranker
+# Windows AMD/Intel indexing only: use onnxruntime-directml for the final command.
 ```
 
-Verify with `daecore doctor` → the `gpu` line should report a non-CPU
-provider.
+Verify with `daecore doctor`. The default reranker is ready only when the
+`gpu` line reports `CUDAExecutionProvider`. With CPU or DirectML alone,
+retrieval remains available but reranking is skipped with a warning.
+The automatic fixer verifies a replacement runtime in a fresh interpreter and
+restores the exact previous CPU or accelerated provider when that verification
+fails.
 
 ### `daecore runtime warm` fails: `ERROR: model 'foo/bar' is not in the allow-list`
 
@@ -250,12 +255,15 @@ penalize over-specific dense matches.
 
 ### Reranker logs a warning, then results are noticeably worse
 
-**Cause:** the cross-encoder reranker failed to load. Daecore falls back
-to fusion-only ranking and logs the failure once per process.
+**Cause:** the cross-encoder reranker failed to load, or the registered default
+could not realize CUDA. Daecore preserves fusion order and logs the failure once
+per retry window.
 
-**Fix:** `daecore runtime warm` re-caches the reranker. If the warning persists,
-check the reranker model name in `daecore.toml` is in the allow-list.
-After ~60 s daecore retries automatically (`_RERANKER_RETRY_SECONDS`).
+**Fix:** run `daecore doctor`, then `daecore doctor --fix --yes` on a supported
+NVIDIA host. `daecore runtime warm` verifies the staged artifact with a real
+maximum-shape inference. If the warning names an allow-list failure, check the
+reranker model in `daecore.toml`. Daecore retries automatically after the
+reported interval; fusion-only results remain available meanwhile.
 
 ## Schema / index lifecycle
 

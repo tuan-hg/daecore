@@ -6,6 +6,45 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the registered ModernBERT reranker now uses a verified CUDA FP16
+  serving profile (2026-08-04).** Passage input retains the dense model's full
+  1,024-token envelope while query content is bounded separately at 128 tokens;
+  exact-length sorting, batches of four, and original-order score restoration
+  keep the 1,153-token pair profile within the measured GPU latency envelope.
+  The staged artifact, provider, runtime requirement, schedule, and geometry are
+  hash-bound. NVIDIA installs use the pinned CUDA/cuDNN ONNX Runtime profile and
+  execute a real maximum-shape warmup. Hosts without usable CUDA preserve fusion
+  order and emit a warning instead of silently running an unqualified CPU or
+  DirectML fallback. The prior dynamic-int8 graph is no longer selected for the
+  registered model because its scores depended on padding and batch composition.
+  Doctor leaves any already-working accelerated provider in place. If an
+  explicitly approved provider switch fails installation or provider
+  verification, the exact prior CPU or accelerated runtime is restored.
+  Rollback removes the failed distribution and verifies the restored provider
+  by executing a graph in a fresh process before reporting recovery.
+
+- **Fixed: malformed Markdown and extreme structural rows remain bounded and
+  retrievable (2026-08-04).** One-or-more-hyphen GFM delimiters and other
+  contiguous pipe-table blocks retain atomicity. Extremely wide rows and
+  near-limit table frames degrade to labelled bounded text instead of aborting
+  a build, oversized JSONL fields preserve their complete key and value, and an
+  unterminated fence recovers after one bounded fence span so later headings
+  remain discoverable. Documents with multiple giant structures or lines are
+  scanned once rather than rescanning the remaining suffix for every split.
+
+- **Fixed: registered model and warm-state identities now follow the artifacts
+  that produce vectors (2026-08-04).** Embedder revision, graph, tokenizer, and
+  serving semantics participate in index freshness and admission-cache keys.
+  Proven legacy bundles remain readable, incomplete allowlisted FastEmbed
+  caches repair only their missing registered files, and warm markers bind the
+  resolved model directories.
+
+- **Changed: volatile release history no longer changes document admission
+  implicitly (2026-08-04).** The log-style knowledge exemplar is a bounded,
+  curated public changelog snapshot rather than the live prepend-only file.
+  Other public-source exemplars remain byte-synchronized. This keeps ordinary
+  release notes from silently moving Stage-2 admission margins.
+
 - **Added: spawned daemons log stderr to `~/.daecore/daemon-boot.log`
   (2026-07-29).** Detached daemon spawns previously discarded stderr, so a
   daemon that died before serving — an import error, a bind failure, a

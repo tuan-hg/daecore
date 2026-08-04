@@ -1,6 +1,6 @@
 """LoRA fine-tune the modular Ettin 150M reranker for Daecore.
 
-Wave 1 deliberately matches ``lora_reranker_finetune.py`` on the same governed
+This trainer deliberately matches ``lora_reranker_finetune.py`` on the same governed
 v8 train/dev bytes, listwise soft-label objective, sequence budget, adapter
 shape, epochs, effective row batch, learning rate, temperature, scheduler, and
 seed. The only intended model treatment is the pretrained reranker
@@ -35,7 +35,11 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from daecore.inference.sequence_budget import (  # noqa: E402
-    DENSE_SEQUENCE_BUDGET,
+    MODERNBERT_CONTENT_TOKENIZER_SHA256,
+    PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
+    PRODUCTION_RERANK_SEQUENCE_PROFILE,
+    rerank_profile_identity,
+    tokenize_hf_rerank_pairs,
 )
 from scripts.lora_reranker_finetune import (  # noqa: E402
     LORA_ALPHA,
@@ -73,22 +77,26 @@ RUNTIME_PACKAGES = {
     "sentence-transformers": "5.5.1",
     "transformers": "5.2.0",
 }
-MAX_LENGTH = DENSE_SEQUENCE_BUDGET
+MAX_LENGTH = PRODUCTION_RERANK_PAIR_TOTAL_TOKENS
+TRAINING_SEQUENCE_IDENTITY = rerank_profile_identity(
+    profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
+    reranker_model=BASE_MODEL,
+    reranker_revision=BASE_REVISION,
+    dense_model="Alibaba-NLP/gte-modernbert-base",
+    dense_revision="e7f32e3c00f91d699e8c43b53106206bcc72bb22",
+    content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
+)
 SEED = 12
 
 
 def _preprocess_pairs(model, query: str, passages: list[str]):
-    """Preprocess one listwise row with the served 1,024-token geometry."""
+    """Preprocess one listwise row with the registered input envelopes."""
 
-    return model.preprocess(
-        [(query, passage) for passage in passages],
-        processing_kwargs={
-            "text": {
-                "max_length": MAX_LENGTH,
-                "padding": True,
-                "truncation": "longest_first",
-            }
-        },
+    return tokenize_hf_rerank_pairs(
+        model[0].tokenizer,
+        query,
+        passages,
+        profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
     )
 
 
@@ -138,8 +146,8 @@ def _recipe(args) -> dict[str, object]:
         getattr(args, "dev_file", None) or _DEFAULT_DEV_FILE
     )
     return {
-        "schema": "daecore.reranker-training-recipe.v1",
-        "wave": "wave1-v8-architecture-comparison",
+        "schema": "daecore.reranker-training-recipe.v2",
+        "comparison": "matched-v8-architecture",
         "model": {
             "id": BASE_MODEL,
             "revision": BASE_REVISION,
@@ -169,6 +177,7 @@ def _recipe(args) -> dict[str, object]:
             "learning_rate": getattr(args, "lr", LR),
             "loss": getattr(args, "loss", "flat"),
             "max_length": MAX_LENGTH,
+            "sequence_profile": TRAINING_SEQUENCE_IDENTITY,
             "seed": getattr(args, "seed", SEED),
             "temperature": getattr(args, "temp", TEMP),
         },

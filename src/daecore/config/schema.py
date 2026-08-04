@@ -609,8 +609,14 @@ class Config:
                 ignore_fp = _hashlib.sha256(ignore_bytes).hexdigest()[:16]
             except OSError:
                 ignore_fp = None
+        from daecore.inference.model_registry import embed_model_fingerprint
+
         payload = {
             'embedder_model': self.embedder_model,
+            # A registered model can change weights or tokenizer under the
+            # same public id. Bind its pinned artifact identity so that change
+            # reads the existing index stale instead of mixing vector spaces.
+            'embedder_fingerprint': embed_model_fingerprint(self.embedder_model),
             # Resolved dense truncation window: two indexes at different
             # `max_seq_len` clamps are different geometries even at the same
             # model id + dim (see docstring "embedding geometry").

@@ -666,6 +666,21 @@ class HybridSearchRerankTests(unittest.TestCase):
         self.assertEqual(len(self.rerank_calls), 1)
         self.assertEqual(self.rerank_calls[0][0], 'q')
 
+    def test_hybrid_search_explicit_rerank_false_skips_default_reranker(self):
+        s = self._build_searcher()
+
+        results = s.hybrid_search(
+            'q',
+            'full-emb',
+            top_k=2,
+            top_n=5,
+            dense_threshold=0.0,
+            rerank=False,
+        )
+
+        self.assertEqual(self.rerank_calls, [])
+        self.assertEqual(len(results), 2)
+
     def test_hybrid_search_off_mode_skips_rerank(self):
         # Rerank is default-on; DAECORE_RERANK_MODE=off falls back to the cheap
         # fused order (no cross-encoder call). Pins the disable path.

@@ -103,13 +103,13 @@ applies.
 | `DAECORE_RECALL_LOCAL_BOOST` | float | `0.5` | Additive rank-pseudo-score boost applied to active-workspace (local) rows under the "global" cross-workspace posture, in normalized rank space (each row scores (len-index)/len in (0,1]); 0.5 lifts a local row by half the full rank span. Conservative entry value; eval-tuned. 0 disables the boost (pure relevance). |
 | `DAECORE_RERANKER` | str | _(unset)_ | Reranker model ID (env overrides daecore.toml when set) |
 | `DAECORE_RERANK_CAP` | int | `0` | Cross-encoder score-depth override (eval / escape hatch), clamped to the hard 50-pair production ceiling. Positive values lower the depth; 0 (default) selects the ceiling. No value can exceed 50 |
-| `DAECORE_RERANK_DECISION_CACHE_SEC` | int | `60` | GPU/CPU decision cache TTL |
+| `DAECORE_RERANK_DECISION_CACHE_SEC` | int | `10` | Seconds a custom adaptive reranker caches its GPU/CPU route decision |
 | `DAECORE_RERANK_FUNCWORD_THRESHOLD` | float | `0.2` | Function-word ratio at/above which a query classifies as question-shape; 0.20 sits between keyword extracts (~6%) and full questions (~30%) measured on internal keyword vs question query samples |
-| `DAECORE_RERANK_GPU_THRESHOLD` | int | `5` | Min docs to trigger GPU rerank |
+| `DAECORE_RERANK_GPU_THRESHOLD` | int | `85` | GPU utilization percentage that sends custom adaptive rerankers to CPU; 0 disables adaptive routing |
 | `DAECORE_RERANK_KEYWORD_CAP` | int | `10` | Max keyword-shape rerank docs, clamped to the hard 50-pair ceiling (0 selects the ceiling); evaluated operating point |
 | `DAECORE_RERANK_KEYWORD_MODE` | str | `cap` | Keyword-shape rerank gate: skip \| cap \| off; cap preserves the rerank lane keyword MRR lift while bounding fused-order disruption |
 | `DAECORE_RERANK_MODE` | str | `replace` | Rerank mode: replace (default; cross-encoder reorder) \| off (disable) |
-| `DAECORE_RERANK_STICKY_CPU_SECONDS` | int | `300` | Sticky-CPU window after GPU failure |
+| `DAECORE_RERANK_STICKY_CPU_SECONDS` | int | `60` | Seconds a custom adaptive reranker remains on CPU after GPU saturation |
 | `DAECORE_RESIDENCY` | str | `auto` | Force the build residency mode: auto (default; decide from probed memory) \| coresident \| sequential \| cpu \| offline. A forced mode is honored verbatim and may overcommit available memory. |
 | `DAECORE_RESIDENCY_PROBE` | str | `auto` | Memory probe for the residency decision: auto (default; probe VRAM/RAM) \| off (kill switch — force an all-unknown snapshot, no GPU/psutil probe). |
 | `DAECORE_RESULT_CACHE` | bool | `True` | Enable in-memory recall result cache |

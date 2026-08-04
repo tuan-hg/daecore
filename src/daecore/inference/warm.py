@@ -35,7 +35,7 @@ def warm_embedder(model_id: str) -> None:
 
 
 def warm_reranker(model_id: str) -> None:
-    """Pre-download or initialise the configured reranker model."""
+    """Stage, initialise, and execute the configured reranker serving shape."""
     _quiet_hub_noise()
     if model_id.startswith('daecore/'):
         from daecore.inference.lora_reranker import make_reranker
@@ -44,7 +44,27 @@ def warm_reranker(model_id: str) -> None:
         # providers builds a CPU session (LoraOnnxReranker defaults to CPU),
         # so the GPU-first session the searcher constructs would still pay its
         # full cold-start cost on the first live query.
-        make_reranker(model_id=model_id, providers=rerank_providers())
+        instance = make_reranker(
+            model_id=model_id,
+            providers=rerank_providers(),
+        )
+        batch_size = int(getattr(instance, 'batch_size', 16))
+        warmup_inputs = getattr(instance, 'warmup_inputs', None)
+        if callable(warmup_inputs):
+            query, passages = warmup_inputs(batch_size=batch_size)
+        else:
+            query = 'warmup retrieval query'
+            passages = [
+                'Warmup context passage for local retrieval inference.'
+                for _ in range(batch_size)
+            ]
+        scores = list(instance.rerank(query, passages, batch_size=batch_size))
+        import math
+
+        if len(scores) != len(passages) or not all(
+            math.isfinite(score) for score in scores
+        ):
+            raise RuntimeError('reranker warmup returned invalid scores')
         return
 
     from fastembed.rerank.cross_encoder import TextCrossEncoder
@@ -70,7 +90,7 @@ def warm_classifier(config) -> None:  # noqa: ARG001 — config kept for symmetr
         return
 
 
-def warm_models(config) -> None:
+def warm_models(config) -> bool:
     """Warm the resolved embedder and reranker from a loaded config, then
     best-effort stage the comprehension-classifier bundle."""
     from daecore import storage
@@ -84,8 +104,23 @@ def warm_models(config) -> None:
         reranker, storage.ALLOWED_RERANKER_MODELS, 'reranker',
     )
     warm_embedder(embedder)
-    warm_reranker(reranker)
+    reranker_available = True
+    try:
+        warm_reranker(reranker)
+    except Exception as exc:
+        if getattr(exc, 'degradation_code', None) != (
+            'reranker-provider-unavailable'
+        ):
+            raise
+        import sys
+
+        reranker_available = False
+        print(
+            f'daecore: reranker skipped ({exc}); search will serve fusion-only',
+            file=sys.stderr,
+        )
     warm_classifier(config)
+    return reranker_available
 
 
 def model_cache_candidates(name: str) -> list[Path]:
@@ -143,6 +178,61 @@ def _model_present(name: str, *, lora_dir: Path | None = None) -> bool:
     return any(c.exists() for c in model_cache_candidates(name))
 
 
+def _reranker_present(name: str, bundle_dir: Path | None) -> bool:
+    """Check the exact registered bundle identity when one exists."""
+
+    if not name.startswith('daecore/') or bundle_dir is None:
+        return _model_present(name, lora_dir=bundle_dir)
+    from daecore import envconf
+
+    if envconf.get('DAECORE_LORA_RERANKER_DIR'):
+        return _model_present(name, lora_dir=bundle_dir)
+    from daecore.inference.lora_reranker import (
+        RERANK_BUNDLE_SPECS,
+        _bundle_staged_ok,
+    )
+
+    spec = RERANK_BUNDLE_SPECS.get(name)
+    if spec is None:
+        return _model_present(name, lora_dir=bundle_dir)
+    return _bundle_staged_ok(bundle_dir, spec)
+
+
+def _embedder_present(name: str) -> bool:
+    """Check registered stage identity before falling back to cache presence."""
+    from daecore.inference.model_registry import (
+        _staged_dir,
+        _staged_ok,
+        get_embed_spec,
+    )
+
+    spec = get_embed_spec(name)
+    if spec is not None:
+        return _staged_ok(_staged_dir(name), spec)
+    bundle_dir = _lora_bundle_dir('embedder') if name.startswith('daecore/') else None
+    return _model_present(name, lora_dir=bundle_dir)
+
+
+def _bundle_marker_identity(name: str, role: str) -> str | None:
+    """Resolved local bundle path whose warm execution the marker represents."""
+    if role == 'embedder':
+        from daecore.inference.model_registry import _staged_dir, get_embed_spec
+
+        if get_embed_spec(name) is not None:
+            path = _staged_dir(name)
+        elif name.startswith('daecore/'):
+            path = _lora_bundle_dir(role)
+        else:
+            return None
+    elif name.startswith('daecore/'):
+        path = _lora_bundle_dir(role)
+    else:
+        return None
+    if path is None:
+        return None
+    return os.path.normcase(str(Path(path).resolve(strict=False)))
+
+
 def _warm_marker_path() -> Path:
     from daecore.paths import home
     return home() / 'warm-state.json'
@@ -166,9 +256,21 @@ def models_already_warm(embedder: str, reranker: str) -> bool:
     marker = _read_warm_marker()
     if marker.get('embedder') != embedder or marker.get('reranker') != reranker:
         return False
-    emb_dir = _lora_bundle_dir('embedder') if embedder.startswith('daecore/') else None
+    if marker.get('embedder_bundle') != _bundle_marker_identity(
+        embedder,
+        'embedder',
+    ):
+        return False
+    if marker.get('reranker_bundle') != _bundle_marker_identity(
+        reranker,
+        'reranker',
+    ):
+        return False
     rer_dir = _lora_bundle_dir('reranker') if reranker.startswith('daecore/') else None
-    return _model_present(embedder, lora_dir=emb_dir) and _model_present(reranker, lora_dir=rer_dir)
+    return _embedder_present(embedder) and _reranker_present(
+        reranker,
+        rer_dir,
+    )
 
 
 def record_warm(embedder: str, reranker: str) -> None:
@@ -178,7 +280,18 @@ def record_warm(embedder: str, reranker: str) -> None:
         path = _warm_marker_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            json.dumps({'embedder': embedder, 'reranker': reranker}),
+            json.dumps({
+                'embedder': embedder,
+                'embedder_bundle': _bundle_marker_identity(
+                    embedder,
+                    'embedder',
+                ),
+                'reranker': reranker,
+                'reranker_bundle': _bundle_marker_identity(
+                    reranker,
+                    'reranker',
+                ),
+            }),
             encoding='utf-8',
         )
     except OSError:

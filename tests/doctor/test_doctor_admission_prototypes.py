@@ -43,9 +43,11 @@ def _expected_cache_path() -> Path:
     by constructing a real `ProtoScorer` exactly like the check does --
     exercises the production fingerprint/hash logic instead of duplicating
     it by hand."""
+    from daecore.inference.model_registry import embed_model_fingerprint
+
     scorer = admission_prototypes.ProtoScorer(
         embed_fn=lambda texts: [],  # never called; path computation is pure
-        embedder_fingerprint=_TEST_EMBEDDER_MODEL,
+        embedder_fingerprint=embed_model_fingerprint(_TEST_EMBEDDER_MODEL),
         prototypes=admission_prototypes.load_prototypes(),
     )
     return scorer._cache_path()

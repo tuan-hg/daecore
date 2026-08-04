@@ -297,7 +297,7 @@ moved intact to a journal-bound preserved path before the source is restored.
 | Command | Purpose |
 |---|---|
 | `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model warm, host setup, workspace intake (`absorb`), refresh, and doctor; prove daemon + MCP readiness before the final state |
-| `daecore runtime warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
+| `daecore runtime warm` | Stage and execute the configured embedder and reranker serving profiles |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
 | `daecore refresh [--incremental]` | Re-index source files; default is a full metadata rebuild with content-hash embedding reuse, `--incremental` applies source-file deltas |
 | `daecore store export --format portable FILE` | Export a portable generated-memory archive |

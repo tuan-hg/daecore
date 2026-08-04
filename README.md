@@ -24,16 +24,16 @@ search box.
 > held-out queries — 179 currently scored after substring resolution);
 > **recall@10 = 0.95**, 95% bootstrap CI [0.92, 0.97], on the
 > hybrid_rerank evaluation pipeline. Runtime recall matches that
-> pipeline: cross-encoder rerank is on by default
-> (`DAECORE_RERANK_MODE=replace`); set `DAECORE_RERANK_MODE=off` to
-> fall back to plain hybrid fusion when ranking latency matters more
-> than ordering quality. The corpus itself is not
+> pipeline: cross-encoder rerank is on by default when CUDA is available
+> (`DAECORE_RERANK_MODE=replace`); without CUDA, Daecore warns and preserves
+> hybrid fusion order. Set `DAECORE_RERANK_MODE=off` to disable reranking
+> explicitly. The corpus itself is not
 > distributed; the optional layout guide is open and reproducible — see
 > [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md).
 
 ## What's in the box
 
-- **Hybrid retrieval pipeline** — BM25 (FTS5) + dense (sqlite-vec) + RRF / TM2C2 fusion, with cross-encoder rerank on by default (disable with `DAECORE_RERANK_MODE=off`), all local. The shared index is published as verified immutable generations behind an atomic pointer. With `[live_reindex].enabled = true` (the default), the daemon watches configured corpus sources and applies observed file deltas. A bare `daecore refresh` explicitly reconciles the current workspace and `--all`/`--global` rebuilds every registered workspace; both normally reuse unchanged inference artifacts through content-addressed caches. `daecore refresh --all --cold` instead starts a fresh candidate and recomputes classifier facets plus corpus and memory vectors. No cloud, no API keys, no recurring cost at query time.
+- **Hybrid retrieval pipeline** — BM25 (FTS5) + dense + RRF / TM2C2 fusion, with local cross-encoder rerank on by default when CUDA is available (disable with `DAECORE_RERANK_MODE=off`; unavailable CUDA preserves fusion order with a warning). The shared SQLCipher + sqlite-vec index is published as verified immutable generations behind an atomic pointer. With `[live_reindex].enabled = true` (the default), the daemon watches configured corpus sources and applies observed file deltas. A bare `daecore refresh` explicitly reconciles the current workspace and `--all`/`--global` rebuilds every registered workspace; both normally reuse unchanged inference artifacts through content-addressed caches. `daecore refresh --all --cold` instead starts a fresh candidate and recomputes classifier facets plus corpus and memory vectors. No cloud, no API keys, no recurring cost at query time.
 - **Fixed, hand-built MCP recall surface** — `recall_risks`, `recall_decisions`, `recall_constraints`, `recall_mechanism`, `recall_procedure` (facet-routed over stamped content), `recall_timeline` (date-ordered topic evolution: corpus + generated memory), `recall_history` (zero-query recency: most-recently-modified across corpus and written + imported memory, derived excluded), and `recall_memory` (semantic search over generated adaptive memory). Memory-bearing recalls include relevance-ranked, visibly labeled candidates by default; pass `include_candidates=false` for an established-only view. The recall surface is deliberately fixed; adding a `[[sources]]` entry feeds ingestion, not the tool list. The agent calls the tool whose intent matches the question's shape, not a generic `search()`.
 - **Daecore Console** — localhost FastAPI + React UI. 3D graph visualization of the corpus, recent activations as the agent retrieves, drag-to-pin layout, UMAP-3D embedding-space toggle, and read-only operational stats. Launch with `daecore console`.
 - **Latency layer** — vocabulary preflight short-circuits short queries with no corpus-term overlap (saves the full ~100-250ms pipeline); reranker early-exit skips the cross-encoder when no candidate has reasonable dense affinity. Both fail open.
@@ -106,26 +106,29 @@ corpora can be indexed, but semantic recall quality is not a supported
 baseline; configure and evaluate a multilingual model before relying on it.
 
 <details>
-<summary>GPU acceleration for cold rebuilds</summary>
+<summary>GPU acceleration and reranking</summary>
 
 ONNX Runtime CPU, DirectML, and CUDA wheels share the same import
 namespace. `fastembed` declares a dependency on the CPU package name, so
-Daecore keeps the base install CPU-safe. `daecore install --host detected --yes` switches
-GPU-capable machines before refresh starts; `doctor --fix --yes` runs the
-same remediation when you diagnose an existing install.
+Daecore keeps the base install CPU-safe. The default reranker requires NVIDIA
+CUDA; without it, search stays available and preserves the fused ranking with
+a warning. DirectML can still accelerate indexing on supported Windows GPUs.
+`daecore install --host detected --yes` selects the supported runtime before
+refresh starts; `doctor --fix --yes` applies the same remediation later.
 
 ```bash
 pipx upgrade --install daecore
 daecore update
-daecore install --host detected --yes  # installs DirectML/CUDA before refresh
+daecore install --host detected --yes  # installs the detected provider runtime
 ```
 
 Manual equivalent:
 
 ```bash
+python -m pip uninstall -y onnxruntime-directml onnxruntime-gpu
 python -m pip install onnxruntime
-python -m pip install --force-reinstall --no-deps onnxruntime-directml
-# Linux/NVIDIA: use onnxruntime-gpu for the second command instead.
+python -m pip install "onnxruntime-gpu[cuda,cudnn]==1.24.4"  # NVIDIA + default reranker
+# Windows AMD/Intel indexing only: use onnxruntime-directml for the final command.
 ```
 
 </details>
@@ -245,7 +248,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | Command | Purpose |
 |---|---|
 | `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, models, host setup, workspace intake (`absorb`), refresh, and doctor; verifies daemon + MCP before reporting readiness |
-| `daecore runtime warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
+| `daecore runtime warm` | Stage and verify the configured embedder and reranker bundles; the default reranker is a ~300 MB CUDA model |
 | `daecore setup` | Wire Daecore into agent hosts — user-scope by default (`~/.claude`, `~/.codex`, `~/.cursor`); `--scope project` for an in-repo install |
 | `daecore refresh [--all [--cold]]` | Re-index the current workspace with inference reuse; `--all`/`--global` rebuilds every registered workspace, and `--cold` forces that global build to recompute facets and vectors without resuming a candidate |
 | `daecore store export --format portable FILE` | Export a portable generated-memory archive |
@@ -315,7 +318,7 @@ See [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional 
 
 ## Architecture (one-paragraph)
 
-Local corpus → parser → a shared SQLCipher + sqlite-vec + FTS5 index generation selected by an atomic pointer. Query routes through hybrid BM25 + dense fusion (RRF or TM2C2), with optional cross-encoder rerank when `DAECORE_RERANK_MODE` is set, then MCP response. Every index generation uses a domain-separated installation key. Generated memory is canonical in one installation-global SQLCipher `store.enc` database and projected into the shared index. Default embedder: `Alibaba-NLP/gte-modernbert-base`. Default reranker: `daecore/gte-reranker-modernbert`. Both defaults are English-focused and swappable per config.
+Local corpus → parser → a shared SQLCipher + sqlite-vec + FTS5 index generation selected by an atomic pointer. Query routes through hybrid BM25 + dense fusion (RRF or TM2C2), then the default-on cross-encoder reranker when CUDA is available; `DAECORE_RERANK_MODE=off` disables it, and unavailable CUDA preserves fusion order with a warning. Every index generation uses a domain-separated installation key. Generated memory is canonical in one installation-global SQLCipher `store.enc` database and projected into the shared index. Default embedder: `Alibaba-NLP/gte-modernbert-base`. Default reranker: `daecore/gte-reranker-modernbert`. Both defaults are English-focused and swappable per config.
 
 Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 

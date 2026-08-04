@@ -18,7 +18,12 @@ def _remediate_warm_reranker(ctx: RemediationContext) -> RemediationOutcome:
     try:
         from daecore.doctor.checks import _check_reranker_cache
         from daecore.inference.warm import warm_models
-        warm_models(ctx.config)
+        reranker_available = warm_models(ctx.config)
+        if reranker_available is False:
+            return RemediationOutcome(
+                status='skipped',
+                detail='reranker requires CUDA; search will serve fusion-only',
+            )
         finding = _check_reranker_cache(ctx.config)
         if finding.status != 'OK':
             return RemediationOutcome(

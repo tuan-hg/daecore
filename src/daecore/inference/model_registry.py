@@ -21,6 +21,7 @@ spec here and load straight from fastembed.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -31,7 +32,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import envconf
-from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET
+from daecore.inference.sequence_budget import (
+    DENSE_SEQUENCE_BUDGET,
+    MODERNBERT_CONTENT_TOKENIZER_SHA256,
+    content_tokenizer_fingerprint,
+)
 from daecore.paths import models_home
 
 
@@ -44,15 +49,12 @@ class EmbedModelSpec:
     dim: int
     hf_repo: str
     onnx_file: str
+    revision: str
+    content_tokenizer_sha256: str
     pooling: str = "CLS"  # 'CLS' | 'MEAN' | 'DISABLED'
     normalize: bool = True
-    # Conservative floor, NOT the shared ModernBERT budget: BERT-family
-    # encoders (absolute position embeddings) cap natively at 512. A new
-    # spec that omits this field must land on the safe value, never on
-    # DENSE_SEQUENCE_BUDGET (1024) by silent inheritance -- only a
-    # ModernBERT-family spec (rotary position embeddings) should opt into
-    # 1024, and it must do so EXPLICITLY (see the gte-modernbert-base entry
-    # below).
+    # Conservative default for BERT-family encoders with 512-position
+    # embeddings. A larger budget requires an explicit compatible spec.
     max_seq_len: int = 512
     query_prefix: str = ""
     license: str = ""
@@ -72,14 +74,16 @@ EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
         dim=768,
         hf_repo="Alibaba-NLP/gte-modernbert-base",
         onnx_file="onnx/model_int8.onnx",
+        revision="e7f32e3c00f91d699e8c43b53106206bcc72bb22",
+        content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
         pooling="CLS",
         normalize=True,
         # EXPLICIT opt-in (never the dataclass default -- see
         # EmbedModelSpec.max_seq_len): ModernBERT's rotary position
         # embeddings generalize past 512, so this is the one spec allowed
-        # to use the larger shared budget. Shared with the reranker's
-        # truncation window -- see
-        # daecore.inference.sequence_budget.DENSE_SEQUENCE_BUDGET.
+        # to use the larger dense-passage budget. The registered reranker
+        # independently bounds the query while preserving this same passage
+        # envelope.
         max_seq_len=DENSE_SEQUENCE_BUDGET,
         query_prefix="",
         license="Apache-2.0",
@@ -96,6 +100,18 @@ _REQUIRED_STAGE_FILES: tuple[str, ...] = (
 )
 
 _STAGE_SENTINEL = ".staged-ok"
+
+
+def _embed_stage_identity(spec: EmbedModelSpec) -> dict[str, object]:
+    """Exact registered model and passage geometry represented on disk."""
+
+    return {
+        "schema": "daecore.embed-bundle-stage.v2",
+        "model_id": spec.model_id,
+        "revision": spec.revision,
+        "max_seq_len": spec.max_seq_len,
+        "content_tokenizer_sha256": spec.content_tokenizer_sha256,
+    }
 
 # Serializes concurrent stagers (e.g. the warmup thread and a first-build
 # thread both racing the same cold model). A DEDICATED lock — never the daemon's
@@ -134,6 +150,40 @@ def get_embed_spec(model_id: str) -> EmbedModelSpec | None:
     return EMBED_MODEL_SPECS.get(model_id)
 
 
+def embed_model_fingerprint(model_id: str) -> str:
+    """Stable semantic identity for one configured embedding model.
+
+    Registered models bind the pinned artifact revision, tokenizer, pooling,
+    normalization, and sequence geometry. Native or bring-your-own ids retain
+    a stable id-only identity because this registry has no artifact manifest
+    for them.
+    """
+    spec = get_embed_spec(model_id)
+    payload: dict[str, object] = {
+        "schema": "daecore.embed-model.v1",
+        "model_id": model_id,
+    }
+    if spec is not None:
+        payload["registered_spec"] = {
+            "content_tokenizer_sha256": spec.content_tokenizer_sha256,
+            "dim": spec.dim,
+            "hf_repo": spec.hf_repo,
+            "max_seq_len": spec.max_seq_len,
+            "normalize": spec.normalize,
+            "onnx_file": spec.onnx_file,
+            "pooling": spec.pooling,
+            "query_prefix": spec.query_prefix,
+            "revision": spec.revision,
+        }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _staged_dir(model_id: str) -> Path:
     return models_home() / "staged" / model_id.replace("/", "--")
 
@@ -150,8 +200,15 @@ def _clamp_tokenizer_max_length(tc_path: Path, cap: int) -> None:
         tc_path.write_text(json.dumps(tc), encoding="utf-8")
 
 
-def _staged_ok(dest: Path, spec: EmbedModelSpec) -> bool:
-    """True when ``dest`` holds a COMPLETE staged bundle at the spec's cap.
+def _stage_files_complete(dest: Path, spec: EmbedModelSpec) -> bool:
+    return all(
+        (dest / relative).is_file()
+        for relative in (spec.onnx_file, *_REQUIRED_STAGE_FILES)
+    )
+
+
+def _current_staged_ok(dest: Path, spec: EmbedModelSpec) -> bool:
+    """True when ``dest`` holds a complete current-identity bundle.
 
     Requires the ONNX graph AND every file the ``specific_model_path`` loader
     needs (``_REQUIRED_STAGE_FILES``) AND the sentinel (written LAST, after a
@@ -162,13 +219,70 @@ def _staged_ok(dest: Path, spec: EmbedModelSpec) -> bool:
     hand-deleted. The sentinel proves "staging is complete"; the file set proves "the
     bundle is whole"."""
     sentinel = dest / _STAGE_SENTINEL
-    if not (
-        sentinel.is_file()
-        and sentinel.read_text(encoding="utf-8").strip() == str(spec.max_seq_len)
-    ):
+    if not sentinel.is_file():
         return False
-    return all(
-        (dest / f).is_file() for f in (spec.onnx_file, *_REQUIRED_STAGE_FILES)
+    try:
+        recorded = json.loads(sentinel.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if recorded != _embed_stage_identity(spec):
+        return False
+    return _stage_files_complete(dest, spec)
+
+
+def _legacy_staged_ok(dest: Path, spec: EmbedModelSpec) -> bool:
+    """Accept the old numeric marker only when its exact revision is provable."""
+    sentinel = dest / _STAGE_SENTINEL
+    try:
+        if sentinel.read_text(encoding="utf-8").strip() != str(spec.max_seq_len):
+            return False
+        if not _stage_files_complete(dest, spec):
+            return False
+        tokenizer_config = json.loads(
+            (dest / "tokenizer_config.json").read_text(encoding="utf-8")
+        )
+        max_length = tokenizer_config.get("model_max_length")
+        if (
+            not isinstance(max_length, int | float)
+            or isinstance(max_length, bool)
+            or max_length <= 0
+            or max_length > spec.max_seq_len
+        ):
+            return False
+        if (
+            content_tokenizer_fingerprint(dest / "tokenizer.json")
+            != spec.content_tokenizer_sha256
+        ):
+            return False
+        for relative in (spec.onnx_file, *_REQUIRED_STAGE_FILES):
+            metadata = (
+                dest
+                / ".cache"
+                / "huggingface"
+                / "download"
+                / Path(f"{relative}.metadata")
+            )
+            if metadata.read_text(encoding="utf-8").splitlines()[0] != spec.revision:
+                return False
+    except (IndexError, OSError, TypeError, ValueError):
+        return False
+    return True
+
+
+def _staged_ok(dest: Path, spec: EmbedModelSpec) -> bool:
+    """True for a current bundle or a fully proven legacy bundle."""
+    return _current_staged_ok(dest, spec) or _legacy_staged_ok(dest, spec)
+
+
+def _write_stage_sentinel(dest: Path, spec: EmbedModelSpec) -> None:
+    (dest / _STAGE_SENTINEL).write_text(
+        json.dumps(
+            _embed_stage_identity(spec),
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ),
+        encoding="utf-8",
     )
 
 
@@ -184,7 +298,10 @@ def _stage_model(spec: EmbedModelSpec, *, wait: bool = True) -> Path:
     thread holding the lock still runs the full idempotent, sentinel-last
     stage."""
     dest = _staged_dir(spec.model_id)
-    if _staged_ok(dest, spec):  # fast path, no lock
+    if _current_staged_ok(dest, spec):  # fast path, no lock
+        return dest
+    legacy_ok = _legacy_staged_ok(dest, spec)
+    if legacy_ok and envconf.get('DAECORE_MODELS_READ_ONLY'):
         return dest
     if envconf.get('DAECORE_MODELS_READ_ONLY'):
         raise RuntimeError(
@@ -197,7 +314,10 @@ def _stage_model(spec: EmbedModelSpec, *, wait: bool = True) -> Path:
         )
     try:
         # Double-checked: a sibling thread may have staged while this thread waited.
-        if _staged_ok(dest, spec):
+        if _current_staged_ok(dest, spec):
+            return dest
+        if _legacy_staged_ok(dest, spec):
+            _write_stage_sentinel(dest, spec)
             return dest
         try:
             from huggingface_hub import snapshot_download
@@ -214,6 +334,7 @@ def _stage_model(spec: EmbedModelSpec, *, wait: bool = True) -> Path:
             warnings.simplefilter("ignore")
             snapshot_download(
                 spec.hf_repo,
+                revision=spec.revision,
                 local_dir=str(dest),
                 allow_patterns=[spec.onnx_file, *_REQUIRED_STAGE_FILES],
             )
@@ -232,7 +353,15 @@ def _stage_model(spec: EmbedModelSpec, *, wait: bool = True) -> Path:
                 f"staging {spec.model_id} is incomplete — snapshot_download did "
                 f"not produce {missing}; refusing to mark the bundle ready"
             )
-        (dest / _STAGE_SENTINEL).write_text(str(spec.max_seq_len), encoding="utf-8")
+        observed_tokenizer = content_tokenizer_fingerprint(
+            dest / "tokenizer.json"
+        )
+        if observed_tokenizer != spec.content_tokenizer_sha256:
+            raise RuntimeError(
+                f"staging {spec.model_id}: content tokenizer does not match "
+                "the registered model identity"
+            )
+        _write_stage_sentinel(dest, spec)
     finally:
         # Released in `finally`: a checksum/completeness refusal raises out of
         # the critical section, and leaking the lock there would leave every

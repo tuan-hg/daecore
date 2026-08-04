@@ -104,6 +104,7 @@ from daecore.server.search import (
     _MCP_MAX_RESULTS,
     _PROCESS_SESSION_ID,
     _UNKNOWN_RUNTIME,
+    QueryTooLongError,
     _clamp_max_results,
     _clamp_query,
     _clamp_threshold,

@@ -24,6 +24,7 @@ from daecore.doctor.remediation import (  # noqa: E402
     RemediationContext,
     RemediationEntry,
     SafetyTier,
+    _apply_gpu_runtime_plan,
     _remediate_gpu_runtime,
     _remediate_setup_drift,
     _remediate_setup_sentinel_orphans,
@@ -407,8 +408,8 @@ class GpuRuntimeRemediationTests:
 
         assert outcome.status == 'fixed'
         assert 'dry-run' in outcome.detail
-        assert 'onnxruntime-directml' in outcome.detail
-        assert 'DAECORE_USE_GPU=dml' in outcome.detail
+        assert 'onnxruntime-gpu[cuda,cudnn]==1.24.4' in outcome.detail
+        assert 'DAECORE_USE_GPU=cuda' in outcome.detail
 
     def test_gpu_runtime_engages_despite_azure_stub_provider(self, monkeypatch, tmp_path):
         # Regression: ONNX Runtime >=1.20 ships AzureExecutionProvider (a cloud
@@ -431,9 +432,9 @@ class GpuRuntimeRemediationTests:
         )
 
         assert outcome.status == 'fixed'  # NOT 'skipped'
-        assert 'onnxruntime-directml' in outcome.detail
+        assert 'onnxruntime-gpu[cuda,cudnn]==1.24.4' in outcome.detail
 
-    def test_gpu_runtime_noops_when_provider_already_available(self, monkeypatch, tmp_path):
+    def test_gpu_runtime_keeps_working_directml_on_nvidia(self, monkeypatch, tmp_path):
         from daecore.inference.accelerator import AcceleratorStatus
 
         monkeypatch.setattr(
@@ -446,10 +447,12 @@ class GpuRuntimeRemediationTests:
             ),
         )
 
-        outcome = _remediate_gpu_runtime(RemediationContext(project_root=tmp_path))
+        outcome = _remediate_gpu_runtime(
+            RemediationContext(project_root=tmp_path, dry_run=True),
+        )
 
         assert outcome.status == 'noop'
-        assert 'already available' in outcome.detail
+        assert 'DmlExecutionProvider' in outcome.detail
 
     def test_gpu_runtime_runs_uninstall_then_install(self, monkeypatch, tmp_path):
         import sys as _sys
@@ -495,9 +498,162 @@ class GpuRuntimeRemediationTests:
             'onnxruntime-gpu',
         ]
         assert calls[1][-1] == 'onnxruntime'
-        assert calls[2][-2:] == ['install', 'onnxruntime-directml']
+        assert calls[2][-2:] == [
+            'install',
+            'onnxruntime-gpu[cuda,cudnn]==1.24.4',
+        ]
         assert '--no-deps' not in calls[2]
         assert '--force-reinstall' not in calls[2]
+        assert 'InferenceSession' in calls[3][-1]
+        assert 'disable_cpu_ep_fallback' in calls[3][-1]
+        assert '.run(' in calls[3][-1]
+
+    @staticmethod
+    def _run_failed_cuda_upgrade(monkeypatch, tmp_path, failure_stage):
+        import importlib.metadata
+        import sys as _sys
+
+        from daecore.inference.accelerator import (
+            AcceleratorStatus,
+            RuntimeInstallPlan,
+        )
+
+        calls: list[list[str]] = []
+
+        status = AcceleratorStatus(
+            providers=('DmlExecutionProvider', 'CPUExecutionProvider'),
+            gpu_hardware_detected=True,
+            gpu_hardware_detail='NVIDIA GeForce RTX 3060 Ti',
+            platform='win32',
+        )
+        plan = RuntimeInstallPlan(
+            package='onnxruntime-gpu',
+            provider_mode='cuda',
+            label='CUDA',
+            requirement='onnxruntime-gpu[cuda,cudnn]==1.24.4',
+        )
+        monkeypatch.setattr(
+            importlib.metadata,
+            'version',
+            lambda _package: '1.24.4',
+        )
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+
+            class Result:
+                returncode = (
+                    1
+                    if (
+                        failure_stage == 'install'
+                        and cmd[-1] == 'onnxruntime-gpu[cuda,cudnn]==1.24.4'
+                    ) or (
+                        failure_stage == 'verify'
+                        and '-c' in cmd
+                        and "target_provider = 'CUDAExecutionProvider'" in cmd[-1]
+                        and 'InferenceSession' in cmd[-1]
+                    )
+                    else 0
+                )
+                stdout = ''
+                stderr = 'simulated CUDA runtime failure' if returncode else ''
+
+            return Result()
+
+        monkeypatch.setattr('daecore.doctor.remediation.subprocess.run', fake_run)
+        monkeypatch.delitem(_sys.modules, 'onnxruntime', raising=False)
+
+        return _apply_gpu_runtime_plan(
+            RemediationContext(project_root=tmp_path, yes=True),
+            plan,
+            status=status,
+        ), calls
+
+    def test_failed_cuda_upgrade_restores_the_previous_directml_runtime(
+        self, monkeypatch, tmp_path,
+    ):
+        outcome, calls = self._run_failed_cuda_upgrade(
+            monkeypatch,
+            tmp_path,
+            'install',
+        )
+
+        assert outcome.status == 'error'
+        assert 'previous DirectML runtime restored' in outcome.detail
+        assert calls[-3][-2:] == [
+            'onnxruntime-directml',
+            'onnxruntime-gpu',
+        ]
+        assert calls[-2][-1] == 'onnxruntime-directml==1.24.4'
+        assert 'DmlExecutionProvider' in calls[-1][-1]
+
+    def test_failed_cuda_install_restores_the_previous_cpu_runtime(
+        self, monkeypatch, tmp_path,
+    ):
+        import importlib.metadata
+        import sys as _sys
+
+        from daecore.inference.accelerator import AcceleratorStatus
+
+        calls: list[list[str]] = []
+        monkeypatch.setattr(
+            'daecore.doctor.remediation.detect_accelerator_status',
+            lambda: AcceleratorStatus(
+                providers=('CPUExecutionProvider',),
+                gpu_hardware_detected=True,
+                gpu_hardware_detail='NVIDIA GeForce RTX 3060 Ti',
+                platform='win32',
+            ),
+        )
+        monkeypatch.setattr(
+            importlib.metadata,
+            'version',
+            lambda _package: '1.24.4',
+        )
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+
+            class Result:
+                returncode = int(
+                    cmd[-1] == 'onnxruntime-gpu[cuda,cudnn]==1.24.4'
+                )
+                stdout = ''
+                stderr = 'simulated CUDA runtime failure' if returncode else ''
+
+            return Result()
+
+        monkeypatch.setattr('daecore.doctor.remediation.subprocess.run', fake_run)
+        monkeypatch.delitem(_sys.modules, 'onnxruntime', raising=False)
+
+        outcome = _remediate_gpu_runtime(
+            RemediationContext(project_root=tmp_path, yes=True),
+        )
+
+        assert outcome.status == 'error'
+        assert 'previous CPU runtime restored' in outcome.detail
+        assert calls[-2][-1] == 'onnxruntime==1.24.4'
+        assert "'CPUExecutionProvider'" in calls[-1][-1]
+        assert 'InferenceSession' in calls[-1][-1]
+
+    def test_unusable_cuda_upgrade_restores_the_previous_directml_runtime(
+        self, monkeypatch, tmp_path,
+    ):
+        outcome, calls = self._run_failed_cuda_upgrade(
+            monkeypatch,
+            tmp_path,
+            'verify',
+        )
+
+        assert outcome.status == 'error'
+        assert 'CUDAExecutionProvider verification failed' in outcome.detail
+        assert 'previous DirectML runtime restored' in outcome.detail
+        assert calls[-3][-2:] == [
+            'onnxruntime-directml',
+            'onnxruntime-gpu',
+        ]
+        assert calls[-2][-1] == 'onnxruntime-directml==1.24.4'
+        assert 'DmlExecutionProvider' in calls[-1][-1]
 
     def test_gpu_runtime_refuses_when_dlls_already_loaded_on_windows(
         self, monkeypatch, tmp_path,

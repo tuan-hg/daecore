@@ -635,9 +635,15 @@ def run_candidate_pipeline(
         build_progress.update(len(workspaces) + 3)
 
         from daecore.config.schema import _effective_embedder_max_seq
+        from daecore.inference.model_registry import embed_model_fingerprint
 
         with metrics.measure("write"):
             storage.set_meta(conn, "embedder_model", contract.embedder_model)
+            storage.set_meta(
+                conn,
+                "embedder_fingerprint",
+                embed_model_fingerprint(contract.embedder_model),
+            )
             storage.set_meta(conn, "embedder_dim", str(contract.embedder_dim))
             storage.set_meta(
                 conn,

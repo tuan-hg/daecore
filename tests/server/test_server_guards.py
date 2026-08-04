@@ -254,11 +254,11 @@ class McpInputClampTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.server._clamp_query('   ')
 
-    def test_clamp_query_caps_long_input(self):
-        long = 'x' * 10_000
-        out = self.server._clamp_query(long)
-        self.assertEqual(len(out), self.server._MCP_MAX_QUERY_CHARS)
-
+    def test_clamp_query_refuses_long_input(self):
+        with self.assertRaisesRegex(
+            self.server.QueryTooLongError, '4000-character request limit',
+        ):
+            self.server._clamp_query('x' * (self.server._MCP_MAX_QUERY_CHARS + 1))
     def test_clamp_query_passes_short_through(self):
         self.assertEqual(self.server._clamp_query('hello'), 'hello')
 

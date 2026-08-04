@@ -83,6 +83,7 @@ def assert_semantic_equivalent(
         for key in (
             "schema_version",
             "embedder_model",
+            "embedder_fingerprint",
             "embedder_dim",
             "embedder_max_seq",
             "config_hash",

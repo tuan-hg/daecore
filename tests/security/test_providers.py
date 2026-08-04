@@ -20,6 +20,7 @@ if str(SRC) not in sys.path:
 
 from daecore.inference.providers import (  # noqa: E402
     _detect_best_providers,
+    _detect_best_rerank_providers,
     _embedder_providers,
     query_path_providers,
     rerank_providers,
@@ -27,6 +28,19 @@ from daecore.inference.providers import (  # noqa: E402
 
 
 class RerankProvidersTests(unittest.TestCase):
+    def test_auto_prefers_cuda_when_cuda_and_directml_are_both_available(self):
+        runtime = mock.Mock()
+        runtime.get_available_providers.return_value = [
+            "DmlExecutionProvider",
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider",
+        ]
+        with mock.patch.dict(sys.modules, {"onnxruntime": runtime}):
+            self.assertEqual(
+                _detect_best_rerank_providers(),
+                ["CUDAExecutionProvider", "CPUExecutionProvider"],
+            )
+
     def test_cpu_only_when_gpu_disabled(self):
         with mock.patch.dict(os.environ, {"DAECORE_USE_GPU": "0"}, clear=False):
             self.assertEqual(rerank_providers(), ["CPUExecutionProvider"])

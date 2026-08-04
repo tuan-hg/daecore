@@ -1,5 +1,8 @@
 """Reranker bundle stage-on-first-use (download-on-demand) orchestration."""
-import inspect
+import contextlib
+import dataclasses
+import io
+import json
 import os
 import shutil
 import sys
@@ -10,7 +13,9 @@ from unittest import mock
 
 from daecore.inference import lora_reranker as L
 from daecore.inference import model_registry as mr
-from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET
+from daecore.inference.sequence_budget import (
+    PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
+)
 
 
 class RerankStagingTests(unittest.TestCase):
@@ -41,13 +46,11 @@ class RerankStagingTests(unittest.TestCase):
         self.assertTrue((self.dest / "model_int8.onnx").is_file())
         for f in self.spec.files:
             self.assertTrue((self.dest / f).is_file(), f)
-        # The fixture spec omits max_seq_len, so it takes the conservative
-        # RerankBundleSpec default (512, the BERT-family floor) -- the
-        # sentinel records that value, not the ModernBERT-only budget.
+        # An unregistered fixture retains the conservative total-pair floor.
         self.assertEqual(self.spec.max_seq_len, 512)
         self.assertEqual(
-            (self.dest / ".staged-ok").read_text(encoding="utf-8"),
-            "512\n0123abcd",
+            json.loads((self.dest / ".staged-ok").read_text(encoding="utf-8")),
+            L._bundle_stage_identity(self.spec),
         )
         self.assertTrue(L._bundle_staged_ok(self.dest, self.spec))
 
@@ -80,6 +83,55 @@ class RerankStagingTests(unittest.TestCase):
         # A partial bundle must NOT be trusted: no sentinel -> not staged_ok.
         self.assertFalse((self.dest / ".staged-ok").is_file())
         self.assertFalse(L._bundle_staged_ok(self.dest, self.spec))
+
+    def test_content_tokenizer_drift_is_not_marked_ready(self):
+        spec = dataclasses.replace(
+            self.spec,
+            content_tokenizer_sha256="a" * 64,
+        )
+        with mock.patch(
+            "huggingface_hub.hf_hub_download", side_effect=self._ok_dl,
+        ), mock.patch.object(
+            L,
+            "content_tokenizer_fingerprint",
+            return_value="b" * 64,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "content tokenizer does not match",
+            ):
+                L._stage_rerank_bundle(spec, self.dest)
+        self.assertFalse((self.dest / ".staged-ok").is_file())
+
+    def test_registered_artifact_hash_mismatch_is_not_marked_ready(self):
+        spec = dataclasses.replace(
+            self.spec,
+            artifact_sha256="a" * 64,
+        )
+        with mock.patch(
+            "huggingface_hub.hf_hub_download", side_effect=self._ok_dl,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "registered artifact checksum mismatch",
+            ):
+                L._stage_rerank_bundle(spec, self.dest)
+        self.assertFalse((self.dest / ".staged-ok").is_file())
+
+    def test_successful_profile_replacement_drops_superseded_graph(self):
+        spec = dataclasses.replace(
+            self.spec,
+            onnx_file="onnx/model_fp16.onnx",
+        )
+        self.dest.mkdir()
+        (self.dest / "model_int8.onnx").write_bytes(b"superseded")
+        with mock.patch(
+            "huggingface_hub.hf_hub_download", side_effect=self._ok_dl,
+        ):
+            L._stage_rerank_bundle(spec, self.dest)
+
+        self.assertTrue((self.dest / "model_fp16.onnx").is_file())
+        self.assertFalse((self.dest / "model_int8.onnx").exists())
 
     def test_unknown_bundle_passes_through_untouched(self):
         d = self.tmp / "unknown"
@@ -204,70 +256,13 @@ class SingleCopyStagingTests(unittest.TestCase):
         staged.assert_not_called()
 
 
-class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
-    """DENSE_SEQUENCE_BUDGET (1024) must be an EXPLICIT per-bundle
-    opt-in, never a bare default a new/unrecognized spec silently inherits.
-    ModernBERT (rotary position embeddings) is the only architecture that
-    gets it; BERT-family bundles (absolute position embeddings) cap at
-    their own native 512 (see tests/inference/test_model_registry.py for
-    the embedder-side twin of this check, and MakeRerankerArchitectureAwareTests
-    below for the make_reranker()-level wiring)."""
-
-    def test_reranker_default_max_length_is_the_bert_family_floor(self):
-        # The bare constructor default must NOT be the ModernBERT-only
-        # shared budget -- a bring-your-own bundle (or any unrecognized
-        # `daecore/<name>` id) constructed without an explicit override
-        # must land on the conservative 512 floor, never 1024.
-        default = inspect.signature(L.LoraOnnxReranker.__init__).parameters["max_length"].default
-        self.assertEqual(default, 512)
-        self.assertNotEqual(default, DENSE_SEQUENCE_BUDGET)
-
-    def test_rerank_bundle_spec_default_is_the_bert_family_floor(self):
-        # An omitted max_seq_len must land on the conservative 512 floor,
-        # never inherit the ModernBERT-only shared budget -- mirrors
-        # EmbedModelSpec's dataclass default. Only an EXPLICIT per-bundle
-        # opt-in gets 1024 (see the daecore ModernBERT bundle assertion
-        # below).
-        spec = L.RerankBundleSpec(
-            bundle_id="daecore/test-budget", hf_repo="org/test-budget",
-            onnx_file="onnx/model_int8.onnx", revision="deadbeef",
-        )
-        self.assertEqual(spec.max_seq_len, 512)
-        self.assertNotEqual(spec.max_seq_len, DENSE_SEQUENCE_BUDGET)
-
-    def test_daecore_modernbert_bundle_opts_into_shared_budget_explicitly(self):
-        from daecore import storage
-        spec = L.RERANK_BUNDLE_SPECS[storage.DEFAULT_RERANKER_MODEL]
-        self.assertEqual(spec.max_seq_len, DENSE_SEQUENCE_BUDGET)
-
-    def test_embedder_and_reranker_share_the_same_budget(self):
-        # Alignment now lives at the EXPLICIT opt-in layer (the default
-        # embedder spec and the default reranker bundle spec), not at the
-        # bare constructor default -- see
-        # test_reranker_default_max_length_is_the_bert_family_floor.
-        from daecore import storage
-        embed_len = mr.EMBED_MODEL_SPECS[storage.DEFAULT_EMBED_MODEL].max_seq_len
-        rerank_len = L.RERANK_BUNDLE_SPECS[storage.DEFAULT_RERANKER_MODEL].max_seq_len
-        self.assertEqual(embed_len, rerank_len)
-        self.assertEqual(embed_len, DENSE_SEQUENCE_BUDGET)
-
-
-# Synthetic id for a hypothetical, unregistered `daecore/` reranker bundle --
-# NOT a shipped model, and deliberately not in RERANK_BUNDLE_SPECS. Exists
-# only to prove a BERT-family (non-ModernBERT) bring-your-own bundle falls
-# through to LoraOnnxReranker's conservative 512 default rather than
-# silently inheriting the ModernBERT-only shared budget.
+# Synthetic unregistered id used to prove that bring-your-own bundles retain
+# LoraOnnxReranker's conservative 512-token pair-wide default.
 _UNREGISTERED_BERT_FAMILY_TEST_ID = "daecore/test-bert-family-reranker"
 
 
 class MakeRerankerArchitectureAwareTests(unittest.TestCase):
-    """`make_reranker()` must not let a bring-your-own / unknown
-    `daecore/<name>` reranker bundle silently inherit the ModernBERT dense
-    budget. Only the verified `RERANK_BUNDLE_SPECS` entry -- and only when
-    no BYO directory override is in play -- opts into DENSE_SEQUENCE_BUDGET
-    explicitly; LoraOnnxReranker's own constructor default (the BERT-family
-    floor, 512) covers everything else. Constructs against a fake
-    LoraOnnxReranker so no real ONNX/tokenizer bundle is required."""
+    """Only an exact registered bundle may override the safe pair-wide floor."""
 
     def _captured_kwargs(self, model_id, env_dir=None):
         captured = {}
@@ -275,6 +270,10 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
         class _FakeReranker:
             def __init__(self, onnx_dir=None, providers=None, **kw):
                 captured["kwargs"] = kw
+                self.session = mock.Mock()
+                self.session.get_providers.return_value = list(
+                    providers or ["CPUExecutionProvider"]
+                )
 
         with mock.patch.object(L, "LoraOnnxReranker", _FakeReranker), \
              mock.patch.object(L, "_ensure_bundle_staged", side_effect=lambda mid, d: Path(d)), \
@@ -282,12 +281,26 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
             os.environ.pop("DAECORE_LORA_RERANKER_DIR", None)
             if env_dir is not None:
                 os.environ["DAECORE_LORA_RERANKER_DIR"] = env_dir
-            L.make_reranker(providers=None, model_id=model_id)
+            providers = (
+                ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                if model_id == "daecore/gte-reranker-modernbert" and env_dir is None
+                else None
+            )
+            L.make_reranker(providers=providers, model_id=model_id)
         return captured["kwargs"]
 
-    def test_known_modernbert_bundle_gets_explicit_shared_budget(self):
+    def test_known_modernbert_bundle_receives_registered_serving_contract(self):
         kwargs = self._captured_kwargs("daecore/gte-reranker-modernbert")
-        self.assertEqual(kwargs.get("max_length"), DENSE_SEQUENCE_BUDGET)
+        self.assertEqual(
+            kwargs.get("max_length"),
+            PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
+        )
+        self.assertIsNotNone(kwargs.get("sequence_profile"))
+        self.assertIsNotNone(kwargs.get("expected_content_tokenizer_sha256"))
+        self.assertEqual(kwargs.get("weights_name"), "model_fp16.onnx")
+        self.assertEqual(kwargs.get("required_provider"), "CUDAExecutionProvider")
+        self.assertEqual(kwargs.get("batch_size"), 4)
+        self.assertTrue(kwargs.get("length_sort"))
 
     def test_unknown_daecore_id_does_not_inherit_shared_budget(self):
         # _UNREGISTERED_BERT_FAMILY_TEST_ID is a `daecore/`-prefixed id with
@@ -297,6 +310,81 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
         # receive the ModernBERT budget.
         kwargs = self._captured_kwargs(_UNREGISTERED_BERT_FAMILY_TEST_ID)
         self.assertNotIn("max_length", kwargs)
+        self.assertNotIn("sequence_profile", kwargs)
+
+    def test_registered_bundle_refuses_non_cuda_provider_before_staging(self):
+        with mock.patch.object(L, "_ensure_bundle_staged") as staged:
+            with self.assertRaisesRegex(
+                L.RerankerProviderUnavailable,
+                "CUDAExecutionProvider",
+            ):
+                L.make_reranker(
+                    providers=["CPUExecutionProvider"],
+                    model_id="daecore/gte-reranker-modernbert",
+                )
+        staged.assert_not_called()
+
+    def test_registered_cuda_runtime_is_preloaded_before_staging(self):
+        events = []
+        runtime = mock.Mock()
+        def _preload(**_kwargs):
+            print("preload diagnostic")
+            events.append("preload")
+        runtime.preload_dlls.side_effect = _preload
+
+        class _Session:
+            @staticmethod
+            def get_providers():
+                return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+        class _FakeReranker:
+            def __init__(self, **_kwargs):
+                self.session = _Session()
+
+        def _stage(_model_id, destination):
+            events.append("stage")
+            return Path(destination)
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
+             mock.patch.dict(sys.modules, {"onnxruntime": runtime}), \
+             mock.patch.object(L, "LoraOnnxReranker", _FakeReranker), \
+             mock.patch.object(L, "_ensure_bundle_staged", side_effect=_stage):
+            L.make_reranker(
+                providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+                model_id="daecore/gte-reranker-modernbert",
+            )
+
+        self.assertEqual(events[:2], ["preload", "stage"])
+        runtime.preload_dlls.assert_called_once_with(directory="")
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("preload diagnostic", stderr.getvalue())
+
+    def test_registered_bundle_refuses_silent_provider_fallback(self):
+        class _Session:
+            @staticmethod
+            def get_providers():
+                return ["CPUExecutionProvider"]
+
+        class _FakeReranker:
+            def __init__(self, **_kwargs):
+                self.session = _Session()
+
+        with mock.patch.object(L, "LoraOnnxReranker", _FakeReranker), \
+             mock.patch.object(
+                 L,
+                 "_ensure_bundle_staged",
+                 return_value=Path("C:/staged-reranker"),
+             ):
+            with self.assertRaisesRegex(
+                L.RerankerProviderUnavailable,
+                "fell back",
+            ):
+                L.make_reranker(
+                    providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+                    model_id="daecore/gte-reranker-modernbert",
+                )
 
     def test_byo_directory_override_never_forces_shared_budget(self):
         # DAECORE_LORA_RERANKER_DIR can point the DEFAULT id's bytes at a
@@ -306,6 +394,7 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             kwargs = self._captured_kwargs("daecore/gte-reranker-modernbert", env_dir=td)
         self.assertNotIn("max_length", kwargs)
+        self.assertNotIn("sequence_profile", kwargs)
 
 
 class _FakeTTY:

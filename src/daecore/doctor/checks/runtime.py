@@ -143,15 +143,22 @@ def _check_gpu() -> DoctorFinding:
     status = _pkg.detect_accelerator_status()
     if status.import_error:
         return DoctorFinding('gpu', 'WARN', f'onnxruntime not importable ({status.import_error})')
-    if status.accelerated_providers:
-        return DoctorFinding('gpu', 'OK', f'available: {list(status.accelerated_providers)}')
     plan = _pkg.choose_runtime_install(status)
     if plan is not None:
         return DoctorFinding(
             'gpu',
             'WARN',
-            'GPU hardware detected but ONNX Runtime is CPU-only; '
+            'GPU hardware detected but the default reranker requires CUDA; '
             f'{_pkg.format_runtime_install_hint(plan)}',
+        )
+    if 'CUDAExecutionProvider' in status.accelerated_providers:
+        return DoctorFinding('gpu', 'OK', f'available: {list(status.accelerated_providers)}')
+    if status.accelerated_providers:
+        return DoctorFinding(
+            'gpu',
+            'WARN',
+            f'available: {list(status.accelerated_providers)}; the default '
+            'reranker requires CUDA and will be skipped',
         )
     notice = _pkg.accelerator_notice(status)
     if notice:
@@ -159,8 +166,8 @@ def _check_gpu() -> DoctorFinding:
     return DoctorFinding(
         'gpu',
         'WARN',
-        'CPU-only ONNX Runtime. Install onnxruntime-directml or onnxruntime-gpu '
-        'for cold-refresh speedup when this machine has a compatible GPU.',
+        'CPU-only ONNX Runtime. Dense retrieval remains available, but the '
+        'default reranker requires CUDA and will be skipped.',
     )
 
 

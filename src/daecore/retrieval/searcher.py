@@ -717,12 +717,22 @@ class SemanticSearcher:
             # a failed reranker init is invisible — fusion-only recall
             # measurably degrades but the failure mode is subtle.
             import sys as _sys
-            print(
-                f"daecore: reranker init failed ({type(e).__name__}: {e}); "
-                f"falling back to fusion-only retrieval (will retry in "
-                f"{int(self._RERANKER_RETRY_SECONDS)}s)",
-                file=_sys.stderr,
-            )
+            if getattr(e, 'degradation_code', None) == (
+                'reranker-provider-unavailable'
+            ):
+                print(
+                    f"daecore: reranker skipped ({e}); serving fusion-only "
+                    f"retrieval (will retry in "
+                    f"{int(self._RERANKER_RETRY_SECONDS)}s)",
+                    file=_sys.stderr,
+                )
+            else:
+                print(
+                    f"daecore: reranker init failed ({type(e).__name__}: {e}); "
+                    f"falling back to fusion-only retrieval (will retry in "
+                    f"{int(self._RERANKER_RETRY_SECONDS)}s)",
+                    file=_sys.stderr,
+                )
             self._reranker = None
             self._reranker_warmed = False
             self._reranker_failed_at = _time.monotonic()
@@ -732,7 +742,7 @@ class SemanticSearcher:
 
         Session construction is not enough on accelerator providers that defer
         graph compilation or kernel setup until the first inference. A
-        16-pair synthetic batch matches the default runtime batch shape without
+        The synthetic batch matches the active runtime batch shape without
         touching corpus or memory content. Warmup is best-effort: a failed
         probe stays visibly cold and the ordinary recall path can retry.
         """
@@ -740,15 +750,21 @@ class SemanticSearcher:
         if self._reranker is None:
             self._reranker_warmed = False
             return False
-        passages = [
-            'Warmup context passage for local retrieval inference.'
-            for _ in range(16)
-        ]
         try:
+            batch_size = int(getattr(self._reranker, 'batch_size', 16))
+            warmup_inputs = getattr(self._reranker, 'warmup_inputs', None)
+            if callable(warmup_inputs):
+                query, passages = warmup_inputs(batch_size=batch_size)
+            else:
+                query = 'warmup retrieval query'
+                passages = [
+                    'Warmup context passage for local retrieval inference.'
+                    for _ in range(batch_size)
+                ]
             scores = list(self._reranker.rerank(
-                'warmup retrieval query',
+                query,
                 passages,
-                batch_size=16,
+                batch_size=batch_size,
             ))
         except Exception as exc:  # noqa: BLE001 — warmup remains fail-soft
             import sys as _sys
@@ -1171,8 +1187,23 @@ class SemanticSearcher:
             for r in rows
             if self._row_get(r, 'id') is not None
         }
+        from daecore.inference.sequence_budget import RerankQueryOverflow
+
         try:
             scores = list(self._reranker.rerank(query_text, passages))
+        except RerankQueryOverflow as exc:
+            if exc.action != 'bypass':
+                raise
+            import sys as _sys
+
+            _profile_recall('search_rerank_query_overflow')
+            print(
+                f'daecore: reranker bypassed because the query has '
+                f'{exc.actual_tokens} content tokens (limit {exc.limit}); '
+                f'returning fusion-order candidates',
+                file=_sys.stderr,
+            )
+            return None, {}
         except Exception as e:
             import sys as _sys
             print(
@@ -2188,6 +2219,7 @@ class SemanticSearcher:
                       fusion='rrf', alpha=0.6,
                       query_variants=None,
                       expand_if_weak: bool = False,
+                      rerank: bool = True,
                       _already_expanded: bool = False,
                       facet_rowids: set[int] | None = None,
                       workspace_rowids: set[int] | None = None,
@@ -2203,6 +2235,10 @@ class SemanticSearcher:
         ``query_variants`` lets callers pass ``[(query_text, embedding), ...]``
         for conservative multi-hop decomposition. The original query should be
         first; this method reranks the deduped union against ``query_text``.
+
+        ``rerank=False`` is an explicit per-call cross-encoder bypass for
+        retrieval-only workflows such as candidate mining. It overrides the
+        process-wide default without changing concurrent production recalls.
 
         Returns a `SearchResults` (a `list[dict]` subclass) so adaptive
         top-k can attach `expansion_metadata` when the
@@ -2283,6 +2319,7 @@ class SemanticSearcher:
                     'fusion': fusion,
                     'alpha': alpha,
                     'query_variants': query_variants,
+                    'rerank': rerank,
                     'oci_context': oci_context,
                     'oci_config': oci_config,
                 },
@@ -2314,6 +2351,7 @@ class SemanticSearcher:
                     'fusion': fusion,
                     'alpha': alpha,
                     'query_variants': query_variants,
+                    'rerank': rerank,
                     'oci_context': oci_context,
                     'oci_config': oci_config,
                 },
@@ -2352,21 +2390,26 @@ class SemanticSearcher:
                     'fusion': fusion,
                     'alpha': alpha,
                     'query_variants': query_variants,
+                    'rerank': rerank,
                     'oci_context': oci_context,
                     'oci_config': oci_config,
                 },
             )
 
-        reranked = self._apply_rerank_path(
-            query_text=query_text,
-            fused=fused,
-            dense_score_by_rowid=dense_score_by_rowid,
-            top_k=top_k,
-            dense_threshold=dense_threshold,
-            local_workspace_ids=local_workspace_ids,
-            foreign_floor=foreign_floor,
-            oci_context=oci_context,
-            oci_config=oci_config,
+        reranked = (
+            self._apply_rerank_path(
+                query_text=query_text,
+                fused=fused,
+                dense_score_by_rowid=dense_score_by_rowid,
+                top_k=top_k,
+                dense_threshold=dense_threshold,
+                local_workspace_ids=local_workspace_ids,
+                foreign_floor=foreign_floor,
+                oci_context=oci_context,
+                oci_config=oci_config,
+            )
+            if rerank
+            else None
         )
         if reranked is not None:
             return self._maybe_adaptive_expand(
@@ -2389,6 +2432,7 @@ class SemanticSearcher:
                     'fusion': fusion,
                     'alpha': alpha,
                     'query_variants': query_variants,
+                    'rerank': rerank,
                     'oci_context': oci_context,
                     'oci_config': oci_config,
                 },
@@ -2427,6 +2471,7 @@ class SemanticSearcher:
                 'fusion': fusion,
                 'alpha': alpha,
                 'query_variants': query_variants,
+                'rerank': rerank,
                 'oci_context': oci_context,
                 'oci_config': oci_config,
             },

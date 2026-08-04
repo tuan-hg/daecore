@@ -13,6 +13,7 @@ Regression cover for two integration findings:
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from daecore.config import load_config
@@ -63,6 +64,22 @@ def test_same_clamp_is_stable(tmp_path, monkeypatch):
     cfg = _load(tmp_path)
     monkeypatch.setattr(_schema, '_effective_embedder_max_seq', lambda _m: 1024)
     assert cfg.index_signature() == cfg.index_signature()
+
+
+def test_registered_embedder_revision_change_flips_signature(tmp_path, monkeypatch):
+    from daecore.inference import model_registry
+
+    cfg = _load(tmp_path)
+    spec = model_registry.get_embed_spec(cfg.embedder_model)
+    assert spec is not None
+    before = cfg.index_signature()
+    monkeypatch.setitem(
+        model_registry.EMBED_MODEL_SPECS,
+        cfg.embedder_model,
+        replace(spec, revision="f" * 40),
+    )
+
+    assert cfg.index_signature() != before
 
 
 # --- the discovery cascade kill switch is part of index identity ---

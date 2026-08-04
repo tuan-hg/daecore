@@ -86,7 +86,7 @@ class Prototype:
     id: str
     archetype: str
     label: Label
-    source: str          # 'daecore' (public source text) | 'synthetic' (authored)
+    source: str          # 'daecore' (live public text) | 'curated' | 'synthetic'
     content: str
 
 

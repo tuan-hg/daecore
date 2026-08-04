@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from daecore import parsers
 from daecore.parsers import builtin
@@ -574,9 +575,9 @@ class ChunkFenceIntegrityTests(unittest.TestCase):
                 f'unbalanced fence from a fake-H2 split: {c.get("section_path")!r}',
             )
 
-    def test_oversized_fence_ships_whole_and_balanced(self):
-        # A fence larger than the cap cannot be kept under-size, but it must
-        # still never split into unbalanced halves — it ships whole.
+    def test_oversized_fence_is_segmented_and_balanced(self):
+        # A fence larger than the cap is split into bounded continuations, each
+        # carrying a complete pair of its original fence markers.
         code = '\n'.join(f'const item_{i} = build(record_{i});' for i in range(300))
         body = f'Intro line before the block.\n\n```javascript\n{code}\n```\n\nOutro line.'
         with tempfile.TemporaryDirectory() as tmp:
@@ -584,29 +585,63 @@ class ChunkFenceIntegrityTests(unittest.TestCase):
             doc.write_text(f'# Doc\n\n## S\n\n{body}\n', encoding='utf-8')
             chunks = builtin.parse_sections(doc, 'docs', {}, Path(tmp))
         for c in chunks:
+            self.assertLessEqual(len(c['content']), builtin.MAX_SECTION_CHARS)
             self.assertEqual(
                 c['content'].count('```') % 2, 0,
                 f"unbalanced fence in oversized-block chunk: {c.get('section_path')!r}",
             )
 
+    def test_multiple_giant_atoms_do_not_rescan_the_remaining_document(self):
+        body = '\nprose boundary\n'.join(
+            f'```text\n{"x" * (builtin.MAX_SECTION_CHARS + 500)}\n```'
+            for _ in range(4)
+        )
+        real_atomic_spans = builtin._atomic_spans
+        calls = 0
+
+        def counted_atomic_spans(value):
+            nonlocal calls
+            calls += 1
+            return real_atomic_spans(value)
+
+        with mock.patch.object(builtin, '_atomic_spans', side_effect=counted_atomic_spans):
+            chunks = builtin._split_long_body(body)
+
+        self.assertTrue(chunks)
+        self.assertEqual(calls, 1)
+
+    def test_multiple_giant_lines_do_not_rescan_the_remaining_document(self):
+        body = '\nsmall boundary\n'.join(
+            'x' * (builtin.MAX_SECTION_CHARS + 500)
+            for _ in range(4)
+        )
+        real_atomic_spans = builtin._atomic_spans
+        calls = 0
+
+        def counted_atomic_spans(value):
+            nonlocal calls
+            calls += 1
+            return real_atomic_spans(value)
+
+        with mock.patch.object(builtin, '_atomic_spans', side_effect=counted_atomic_spans):
+            chunks = builtin._split_long_body(body)
+
+        self.assertTrue(chunks)
+        self.assertEqual(calls, 1)
+
 
 class UnterminatedFenceCapTests(unittest.TestCase):
-    """A stray fence with no closing marker has no natural end, so
-    `_atomic_spans` used to treat "opening fence to end-of-body" as one
-    atomic span — collapsing the entire remainder of a document into a
-    single oversized chunk (and hiding any real headings past the fence).
-    The span is now capped at MAX_SECTION_CHARS from the opening fence;
-    past the cap it degrades to a soft boundary and normal body splitting
-    resumes.
-    """
+    """An unterminated fence is bounded so later structure can recover."""
 
     def test_unterminated_fence_does_not_collapse_document(self):
-        # No closing ``` anywhere in the document: pre-fix, `_atomic_spans`
-        # treated the opening fence through end-of-body as ONE span, and
-        # `_split_long_body` shipped the entire remainder as a single
-        # oversized chunk regardless of how far past the cap it ran.
+        # No closing marker appears. The bounded fence prefix is balanced, and
+        # later Markdown resumes ordinary heading detection.
         filler = 'trailing filler line after the stray fence marker. ' * 400
-        body = f'```python\n{filler}'
+        body = (
+            f'```python\n{filler}\n\n'
+            '## Recovered Heading\n\n'
+            'This intended prose must remain discoverable after malformed input.'
+        )
         self.assertGreater(
             len(body), builtin.MAX_SECTION_CHARS * 3,
             'fixture must run several multiples past the cap to prove the fix',
@@ -621,15 +656,17 @@ class UnterminatedFenceCapTests(unittest.TestCase):
             'into a single chunk',
         )
         max_len = max(len(c['content']) for c in chunks)
-        self.assertLess(
-            max_len, len(body) / 2,
-            f'no single chunk should swallow most of the runaway fence (got {max_len} chars)',
+        self.assertLessEqual(max_len, builtin.MAX_SECTION_CHARS)
+        fence_counts = [chunk['content'].count('```') for chunk in chunks]
+        self.assertIn(2, fence_counts)
+        self.assertTrue(all(count in (0, 2) for count in fence_counts))
+        self.assertIn(
+            '## Recovered Heading',
+            [chunk.get('section_path') for chunk in chunks],
         )
 
     def test_short_terminated_fence_still_stays_single_chunk(self):
-        # Regression guard: a normal, well-formed SHORT fence (comfortably
-        # under the cap) must remain atomic and the section must not split —
-        # the new cap only engages past MAX_SECTION_CHARS.
+        # A normal, well-formed short fence remains one atomic section.
         body = (
             'Intro prose before the example.\n\n'
             '```python\n'
@@ -678,6 +715,42 @@ class ChunkTableIntegrityTests(unittest.TestCase):
                 f'| row {i} | value {i} | note {i} |', owner,
                 f'table row {i} was stranded outside the table-owning chunk',
             )
+
+    def test_gfm_short_delimiters_receive_table_atomicity(self):
+        for separator in ('| - | -- |', '| :-: | :-: |'):
+            body = f'| A | B |\n{separator}\n| one | two |\n'
+            spans = builtin._atomic_spans(body)
+            self.assertEqual(len(spans), 1)
+            self.assertEqual(spans[0].kind, 'table')
+
+    def test_pipe_leading_block_without_delimiter_receives_table_atomicity(self):
+        body = '| command | purpose |\n| build | compile |\n| test | verify |\n'
+
+        spans = builtin._atomic_spans(body)
+
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0].kind, 'table')
+        self.assertEqual(body[spans[0].start:spans[0].end], body)
+
+    def test_extremely_wide_giant_row_degrades_without_aborting(self):
+        wide_row = '| ' + ' | '.join([''] * 3000 + ['TAIL-SENTINEL']) + ' |'
+        body = f'| A |\n| --- |\n{wide_row}\n'
+
+        parts = builtin._split_long_body(body)
+
+        self.assertTrue(parts)
+        self.assertTrue(all(len(part) <= builtin.MAX_SECTION_CHARS for part in parts))
+        self.assertIn('TAIL-SENTINEL', ''.join(parts))
+
+    def test_near_limit_table_frame_degrades_without_aborting(self):
+        header = '| ' + ('H' * (builtin.MAX_SECTION_CHARS - 180)) + ' |'
+        body = f'{header}\n| - |\n| ROW-SENTINEL {"x" * 500} |\n'
+
+        parts = builtin._split_long_body(body)
+
+        self.assertTrue(parts)
+        self.assertTrue(all(len(part) <= builtin.MAX_SECTION_CHARS for part in parts))
+        self.assertIn('ROW-SENTINEL', ''.join(parts))
 
 
 class OversizedEntrySplitTests(unittest.TestCase):

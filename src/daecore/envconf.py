@@ -244,8 +244,10 @@ _REGISTRY: dict[str, EnvVar] = {
         OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_GPU_THRESHOLD': EnvVar(
-        'DAECORE_RERANK_GPU_THRESHOLD', int, 5,
-        'Min docs to trigger GPU rerank', OwnerCategory.SEARCH,
+        'DAECORE_RERANK_GPU_THRESHOLD', int, 85,
+        'GPU utilization percentage that sends custom adaptive rerankers to CPU; '
+        '0 disables adaptive routing',
+        OwnerCategory.SEARCH,
     ),
     'DAECORE_DENSE_EXACT_MAX_ROWS': EnvVar(
         'DAECORE_DENSE_EXACT_MAX_ROWS', int, 50_000,
@@ -267,12 +269,14 @@ _REGISTRY: dict[str, EnvVar] = {
         OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_STICKY_CPU_SECONDS': EnvVar(
-        'DAECORE_RERANK_STICKY_CPU_SECONDS', int, 300,
-        'Sticky-CPU window after GPU failure', OwnerCategory.SEARCH,
+        'DAECORE_RERANK_STICKY_CPU_SECONDS', int, 60,
+        'Seconds a custom adaptive reranker remains on CPU after GPU saturation',
+        OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_DECISION_CACHE_SEC': EnvVar(
-        'DAECORE_RERANK_DECISION_CACHE_SEC', int, 60,
-        'GPU/CPU decision cache TTL', OwnerCategory.SEARCH,
+        'DAECORE_RERANK_DECISION_CACHE_SEC', int, 10,
+        'Seconds a custom adaptive reranker caches its GPU/CPU route decision',
+        OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_FUNCWORD_THRESHOLD': EnvVar(
         'DAECORE_RERANK_FUNCWORD_THRESHOLD', float, 0.20,

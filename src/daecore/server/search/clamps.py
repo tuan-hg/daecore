@@ -22,12 +22,20 @@ _MCP_MAX_QUERY_CHARS = 4000
 _MCP_DEFAULT_THRESHOLD = 0.20
 
 
+class QueryTooLongError(ValueError):
+    """A request query exceeded the explicit server boundary."""
+
+
 def _clamp_query(query) -> str:
     if not isinstance(query, str):
         raise ValueError("query must be a string")
     if not query.strip():
         raise ValueError("query must be non-empty")
-    return query[:_MCP_MAX_QUERY_CHARS]
+    if len(query) > _MCP_MAX_QUERY_CHARS:
+        raise QueryTooLongError(
+            f"query exceeds the {_MCP_MAX_QUERY_CHARS}-character request limit"
+        )
+    return query
 
 
 def _clamp_threshold(threshold, default: float = _MCP_DEFAULT_THRESHOLD) -> float:

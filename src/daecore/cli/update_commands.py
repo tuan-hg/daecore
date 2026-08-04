@@ -33,6 +33,10 @@ from pathlib import Path
 
 from daecore import term
 from daecore.cli import data
+from daecore.inference.accelerator import (
+    CUDA_RUNTIME_PACKAGE,
+    CUDA_RUNTIME_REQUIREMENT,
+)
 
 # Terminal presentation rides `daecore.term` exclusively: the captured
 # install stages flow through one live phase group, with `term.step`/
@@ -1343,6 +1347,11 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         def _prepare_candidate(candidate: Path) -> None:
             candidate_python = str(_exe(candidate, 'python'))
             if gpu_package and _accelerated_gpu_package(candidate_python) is None:
+                install_requirement = (
+                    CUDA_RUNTIME_REQUIREMENT
+                    if gpu_package == CUDA_RUNTIME_PACKAGE
+                    else gpu_package
+                )
                 _stage(
                     'apply',
                     f'Restore {gpu_package}',
@@ -1354,7 +1363,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                         '-m',
                         'pip',
                         'install',
-                        gpu_package,
+                        install_requirement,
                     ],
                     check=False,
                     quiet=True,

@@ -6,9 +6,9 @@ both depend on it and importing one from the other inverts the layering.
 
 ``_embedder_providers`` is GPU-first (bulk inference dominates).
 ``query_path_providers`` is always CPU (single-query dispatch overhead
-outweighs GPU compute). ``rerank_providers`` is GPU-first again because
-the reranker batches 20+ long passages where compute dominates.
-``_detect_best_providers`` is the shared auto-detect path.
+outweighs GPU compute). ``rerank_providers`` prefers CUDA because the default
+FP16 reranker is CUDA-bound; the embedder keeps its broader DirectML-first
+policy.
 """
 from __future__ import annotations
 
@@ -38,6 +38,25 @@ def _detect_best_providers() -> list[str]:
         return ['DmlExecutionProvider', 'CPUExecutionProvider']
     if 'CUDAExecutionProvider' in available:
         return ['CUDAExecutionProvider', 'CPUExecutionProvider']
+    return ['CPUExecutionProvider']
+
+
+def _detect_best_rerank_providers() -> list[str]:
+    """Auto-detect reranker providers, preferring CUDA over DirectML.
+
+    DirectML remains a valid explicit provider for custom rerankers, but the
+    registered default FP16 artifact is admitted only on CUDA.
+    """
+
+    try:
+        import onnxruntime as ort
+        available = set(ort.get_available_providers())
+    except ImportError:
+        return ['CPUExecutionProvider']
+    if 'CUDAExecutionProvider' in available:
+        return ['CUDAExecutionProvider', 'CPUExecutionProvider']
+    if 'DmlExecutionProvider' in available:
+        return ['DmlExecutionProvider', 'CPUExecutionProvider']
     return ['CPUExecutionProvider']
 
 
@@ -82,18 +101,13 @@ def query_path_providers() -> list[str]:
 def rerank_providers() -> list[str]:
     """Providers for query-time cross-encoder reranking (batched inference).
 
-    Distinct from ``query_path_providers()``: the embedder runs single-query
-    where dispatch overhead dominates compute, but the reranker batches
-    20+ candidates of long real-corpus passages (~600+ tokens each padded
-    to ``sequence_budget.DENSE_SEQUENCE_BUDGET`` tokens). Measured at the
-    prior 512-token budget: ONNX session.run took ~1200ms p50 on CPU
-    (n=270 expanded eval), so DML compute speedup easily dominated the
-    ~50ms per-call dispatch overhead. Not re-measured at the current
-    budget.
+    Distinct from ``query_path_providers()``: the embedder runs one query,
+    while the reranker cross-encodes as many as 50 long query/passage pairs.
 
-    Auto-detects DML > CUDA > CPU. Honors ``DAECORE_USE_GPU`` for explicit
-    overrides (same env-var semantics as ``_embedder_providers()``).
-    Failures at session-create time fall back to CPU inside the runtime.
+    Auto-detects CUDA > DML > CPU. Honors ``DAECORE_USE_GPU`` for explicit
+    overrides (same env-var semantics as ``_embedder_providers()``). The
+    registered default validates the realized provider and never accepts a
+    silent CPU fallback.
     """
     mode = envconf.get('DAECORE_USE_GPU').lower()
     if mode in ('cpu', '0', 'off', 'false', 'no'):
@@ -102,7 +116,7 @@ def rerank_providers() -> list[str]:
         return ['DmlExecutionProvider', 'CPUExecutionProvider']
     if mode == 'cuda':
         return ['CUDAExecutionProvider', 'CPUExecutionProvider']
-    return _detect_best_providers()
+    return _detect_best_rerank_providers()
 
 
 def resident_intra_op_threads() -> int:
@@ -154,6 +168,7 @@ def resident_session_options(*, log_severity_level: int | None = None):
 
 __all__ = [
     '_detect_best_providers',
+    '_detect_best_rerank_providers',
     '_embedder_providers',
     'query_path_providers',
     'rerank_providers',

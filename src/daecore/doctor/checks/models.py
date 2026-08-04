@@ -217,9 +217,11 @@ def _check_admission_prototypes(config) -> DoctorFinding:
     def _unused_embed_fn(_texts):
         raise AssertionError('admission-prototypes doctor check must never embed')
 
+    from daecore.inference.model_registry import embed_model_fingerprint
+
     scorer = ProtoScorer(
         embed_fn=_unused_embed_fn,
-        embedder_fingerprint=config.embedder_model,
+        embedder_fingerprint=embed_model_fingerprint(config.embedder_model),
         prototypes=prototypes,
     )
     cache_path = scorer._cache_path()

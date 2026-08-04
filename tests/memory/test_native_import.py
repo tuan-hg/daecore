@@ -936,13 +936,10 @@ def test_large_native_file_preserves_parser_chunks_before_scanner(tmp_path, monk
     assert all(record.metadata['_daecore_parser'] == 'auto' for record in records)
 
 
-def test_parser_amplified_chunk_above_the_ceiling_is_refused(tmp_path, monkeypatch):
-    # The intake gate admits a source by FILE size, but the section parser
-    # prepends the document title to every chunk it emits. A long title
-    # therefore amplifies an admitted source far past the per-record ceiling:
-    # a ~200 KiB title with a short body yields dozens of ~206 KiB chunks.
-    # No record may be persisted above the ceiling, and nothing may be
-    # truncated to fit — the oversized chunks are refused and counted.
+def test_parser_amplified_input_is_split_below_the_ceiling(tmp_path, monkeypatch):
+    # The intake gate admits by file size. The parser must count its title frame
+    # before splitting so a large title produces bounded deterministic records
+    # instead of oversized records or silent truncation.
     from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
 
     fake_home = _wire_home(monkeypatch, tmp_path)
@@ -958,18 +955,21 @@ def test_parser_amplified_chunk_above_the_ceiling_is_refused(tmp_path, monkeypat
     report = import_native_memory_sources(cfg, [source])
 
     records = MemoryStore(cfg).list_records(include_inactive=True)
+    assert len(records) > 1
+    assert report.records_imported == len(records)
     assert all(
         len(record.content.encode('utf-8')) <= MAX_MEMORY_CONTENT_BYTES
         for record in records
     )
-    assert report.skipped_oversize > 0
+    assert report.skipped_oversize == 0
+    assert sum(len(record.content) for record in records) >= 200000
 
-    # A refused chunk leaves a parsed source_uid with no stored record. Sync
-    # runs repeatedly (CLI + daemon), so reconciliation must treat that as a
-    # stable refusal, not churn a withdrawal or re-import on every pass.
+    # Repeated sync must recognize the same bounded parser identities.
     again = import_native_memory_sources(cfg, [source])
 
-    assert again.skipped_oversize == report.skipped_oversize
+    assert again.records_imported == 0
+    assert again.records_updated == 0
+    assert again.skipped_oversize == 0
     assert again.records_withdrawn == 0
     assert again.records_pending_removal == 0
     assert len(MemoryStore(cfg).list_records(include_inactive=True)) == len(records)

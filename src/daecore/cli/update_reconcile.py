@@ -48,27 +48,14 @@ def _schema_package_fp(config=None) -> str:
 
 
 def _embedder_package_fp(config=None) -> str:
-    # Composite fingerprint: the resolved model id AND its dense clamp
-    # (`max_seq_len`). Two indexes built at the SAME model id but different
-    # clamps are different dense geometries (the composite-fingerprint pattern --
-    # the `|maxseq=` component busts a stale-geometry reuse), so the embedder reconcile
-    # fingerprint pairs geometry with embedder identity rather than the bare id.
-    # The stored side (`reconcile_commands._stored_fingerprints_for`) mirrors this
-    # format from the index's `embedder_model` meta, so a steady-state index
-    # matches and no reconcile is planned. The PRIMARY clamp-drift detector is
-    # `config.Config.index_signature()` (folded into `daecore_meta.config_hash`
-    # -> `_index_is_stale`), because the index's stored embedder anchor is
-    # written per-build by the indexer as the bare model id.
-    #
-    # `config`, when passed (the daemon convergence pass), pins the model to the
-    # SAME resolved config the stored side read -- so a workspace-launch env
-    # cannot make the package side disagree with the stored side and loop a
-    # false embedder-rebuild every pass. Absent (operator / update), the ambient
-    # config is resolved as before.
+    # Bind the registered model's pinned artifact revision, tokenizer, and
+    # embedding geometry rather than only its public id. `config`, when passed,
+    # pins resolution to the same workspace whose stored anchor is being read.
     from daecore.config import load_config
-    from daecore.config.schema import _effective_embedder_max_seq
+    from daecore.inference.model_registry import embed_model_fingerprint
+
     model = (config if config is not None else load_config()).embedder_model
-    return f'{model}|maxseq={_effective_embedder_max_seq(model)}'
+    return embed_model_fingerprint(model)
 
 
 def _classifier_package_fp(config=None) -> str:
@@ -92,7 +79,7 @@ RECONCILE_RULES: tuple[ReconcileRule, ...] = (
     ),
     ReconcileRule(
         name='embedder',
-        meta_key='embedder_model',
+        meta_key='embedder_fingerprint',
         package_fp=_embedder_package_fp,
         command=['refresh', '--all'],
         cost='expensive',

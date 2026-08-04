@@ -10,30 +10,30 @@ NON_CURRENT_SCHEMA = str(SCHEMA_VERSION - 1)
 
 
 def test_no_diff_plans_nothing():
-    stored = {'schema_version': CURRENT_SCHEMA, 'embedder_model': 'gte', 'classifier_version': 'v1'}
+    stored = {'schema_version': CURRENT_SCHEMA, 'embedder_fingerprint': 'gte', 'classifier_version': 'v1'}
     package = dict(stored)
     assert plan_reconciliations(stored, package) == []
 
 
 def test_two_diffs_yield_exactly_the_mapped_rules():
-    stored = {'schema_version': CURRENT_SCHEMA, 'embedder_model': 'gte', 'classifier_version': 'v1'}
-    package = {'schema_version': CURRENT_SCHEMA, 'embedder_model': 'gte', 'classifier_version': 'v2'}
+    stored = {'schema_version': CURRENT_SCHEMA, 'embedder_fingerprint': 'gte', 'classifier_version': 'v1'}
+    package = {'schema_version': CURRENT_SCHEMA, 'embedder_fingerprint': 'gte', 'classifier_version': 'v2'}
     plan = plan_reconciliations(stored, package)
     assert [r.name for r in plan] == ['classifier']
     assert plan[0].command == ['memory', 'reclassify', '--all']
 
 
 def test_schema_and_classifier_diff_orders_refresh_before_reclassify():
-    stored = {'schema_version': NON_CURRENT_SCHEMA, 'embedder_model': 'gte', 'classifier_version': 'v1'}
-    package = {'schema_version': CURRENT_SCHEMA, 'embedder_model': 'gte', 'classifier_version': 'v2'}
+    stored = {'schema_version': NON_CURRENT_SCHEMA, 'embedder_fingerprint': 'gte', 'classifier_version': 'v1'}
+    package = {'schema_version': CURRENT_SCHEMA, 'embedder_fingerprint': 'gte', 'classifier_version': 'v2'}
     plan = plan_reconciliations(stored, package)
     assert [r.name for r in plan] == ['schema', 'classifier']
     assert [r.order for r in plan] == sorted(r.order for r in plan)  # refresh (0) before reclassify (1)
 
 
 def test_schema_and_embedder_diff_dedupes_to_one_refresh():
-    stored = {'schema_version': NON_CURRENT_SCHEMA, 'embedder_model': 'old-model', 'classifier_version': 'v1'}
-    package = {'schema_version': CURRENT_SCHEMA, 'embedder_model': 'new-model', 'classifier_version': 'v1'}
+    stored = {'schema_version': NON_CURRENT_SCHEMA, 'embedder_fingerprint': 'old-model', 'classifier_version': 'v1'}
+    package = {'schema_version': CURRENT_SCHEMA, 'embedder_fingerprint': 'new-model', 'classifier_version': 'v1'}
     plan = plan_reconciliations(stored, package)
     assert len(plan) == 1
     assert plan[0].command == ['refresh', '--all']
@@ -43,7 +43,7 @@ def test_schema_and_embedder_diff_dedupes_to_one_refresh():
 def test_missing_stored_fingerprint_counts_as_mismatch():
     # A fresh/never-anchored store (empty stored dict) plans every rule it's
     # eligible for -- a missing anchor must never read as "current".
-    plan = plan_reconciliations({}, {'schema_version': CURRENT_SCHEMA, 'embedder_model': 'gte', 'classifier_version': 'v1'})
+    plan = plan_reconciliations({}, {'schema_version': CURRENT_SCHEMA, 'embedder_fingerprint': 'gte', 'classifier_version': 'v1'})
     # schema+embedder both mismatch and dedup to one ['refresh', '--all']
     # rule (schema, first-declared); classifier survives separately.
     assert {r.name for r in plan} == {'schema', 'classifier'}
@@ -52,8 +52,8 @@ def test_missing_stored_fingerprint_counts_as_mismatch():
 
 def test_plan_reconciliations_has_no_side_effects_and_uses_default_registry():
     # Calling twice with the same inputs is stable (pure function).
-    stored = {'schema_version': '1', 'embedder_model': 'a', 'classifier_version': 'x'}
-    package = {'schema_version': '2', 'embedder_model': 'b', 'classifier_version': 'y'}
+    stored = {'schema_version': '1', 'embedder_fingerprint': 'a', 'classifier_version': 'x'}
+    package = {'schema_version': '2', 'embedder_fingerprint': 'b', 'classifier_version': 'y'}
     first = plan_reconciliations(stored, package)
     second = plan_reconciliations(stored, package)
     assert [r.name for r in first] == [r.name for r in second]

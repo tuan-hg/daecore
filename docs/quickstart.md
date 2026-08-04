@@ -10,10 +10,12 @@ doesn't, [open an issue](https://github.com/tuan-hg/daecore/issues).
 - A current `pipx` for the recommended isolated CLI install
   (`python -m pip install --user --upgrade pipx`)
 - A repository with at least one `.md` file you'd like indexed
-- ~150 MB of disk for the embedder + reranker (downloaded once)
+- Disk for local model bundles; NVIDIA installs also include the CUDA/cuDNN
+  runtime and can require several gigabytes
 
-GPU is optional — a DirectML or CUDA GPU speeds up cold-rebuild ~20×
-on big corpora, but `daecore` works on CPU end-to-end.
+GPU is optional for retrieval — Daecore works on CPU in fusion-only mode.
+DirectML or CUDA can accelerate large cold rebuilds; the registered default
+reranker runs only on NVIDIA CUDA and is skipped with a warning otherwise.
 
 ## Install
 
@@ -43,9 +45,13 @@ daecore install --host detected --yes
 ```
 
 The fixer keeps `fastembed`'s `onnxruntime` dependency metadata satisfied,
-then installs the GPU runtime last so the active ONNX provider becomes
-DirectML on Windows or CUDA on Linux/NVIDIA. Existing installs can run the
-same remediation with `daecore doctor --fix --yes`.
+then installs the provider runtime last. NVIDIA hosts receive the pinned CUDA
+profile required by the default reranker; supported Windows AMD/Intel hosts
+may receive DirectML for indexing. Existing installs can run the same
+remediation with `daecore doctor --fix --yes`.
+Automatic provider replacement is checked in a fresh process and restores the
+exact previous CPU or accelerated runtime if installation or provider
+verification fails.
 
 Keep Daecore's home on local storage. `daecore install` refuses network,
 cloud-tagged, unknown, and indeterminate filesystems. It also applies a
@@ -111,7 +117,7 @@ complete parity, dry-run, and typed-purge contracts.
 you want to drive them individually:
 
 ```bash
-daecore runtime warm    # 1. Pull embedder + reranker bundles (~150 MB, one-time).
+daecore runtime warm    # 1. Stage and execute the configured model bundles.
 daecore setup           # 2. Wire .claude/ .codex/ .cursor/ AGENTS.md hosts.
 daecore absorb          # 3. Register this workspace in the shared index.
 daecore refresh         # 4. Index your markdown corpus.
@@ -245,9 +251,11 @@ launcher. Localhost-bind is enforced unless `--allow-remote` —
 Daecore has no auth/CSRF and exposes the full write surface.
 
 Recall models warm by default during background daemon startup. Daecore
-initializes the embedder and reranker and executes a synthetic reranker batch
-so provider first-run work is normally paid before the first recall. The
-sessions then remain warm for the daemon's full idle-timeout lifetime. Set
+initializes the embedder and, when CUDA is available, executes the reranker's
+registered maximum-shape batch so provider first-run work is normally paid
+before the first recall. Without CUDA, warmup warns and keeps fusion-only
+retrieval available. Loaded sessions remain warm for the daemon's full
+idle-timeout lifetime. Set
 `DAECORE_EAGER_LOAD=0` in the MCP host environment before the daemon starts to
 prefer lazy loading on a memory-constrained machine or an installation that
 rarely performs recall. Warmup remains best-effort and does not block daemon

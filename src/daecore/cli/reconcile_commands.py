@@ -38,7 +38,7 @@ def _index_fingerprints(config) -> tuple[dict[str, str | None], str | None, bool
     """Read the index-side anchors with pure reads that never open the store.
 
     Returns ``(fingerprints, index_classifier_version, has_index)`` where
-    ``fingerprints`` holds ``schema_version`` + ``embedder_model``. The index's
+    ``fingerprints`` holds ``schema_version`` + ``embedder_fingerprint``. The index's
     classifier anchor is returned SEPARATELY (not folded in) because the final
     classifier fingerprint also depends on the store side -- see
     :func:`_resolve_classifier_fingerprint`. On a memory-only workspace (no
@@ -48,31 +48,20 @@ def _index_fingerprints(config) -> tuple[dict[str, str | None], str | None, bool
     store (the CLI dispatch preamble) takes alone.
     """
     from daecore import storage
-    from daecore.config.schema import _effective_embedder_max_seq
     from daecore.storage.index_generations import index_exists
 
     fingerprints: dict[str, str | None] = {
         'schema_version': None,
-        'embedder_model': None,
+        'embedder_fingerprint': None,
     }
     if not index_exists(config.index_path):
         return fingerprints, None, False
     conn = storage.open_db(config.index_path)
     try:
         fingerprints['schema_version'] = storage.get_meta(conn, 'schema_version')
-        # Composite (model|maxseq) to MIRROR `_embedder_package_fp`: fold the
-        # stored embedder's dense clamp in so the reconcile fingerprint is
-        # geometry-aware. The index persists only the bare model id, so the
-        # clamp is re-derived from the CURRENT registry spec of that model --
-        # which means the reconcile registry catches a model SWAP (id
-        # differs), while a model-id-stable clamp change is caught by
-        # `Config.index_signature()` (config_hash / `_index_is_stale`), not
-        # here. Deriving both sides through the same helper keeps a
-        # steady-state index matching, so no spurious reconcile is planned.
-        stored_embedder = storage.get_meta(conn, 'embedder_model')
-        fingerprints['embedder_model'] = (
-            f'{stored_embedder}|maxseq={_effective_embedder_max_seq(stored_embedder)}'
-            if stored_embedder is not None else None
+        fingerprints['embedder_fingerprint'] = storage.get_meta(
+            conn,
+            'embedder_fingerprint',
         )
         index_classifier_version = storage.get_meta(conn, 'classifier_version')
     finally:

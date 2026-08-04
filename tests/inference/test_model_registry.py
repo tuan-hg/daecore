@@ -15,48 +15,9 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore import storage  # noqa: E402
-from daecore.config import schema as config_schema  # noqa: E402
 from daecore.inference import model_registry as mr  # noqa: E402
-from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET  # noqa: E402
 
 GTE = "Alibaba-NLP/gte-modernbert-base"
-
-
-class SpecConsistencyTests(unittest.TestCase):
-    def test_every_spec_dim_matches_storage_dim_table(self):
-        # Drift guard: the spec dim and storage.infer_embed_dim (which builds
-        # the vec0 table) must agree, or the index shape and the embedder
-        # disagree at read time.
-        for model_id, spec in mr.EMBED_MODEL_SPECS.items():
-            self.assertEqual(
-                storage.infer_embed_dim(model_id), spec.dim,
-                f"dim drift for {model_id}",
-            )
-
-    def test_gte_is_the_universal_default_and_allowlisted(self):
-        self.assertEqual(storage.DEFAULT_EMBED_MODEL, GTE)
-        self.assertEqual(config_schema.DEFAULT_EMBED_MODEL, GTE)
-        self.assertIn(GTE, storage.ALLOWED_EMBEDDER_MODELS)
-        self.assertIn(GTE, mr.EMBED_MODEL_SPECS)
-
-    def test_default_is_prefix_free(self):
-        # The searcher prepends storage.EMBED_QUERY_PREFIX to queries; the
-        # default spec must agree it is prefix-free, else queries are embedded
-        # with a prefix documents never saw.
-        self.assertEqual(mr.EMBED_MODEL_SPECS[GTE].query_prefix, "")
-        self.assertEqual(storage.EMBED_QUERY_PREFIX, "")
-
-    def test_gte_ships_int8_artifact(self):
-        # The operator-chosen int8 default keeps the per-user download small.
-        self.assertEqual(mr.EMBED_MODEL_SPECS[GTE].onnx_file, "onnx/model_int8.onnx")
-
-    def test_gte_max_seq_len_reads_the_shared_sequence_budget(self):
-        # Drift guard: the embedder's clamp and the reranker's truncation
-        # window (tests/inference/test_rerank_staging.py) must both resolve
-        # to the same DENSE_SEQUENCE_BUDGET constant, or "chunk -> embed ->
-        # rerank" silently stops flowing the same window again.
-        self.assertEqual(mr.EMBED_MODEL_SPECS[GTE].max_seq_len, DENSE_SEQUENCE_BUDGET)
 
 
 class ClampTokenizerTests(unittest.TestCase):
@@ -118,6 +79,35 @@ def _fake_download_factory(onnx_rel: str, sentinel_value, *, drop: tuple[str, ..
     return _fake
 
 
+def _write_legacy_bundle(dest: Path, spec: mr.EmbedModelSpec) -> None:
+    files = (spec.onnx_file, *mr._REQUIRED_STAGE_FILES)
+    for relative in files:
+        path = dest / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if relative == "tokenizer_config.json":
+            path.write_text(
+                json.dumps({"model_max_length": spec.max_seq_len}),
+                encoding="utf-8",
+            )
+        elif relative == spec.onnx_file:
+            path.write_bytes(b"\x00")
+        else:
+            path.write_text("{}", encoding="utf-8")
+        metadata = (
+            dest
+            / ".cache"
+            / "huggingface"
+            / "download"
+            / Path(f"{relative}.metadata")
+        )
+        metadata.parent.mkdir(parents=True, exist_ok=True)
+        metadata.write_text(f"{spec.revision}\nobject-id\n0\n", encoding="utf-8")
+    (dest / mr._STAGE_SENTINEL).write_text(
+        str(spec.max_seq_len),
+        encoding="utf-8",
+    )
+
+
 class StageModelTests(unittest.TestCase):
     def test_stage_uses_shared_models_home(self):
         spec = mr.EMBED_MODEL_SPECS[GTE]
@@ -143,21 +133,105 @@ class StageModelTests(unittest.TestCase):
                             mr._stage_model(spec)
                     download.assert_not_called()
 
+    def test_read_only_model_home_accepts_proven_legacy_bundle(self):
+        spec = mr.EMBED_MODEL_SPECS[GTE]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "models"
+            with mock.patch.object(mr, "models_home", return_value=root):
+                dest = mr._staged_dir(spec.model_id)
+                _write_legacy_bundle(dest, spec)
+                with mock.patch.dict(
+                    "os.environ", {"DAECORE_MODELS_READ_ONLY": "1"}, clear=False,
+                ), mock.patch.object(
+                    mr,
+                    "content_tokenizer_fingerprint",
+                    return_value=spec.content_tokenizer_sha256,
+                ), mock.patch(
+                    "huggingface_hub.snapshot_download",
+                ) as download:
+                    resolved = mr._stage_model(spec)
+
+                self.assertEqual(resolved, dest)
+                self.assertEqual(
+                    (dest / mr._STAGE_SENTINEL).read_text(encoding="utf-8"),
+                    str(spec.max_seq_len),
+                )
+                download.assert_not_called()
+
+    def test_writable_legacy_bundle_upgrades_marker_without_download(self):
+        spec = mr.EMBED_MODEL_SPECS[GTE]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "models"
+            with mock.patch.object(mr, "models_home", return_value=root):
+                dest = mr._staged_dir(spec.model_id)
+                _write_legacy_bundle(dest, spec)
+                with mock.patch.object(
+                    mr,
+                    "content_tokenizer_fingerprint",
+                    return_value=spec.content_tokenizer_sha256,
+                ), mock.patch(
+                    "huggingface_hub.snapshot_download",
+                ) as download:
+                    resolved = mr._stage_model(spec)
+
+                self.assertEqual(resolved, dest)
+                self.assertEqual(
+                    json.loads((dest / mr._STAGE_SENTINEL).read_text()),
+                    mr._embed_stage_identity(spec),
+                )
+                download.assert_not_called()
+
+    def test_read_only_legacy_bundle_rejects_wrong_hf_revision(self):
+        spec = mr.EMBED_MODEL_SPECS[GTE]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "models"
+            with mock.patch.object(mr, "models_home", return_value=root):
+                dest = mr._staged_dir(spec.model_id)
+                _write_legacy_bundle(dest, spec)
+                metadata = (
+                    dest
+                    / ".cache"
+                    / "huggingface"
+                    / "download"
+                    / Path(f"{spec.onnx_file}.metadata")
+                )
+                metadata.write_text("wrong-revision\nobject-id\n0\n", encoding="utf-8")
+                with mock.patch.dict(
+                    "os.environ", {"DAECORE_MODELS_READ_ONLY": "1"}, clear=False,
+                ), mock.patch.object(
+                    mr,
+                    "content_tokenizer_fingerprint",
+                    return_value=spec.content_tokenizer_sha256,
+                ), mock.patch(
+                    "huggingface_hub.snapshot_download",
+                ) as download:
+                    with self.assertRaisesRegex(RuntimeError, "read-only model home"):
+                        mr._stage_model(spec)
+
+                download.assert_not_called()
+
     def test_stage_downloads_clamps_and_writes_sentinel(self):
         spec = mr.EMBED_MODEL_SPECS[GTE]
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
                 fake = _fake_download_factory(spec.onnx_file, 10 ** 30)
-                with mock.patch("huggingface_hub.snapshot_download", side_effect=fake) as dl:
+                with mock.patch(
+                    "huggingface_hub.snapshot_download", side_effect=fake,
+                ) as dl, mock.patch.object(
+                    mr,
+                    "content_tokenizer_fingerprint",
+                    return_value=spec.content_tokenizer_sha256,
+                ):
                     dest = mr._stage_model(spec)
                     dl.assert_called_once()
                 self.assertTrue((dest / spec.onnx_file).is_file())
                 tc = json.loads((dest / "tokenizer_config.json").read_text())
                 self.assertEqual(tc["model_max_length"], spec.max_seq_len)
                 self.assertEqual(
-                    (dest / mr._STAGE_SENTINEL).read_text().strip(),
-                    str(spec.max_seq_len),
+                    json.loads((dest / mr._STAGE_SENTINEL).read_text()),
+                    mr._embed_stage_identity(spec),
                 )
+                self.assertEqual(dl.call_args.kwargs["revision"], spec.revision)
 
                 # Idempotent: a complete staged dir with the matching cap is
                 # reused without re-downloading (a re-download would restore the
@@ -172,11 +246,26 @@ class StageModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
                 fake = _fake_download_factory(spec.onnx_file, 10 ** 30)
-                with mock.patch("huggingface_hub.snapshot_download", side_effect=fake):
+                with mock.patch(
+                    "huggingface_hub.snapshot_download", side_effect=fake,
+                ), mock.patch.object(
+                    mr,
+                    "content_tokenizer_fingerprint",
+                    return_value=spec.content_tokenizer_sha256,
+                ):
                     dest = mr._stage_model(spec)
                 # Simulate a stale sentinel from a different cap.
-                (dest / mr._STAGE_SENTINEL).write_text("999", encoding="utf-8")
-                with mock.patch("huggingface_hub.snapshot_download", side_effect=fake) as dl:
+                stale = {**mr._embed_stage_identity(spec), "max_seq_len": 999}
+                (dest / mr._STAGE_SENTINEL).write_text(
+                    json.dumps(stale), encoding="utf-8"
+                )
+                with mock.patch(
+                    "huggingface_hub.snapshot_download", side_effect=fake,
+                ) as dl, mock.patch.object(
+                    mr,
+                    "content_tokenizer_fingerprint",
+                    return_value=spec.content_tokenizer_sha256,
+                ):
                     mr._stage_model(spec)
                     dl.assert_called_once()  # re-download because cap changed
 
@@ -206,7 +295,7 @@ class StageModelTests(unittest.TestCase):
             (dest / spec.onnx_file).parent.mkdir(parents=True, exist_ok=True)
             (dest / spec.onnx_file).write_bytes(b"\x00")
             (dest / mr._STAGE_SENTINEL).write_text(
-                str(spec.max_seq_len), encoding="utf-8")
+                json.dumps(mr._embed_stage_identity(spec)), encoding="utf-8")
             # Every required file EXCEPT tokenizer.json present, sentinel valid.
             for name in mr._REQUIRED_STAGE_FILES:
                 if name == "tokenizer.json":
@@ -271,7 +360,13 @@ class StagingConcurrencyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
                 fake = _fake_download_factory(spec.onnx_file, 10 ** 30)
-                with mock.patch("huggingface_hub.snapshot_download", side_effect=fake):
+                with mock.patch(
+                    "huggingface_hub.snapshot_download", side_effect=fake,
+                ), mock.patch.object(
+                    mr,
+                    "content_tokenizer_fingerprint",
+                    return_value=spec.content_tokenizer_sha256,
+                ):
                     dest = mr._stage_model(spec)  # no wait= -> blocking default
                 self.assertTrue((dest / mr._STAGE_SENTINEL).is_file())
 

@@ -57,9 +57,10 @@ EMBED_QUERY_PREFIX = ''  # gte-modernbert-base (default) and bge v1.5 are prefix
 
 # Cross-encoder reranker.
 #
-# Default ships the gte-reranker-modernbert base (int8 ONNX, torch-free),
-# staged on first use from a pinned, checksum-verified HF revision so a
-# fresh checkout works zero-config. A fine-tuned bundle hot-swaps in via
+# Default ships the gte-reranker-modernbert base (FP16 ONNX, torch-free),
+# staged on first use from a pinned, checksum-verified HF revision and served
+# on CUDA. Search retains fused order when CUDA is unavailable. A fine-tuned
+# bundle hot-swaps in via
 # DAECORE_LORA_RERANKER_DIR (or a `daecore/<name>` id) with no code change.
 #
 # Override with your own reranker:

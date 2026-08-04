@@ -50,10 +50,11 @@ def test_load_prototypes_returns_expected_counts():
     for p in protos:
         assert p.content.strip()
         assert p.label in ('knowledge', 'junk')
-        assert p.source in ('daecore', 'synthetic')
+        assert p.source in ('daecore', 'curated', 'synthetic')
     # The wheel contains only public Daecore text and authored generic
     # exemplars. No private evaluation-corpus content is packaged.
-    assert sum(1 for p in protos if p.label == 'knowledge' and p.source == 'daecore') == 15
+    assert sum(1 for p in protos if p.label == 'knowledge' and p.source == 'daecore') == 14
+    assert sum(1 for p in protos if p.label == 'knowledge' and p.source == 'curated') == 1
     assert sum(1 for p in protos if p.label == 'knowledge' and p.source == 'synthetic') == 6
     assert all(p.source == 'synthetic' for p in protos if p.label == 'junk')
 
@@ -114,6 +115,24 @@ def test_public_source_prototypes_match_every_claimed_source():
     for row in sourced:
         assert row.get("path"), f"public prototype {row['id']} must name its source"
         assert row["content"] == (root / row["path"]).read_text(encoding="utf-8")
+
+
+def test_curated_source_prototypes_are_bounded_public_snapshots():
+    """Volatile public sources may contribute a stable, bounded exemplar."""
+    root = Path(__file__).resolve().parents[2]
+    prototype_path = root / "src" / "daecore" / "data" / "admission_prototypes.jsonl"
+    rows = [json.loads(line) for line in prototype_path.read_text(encoding="utf-8").splitlines()]
+    curated = [
+        row
+        for row in rows
+        if row["label"] == "knowledge" and row["source"] == "curated"
+    ]
+    assert curated
+    for row in curated:
+        assert row.get("path"), f"curated prototype {row['id']} must name its origin"
+        assert (root / row["path"]).is_file()
+        assert row["content"].strip()
+        assert len(row["content"]) <= 4096
 
 
 # ---------------------------------------------------------------------------

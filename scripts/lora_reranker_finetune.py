@@ -14,9 +14,9 @@ Pipeline:
   train   load distill train/dev JSONL, apply LoRA to
           AutoModelForSequenceClassification (num_labels=1), listwise soft-CE
           distillation against teacher_score, merge_and_unload, save
-  export  optimum-cli ONNX export (--task text-classification) + int8 quant;
+  export  optimum-cli ONNX export (--task text-classification);
           bundle at models/gte-reranker-modernbert-lora/ is ready for
-          LoraOnnxReranker (model_int8.onnx + tokenizer files)
+          LoraOnnxReranker (model.onnx + tokenizer files)
 
 Usage:
     <python> scripts/lora_reranker_finetune.py train [--train-file P] [--dev-file P]
@@ -28,6 +28,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import sys
@@ -38,7 +39,13 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET  # noqa: E402
+from daecore.inference.sequence_budget import (  # noqa: E402
+    MODERNBERT_CONTENT_TOKENIZER_SHA256,
+    PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
+    PRODUCTION_RERANK_SEQUENCE_PROFILE,
+    rerank_profile_identity,
+    tokenize_hf_rerank_pairs,
+)
 
 # Graded-teacher distillation sets: train/dev built by
 # eval/scripts/retrieval/build_distill_trainset.py. Train and dev are SEPARATE
@@ -66,7 +73,15 @@ LORA_DROPOUT = 0.1
 TRAIN_EPOCHS = 2
 TRAIN_BATCH = 8   # (query, candidate) pairs are long; keep memory pressure low
 LR = 1e-5
-MAX_LENGTH = DENSE_SEQUENCE_BUDGET
+MAX_LENGTH = PRODUCTION_RERANK_PAIR_TOTAL_TOKENS
+TRAINING_SEQUENCE_IDENTITY = rerank_profile_identity(
+    profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
+    reranker_model=BASE_MODEL,
+    reranker_revision=BASE_REVISION,
+    dense_model="Alibaba-NLP/gte-modernbert-base",
+    dense_revision="e7f32e3c00f91d699e8c43b53106206bcc72bb22",
+    content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
+)
 # Distillation temperature. Softens both the teacher's score distribution and
 # the student's logits so the loss carries the teacher's full graded shape (a 3
 # vs a 2 vs a 1), not just an argmax. T^2 in the loss keeps the gradient
@@ -80,15 +95,51 @@ SEED = 12
 # ---------------------------------------------------------------------------
 
 def _tokenize_pairs(tokenizer, query: str, passages: list[str]):
-    """Tokenize one listwise row with the exact served input geometry."""
-    return tokenizer(
-        [query] * len(passages),
+    """Tokenize one listwise row with the registered input geometry."""
+    return tokenize_hf_rerank_pairs(
+        tokenizer,
+        query,
         passages,
-        truncation=True,
-        max_length=MAX_LENGTH,
-        padding=True,
-        return_tensors="pt",
+        profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
     )
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _training_recipe(
+    *,
+    train_file: Path,
+    dev_file: Path,
+    epochs: int,
+    learning_rate: float,
+    batch: int,
+    temperature: float,
+    loss: str,
+    seed: int,
+) -> dict[str, object]:
+    return {
+        "schema": "daecore.reranker-training-recipe.v2",
+        "model": {"id": BASE_MODEL, "revision": BASE_REVISION},
+        "data": {
+            "train": {"path": str(train_file), "sha256": _file_sha256(train_file)},
+            "dev": {"path": str(dev_file), "sha256": _file_sha256(dev_file)},
+        },
+        "sequence_profile": TRAINING_SEQUENCE_IDENTITY,
+        "training": {
+            "epochs": epochs,
+            "gradient_accumulation_rows": batch,
+            "learning_rate": learning_rate,
+            "loss": loss,
+            "seed": seed,
+            "temperature": temperature,
+        },
+    }
 
 
 def _ndcg_at_10(scores, teacher) -> float:
@@ -357,11 +408,29 @@ def cmd_train(args) -> None:
     MERGED_DIR.mkdir(parents=True)
     merged.save_pretrained(str(MERGED_DIR))
     tok.save_pretrained(str(MERGED_DIR))
+    (MERGED_DIR / "daecore-training-recipe.json").write_text(
+        json.dumps(
+            _training_recipe(
+                train_file=train_file,
+                dev_file=dev_file,
+                epochs=epochs,
+                learning_rate=lr,
+                batch=batch,
+                temperature=temp,
+                loss=loss_mode,
+                seed=seed,
+            ),
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     print(f"saved merged model to {MERGED_DIR}", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
-# export: optimum-cli ONNX (text-classification) + int8
+# export: optimum-cli ONNX (text-classification)
 # ---------------------------------------------------------------------------
 
 def cmd_export(args) -> None:
@@ -394,17 +463,6 @@ def cmd_export(args) -> None:
     finally:
         sys.argv = saved_argv
 
-    # int8 alongside fp32 so LoraOnnxReranker's preference logic can serve
-    # the smaller graph. The fp32 stays as a fallback / reference.
-    fp32_path = ONNX_DIR_OUT / "model.onnx"
-    int8_path = ONNX_DIR_OUT / "model_int8.onnx"
-    print("quantising to int8 ...", file=sys.stderr)
-    # Put the repo root on sys.path so `scripts` resolves as a namespace package
-    # on a direct `python scripts/lora_reranker_finetune.py` run (sys.path[0] is
-    # the scripts/ dir then, not the repo root).
-    sys.path.insert(0, str(REPO_ROOT))
-    from scripts._ft_onnx import quantize_to_int8
-    quantize_to_int8(fp32_path, int8_path)
     print(f"exported bundle to {ONNX_DIR_OUT}", file=sys.stderr)
     print("  bundle id: daecore/gte-reranker-modernbert-lora", file=sys.stderr)
     print(f"  serve via: DAECORE_LORA_RERANKER_DIR={ONNX_DIR_OUT}", file=sys.stderr)
@@ -439,7 +497,7 @@ def main() -> None:
                          help="flat=unweighted soft-CE (default, gate winner); gain=relevance-weighted "
                               "(lost the gate); lambda=LambdaRank pairwise NDCG-direct")
 
-    sp.add_parser("export", help="Export merged model to ONNX + int8").set_defaults(
+    sp.add_parser("export", help="Export merged model to ONNX").set_defaults(
         func=cmd_export
     )
 
