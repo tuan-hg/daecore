@@ -35,6 +35,7 @@ from daecore.admission.prototypes import (
     Prototype,
     ScoringMode,
     load_prototypes,
+    prototype_fingerprint,
 )
 
 __all__ = [
@@ -54,6 +55,7 @@ __all__ = [
     'classify_workspace',
     'load_ignore_rules',
     'load_prototypes',
+    'prototype_fingerprint',
     'stage1_classify',
     'stage2_admit_unsure',
 ]

@@ -1,23 +1,18 @@
-"""Unit tests for the Stage-2 admission prototype scorer (`admission/prototypes.py`).
+"""Unit tests for the Stage-2 admission prototype scorer.
 
-Covers the in-wheel prototype loader, the `ProtoScorer` embed-once/cache-by-
-fingerprint contract, and the three-band margin decision. A real-embedder test
-is intentionally NOT here -- loading the ONNX comprehension classifier (or the
-production gte embedder) in a multi-test file native-crashes the run
-(documented in `test_admission_cascade.py`'s module docstring, L17-19); every
-test here uses a DETERMINISTIC stub `embed_fn`, mirroring that file's
-`_DirectionEmbedder` convention (maps a marker substring in the text to a
-fixed vector).
+Covers package-data loading, content-aware vector caching, scoring reductions,
+and the three-band margin decision. Unit tests use a deterministic embedder;
+model-backed behavior belongs to the routed admission evaluation.
 
 Boundary tests reference `ADMIT_HI` / `EXCL_LO` symbolically rather than
-hardcoding today's provisional numbers -- those constants are eval-locked
-and are expected to change; these tests pin the banding LOGIC
+hardcoding the current calibrated values. These tests pin the banding logic
 (`>= admit`, `<= exclude`, else uncertain), not today's values.
 """
 from __future__ import annotations
 
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -46,19 +41,20 @@ from daecore.admission.prototypes import (
 
 def test_load_prototypes_returns_expected_counts():
     protos = load_prototypes()
-    assert len(protos) == 60
+    assert len(protos) == 53
     n_knowledge = sum(1 for p in protos if p.label == 'knowledge')
     n_junk = sum(1 for p in protos if p.label == 'junk')
-    assert n_knowledge == 28
+    assert n_knowledge == 21
     assert n_junk == 32
     # Every exemplar has real content and a recognised label/source.
     for p in protos:
         assert p.content.strip()
         assert p.label in ('knowledge', 'junk')
         assert p.source in ('daecore', 'synthetic')
-    # Knowledge side is daecore-sourced only (OSS hygiene: no proprietary
-    # corpus content ships in the wheel); junk side is entirely synthetic.
-    assert all(p.source == 'daecore' for p in protos if p.label == 'knowledge')
+    # The wheel contains only public Daecore text and authored generic
+    # exemplars. No private evaluation-corpus content is packaged.
+    assert sum(1 for p in protos if p.label == 'knowledge' and p.source == 'daecore') == 15
+    assert sum(1 for p in protos if p.label == 'knowledge' and p.source == 'synthetic') == 6
     assert all(p.source == 'synthetic' for p in protos if p.label == 'junk')
 
 
@@ -73,7 +69,9 @@ def test_knowledge_prototype_sources_still_exist():
     missing = [
         row["path"]
         for row in rows
-        if row["label"] == "knowledge" and not (root / row["path"]).is_file()
+        if row["label"] == "knowledge"
+        and row["source"] == "daecore"
+        and not (root / row["path"]).is_file()
     ]
     assert missing == []
 
@@ -82,7 +80,8 @@ def test_load_prototypes_covers_required_archetypes():
     protos = load_prototypes()
     archetypes = {p.archetype for p in protos}
     knowledge_archetypes = {
-        'design_adr_spec', 'runbook', 'readme', 'log_style', 'well_commented_source',
+        'design_adr_spec', 'runbook', 'readme', 'log_style',
+        'plain_text_knowledge', 'structured_knowledge_record',
     }
     junk_archetypes = {
         'lockfile', 'generated_dist_min', 'source_map', 'test_snapshot',
@@ -101,22 +100,20 @@ def test_load_prototypes_is_cached_and_reentrant():
     assert [p.id for p in first] == [p.id for p in second]
 
 
-def test_embedded_doc_prototypes_match_their_public_sources():
-    """Doc-derived exemplars must not preserve superseded operator guidance."""
+def test_public_source_prototypes_match_every_claimed_source():
+    """Public-source exemplars must not preserve superseded guidance."""
     root = Path(__file__).resolve().parents[2]
     prototype_path = root / "src" / "daecore" / "data" / "admission_prototypes.jsonl"
     rows = [json.loads(line) for line in prototype_path.read_text(encoding="utf-8").splitlines()]
-    by_path = {row.get("path"): row for row in rows}
-
-    for relative in (
-        "docs/ARCHITECTURE.md",
-        "docs/schema-versioning.md",
-        "docs/configuring.md",
-        "docs/env-vars.md",
-        "docs/quickstart.md",
-        "docs/setup.md",
-    ):
-        assert by_path[relative]["content"] == (root / relative).read_text(encoding="utf-8")
+    sourced = [
+        row
+        for row in rows
+        if row["label"] == "knowledge" and row["source"] == "daecore"
+    ]
+    assert sourced
+    for row in sourced:
+        assert row.get("path"), f"public prototype {row['id']} must name its source"
+        assert row["content"] == (root / row["path"]).read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -143,15 +140,13 @@ def test_band_uncertain_strictly_between_thresholds():
     assert _band_for_margin(EXCL_LO + epsilon) == 'uncertain'
 
 
-def test_shipped_thresholds_match_512_clamp_validation():
-    """Provenance-drift guard: the shipped three-band constants must equal
-    the 512-clamp/nearest-mode validated values (out-of-sample AUC 0.928; 0
-    of 86 knowledge samples confidently excluded, ~20 junk caught) -- NOT the
-    cache-suspect 1024 run's numbers (EXCL_LO=-0.20, AUC 0.9008), whose cache
-    fingerprint omitted `max_seq_len` and likely reused stale 512-embedded
-    prototype vectors against 1024-embedded samples. A future re-derivation
-    must update this test alongside the constants and provenance
-    comments, not silently drift apart from them."""
+def test_shipped_thresholds_match_routed_evaluation_contract():
+    """The route-aligned prototype promotion retained the conservative bands.
+
+    The open grouped panel produced zero exclusions across 556 calibration
+    positives without threshold search. A future re-derivation must update
+    this guard together with a new prospectively frozen evaluation receipt.
+    """
     assert ADMIT_HI == pytest.approx(0.0)
     assert EXCL_LO == pytest.approx(-0.12)
 
@@ -341,41 +336,42 @@ def test_fingerprint_change_invalidates_cache(tmp_path):
     assert proto_texts in embedder.calls[calls_after_v1:]
 
 
-def test_prototype_content_edit_invalidates_cache_even_with_same_fingerprint(tmp_path, monkeypatch):
-    """The EFFECTIVE cache key folds in the prototype-set content hash (see
-    `ProtoScorer.fingerprint`), so an exemplar-text edit invalidates the cache
-    even when the caller passes the SAME `embedder_fingerprint` string (e.g.
-    the embedder id genuinely did not change)."""
-    import daecore.admission.prototypes as ap
-
+def test_prototype_content_edit_invalidates_cache_even_with_same_fingerprint(tmp_path):
+    """An exemplar edit invalidates a cache for the same embedder identity."""
     cache_dir = tmp_path / 'cache'
     embedder = _DirectionEmbedder({'NORTH': _NORTH, 'SOUTH': _SOUTH}, default=_NORTH)
+    original = _stub_prototypes()
 
-    monkeypatch.setattr(ap, '_prototypes_content_hash', lambda: 'hash-v1')
     scorer1 = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='same-model',
-        prototypes=_stub_prototypes(), cache_dir=cache_dir,
+        prototypes=original, cache_dir=cache_dir,
     )
     scorer1.score('x')
     calls_after_v1 = len(embedder.calls)
 
-    monkeypatch.setattr(ap, '_prototypes_content_hash', lambda: 'hash-v2-edited')
+    edited = [
+        replace(prototype, content=prototype.content + ' edited')
+        if prototype.id == 'k1'
+        else prototype
+        for prototype in original
+    ]
     scorer2 = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='same-model',
-        prototypes=_stub_prototypes(), cache_dir=cache_dir,
+        prototypes=edited, cache_dir=cache_dir,
     )
     scorer2.score('x')
     assert len(embedder.calls) > calls_after_v1, (
         'a prototype-content-hash change must invalidate the cache even when '
         'the caller-supplied embedder fingerprint string is unchanged'
     )
+    edited_texts = [prototype.content for prototype in edited]
+    assert edited_texts in embedder.calls[calls_after_v1:], (
+        'the edited prototype set must be embedded instead of reusing the old vectors'
+    )
 
 
 def test_batch_scoring_embeds_samples_in_one_call(tmp_path):
-    """`score_batch` must embed multiple sample texts in a SINGLE embed_fn
-    call (mirrors `admission.py::stage2_admit_unsure`'s existing convention
-    of one batched call for every Stage-1-UNSURE file, not one call per
-    file)."""
+    """`score_batch` embeds all sample texts in one model call."""
     embedder = _DirectionEmbedder({'NORTH': _NORTH, 'SOUTH': _SOUTH}, default=_NORTH)
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-model-v1',

@@ -1,0 +1,136 @@
+"""Pre-flip reconciliation of discovery-owned admission evidence."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from dataclasses import replace
+from unittest import mock
+
+import numpy as np
+import pytest
+
+from daecore import admission, storage
+from daecore.config import load_config
+from daecore.retrieval import indexer
+from daecore.retrieval.build import pipeline as pipeline_mod
+from daecore.storage.schema import canonical_json
+from daecore.workspace.registry import (
+    WorkspaceEntry,
+    load_registry,
+    register_workspace,
+)
+
+
+class _FakeEmbedder:
+    def embed(self, texts, batch_size=None, parallel=None):  # noqa: ARG002
+        return [np.ones(768, dtype=np.float32) for _ in texts]
+
+
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(index_and_store_write_authority):
+    yield
+
+
+def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
+    repo = tmp_path / "repo"
+    document = repo / "docs" / "guide.md"
+    companion = repo / "docs" / "operations.md"
+    retired = repo / "docs" / "retired.md"
+    document.parent.mkdir(parents=True)
+    document.write_text(
+        "# Guide\n\nOriginal operating guidance with enough prose to index.\n",
+        encoding="utf-8",
+    )
+    companion.write_text(
+        "# Operations\n\nOriginal operating procedure with enough prose to index.\n",
+        encoding="utf-8",
+    )
+    retired.write_text(
+        "# Retired\n\nGuidance that is removed before publication.\n",
+        encoding="utf-8",
+    )
+    register_workspace(WorkspaceEntry(
+        workspace_id="ws-discovered",
+        display_name="discovered",
+        root_path=str(repo),
+        sources_origin="autodetect",
+        added_at="2026-08-03T00:00:00Z",
+    ))
+    config = load_config(repo_root=repo)
+    real_pipeline = pipeline_mod.run_candidate_pipeline
+
+    def pipeline_then_edit(*args, **kwargs):
+        result = real_pipeline(*args, **kwargs)
+        document.write_text(
+            "# Guide\n\nREADMITTED-BYTES changed before the publication flip.\n",
+            encoding="utf-8",
+        )
+        companion.write_text(
+            "# Operations\n\nSECOND-READMISSION also changed before publication.\n",
+            encoding="utf-8",
+        )
+        retired.unlink()
+        return result
+
+    with mock.patch.dict(os.environ), mock.patch.object(
+        indexer,
+        "make_embedder",
+        return_value=_FakeEmbedder(),
+    ), mock.patch.object(
+        pipeline_mod,
+        "run_candidate_pipeline",
+        pipeline_then_edit,
+    ):
+        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        indexer.build_global_index(config, load_registry())
+
+    conn = storage.open_db(config.index_path)
+    try:
+        content = "\n".join(
+            str(row[0])
+            for row in conn.execute(
+                "SELECT content FROM chunks WHERE memory_id IS NULL"
+            )
+        )
+        report = storage.verify_ingestion_report(conn, "ws-discovered")
+    finally:
+        conn.close()
+
+    assert "READMITTED-BYTES" in content
+    assert "SECOND-READMISSION" in content
+    assert "Guidance that is removed" not in content
+    assert report.complete
+
+    current_admission = admission.classify_workspace(
+        repo,
+        embed_fn=None,
+        embedder_fingerprint=config.embedder_model,
+    )
+    identity_payload = indexer._discovery_inventory_identity_payload(
+        current_admission.discovery_inventory
+    )
+    expected_snapshot = hashlib.sha256(
+        canonical_json(identity_payload).encode("utf-8")
+    ).hexdigest()
+    assert report.admission_snapshot_sha256 == expected_snapshot
+
+    watcher_config = indexer._autodetect_workspace_config(
+        repo,
+        embedder_model=config.embedder_model,
+        embed_for_admission=False,
+    )
+    assert watcher_config is not None
+    watcher_config = replace(
+        watcher_config,
+        index_path=config.index_path,
+        workspace_id="ws-discovered",
+    )
+    document.unlink()
+    with pytest.raises(storage.IngestionReportIntegrityError):
+        indexer.delta_update_for_file(watcher_config, document)

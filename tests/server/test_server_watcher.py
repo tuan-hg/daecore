@@ -967,10 +967,7 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
                 self.server._state._config = global_cfg
                 self.server._state._watcher_workspace_configs = None
 
-            # Seed the shared index: one chunk per workspace at docs/notes.md,
-            # each workspace-namespaced + workspace_id-tagged. The current writer
-            # accepts only fully projected rows.
-            from tests._helpers.chunks import make_chunk, project_chunks
+            from tests._helpers.ingestion import seed_indexed_document
 
             conn = storage.open_db(str(shared_index))
             try:
@@ -983,20 +980,22 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
                         f"## {head}\n\nSection body long enough to clear the "
                         f"chunking threshold for {head}."
                     )
-                    (repo / 'docs' / 'notes.md').write_text(content)
-                    chunk = make_chunk(
-                        content,
-                        source='docs',
-                        source_path='docs/notes.md',
+                    document = repo / 'docs' / 'notes.md'
+                    workspace_config = self.server._config_for_event_path(document)
+                    self.assertIsNotNone(workspace_config)
+                    source = next(
+                        item
+                        for item in workspace_config.sources
+                        if item.origin == 'declared'
+                    )
+                    seed_indexed_document(
+                        conn,
+                        config=workspace_config,
+                        source=source,
+                        document=document,
+                        content=content,
                         section_path=head,
                         workspace_id=wsid,
-                    )
-                    project_chunks([chunk], source_name='docs', source_path='docs')
-                    storage.insert_chunk(
-                        conn,
-                        chunk=chunk,
-                        embedding=[0.0] * 768,
-                        now_epoch=1_700_000_000,
                     )
                 conn.commit()
             finally:

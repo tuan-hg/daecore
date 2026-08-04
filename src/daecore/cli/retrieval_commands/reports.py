@@ -1,13 +1,16 @@
-"""Stats, explain, OCI, routing, and observability-reset reports."""
+"""Stats, ingestion, explain, OCI, routing, and observability reports."""
 from __future__ import annotations
 
 import sys
 import time
+from dataclasses import asdict
 from datetime import UTC
 
 from daecore import term
 from daecore.cli import data, exit_codes
 from daecore.term import format_duration_ms_with_seconds
+
+_INGESTION_JSON_SCHEMA = 1
 
 
 def _format_duration_ms(raw: str | float | None) -> str:
@@ -89,6 +92,148 @@ def cmd_stats(args):
     if scale.notice is not None:
         term.step('warn', 'scale evidence required', detail=scale.notice, stream=sys.stdout)
     term.summary('index statistics ready', stream=sys.stdout)
+    return exit_codes.OK
+
+
+def _read_ingestion_payload(config, *, workspace: str | None, source_path: str | None):
+    """Read and verify one current-generation report snapshot."""
+
+    from daecore import storage
+
+    profile = storage.read_index_profile(config.index_path)
+    if not profile.exists:
+        raise FileNotFoundError("no index; run `daecore refresh`")
+    conn = storage.open_db(str(profile.resolved_index_path))
+    try:
+        if workspace is None and source_path is not None:
+            workspace_ids = storage.read_ingestion_report_workspace_ids_for_path(
+                conn,
+                source_path,
+            )
+            summaries = []
+            for workspace_id in workspace_ids:
+                summaries.extend(storage.read_ingestion_report_summaries(
+                    conn,
+                    workspace_id=workspace_id,
+                    verify=True,
+                ))
+        else:
+            summaries = storage.read_ingestion_report_summaries(
+                conn,
+                workspace_id=workspace,
+                verify=True,
+            )
+        if not summaries:
+            if workspace is not None:
+                raise ValueError(f"workspace {workspace!r} has no ingestion report")
+            raise ValueError(f"path {source_path!r} has no ingestion evidence")
+        entries = []
+        if workspace is not None or source_path is not None:
+            for summary in summaries:
+                entries.extend(
+                    storage.read_ingestion_report_entries(
+                        conn,
+                        workspace_id=summary.workspace_id,
+                        source_path=source_path,
+                    )
+                )
+    finally:
+        conn.close()
+    return {
+        "generation": profile.generation,
+        "index_path": str(profile.resolved_index_path),
+        "summaries": [asdict(summary) for summary in summaries],
+        "entries": [asdict(entry) for entry in entries],
+    }
+
+
+def cmd_ingestion_report(args) -> int:
+    """Show the stored discovery, admission, and parser explanation."""
+
+    import daecore.cli.retrieval_commands as _pkg
+    from daecore.cli import machine
+
+    machine_mode = bool(getattr(args, "json", False))
+    try:
+        config = _pkg._load_config(args)
+        payload = _read_ingestion_payload(
+            config,
+            workspace=getattr(args, "workspace", None),
+            source_path=getattr(args, "path", None),
+        )
+    except FileNotFoundError as exc:
+        if machine_mode:
+            machine.emit_error(
+                str(exc),
+                schema_version=_INGESTION_JSON_SCHEMA,
+                code="index_missing",
+            )
+        else:
+            term.step("fail", "no index", detail=str(exc), stream=sys.stderr)
+            term.fix_hint("daecore refresh", stream=sys.stderr)
+        return exit_codes.FAILED
+    except ValueError as exc:
+        if machine_mode:
+            machine.emit_error(
+                str(exc),
+                schema_version=_INGESTION_JSON_SCHEMA,
+                code="report_missing",
+            )
+        else:
+            term.step(
+                "fail",
+                "ingestion report not found",
+                detail=str(exc),
+                stream=sys.stderr,
+            )
+        return exit_codes.FAILED
+    except Exception as exc:  # noqa: BLE001 - preserve the machine envelope
+        if machine_mode:
+            machine.emit_error(str(exc), schema_version=_INGESTION_JSON_SCHEMA)
+        else:
+            term.step(
+                "fail",
+                "ingestion report could not be verified",
+                detail=str(exc),
+                stream=sys.stderr,
+            )
+            term.fix_hint("daecore doctor", stream=sys.stderr)
+        return exit_codes.FAILED
+
+    if machine_mode:
+        machine.emit_success(payload, schema_version=_INGESTION_JSON_SCHEMA)
+        return exit_codes.OK
+
+    subtitle = (
+        f"generation {payload['generation']}"
+        if payload["generation"] is not None
+        else "legacy index"
+    )
+    term.header("daecore report ingestion", subtitle, stream=sys.stdout)
+    for summary in payload["summaries"]:
+        term.panel(
+            summary["workspace_id"],
+            [
+                ("admission candidates", str(summary["admission_candidates"])),
+                ("admitted files", str(summary["admitted_files"])),
+                ("rejected files", str(summary["rejected_files"])),
+                ("flagged files", str(summary["flagged_files"])),
+                ("walker exclusions", str(summary["walker_excluded"])),
+                ("parser files", str(summary["parser_files"])),
+                ("zero-chunk files", str(summary["zero_chunk_files"])),
+                ("emitted chunks", str(summary["emitted_chunks"])),
+                ("report hash", summary["report_sha256"] or "(incomplete)"),
+            ],
+            stream=sys.stdout,
+        )
+    if payload["entries"]:
+        term.header("file evidence", stream=sys.stdout)
+        for entry in payload["entries"]:
+            label = f"{entry['entry_kind']} {entry['source_path']}"
+            detail = f"{entry.get('stage') or entry.get('parser_disposition') or '-'}: "
+            detail += entry["reason"]
+            term.step("info", label, detail=detail, stream=sys.stdout)
+    term.summary("ingestion report verified", stream=sys.stdout)
     return exit_codes.OK
 
 

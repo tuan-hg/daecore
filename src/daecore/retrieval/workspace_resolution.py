@@ -20,6 +20,7 @@ from pathlib import Path
 
 from daecore import storage
 from daecore.config import Config
+from daecore.filesystem_walk import resolved_logical_path
 from daecore.parsers import expand_paths
 from daecore.storage.index_generations import index_exists
 from daecore.term import task as _term_task
@@ -50,8 +51,8 @@ def _autodetect_workspace_config(
     """Build a Config for a workspace root with no `daecore.toml` via the
     corpus-admission cascade (convention discovery).
 
-    Runs `admission.classify_workspace` -- Stage-1 path/dump-sniff plus the
-    Stage-2 one-class knowledge centroid -- over the walker-discovered files,
+    Runs `admission.classify_workspace` -- Stage-1 path/structure checks plus
+    the Stage-2 two-class prototype scorer -- over walker-discovered files,
     then synthesizes a `[[sources]]` set directly from the admitted file set
     (one source per admitted directory+extension, `exclude_globs` pinning the
     resolved set to exactly the admit set). This REPLACES the old
@@ -60,7 +61,7 @@ def _autodetect_workspace_config(
     `daecore.toml` (pure convention discovery; the registry records the
     workspace).
 
-    `embed_for_admission` gates the Stage-2 centroid (the model cost). It is
+    `embed_for_admission` gates the Stage-2 prototype scorer (the model cost). It is
     True ONLY on the index BUILD path, where knowledge-vs-junk filtering is the
     job. The recall-tool surface and the watcher's routing map resolve sources
     without embedding, leaving this False: Stage-2 fail-opens (admits every
@@ -91,7 +92,7 @@ def _autodetect_workspace_config(
     # unsure file rather than dropping it.
     #
     # The embedder is memoized across calls: `stage2_admit_unsure` invokes
-    # `embed_fn` twice in one pass (centroid build, then the unsure samples), and
+    # `embed_fn` twice in one pass (prototype vectors, then unsure samples), and
     # `make_embedder` is NOT cached -- it builds a fresh model every call (the
     # `factory_call` step, observed >1000s on Win11 cold disk). The whole point of
     # the lazy-load-only-on-UNSURE seam is to BOUND model-load cost to workspaces
@@ -116,7 +117,7 @@ def _autodetect_workspace_config(
 
     try:
         if embed_for_admission:
-            # Build path: the Stage-2 centroid gate may cold-load the embedder
+            # Build path: the Stage-2 prototype gate may cold-load the embedder
             # (slow, GPU). Surface it so the per-workspace pass reads as work, not
             # a blank GPU hang. The non-build callers pass embed_for_admission
             # False, load no model, and stay silent (no spinner on the daemon
@@ -160,14 +161,32 @@ def _autodetect_workspace_config(
             "convention",
         )
         import dataclasses
-        resolved = dataclasses.replace(
-            _loader._build_config(
+
+        if data.get("sources"):
+            base = _loader._build_config(
                 data,
                 None,
                 root,
                 trusted_source_provenance=True,
-            ),
+            )
+        else:
+            # User configuration requires at least one source, but an internal
+            # autodetect result may legitimately admit none. Start from the
+            # packaged defaults, then retain an explicitly empty resolved set.
+            base = dataclasses.replace(
+                _loader._build_config(
+                    _loader._load_default_from_package(
+                        _loader._companion_paths_probe(root)
+                    ),
+                    None,
+                    root,
+                ),
+                sources=(),
+            )
+        resolved = dataclasses.replace(
+            base,
             discovery_inventory=report.discovery_inventory,
+            admission_report=report,
             discovery_snapshot_required=embed_for_admission,
             discovery_content_snapshot_store=snapshot_store,
         )
@@ -485,43 +504,55 @@ def _merge_discovery_lane(
         cfg = dataclasses.replace(
             cfg,
             discovery_inventory=report.discovery_inventory,
+            admission_report=report,
             discovery_snapshot_required=embed_for_admission,
             discovery_content_snapshot_store=snapshot_store,
         )
         if not report.admitted:
             return cfg
 
-        declared_paths = set(_ix._collect_source_files(cfg))
+        declared_paths = {
+            resolved_logical_path(path)
+            for path in _ix._collect_source_files(cfg)
+        }
 
-        # Declared wins identity: re-bucket any discovery-admitted file the
-        # declared lane already resolves to as 'rejected' (reason: already
-        # covered) BEFORE handing the report to the existing (read-only)
-        # `build_config_data` -- re-bucketing (rather than a bare drop from
-        # `.admitted`) makes ITS OWN exclude_globs computation correctly pin
-        # a sibling discovery-admitted file's glob away from the
-        # declared-covered one when they share a (dir, ext) group.
+        # Declared ownership removes an overlapping path from the discovery
+        # admission set. Record that boundary as a walker exclusion so source
+        # synthesis still excludes the path from a sibling discovery glob,
+        # while the persisted report has one authoritative admission vote.
+        from daecore.auto_init.walker import ExcludedPath
+
         remainder_admitted = []
         already_declared = []
         for v in report.admitted:
-            abs_path = (cfg.repo_root / v.rel_path).resolve()
+            abs_path = resolved_logical_path(cfg.repo_root / v.rel_path)
             if abs_path in declared_paths:
-                already_declared.append(dataclasses.replace(
-                    v, verdict='reject',
-                    reason=f'{v.reason} (already covered by declared [[sources]])',
-                ))
+                already_declared.append(v.rel_path)
             else:
                 remainder_admitted.append(v)
 
-        if not remainder_admitted:
-            return cfg
-
-        filtered_report = dataclasses.replace(
+        covered_paths = frozenset(already_declared)
+        effective_report = dataclasses.replace(
             report,
             admitted=tuple(remainder_admitted),
-            rejected=report.rejected + tuple(already_declared),
+            unsure=tuple(
+                verdict
+                for verdict in report.unsure
+                if verdict.rel_path not in covered_paths
+            ),
+            walker_excluded=report.walker_excluded + tuple(
+                ExcludedPath(
+                    rel_path=rel_path,
+                    reason='covered by declared source',
+                )
+                for rel_path in sorted(covered_paths)
+            ),
         )
+        cfg = dataclasses.replace(cfg, admission_report=effective_report)
+        if not remainder_admitted:
+            return cfg
         data = _stamp_discovered_sources(
-            _admission.build_config_data(filtered_report),
+            _admission.build_config_data(effective_report),
             "cascade",
         )
         discovery_cfg = _loader._build_config(
@@ -588,7 +619,7 @@ def _resolve_workspace_config(
 
     `embed_for_admission` forwards to the autodetect path: default False (no
     Stage-2 model cost -- the signature-fold, recall-tool, and watcher callers);
-    the index build passes True for the real knowledge-vs-junk centroid gate.
+    the index build passes True for the knowledge-vs-junk prototype gate.
 
     `manifest_index_path`, when set, lets a workspace reconstruct its source set
     from the manifest persisted at the last build -- the daemon-boot recall/watcher

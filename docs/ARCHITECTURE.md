@@ -47,7 +47,8 @@ they are the sanctioned pattern for startup latency and optional heavy
 dependencies.
 
 ```
-root leaves   paths · envconf · sqlite_identity · time_utils · term · _version · _branding
+root leaves   paths · envconf · filesystem_walk · json_records
+              · sqlite_identity · time_utils · term · _version · _branding
               · _atomic_file · _exclusive_lock · _integrity
               (import zero daecore code; freely importable by anyone)
 
@@ -143,7 +144,7 @@ Add a `daecore.toml` at the repo root to pin source coverage and retrieval postu
 
 ## Universal parser
 
-The parser is fully automatic — there is no `parser =` field for users to configure. At index time, each file is classified by shape and chunked by the appropriate internal handler. Parser-trace metadata is recorded so `daecore doctor` and diagnostics can explain what shape was detected.
+The parser is fully automatic — there is no `parser =` field for users to configure. At index time, each file is classified by shape and chunked by the appropriate internal handler. Each immutable index generation stores a content-free ingestion report alongside the chunks. `daecore doctor` verifies its aggregate integrity, while `daecore report ingestion` can show the stored discovery, admission, and parser disposition for a workspace or path.
 
 The internal detected shapes are:
 
@@ -217,6 +218,8 @@ Each index generation contains these coordinated tables:
 | `chunks` | canonical chunk content + provenance (source, source_path, section_path, date, type, title) |
 | `chunks_fts` | FTS5 virtual table over `chunks.content` for BM25 lookup |
 | `vec_chunks` | sqlite-vec virtual table holding the dense embeddings |
+| `ingestion_reports` | completed per-workspace report headers, source/configuration fingerprints, aggregate dispositions, and report hashes |
+| `ingestion_report_entries` | bounded per-file walker, admission, and parser evidence without source bodies |
 | `daecore_meta` | versioned metadata: schema_version, embedder_model, embedder_dim, indexed_at, config_hash |
 
 `storage.init_schema` creates only the current empty schema. A populated
@@ -225,6 +228,9 @@ missing current column, or retired column refuses both retrieval lanes.
 Within the current layout, an unavailable FTS or vector component can visibly
 degrade to the remaining healthy lane. `daecore refresh --all` builds a new
 encrypted current-schema generation and atomically flips the serving pointer.
+Ingestion-report finalization verifies that admitted source bytes match parser
+input bytes, every admitted source occurrence has a parser disposition, and
+the stored aggregate and report hashes match the normalized entry rows.
 
 The cache layer in `retrieval.indexer.build_index` keys embedding and facet
 reuse on the content-addressed chunk id
@@ -306,7 +312,8 @@ moved intact to a journal-bound preserved path before the source is restored.
 | `daecore store recover --from SNAPSHOT` | Restore an executed pre-forget snapshot within the recovery window |
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore report stats` | Index health snapshot |
-| `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, GPU runtime, schema, sample query, MCP wiring, and memory-store state |
+| `daecore report ingestion [--workspace ID] [--path PATH] [--json]` | Verify the current generation's stored ingestion report and inspect filtered discovery, admission, and parser evidence |
+| `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, GPU runtime, schema, ingestion-report integrity, sample query, MCP wiring, and memory-store state |
 | `daecore memory maintain --format json` | Dev-only memory maintenance report; hidden from default `--help` but callable by name |
 
 Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in

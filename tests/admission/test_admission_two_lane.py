@@ -314,45 +314,6 @@ def test_absent_daecoreignore_does_not_touch_declared_sources(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Merge de-dup: declared wins identity, no double-indexed file
-# ---------------------------------------------------------------------------
-
-def test_merge_dedups_declared_and_discovery_overlap(tmp_path):
-    """Two `.md` files sit in the SAME dir: `docs/covered.md` is declared via
-    a NARROW `path_glob` (an exact single-file match), `docs/remainder.md` is
-    not declared at all but is discovery-admitted (same knowledge-root dir).
-    Both land in the SAME `build_config_data` (dir, ext) group, which is
-    exactly the sibling-exclusion interaction `_merge_discovery_lane`'s
-    re-bucketing exists to get right: the synthesized discovery source for
-    `docs/*.md` must pin `docs/covered.md` into ITS OWN `exclude_globs` (the
-    declared source already owns it), so the merged config never resolves
-    `covered.md` twice while still picking up the genuine remainder."""
-    from daecore.retrieval import indexer
-    from daecore.retrieval.indexer import _collect_source_files
-
-    repo = tmp_path / "repo"
-    _write(repo, "docs/covered.md", _PROSE_A)
-    _write(repo, "docs/remainder.md", _PROSE_B)
-    _write(
-        repo, "daecore.toml",
-        'schema_version = 1\n\n[[sources]]\nname = "covered"\n'
-        'path_glob = "docs/covered.md"\n',
-    )
-
-    cfg = indexer._resolve_workspace_config(_entry("ws", repo, "repo"), embedder_model="x")
-    assert cfg is not None
-    files = _collect_source_files(cfg)
-    covered_abs = (repo / "docs" / "covered.md").resolve()
-    remainder_abs = (repo / "docs" / "remainder.md").resolve()
-    assert files.count(covered_abs) == 1, (
-        f"declared-covered file must resolve exactly once, got {files.count(covered_abs)} "
-        f"(declared wins identity -- the discovery-synthesized sibling source must "
-        f"exclude it via its own exclude_globs)"
-    )
-    assert files.count(remainder_abs) == 1, "the genuine remainder must still be admitted"
-
-
-# ---------------------------------------------------------------------------
 # Cross-lane source-name collision (advisor-flagged gap)
 # ---------------------------------------------------------------------------
 

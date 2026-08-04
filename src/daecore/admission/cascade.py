@@ -1,14 +1,14 @@
 """Corpus admission cascade: knowledge-vs-junk gate for convention discovery.
 
-Replaces the legacy `init --auto` parser-shape inference probe. The job here
+Replaces the legacy `init --auto` parser-shape inference workflow. The job here
 is the opposite of shape detection: decide whether a walker-discovered file is
 *knowledge worth indexing* (operator prose in a canonical knowledge root) or
 *junk* (a telemetry dump, a fixture, a build artifact that slipped the walker).
 
 Two stages, cheapest first:
 
-  Stage-1 (pure-Python, no model): path / extension rules + a data-dump sniff
-    (size + line-length uniformity + json-per-line density). Verdict per file:
+  Stage-1 (pure-Python, no model): path / extension rules + a structural sniff
+    (line-length uniformity plus JSONL shape detection). Verdict per file:
       ADMIT   -- confidently prose in a knowledge root
       REJECT  -- excluded path/ext, or a structural data dump
       UNSURE  -- neither confidently prose nor confidently junk
@@ -32,15 +32,13 @@ Design invariants:
   - OPERATOR-REVIEWABLE: every verdict carries a reason + the stage that
     decided it (see `AdmissionReport`).
 
-Path-rejecting knowledge-shaped fixtures (under eval/ tests/ fixtures/) happens
-in the walker's DEFAULT_SKIP_DIRS, BEFORE Stage-1 ever sees them -- that is the
-documented closure of the separation probe's only blind spot (a fixture that is
-byte-identical to a real lesson log would otherwise clear the centroid gate).
+Knowledge-shaped fixtures under evaluation and test directories are excluded
+by the walker's default path rules before Stage 1. A content classifier cannot
+distinguish a fixture that is byte-identical to a real document.
 
-The three-band margin thresholds (`ADMIT_HI` / `EXCL_LO`, in `prototypes`)
-are LOCKED after a full-cascade discovery-quality eval over the labeled corpus;
-the data-dump sniff cutoffs remain provisional, tuned later against the same eval,
-not a build gate.
+The three-band margin thresholds (`ADMIT_HI` / `EXCL_LO`, in `prototypes`) are
+held constant unless a prospectively defined routed evaluation justifies a
+change. Structural sniff cutoffs remain conservative and independently tested.
 """
 from __future__ import annotations
 
@@ -51,6 +49,7 @@ import os
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from itertools import islice
 from pathlib import Path
 from typing import Literal
 
@@ -59,6 +58,7 @@ from daecore.admission.prototypes import (
     ADMIT_HI,
     EXCL_LO,
     ProtoScorer,
+    prototype_fingerprint,
 )
 from daecore.auto_init.walker import (
     Candidate,
@@ -66,17 +66,19 @@ from daecore.auto_init.walker import (
     DiscoveryContentSnapshotStore,
     DiscoveryInventory,
     ExcludedPath,
-    discover_candidates,
+    discover_candidates_with_report,
 )
 from daecore.config.schema import CONFIG_SCHEMA_VERSION
+from daecore.filesystem_walk import resolved_logical_path, usable_path
+from daecore.json_records import iter_json_record_fields
 
 Verdict = Literal['admit', 'reject', 'unsure']
 
-# --- Stage-1 data-dump sniff parameters (PROVISIONAL, flagged) -------------
+# --- Stage-1 data-dump sniff parameters ------------------------------------
 #
 # These cutoffs separate operator prose from a machine-emitted data dump. They
-# are intentionally conservative: a borderline file lands UNSURE and is decided
-# by the embedding gate, not REJECTED here. Tuned later against the eval corpus.
+# are intentionally conservative: a borderline file lands UNSURE and is
+# decided by the embedding gate instead of being rejected here.
 
 # A file is sampled (not fully read) for the sniff -- a dump reveals its shape
 # in the first window, and reading a 50 MB log to classify it is wasteful.
@@ -88,9 +90,9 @@ SNIFF_SAMPLE_BYTES: int = 64_000
 LINE_UNIFORMITY_REJECT_RATIO: float = 0.90
 
 # Fraction of non-empty lines that must each parse as a standalone JSON object
-# for the file to read as a JSONL data dump (NOT a prose `.jsonl` of, say,
-# golden Q&A -- those have few lines or non-object values).
-JSONL_DENSITY_REJECT_RATIO: float = 0.80
+# for Stage 1 to recognize JSONL record shape. For an eligible JSONL source this
+# routes to semantic review; valid record syntax is not evidence of junk.
+JSONL_DENSITY_SHAPE_RATIO: float = 0.80
 
 # Below this many non-empty lines the sniff abstains (too little signal to call
 # uniformity): a 3-line file is UNSURE, decided by the embedding gate.
@@ -101,7 +103,7 @@ SNIFF_MIN_LINES: int = 8
 # minor jitter a real dump still has (timestamps of varying ms precision).
 LINE_LENGTH_BUCKET: int = 4
 
-# --- Stage-2 admission-sample parameters (PROVISIONAL, flagged) ------------
+# --- Stage-2 admission-sample parameters -----------------------------------
 #
 # Admission scores a bounded SAMPLE of each Stage-1-UNSURE file against the
 # in-wheel two-class prototype set. The sample is the document HEAD plus up to
@@ -110,17 +112,21 @@ LINE_LENGTH_BUCKET: int = 4
 # head is a license banner) where the knowledge-vs-junk signal sits in the body.
 # One sample-embed per UNSURE file is the only extra model cost the cascade adds.
 #
-# CRITICAL -- the sample is capped to ADMISSION_SAMPLE_MAX_TOKENS (512) tokens,
-# NOT the global inference.sequence_budget.DENSE_SEQUENCE_BUDGET (1024, the
-# RETRIEVAL clamp). Admission is a DECOUPLED file-classification path with no
-# reranker: the prototypes were authored + validated at 512 tokens (out-of-sample
-# AUC 0.928 at nearest/512 vs 0.901 at 1024), and embedding admission samples at
-# 1024 measurably degrades code-doc (`well_commented_source`) separation. Capping
-# the sample TEXT to ~512 tokens' worth of characters makes the embedder's own
-# clamp (512 or 1024) moot -- a sub-clamp input embeds identically either way.
-# The token budget lives in `prototypes` (it also keys the vector
-# cache); the char budget below is its ~4-chars/token operationalization.
+# Admission is a file-classification path, separate from retrieval and reranker
+# passage geometry. Its sample and exemplars share a 512-token content budget.
+# Applying the corresponding character cap before embedding keeps results
+# stable when the underlying model accepts a wider sequence. The token budget
+# lives in `prototypes` and is also part of the vector-cache key.
 ADMISSION_SAMPLE_MAX_CHARS: int = ADMISSION_SAMPLE_MAX_TOKENS * 4  # ~512 tok ~= 2048 chars
+
+# JSONL admission parses only complete records. A pathological single record is
+# skipped after this bound instead of retaining an unbounded line or embedding a
+# byte fragment. If no bounded complete record exists, the ordinary Stage-2
+# empty-sample rule admits and flags the file.
+JSONL_ADMISSION_RECORD_MAX_BYTES: int = 256 * 1024
+JSONL_ADMISSION_MAX_FIELDS: int = 64
+JSONL_ADMISSION_FIELD_MAX_CHARS: int = 256
+_JSONL_SUFFIXES: frozenset[str] = frozenset({'.jsonl', '.ndjson'})
 
 
 # Path segments that are knowledge roots: a file under one of these is prose
@@ -173,6 +179,8 @@ class AdmissionReport:
     walker_excluded: tuple[ExcludedPath, ...] = ()
     discovery_inventory: DiscoveryInventory | None = None
     content_snapshot_store: DiscoveryContentSnapshotStore | None = None
+    prototype_fingerprint: str | None = None
+    embedder_fingerprint: str | None = None
 
     @property
     def admitted_paths(self) -> tuple[str, ...]:
@@ -195,6 +203,14 @@ class AdmissionReport:
             f'flagged={len(self.unsure)} '
             f'walker-excluded={len(self.walker_excluded)}'
         )
+        if self.discovery_inventory is not None:
+            inventory = self.discovery_inventory
+            status = 'complete' if inventory.complete else 'INCOMPLETE'
+            detail = f' error={inventory.error}' if inventory.error else ''
+            lines.append(
+                f'  enumeration={status} directories={inventory.directories_seen} '
+                f'files={inventory.files_seen}{detail}'
+            )
         if self.admitted:
             lines.append('  ADMITTED:')
             for v in self.admitted:
@@ -301,7 +317,7 @@ def _is_ignored(rel_path: str, rules: list[tuple[bool, str]]) -> bool:
 
 def load_ignore_rules(root: Path) -> list[tuple[bool, str]]:
     """Read + compile `<root>/.daecoreignore`. Empty list when absent/unreadable."""
-    path = root / IGNORE_FILENAME
+    path = usable_path(resolved_logical_path(root) / IGNORE_FILENAME)
     try:
         text = path.read_text(encoding='utf-8')
     except OSError:
@@ -334,6 +350,169 @@ def _read_sample(path: Path, n_bytes: int, *, offset: int = 0) -> str | None:
     return raw.decode('utf-8', errors='replace')
 
 
+def _bounded_json_field_text(fields: tuple[str, ...], max_chars: int) -> str:
+    """Render flattened JSON fields without letting one value consume a region."""
+    parts: list[str] = []
+    used = 0
+    for field in fields:
+        field = field.strip()
+        if not field:
+            continue
+        if len(field) > JSONL_ADMISSION_FIELD_MAX_CHARS:
+            field = field[:JSONL_ADMISSION_FIELD_MAX_CHARS - 3] + '...'
+        separator = '\n' if parts else ''
+        remaining = max_chars - used - len(separator)
+        if remaining <= 0:
+            break
+        if len(field) > remaining:
+            field = (
+                field[:remaining - 3] + '...'
+                if remaining >= 4
+                else field[:remaining]
+            )
+        parts.append(separator + field)
+        used += len(separator) + len(field)
+        if used >= max_chars:
+            break
+    return ''.join(parts)
+
+
+class _JsonlAdmissionSampler:
+    """Select complete JSON object records around three byte regions.
+
+    The input still streams from byte zero so line boundaries are authoritative.
+    Only the record containing, or first valid record after, each target is
+    parsed. Oversized records are skipped rather than sampled as fragments.
+    """
+
+    def __init__(self, size: int, max_chars: int):
+        self._targets = (0, size // 2, (size * 3) // 4)
+        self._max_chars = max_chars
+        self._selected: dict[int, tuple[int, tuple[str, ...]]] = {}
+        self._line = bytearray()
+        self._line_oversized = False
+        self._line_start = 0
+        self._position = 0
+
+    def feed(self, block: bytes) -> None:
+        """Consume one sequential byte block."""
+        if len(self._selected) == len(self._targets):
+            self._position += len(block)
+            return
+        segment_start = 0
+        while True:
+            newline = block.find(b'\n', segment_start)
+            if newline < 0:
+                self._append(block[segment_start:])
+                break
+            self._append(block[segment_start:newline + 1])
+            line_end = self._position + newline + 1
+            self._finish_line(line_end)
+            self._line_start = line_end
+            if len(self._selected) == len(self._targets):
+                self._position += len(block)
+                return
+            segment_start = newline + 1
+        self._position += len(block)
+
+    def _append(self, segment: bytes) -> None:
+        if not segment or self._line_oversized:
+            return
+        if len(self._line) + len(segment) > JSONL_ADMISSION_RECORD_MAX_BYTES:
+            self._line.clear()
+            self._line_oversized = True
+            return
+        self._line.extend(segment)
+
+    def _finish_line(self, line_end: int) -> None:
+        raw = bytes(self._line)
+        oversized = self._line_oversized
+        self._line.clear()
+        self._line_oversized = False
+
+        pending = [
+            index
+            for index, target in enumerate(self._targets)
+            if index not in self._selected and target < line_end
+        ]
+        if not pending or oversized:
+            return
+        try:
+            record = json.loads(raw.strip().decode('utf-8-sig'))
+        except (json.JSONDecodeError, UnicodeError, RecursionError):
+            return
+        if not isinstance(record, dict):
+            return
+        fields = tuple(islice(
+            iter_json_record_fields(record),
+            JSONL_ADMISSION_MAX_FIELDS,
+        ))
+        if not any(field.strip() for field in fields):
+            return
+        selected = (self._line_start, fields)
+        for index in pending:
+            self._selected[index] = selected
+
+    def finish(self) -> str:
+        """Finish an unterminated last record and render the bounded sample."""
+        if self._line or self._line_oversized:
+            self._finish_line(self._position)
+
+        entries: list[tuple[int, int, tuple[str, ...]]] = []
+        seen_starts: set[int] = set()
+        for index in range(len(self._targets)):
+            selected = self._selected.get(index)
+            if selected is None:
+                continue
+            start, fields = selected
+            if start in seen_starts:
+                continue
+            seen_starts.add(start)
+            entries.append((index, start, fields))
+        if not entries:
+            return ''
+
+        separator = '\n[...]\n'
+        available = max(0, self._max_chars - len(separator) * (len(entries) - 1))
+        weights = [2 if index == 0 else 1 for index, _, _ in entries]
+        remaining_chars = available
+        remaining_weight = sum(weights)
+        rendered: list[str] = []
+        for entry, weight in zip(entries, weights, strict=True):
+            _, _, fields = entry
+            budget = (
+                remaining_chars
+                if weight == remaining_weight
+                else (remaining_chars * weight) // remaining_weight
+            )
+            rendered.append(_bounded_json_field_text(fields, budget))
+            remaining_chars -= budget
+            remaining_weight -= weight
+        return separator.join(text for text in rendered if text)[:self._max_chars]
+
+
+def _read_jsonl_admission_sample(path: Path, max_chars: int) -> str | None:
+    """Read a complete-record JSONL sample, or None on IO/race failure."""
+    try:
+        with path.open('rb') as stream:
+            before = os.fstat(stream.fileno())
+            sampler = _JsonlAdmissionSampler(before.st_size, max_chars)
+            position = 0
+            while block := stream.read(1024 * 1024):
+                sampler.feed(block)
+                position += len(block)
+            after = os.fstat(stream.fileno())
+    except OSError:
+        return None
+    if (
+        position != before.st_size
+        or after.st_size != before.st_size
+        or after.st_mtime_ns != before.st_mtime_ns
+    ):
+        return None
+    return sampler.finish()
+
+
 def _snapshot_candidate(candidate: Candidate, destination: Path | None) -> Candidate:
     """Capture samples, a full hash, and parser bytes from one stream."""
     max_chars = ADMISSION_SAMPLE_MAX_CHARS
@@ -362,27 +541,35 @@ def _snapshot_candidate_stream(
     """Read one already-open candidate stream exactly once."""
     before = os.fstat(stream.fileno())
     size = before.st_size
+    jsonl_sampler = (
+        _JsonlAdmissionSampler(size, max_chars)
+        if candidate.path.suffix.lower() in _JSONL_SUFFIXES
+        else None
+    )
     ranges: dict[str, tuple[int, int]] = {
         'sniff': (0, min(size, SNIFF_SAMPLE_BYTES)),
     }
-    if size <= max_chars:
-        ranges['admission_head'] = (0, min(size, max_chars))
-    else:
-        head_chars = max_chars // 2
-        win_chars = max_chars // 4
-        ranges.update({
-            'admission_head': (0, min(size, head_chars)),
-            'admission_mid': (size // 2, min(size, size // 2 + win_chars)),
-            'admission_late': (
-                (size * 3) // 4,
-                min(size, (size * 3) // 4 + win_chars),
-            ),
-        })
+    if jsonl_sampler is None:
+        if size <= max_chars:
+            ranges['admission_head'] = (0, min(size, max_chars))
+        else:
+            head_chars = max_chars // 2
+            win_chars = max_chars // 4
+            ranges.update({
+                'admission_head': (0, min(size, head_chars)),
+                'admission_mid': (size // 2, min(size, size // 2 + win_chars)),
+                'admission_late': (
+                    (size * 3) // 4,
+                    min(size, (size * 3) // 4 + win_chars),
+                ),
+            })
     captured = {name: bytearray() for name in ranges}
     digest = hashlib.sha256()
     position = 0
     while block := stream.read(1024 * 1024):
         digest.update(block)
+        if jsonl_sampler is not None:
+            jsonl_sampler.feed(block)
         if snapshot is not None:
             snapshot.write(block)
         block_end = position + len(block)
@@ -406,7 +593,9 @@ def _snapshot_candidate_stream(
         return bytes(captured.get(name, b'')).decode('utf-8', errors='replace')
 
     sniff_sample = _decode('sniff')
-    if size <= max_chars:
+    if jsonl_sampler is not None:
+        admission_sample = jsonl_sampler.finish()
+    elif size <= max_chars:
         admission_sample = _decode('admission_head')[:max_chars]
     else:
         windows = [
@@ -478,7 +667,7 @@ def _snapshot_admission_inputs(
                 sha256=snapshot.snapshot_sha256,
             ))
 
-    ignore_path = root / '.daecoreignore'
+    ignore_path = usable_path(root / '.daecoreignore')
     try:
         ignore_bytes = ignore_path.read_bytes() if ignore_path.is_file() else None
     except OSError as exc:
@@ -505,22 +694,21 @@ def _snapshot_admission_inputs(
 
 
 
-# Reason-string prefixes `_is_data_dump` returns for its two signals.
-# `stage1_classify` checks these to decide whether a dump verdict is
-# eligible for the knowledge-root demotion: a uniformity hit is
-# demotable, a json-density hit never is (it is an unambiguous machine dump
-# wherever it appears). A shared prefix constant keeps the construction site
-# below and the dispatch site in `stage1_classify` from drifting apart.
+# Shared reason prefixes keep sniff construction and Stage-1 routing aligned.
+_JSONL_SHAPE_REASON_PREFIX: str = 'json-per-line shape'
 _DUMP_REASON_JSON_DENSITY_PREFIX: str = 'json-per-line density'
 _DUMP_REASON_UNIFORMITY_PREFIX: str = 'line-length uniformity'
 
 
-def _is_data_dump(sample: str) -> tuple[bool, str]:
+def _is_data_dump(sample: str, *, eligible_jsonl: bool = False) -> tuple[bool, str]:
     """Heuristic: does `sample` read as a machine-emitted data dump?
 
-    Two independent signals, either sufficient:
-      - json-per-line density: most non-empty lines parse as a JSON object
-        (a JSONL telemetry / event log).
+    JSON-object density identifies record shape. For an eligible JSONL source,
+    that shape routes to Stage 2 and deliberately bypasses the line-uniformity
+    rejection: valid, similarly-sized Q&A records are not junk evidence. The
+    same bytes under another suffix remain a structural dump signal.
+
+    The independent dump signal is:
       - line-length uniformity: most non-empty, NON-TABLE lines share a
         near-identical length (CSV, fixed-width, or repetitive log lines).
         Markdown-table rows (a stripped line starting with `|`) are EXEMPT
@@ -531,8 +719,8 @@ def _is_data_dump(sample: str) -> tuple[bool, str]:
         rows therefore abstains on this signal (too few non-table lines to
         judge) rather than false-rejecting the table.
 
-    Returns (is_dump, reason). Abstains (False) below SNIFF_MIN_LINES -- too
-    little signal to distinguish a dump from a short prose note.
+    Returns (is_dump, reason). An eligible JSONL shape also returns False, with
+    a distinct reason consumed by Stage 1. Abstains below SNIFF_MIN_LINES.
     """
     lines = [ln for ln in sample.splitlines() if ln.strip()]
     if len(lines) < SNIFF_MIN_LINES:
@@ -548,13 +736,19 @@ def _is_data_dump(sample: str) -> tuple[bool, str]:
         try:
             if isinstance(json.loads(s), dict):
                 json_obj_lines += 1
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             pass
     json_ratio = json_obj_lines / len(lines)
-    if json_ratio >= JSONL_DENSITY_REJECT_RATIO:
-        return True, (
-            f'{_DUMP_REASON_JSON_DENSITY_PREFIX} {json_ratio:.0%} >= '
-            f'{JSONL_DENSITY_REJECT_RATIO:.0%}'
+    if json_ratio >= JSONL_DENSITY_SHAPE_RATIO:
+        prefix = (
+            _JSONL_SHAPE_REASON_PREFIX
+            if eligible_jsonl
+            else _DUMP_REASON_JSON_DENSITY_PREFIX
+        )
+        is_dump = not eligible_jsonl
+        return is_dump, (
+            f'{prefix} {json_ratio:.0%} >= '
+            f'{JSONL_DENSITY_SHAPE_RATIO:.0%}'
         )
 
     # line-length uniformity: bucket lengths and find the dominant bucket,
@@ -614,20 +808,26 @@ def stage1_classify(
         # prototype gate (or the fail-open path) decide rather than silently drop.
         return FileVerdict(rel, 'unsure', 'stage1', 'sample unreadable')
 
-    is_dump, dump_reason = _is_data_dump(sample)
+    eligible_jsonl = Path(rel).suffix.lower() in _JSONL_SUFFIXES
+    is_dump, dump_reason = _is_data_dump(sample, eligible_jsonl=eligible_jsonl)
+    if dump_reason.startswith(_JSONL_SHAPE_REASON_PREFIX):
+        return FileVerdict(
+            rel,
+            'unsure',
+            'stage1',
+            f'structured JSONL requires semantic review: {dump_reason}',
+        )
     if is_dump:
-        # A UNIFORMITY-only dump verdict under a knowledge root
-        # demotes to 'unsure' (fail-open, rides to Stage-2) instead of a
-        # confident reject -- a false-positive uniformity read (an unusual
-        # table/log shape the (a) exemption doesn't catch) must not silently
-        # drop a real knowledge doc that never gets a second look. The
-        # json-per-line-density signal is NOT demoted (still an unambiguous
-        # machine dump wherever it appears), and a uniformity hit OUTSIDE a
-        # knowledge root still confidently rejects, unchanged.
-        if dump_reason.startswith(_DUMP_REASON_UNIFORMITY_PREFIX) and _under_knowledge_root(rel):
+        # Similar line lengths are not sufficient evidence to reject Markdown:
+        # aligned policy clauses and prose can have the same shape as a dump.
+        # Knowledge-root files receive the same protection for every eligible
+        # suffix. Other uniform plain-text files remain confident rejects.
+        if dump_reason.startswith(_DUMP_REASON_UNIFORMITY_PREFIX) and (
+            Path(rel).suffix.lower() == '.md' or _under_knowledge_root(rel)
+        ):
             return FileVerdict(
                 rel, 'unsure', 'stage1',
-                f'data dump signal under knowledge root, demoted to unsure: {dump_reason}',
+                f'uniformity signal requires semantic review: {dump_reason}',
             )
         return FileVerdict(rel, 'reject', 'stage1', f'data dump: {dump_reason}')
 
@@ -659,6 +859,10 @@ def _read_admission_sample(path: Path) -> str | None:
     two INTERIOR windows, concatenated and capped at ADMISSION_SAMPLE_MAX_CHARS
     (the ~512-token admission budget; see the constant's WHY comment above).
 
+    JSONL uses complete object records around the same three regions, flattened
+    to bounded field/value text. It never embeds a fragment cut from the middle
+    of a record.
+
     None on an IO error -- the caller substitutes '' so a transiently unreadable
     file rides the uncertain/admit path rather than being dropped (fail-open).
 
@@ -669,6 +873,8 @@ def _read_admission_sample(path: Path) -> str | None:
     file-level vector -- the whole point of interior windows.
     """
     max_chars = ADMISSION_SAMPLE_MAX_CHARS
+    if path.suffix.lower() in _JSONL_SUFFIXES:
+        return _read_jsonl_admission_sample(path, max_chars)
     try:
         size = path.stat().st_size
     except OSError:
@@ -846,8 +1052,8 @@ def classify_workspace(
     Read-only discovery and daemon/watcher resolves leave it False and retain
     no corpus copy.
     """
-    root = root.resolve()
-    candidates, walker_excluded = discover_candidates(
+    root = resolved_logical_path(root)
+    candidates, walker_excluded, traversal = discover_candidates_with_report(
         root, extra_skip_dirs=extra_skip_dirs,
     )
     (
@@ -859,6 +1065,13 @@ def classify_workspace(
         root,
         candidates,
         capture_content_snapshot=capture_content_snapshot,
+    )
+    discovery_inventory = replace(
+        discovery_inventory,
+        complete=discovery_inventory.complete and traversal.complete,
+        error=discovery_inventory.error or traversal.error,
+        directories_seen=traversal.directories_seen,
+        files_seen=traversal.files_seen,
     )
     by_path: dict[str, Candidate] = {c.rel_path: c for c in candidates}
     stage1 = [stage1_classify(c, ignore_rules) for c in candidates]
@@ -933,6 +1146,8 @@ def classify_workspace(
         walker_excluded=tuple(walker_excluded),
         discovery_inventory=discovery_inventory,
         content_snapshot_store=content_snapshot_store,
+        prototype_fingerprint=prototype_fingerprint(embedder_fingerprint),
+        embedder_fingerprint=embedder_fingerprint,
     )
 
 

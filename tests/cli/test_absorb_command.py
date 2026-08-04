@@ -325,8 +325,6 @@ def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     assert not (root / "daecore.toml").exists(), (
         "absorb must not emit a daecore.toml -- convention discovery governs"
     )
-
-
 def test_absorb_sparse_repo_still_indexes(tmp_path, capsys):
     # A sparse repo with a single knowledge-root doc: the admission cascade
     # admits docs/only.md at Stage-1 (prose under a knowledge root), so absorb

@@ -1,6 +1,5 @@
 """The Stage-2 admission gate is surfaced with a `detecting relevant files`
 loader on the user-facing build path, and stays silent everywhere else.
-
 Background: a toml-less workspace's knowledge-vs-junk gate can cold-load the
 embedder (slow, GPU). On the global-index BUILD it runs inside the per-workspace
 collection loop, BEFORE the `ingesting` bar exists, so without a loader it reads
@@ -48,6 +47,7 @@ class _FakeCfg:
     repo_root: Path = Path('.')
     sources: tuple = ()
     discovery_inventory: object | None = None
+    admission_report: object | None = None
     discovery_snapshot_required: bool = False
     discovery_content_snapshot_store: object | None = None
 

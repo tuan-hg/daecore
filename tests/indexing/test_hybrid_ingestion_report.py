@@ -1,0 +1,167 @@
+"""Hybrid declared/discovery composition through report finalization."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from daecore import storage
+from daecore.filesystem_walk import physical_path
+from daecore.parsers.auto import parse_auto_outcome
+from daecore.retrieval import indexer
+from daecore.workspace.registry import WorkspaceEntry
+
+_BODY = (
+    "# Operational guide\n\n"
+    "This knowledge document explains a real operating procedure with enough "
+    "varied prose for deterministic admission and parser coverage.\n"
+)
+
+
+def _resolved_hybrid_config(tmp_path: Path):
+    repo = tmp_path / "repo"
+    document = repo / "docs" / "guide.md"
+    document.parent.mkdir(parents=True)
+    document.write_text(_BODY, encoding="utf-8")
+    (repo / "daecore.toml").write_text(
+        'schema_version = 1\n\n[[sources]]\nname = "docs"\n'
+        'path_glob = "docs/guide.md"\n',
+        encoding="utf-8",
+    )
+    config = indexer._resolve_workspace_config(
+        WorkspaceEntry(
+            workspace_id="ws-hybrid",
+            display_name="hybrid",
+            root_path=str(repo),
+            sources_origin="toml",
+            added_at="2026-08-03T00:00:00Z",
+        ),
+        embedder_model="test-embedder",
+        persistent_admission_cache=False,
+    )
+    assert config is not None
+    return config, document
+
+
+def test_declared_overlap_stays_single_sourced_with_discovery_remainder(tmp_path):
+    repo = tmp_path / "repo"
+    covered = repo / "docs" / "covered.md"
+    remainder = repo / "docs" / "remainder.md"
+    covered.parent.mkdir(parents=True)
+    covered.write_text(_BODY, encoding="utf-8")
+    remainder.write_text(_BODY.replace("guide", "reference"), encoding="utf-8")
+    (repo / "daecore.toml").write_text(
+        'schema_version = 1\n\n[[sources]]\nname = "covered"\n'
+        'path_glob = "docs/covered.md"\n',
+        encoding="utf-8",
+    )
+    config = indexer._resolve_workspace_config(
+        WorkspaceEntry(
+            workspace_id="ws-hybrid",
+            display_name="hybrid",
+            root_path=str(repo),
+            sources_origin="toml",
+            added_at="2026-08-03T00:00:00Z",
+        ),
+        embedder_model="test-embedder",
+        persistent_admission_cache=False,
+    )
+    assert config is not None
+
+    files = indexer._collect_source_files(config)
+    assert files.count(covered.resolve()) == 1
+    assert files.count(remainder.resolve()) == 1
+    assert {item.rel_path for item in config.admission_report.admitted} == {
+        "docs/remainder.md"
+    }
+    assert "docs/covered.md" not in {
+        item.rel_path for item in config.admission_report.rejected
+    }
+    assert {
+        item.rel_path: item.reason
+        for item in config.admission_report.walker_excluded
+    }["docs/covered.md"] == "covered by declared source"
+
+
+def test_declared_overlap_finalizes_without_redundant_discovery_admission(
+    tmp_path,
+):
+    """A declared-owned candidate has one authority, not two admission votes."""
+
+    config, document = _resolved_hybrid_config(tmp_path)
+    source = next(item for item in config.sources if item.origin == "declared")
+    outcome = parse_auto_outcome(document, source.name, {}, config.repo_root)
+    entries = tuple(indexer._ingestion_report_seed_entries(config)) + tuple(
+        indexer._ingestion_entries_for_parse(
+            config,
+            source,
+            document,
+            outcome,
+            outcome.chunks,
+        )
+    )
+
+    admissions = [entry for entry in entries if entry.entry_kind == "admission"]
+    assert [(entry.origin, entry.verdict) for entry in admissions] == [
+        ("declared", "admit")
+    ]
+    assert any(
+        entry.entry_kind == "walker"
+        and entry.source_path == "docs/guide.md"
+        and entry.reason == "covered by declared source"
+        for entry in entries
+    )
+
+    conn = storage.open_db(str(tmp_path / "index.db"))
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        storage.begin_ingestion_report(
+            conn,
+            **indexer._ingestion_report_header(config),
+        )
+        storage.upsert_ingestion_entries(conn, entries)
+        summary = storage.finalize_ingestion_report(conn, "ws-hybrid")
+    finally:
+        conn.close()
+
+    assert summary.complete
+    assert summary.admitted_files == 1
+    assert summary.walker_excluded == 1
+    assert summary.parser_files == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path identity contract")
+def test_long_declared_overlap_uses_logical_path_identity(tmp_path):
+    repo = tmp_path / "repo"
+    relative = Path(*(["long-segment-abcdefghijklmnopqrstuv"] * 7)) / "guide.md"
+    document = repo / relative
+    physical_path(document.parent).mkdir(parents=True)
+    physical_path(document).write_text(_BODY, encoding="utf-8")
+    (repo / "daecore.toml").write_text(
+        'schema_version = 1\n\n[[sources]]\nname = "long_guide"\n'
+        f'path_glob = "{relative.as_posix()}"\n',
+        encoding="utf-8",
+    )
+
+    config = indexer._resolve_workspace_config(
+        WorkspaceEntry(
+            workspace_id="ws-long-hybrid",
+            display_name="long-hybrid",
+            root_path=str(repo),
+            sources_origin="toml",
+            added_at="2026-08-03T00:00:00Z",
+        ),
+        embedder_model="test-embedder",
+        persistent_admission_cache=False,
+    )
+
+    assert config is not None
+    rel_path = relative.as_posix()
+    assert rel_path not in {
+        item.rel_path for item in config.admission_report.admitted
+    }
+    assert {
+        item.rel_path: item.reason
+        for item in config.admission_report.walker_excluded
+    }[rel_path] == "covered by declared source"

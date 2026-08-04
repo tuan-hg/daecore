@@ -104,6 +104,7 @@ from daecore.cli.retrieval_commands import (
     _query_variant_pairs,
     _truncate_at_sentence_boundary,
     cmd_explain,
+    cmd_ingestion_report,
     cmd_observability_reset,
     cmd_oci_report,
     cmd_refresh,

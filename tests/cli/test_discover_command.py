@@ -118,7 +118,7 @@ def _sample_report(root: Path) -> AdmissionReport:
         ),
         rejected=(
             FileVerdict(
-                'dump.jsonl', 'reject', 'stage1', 'data dump: json-per-line density 95% >= 80%',
+                'dump.txt', 'reject', 'stage1', 'data dump: line-length uniformity 95% >= 90%',
             ),
         ),
         unsure=(
@@ -146,7 +146,7 @@ def test_discover_human_report_renders_all_three_buckets(tmp_path, capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert 'ADMITTED' in out and 'guide.md' in out
-    assert 'REJECTED' in out and 'dump.jsonl' in out
+    assert 'REJECTED' in out and 'dump.txt' in out
     assert 'FLAGGED' in out and 'NOTES.md' in out
 
 
@@ -165,7 +165,7 @@ def test_discover_json_output_shape(tmp_path, capsys):
         'admitted': 1, 'rejected': 1, 'flagged': 1, 'walker_excluded': 1,
     }
     assert payload['admitted'][0]['rel_path'] == 'docs/guide.md'
-    assert payload['rejected'][0]['rel_path'] == 'dump.jsonl'
+    assert payload['rejected'][0]['rel_path'] == 'dump.txt'
     assert payload['flagged'][0]['rel_path'] == 'NOTES.md'
     assert payload['flagged'][0]['confidence'] == -0.05
     assert payload['walker_excluded'][0]['rel_path'] == 'CHANGELOG.md'

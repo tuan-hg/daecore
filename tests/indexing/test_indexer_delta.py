@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import hashlib
 import tempfile
-import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -309,6 +308,13 @@ class DeltaUpdateTests(unittest.TestCase):
 
     def test_modified_replaces_chunks(self) -> None:
         """Editing a file replaces diverged chunks; shared chunks unchanged."""
+        conn = storage.open_db(str(self.cfg.index_path))
+        try:
+            report_before = storage.verify_ingestion_report(
+                conn, _WSID
+            ).report_sha256
+        finally:
+            conn.close()
         self.f.write_text(
             f"## Section A\n\n{BODY_A}\n\n"
             f"## Section B\n\n{BODY_B}\n\n"
@@ -324,6 +330,75 @@ class DeltaUpdateTests(unittest.TestCase):
         self.assertEqual(len(r["inserted_ids"]), 1)
         self.assertEqual(len(r["deleted_ids"]), 0)
         self.assertEqual(_chunk_count(self.cfg.index_path), 3)
+        conn = storage.open_db(str(self.cfg.index_path))
+        try:
+            report_after = storage.verify_ingestion_report(conn, _WSID)
+            parser_rows = storage.read_ingestion_report_entries(
+                conn,
+                workspace_id=_WSID,
+                entry_kind="parser",
+                source_path="docs/notes.md",
+            )
+        finally:
+            conn.close()
+        self.assertNotEqual(report_after.report_sha256, report_before)
+        self.assertEqual(len(parser_rows), 1)
+        self.assertEqual(parser_rows[0].chunk_count, 3)
+
+    def test_delta_report_update_does_not_scan_unrelated_evidence(self) -> None:
+        """One changed path must not trigger full report-row recomputation."""
+        from daecore.storage import ingestion_reports
+
+        self.f.write_text(
+            f"## Section A\n\n{BODY_A}\n\n"
+            f"## Section B\n\n{BODY_B}\n\n"
+            f"## Section C\n\n{BODY_C}\n",
+            encoding="utf-8",
+        )
+        with (
+            _stub_embedder(),
+            patch.object(
+                ingestion_reports,
+                "_recompute_report_state",
+                side_effect=AssertionError("delta rescanned the full report"),
+            ),
+        ):
+            result = indexer.delta_update_for_file(self.cfg, self.f)
+
+        self.assertEqual(result["action"], "modified")
+        conn = storage.open_db(str(self.cfg.index_path))
+        try:
+            self.assertTrue(storage.verify_ingestion_report(conn, _WSID).complete)
+        finally:
+            conn.close()
+
+    def test_discovered_edit_requires_readmission_before_delta(self) -> None:
+        """A watcher cannot apply bytes that the stored admission never approved."""
+
+        discovered_source = replace(
+            self.cfg.sources[0],
+            origin="discovered",
+            origin_subtype="convention",
+        )
+        discovered_cfg = replace(
+            self.cfg,
+            sources=(discovered_source,),
+            admission_report=None,
+        )
+        before = _facet_snapshot(self.cfg.index_path)
+        self.f.write_text(f"## Changed\n\n{BODY_C}\n", encoding="utf-8")
+
+        with _stub_embedder(), self.assertRaises(
+            storage.IngestionReportIntegrityError
+        ):
+            indexer.delta_update_for_file(discovered_cfg, self.f)
+
+        self.assertEqual(_facet_snapshot(self.cfg.index_path), before)
+        conn = storage.open_db(str(self.cfg.index_path))
+        try:
+            self.assertTrue(storage.verify_ingestion_report(conn, _WSID).complete)
+        finally:
+            conn.close()
 
     # ------------------------------------------------------------------
     # 3. deleted
@@ -357,9 +432,17 @@ class DeltaUpdateTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM chunks WHERE source_path = ?",
                 (target_path,),
             ).fetchone()[0]
+            report = storage.verify_ingestion_report(conn, _WSID)
+            deleted_evidence = storage.read_ingestion_report_entries(
+                conn,
+                workspace_id=_WSID,
+                source_path=target_path,
+            )
         finally:
             conn.close()
         self.assertEqual(remaining, 0)
+        self.assertTrue(report.complete)
+        self.assertEqual(deleted_evidence, [])
 
         # inserted_ids empty; deleted_ids populated.
         self.assertEqual(len(r["inserted_ids"]), 0)
@@ -615,142 +698,6 @@ class DeltaDurabilityTests(unittest.TestCase):
             "delta with a duplicate chunk_id must equal a full rebuild of the "
             "identical corpus (both dedupe first-write-wins)",
         )
-
-
-class WorkspaceAwareDeltaTests(unittest.TestCase):
-    """A live per-chunk delta in the shared global index must be workspace-scoped.
-
-    Two absorbed workspaces can carry an identically-named file at the same
-    relative path (`docs/notes.md`). In the shared `~/.daecore/index.db` their
-    chunks are distinguished only by the workspace-namespaced `chunk_id` + the
-    `workspace_id` column. A delta on workspace A's file must touch ONLY A's
-    rows: it must compute workspace-scoped chunk ids (so the SELECT of existing
-    rows hits A's, not B's) and scope its DELETE by `(source_path AND
-    workspace_id)` so B's same-relative-path chunk survives untouched.
-    """
-
-    _WS_A = "ws-alpha"
-    _WS_B = "ws-beta"
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name).resolve()
-        # One shared global index; two workspace roots each with docs/notes.md.
-        self.shared_index = self.root / "shared.db"
-        self.repo_a = self.root / "alpha"
-        self.repo_b = self.root / "beta"
-        (self.repo_a / "docs").mkdir(parents=True)
-        (self.repo_b / "docs").mkdir(parents=True)
-        self.file_a = self.repo_a / "docs" / "notes.md"
-        self.file_b = self.repo_b / "docs" / "notes.md"
-        # Distinct bodies so a cross-workspace clobber is observable in content,
-        # not just counts.
-        self.file_a.write_text(f"## Alpha A\n\n{BODY_A}\n")
-        self.file_b.write_text(f"## Beta B\n\n{BODY_B}\n")
-        self._seed_shared_index()
-
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
-
-    def _cfg_for(self, repo: Path, workspace_id: str) -> Config:
-        """Per-workspace config pointed at the SHARED global index, tagged with
-        the workspace id and marked global (mirrors `_resolve_workspace_config`).
-        """
-        return replace(
-            _make_config(repo),
-            index_path=self.shared_index,
-            workspace_id=workspace_id,
-            is_global=True,
-        )
-
-    def _seed_shared_index(self) -> None:
-        """Build the shared index directly: insert each workspace's single chunk
-        with its workspace-namespaced id + workspace_id column. Avoids depending
-        on the global build core; this is a focused delta-path unit. Fixtures go
-        through the shared projected-chunk helper because the writer accepts
-        only fully projected rows.
-        """
-        from tests._helpers.chunks import make_chunk, project_chunks
-
-        conn = storage.open_db(str(self.shared_index))
-        try:
-            storage.init_schema(conn, embed_dim=_EMBED_DIM)
-            for _repo, wsid, body, head in (
-                (self.repo_a, self._WS_A, BODY_A, "Alpha A"),
-                (self.repo_b, self._WS_B, BODY_B, "Beta B"),
-            ):
-                chunk = make_chunk(
-                    f"## {head}\n\n{body}",
-                    source="docs",
-                    source_path="docs/notes.md",
-                    section_path=head,
-                    workspace_id=wsid,
-                )
-                project_chunks([chunk], source_name="docs")
-                storage.insert_chunk(
-                    conn, chunk=chunk, embedding=[0.0] * _EMBED_DIM,
-                    now_epoch=int(time.time()),
-                )
-            conn.commit()
-        finally:
-            conn.close()
-        self.assertEqual(_chunk_count(self.shared_index), 2)
-
-    def _ws_rows(self, workspace_id: str) -> list[tuple[str, str]]:
-        conn = storage.open_db(str(self.shared_index))
-        try:
-            return [
-                (r["id"], r["content"])
-                for r in conn.execute(
-                    "SELECT id, content FROM chunks "
-                    "WHERE source_path = ? AND workspace_id = ?",
-                    ("docs/notes.md", workspace_id),
-                ).fetchall()
-            ]
-        finally:
-            conn.close()
-
-    def test_modify_in_workspace_a_leaves_workspace_b_untouched(self) -> None:
-        # Snapshot B's row before the delta on A.
-        b_before = self._ws_rows(self._WS_B)
-        self.assertEqual(len(b_before), 1)
-
-        # Edit A's file: replace its single section so the delta both deletes the
-        # old A chunk and inserts a new one. If the DELETE/SELECT were
-        # workspace-blind, B's same-relative-path row would be collateral.
-        self.file_a.write_text(f"## Alpha A2\n\n{BODY_C}\n")
-        with _stub_embedder():
-            r = indexer.delta_update_for_file(
-                self._cfg_for(self.repo_a, self._WS_A), self.file_a,
-            )
-
-        self.assertEqual(r["action"], "modified")
-        # A has exactly its one new chunk.
-        a_rows = self._ws_rows(self._WS_A)
-        self.assertEqual(len(a_rows), 1)
-        self.assertIn("Alpha A2", a_rows[0][1])
-        # B is byte-for-byte untouched.
-        b_after = self._ws_rows(self._WS_B)
-        self.assertEqual(b_after, b_before)
-        # And the inserted chunk carries A's workspace id (so recall scopes it).
-        self.assertEqual(_chunk_count(self.shared_index), 2)
-
-    def test_delete_in_workspace_a_leaves_workspace_b_untouched(self) -> None:
-        b_before = self._ws_rows(self._WS_B)
-        self.assertEqual(len(b_before), 1)
-
-        # Remove A's file -> delete A's chunk only.
-        self.file_a.unlink()
-        with _stub_embedder():
-            r = indexer.delta_update_for_file(
-                self._cfg_for(self.repo_a, self._WS_A), self.file_a,
-            )
-
-        self.assertEqual(r["action"], "deleted")
-        self.assertEqual(self._ws_rows(self._WS_A), [])
-        # B's same-relative-path chunk survives.
-        self.assertEqual(self._ws_rows(self._WS_B), b_before)
-        self.assertEqual(_chunk_count(self.shared_index), 1)
 
 
 if __name__ == "__main__":

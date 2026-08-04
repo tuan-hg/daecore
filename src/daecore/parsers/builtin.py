@@ -28,6 +28,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+from daecore.json_records import iter_json_record_fields
 from daecore.parsers import (
     ChunkDict,
     ExtractionOutcome,
@@ -628,34 +629,6 @@ _JSONL_TYPE_KEYS = ('type', 'severity', 'category', 'kind', 'event_type', 'event
 _JSON_DOCUMENT_TITLE_KEYS = ('title', 'name', 'subject', 'summary')
 
 
-def _render_jsonl_record(record: Any, prefix: str = '', max_depth: int = 4) -> list[str]:
-    """Flatten a JSON record to `key: value` lines for embed-friendly text.
-
-    Nested dicts get dot-notation keys (`cause.category: outage-fallback`).
-    Lists become indexed (`tags[0]: foo`). Stops at `max_depth` to avoid
-    pathological nesting blowing the embed-context budget.
-    """
-    if max_depth <= 0:
-        return [f'{prefix}: <truncated>']
-    lines: list[str] = []
-    if not isinstance(record, dict):
-        return [f'{prefix}: {record}']
-    for key, val in record.items():
-        full_key = f'{prefix}.{key}' if prefix else str(key)
-        if isinstance(val, dict):
-            lines.extend(_render_jsonl_record(val, full_key, max_depth - 1))
-        elif isinstance(val, list):
-            for i, item in enumerate(val):
-                idx_key = f'{full_key}[{i}]'
-                if isinstance(item, dict):
-                    lines.extend(_render_jsonl_record(item, idx_key, max_depth - 1))
-                else:
-                    lines.append(f'{idx_key}: {item}')
-        elif val is not None:
-            lines.append(f'{full_key}: {val}')
-    return lines
-
-
 def _jsonl_extract(record: dict, keys: tuple[str, ...]) -> str | None:
     """First non-None value in `record` whose key is in `keys`, stringified."""
     for k in keys:
@@ -719,7 +692,7 @@ def parse_jsonl_records_outcome(
                     skipped_records += 1
                     continue
 
-                rendered = '\n'.join(_render_jsonl_record(record))
+                rendered = '\n'.join(iter_json_record_fields(record))
                 if not rendered.strip():
                     skipped_records += 1
                     continue

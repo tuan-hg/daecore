@@ -505,6 +505,14 @@ class Config:
         repr=False,
         compare=False,
     )
+    # Full decision receipt paired with ``discovery_inventory``. This is
+    # build-transient evidence, never TOML input and never part of config
+    # identity. Indexing projects it into the generation-scoped report.
+    admission_report: Any | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
     discovery_snapshot_required: bool = field(
         default=False,
         repr=False,

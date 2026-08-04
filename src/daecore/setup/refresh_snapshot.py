@@ -16,7 +16,7 @@ from typing import Any
 
 from daecore._atomic_file import atomic_write_bytes
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 
 
 def _sha256_file(path: Path | str) -> str:
@@ -65,6 +65,8 @@ def _discovery_payload(inventory: Any | None) -> dict | None:
         'complete': inventory.complete,
         'error': inventory.error,
         'ignore_sha256': inventory.ignore_sha256,
+        'directories_seen': inventory.directories_seen,
+        'files_seen': inventory.files_seen,
         'candidates': [
             {'path': item.rel_path, 'sha256': item.sha256}
             for item in inventory.candidates
@@ -91,6 +93,90 @@ def _discovery_from_payload(payload: dict | None):
         ),
         complete=bool(payload['complete']),
         error=str(payload['error']) if payload.get('error') is not None else None,
+        directories_seen=int(payload.get('directories_seen', 0)),
+        files_seen=int(payload.get('files_seen', 0)),
+    )
+
+
+def _verdict_payload(verdict: Any) -> dict[str, Any]:
+    return {
+        'rel_path': verdict.rel_path,
+        'verdict': verdict.verdict,
+        'stage': verdict.stage,
+        'reason': verdict.reason,
+        'confidence': verdict.confidence,
+        'discovered_by': verdict.discovered_by,
+    }
+
+
+def _verdict_from_payload(payload: dict[str, Any]):
+    from daecore.admission import FileVerdict
+
+    return FileVerdict(
+        rel_path=str(payload['rel_path']),
+        verdict=str(payload['verdict']),
+        stage=str(payload['stage']),
+        reason=str(payload['reason']),
+        confidence=(
+            float(payload['confidence'])
+            if payload.get('confidence') is not None else None
+        ),
+        discovered_by=(
+            str(payload['discovered_by'])
+            if payload.get('discovered_by') is not None else None
+        ),
+    )
+
+
+def _admission_payload(report: Any | None) -> dict[str, Any] | None:
+    """Serialize the content-free decision evidence needed after approval."""
+
+    if report is None:
+        return None
+    return {
+        'admitted': [_verdict_payload(item) for item in report.admitted],
+        'rejected': [_verdict_payload(item) for item in report.rejected],
+        'unsure': [_verdict_payload(item) for item in report.unsure],
+        'walker_excluded': [
+            {'rel_path': item.rel_path, 'reason': item.reason}
+            for item in report.walker_excluded
+        ],
+        'discovery_inventory': _discovery_payload(report.discovery_inventory),
+        'prototype_fingerprint': report.prototype_fingerprint,
+        'embedder_fingerprint': report.embedder_fingerprint,
+    }
+
+
+def _admission_from_payload(payload: dict[str, Any] | None, *, root: Path):
+    if payload is None:
+        return None
+    from daecore.admission import AdmissionReport
+    from daecore.auto_init.walker import ExcludedPath
+
+    return AdmissionReport(
+        root=root,
+        admitted=tuple(_verdict_from_payload(item) for item in payload['admitted']),
+        rejected=tuple(_verdict_from_payload(item) for item in payload['rejected']),
+        unsure=tuple(_verdict_from_payload(item) for item in payload['unsure']),
+        walker_excluded=tuple(
+            ExcludedPath(
+                rel_path=str(item['rel_path']),
+                reason=str(item['reason']),
+            )
+            for item in payload['walker_excluded']
+        ),
+        discovery_inventory=_discovery_from_payload(
+            payload.get('discovery_inventory')
+        ),
+        content_snapshot_store=None,
+        prototype_fingerprint=(
+            str(payload['prototype_fingerprint'])
+            if payload.get('prototype_fingerprint') is not None else None
+        ),
+        embedder_fingerprint=(
+            str(payload['embedder_fingerprint'])
+            if payload.get('embedder_fingerprint') is not None else None
+        ),
     )
 
 
@@ -138,6 +224,7 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
             'config_sha256': _sha256_file(config_path) if config_exists else None,
             'sources': _sources_to_manifest_data(config.sources),
             'discovery_inventory': _discovery_payload(config.discovery_inventory),
+            'admission_report': _admission_payload(config.admission_report),
             'snapshot_dir': workspace_dir,
             'snapshot': exported,
         })
@@ -306,6 +393,10 @@ def load_frozen_refresh_inputs(
             is_global=False,
             discovery_inventory=_discovery_from_payload(
                 item.get('discovery_inventory')
+            ),
+            admission_report=_admission_from_payload(
+                item.get('admission_report'),
+                root=repo_root,
             ),
             discovery_content_snapshot_store=snapshot_store,
         )

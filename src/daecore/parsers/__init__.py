@@ -14,14 +14,26 @@ fixture because they alter confidence scoring.
 """
 from __future__ import annotations
 
+import fnmatch
+import glob as globlib
+import os
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from pathlib import Path
+from functools import cache
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from daecore import envconf
+from daecore.filesystem_walk import (
+    TraversalIncompleteError,
+    logical_relative_path,
+    physical_path,
+    resolved_logical_path,
+    usable_path,
+    walk_files,
+)
 
 ChunkDict = dict[str, Any]
 Parser = Callable[[Path, str, dict[str, Any], Path], list[ChunkDict]]
@@ -144,11 +156,10 @@ def relpath(filepath: Path, repo_root: Path) -> str:
     `_ensure_within_repo` catches this in practice, so the fallback
     branch should be unreachable — kept defensively.
     """
-    p = Path(filepath).resolve()
     try:
-        return p.relative_to(repo_root.resolve()).as_posix()
-    except ValueError:
-        return p.as_posix()
+        return logical_relative_path(filepath, repo_root)
+    except (OSError, ValueError):
+        return resolved_logical_path(filepath).as_posix()
 
 
 def _ensure_within_repo(p: Path, repo_root: Path) -> Path:
@@ -161,10 +172,10 @@ def _ensure_within_repo(p: Path, repo_root: Path) -> Path:
     Escape hatch for power users: `DAECORE_ALLOW_OUTSIDE_REPO=1` disables
     the check — NOT recommended; whatever you index becomes recallable.
     """
-    resolved = p.resolve()
+    resolved = resolved_logical_path(p)
     if bool(envconf.get('DAECORE_ALLOW_OUTSIDE_REPO')):
-        return resolved
-    rr = repo_root.resolve()
+        return usable_path(resolved)
+    rr = resolved_logical_path(repo_root)
     try:
         resolved.relative_to(rr)
     except ValueError:
@@ -175,7 +186,118 @@ def _ensure_within_repo(p: Path, repo_root: Path) -> Path:
             f"files via MCP recall tools — only do this if you trust the "
             f"daecore.toml author)."
         ) from None
-    return resolved
+    return usable_path(resolved)
+
+
+def _matches_path(path: str, pattern: str, *, anchored: bool) -> bool:
+    """Match POSIX path segments with ``**`` allowed to match zero levels."""
+
+    normalized_path = path.replace('\\', '/')
+    normalized_pattern = pattern.replace('\\', '/')
+    if os.name == 'nt':
+        normalized_path = normalized_path.casefold()
+        normalized_pattern = normalized_pattern.casefold()
+    path_parts = PurePosixPath(normalized_path).parts
+    pattern_parts = PurePosixPath(normalized_pattern).parts
+    if not anchored and (not pattern_parts or pattern_parts[0] != '**'):
+        pattern_parts = ('**', *pattern_parts)
+
+    @cache
+    def _match(path_index: int, pattern_index: int) -> bool:
+        if pattern_index == len(pattern_parts):
+            return path_index == len(path_parts)
+        current = pattern_parts[pattern_index]
+        if current == '**':
+            return _match(path_index, pattern_index + 1) or (
+                path_index < len(path_parts)
+                and _match(path_index + 1, pattern_index)
+            )
+        return (
+            path_index < len(path_parts)
+            and fnmatch.fnmatchcase(path_parts[path_index], current)
+            and _match(path_index + 1, pattern_index + 1)
+        )
+
+    return _match(0, 0)
+
+
+def _walk_declared(
+    root: Path,
+    *,
+    recursive: bool,
+    repo_root: Path,
+    max_depth: int | None = None,
+    should_descend=None,
+):
+    """Run the shared traversal and fail closed for declared sources."""
+
+    allow_outside = bool(envconf.get('DAECORE_ALLOW_OUTSIDE_REPO'))
+    result = walk_files(
+        root,
+        recursive=recursive,
+        max_depth=max_depth,
+        containment_root=repo_root,
+        allow_outside=allow_outside,
+        should_descend=should_descend,
+    )
+    outside = next(
+        (
+            issue
+            for issue in result.report.issues
+            if issue.reason.startswith("resolves outside traversal boundary")
+        ),
+        None,
+    )
+    if outside is not None and not allow_outside:
+        raise ValueError(
+            f"source path resolves outside repo_root: {outside.rel_path}"
+        )
+    if not result.report.complete:
+        raise TraversalIncompleteError(result.report)
+    return result.files
+
+
+def _source_glob_anchor(pattern: str, repo_root: Path) -> tuple[Path, tuple[str, ...]]:
+    """Return the literal prefix and remaining pattern components."""
+
+    parts = PurePosixPath(pattern.replace('\\', '/')).parts
+    prefix: list[str] = []
+    for part in parts:
+        if globlib.has_magic(part):
+            break
+        prefix.append(part)
+    return repo_root.joinpath(*prefix), parts[len(prefix):]
+
+
+def _path_prefix_can_match(path: str, pattern: str) -> bool:
+    """Return whether a directory path can contain a match for ``pattern``."""
+
+    normalized_path = path.replace('\\', '/')
+    normalized_pattern = pattern.replace('\\', '/')
+    if os.name == 'nt':
+        normalized_path = normalized_path.casefold()
+        normalized_pattern = normalized_pattern.casefold()
+    path_parts = PurePosixPath(normalized_path).parts
+    pattern_parts = PurePosixPath(normalized_pattern).parts
+
+    @cache
+    def _match(path_index: int, pattern_index: int) -> bool:
+        if path_index == len(path_parts):
+            return pattern_index < len(pattern_parts)
+        if pattern_index == len(pattern_parts):
+            return False
+        current = pattern_parts[pattern_index]
+        if current == '**':
+            return _match(path_index, pattern_index + 1) or _match(
+                path_index + 1,
+                pattern_index,
+            )
+        return fnmatch.fnmatchcase(path_parts[path_index], current) and _match(
+            path_index + 1,
+            pattern_index + 1,
+        )
+
+    return _match(0, 0)
 
 
 def expand_paths(
@@ -205,7 +327,38 @@ def expand_paths(
     """
     out: list[Path] = []
     if source_path_glob:
-        out.extend((repo_root / Path(p)) for p in repo_root.glob(source_path_glob))
+        pattern = source_path_glob.replace('\\', '/')
+        anchor, remainder = _source_glob_anchor(pattern, repo_root)
+        if not remainder:
+            candidate = _ensure_within_repo(anchor, repo_root)
+            if os.path.isfile(os.fspath(physical_path(candidate))):
+                out.append(candidate)
+        else:
+            anchor = _ensure_within_repo(anchor, repo_root)
+            if os.path.isdir(os.fspath(physical_path(anchor))):
+                unbounded = any(part == '**' for part in remainder)
+                max_depth = None if unbounded else max(len(remainder) - 1, 0)
+                anchor_parts = PurePosixPath(
+                    logical_relative_path(anchor, repo_root)
+                ).parts
+
+                def _could_match(relative_directory: str) -> bool:
+                    directory = PurePosixPath(
+                        *anchor_parts,
+                        *PurePosixPath(relative_directory).parts,
+                    ).as_posix()
+                    return _path_prefix_can_match(directory, pattern)
+
+                for item in _walk_declared(
+                    anchor,
+                    recursive=unbounded or max_depth > 0,
+                    max_depth=max_depth,
+                    repo_root=repo_root,
+                    should_descend=_could_match,
+                ):
+                    rel = logical_relative_path(item.path, repo_root)
+                    if _matches_path(rel, pattern, anchored=True):
+                        out.append(item.path)
     if source_path:
         sp = Path(source_path).expanduser()
         if not sp.is_absolute():
@@ -213,40 +366,55 @@ def expand_paths(
         # Enforce repo-root containment BEFORE any filesystem walk so a
         # malicious `path = "/etc"` can't even get a directory listing.
         sp = _ensure_within_repo(sp, repo_root)
-        if sp.is_file():
+        if os.path.isfile(os.fspath(physical_path(sp))):
             out.append(sp)
-        elif sp.is_dir():
+        elif os.path.isdir(os.fspath(physical_path(sp))):
             if glob:
-                out.extend(sp.rglob(glob) if recursive else sp.glob(glob))
-            elif recursive:
-                out.extend(p for p in sp.rglob('*') if p.is_file())
+                glob_parts = PurePosixPath(glob.replace('\\', '/')).parts
+                explicit_recursive = any(part == '**' for part in glob_parts)
+                walk_recursive = recursive or explicit_recursive or len(glob_parts) > 1
+                walk_max_depth = (
+                    None
+                    if recursive or explicit_recursive
+                    else max(len(glob_parts) - 1, 0)
+                )
             else:
-                out.extend(p for p in sp.iterdir() if p.is_file())
+                walk_recursive = recursive
+                walk_max_depth = None
+            for item in _walk_declared(
+                sp,
+                recursive=walk_recursive,
+                max_depth=walk_max_depth,
+                repo_root=repo_root,
+            ):
+                if glob and not _matches_path(
+                    item.rel_path,
+                    glob,
+                    anchored=not recursive,
+                ):
+                    continue
+                out.append(item.path)
     # Final containment pass — covers symlinks/junctions inside repo_root
     # that could resolve outside, plus path_glob outputs.
-    contained = sorted({_ensure_within_repo(p, repo_root) for p in out})
+    contained_by_identity: dict[str, Path] = {}
+    for path in out:
+        contained = _ensure_within_repo(path, repo_root)
+        identity = os.path.normcase(str(resolved_logical_path(contained)))
+        contained_by_identity[identity] = contained
+    contained = sorted(
+        contained_by_identity.values(),
+        key=lambda path: os.path.normcase(str(resolved_logical_path(path))),
+    )
 
     if exclude_globs:
-        import fnmatch as _fnmatch
-        import os as _os
-        import os.path as _osp
-        # `os.path.realpath` (unlike `Path.resolve` on some Windows builds)
-        # reliably expands 8.3 short names on Windows so the rel-path
-        # below uses the same form whether the caller passed `tmpXYZ`
-        # or `YOU~1\AppData\Local\Temp\tmpXYZ`.
-        root_real = _osp.realpath(str(repo_root))
         kept = []
         for p in contained:
-            p_real = _osp.realpath(str(p))
             try:
-                rel = _osp.relpath(p_real, root_real)
-            except ValueError:
+                rel_posix = logical_relative_path(p, repo_root)
+            except (OSError, ValueError):
                 # Different drives — defensive only; containment already enforced.
                 continue
-            if rel.startswith('..'):
-                continue
-            rel_posix = rel.replace(_os.sep, '/')
-            if not any(_fnmatch.fnmatch(rel_posix, pat) for pat in exclude_globs):
+            if not any(fnmatch.fnmatch(rel_posix, pat) for pat in exclude_globs):
                 kept.append(p)
         return kept
     return contained

@@ -44,30 +44,17 @@ from daecore.admission.cascade import (
     build_config_data,
     classify_workspace,
 )
+from tests.admission._support import (
+    _JUNK,
+    _KNOW,
+    _inject_stub_prototypes,
+    _MarkerEmbedder,
+    _write,
+)
 
 # ---------------------------------------------------------------------------
 # Stage-1: data-dump sniff
 # ---------------------------------------------------------------------------
-
-def _write(root: Path, rel: str, body: str) -> Path:
-    p = root / rel
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(body, encoding="utf-8")
-    return p
-
-
-def test_stage1_rejects_jsonl_telemetry_dump(tmp_path):
-    # A .jsonl telemetry dump: every line a standalone JSON object.
-    body = "\n".join(
-        f'{{"ts": {i}, "event": "click", "user": "u{i}"}}' for i in range(40)
-    )
-    _write(tmp_path, "docs/events.jsonl", body)
-    report = classify_workspace(tmp_path, embed_fn=None)
-    rejected = {v.rel_path for v in report.rejected}
-    assert "docs/events.jsonl" in rejected
-    reason = next(v.reason for v in report.rejected if v.rel_path == "docs/events.jsonl")
-    assert "data dump" in reason
-
 
 def test_stage1_rejects_uniform_line_length_dump(tmp_path):
     # A CSV-like dump: every row near-identical length, no JSON. Placed
@@ -130,7 +117,8 @@ def test_knowledge_shaped_fixture_under_eval_rejected_by_path(tmp_path):
 
 
 def test_multi_ext_discovery_md_txt_jsonl(tmp_path):
-    # .md / .txt / .jsonl prose all discoverable; a junk .jsonl still rejected.
+    # .md / .txt / .jsonl prose are all discoverable. With no Stage-2 model,
+    # dense JSONL fails open for review rather than being rejected by syntax.
     prose = (
         "# Glossary\n\nA careful prose document with several sentences of real\n"
         "explanatory content spread across multiple lines of varying length.\n\n"
@@ -150,10 +138,10 @@ def test_multi_ext_discovery_md_txt_jsonl(tmp_path):
     )
     report = classify_workspace(tmp_path, embed_fn=None)
     admitted = {v.rel_path for v in report.admitted}
-    rejected = {v.rel_path for v in report.rejected}
     assert "docs/notes.txt" in admitted
     assert "docs/qa.jsonl" in admitted
-    assert "docs/dump.jsonl" in rejected
+    assert "docs/dump.jsonl" in admitted
+    assert "docs/dump.jsonl" in {v.rel_path for v in report.unsure}
 
 
 # ---------------------------------------------------------------------------
@@ -193,35 +181,31 @@ def test_stage1_admits_aligned_markdown_table_under_knowledge_root(tmp_path):
     assert "docs/compat-matrix.md" in {v.rel_path for v in report.admitted}
 
 
-def test_stage1_uniformity_hit_under_knowledge_root_demotes_to_unsure(tmp_path, monkeypatch):
-    # A genuine Stage-1 uniformity dump-verdict UNDER a knowledge root must
-    # demote to 'unsure' (fail-open, rides to Stage-2) rather than a
-    # confident reject. Forces the signal via monkeypatch so this pins the
-    # STAGE-1 ORDER fix in isolation from the table-exemption heuristic above
-    # (a real table might never trip the sniff at all once that heuristic is
-    # in place, which would prove nothing about the ordering fix on its own).
+def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(tmp_path, monkeypatch):
+    # Similar line lengths alone are not enough to reject Markdown. This holds
+    # both under a recognized knowledge root and for a root-level document:
+    # either may contain aligned prose, policy clauses, or generated tables.
+    # Plain-text uniform dumps retain their separate confident-reject coverage.
     from daecore.admission import cascade as admission_mod
 
     monkeypatch.setattr(
         admission_mod, "_is_data_dump",
-        lambda sample: (True, "line-length uniformity 95% >= 90%"),
+        lambda sample, **_kwargs: (True, "line-length uniformity 95% >= 90%"),
     )
     _write(tmp_path, "docs/dump-like.md", "irrelevant; the sniff is stubbed\n" * 10)
     _write(tmp_path, "ROOT_DUMP.md", "irrelevant; the sniff is stubbed\n" * 10)
 
     report = classify_workspace(tmp_path, embed_fn=None)
 
-    # Under a knowledge root: demoted to unsure -> fail-open admit + flagged,
-    # never a confident reject.
     assert "docs/dump-like.md" not in {v.rel_path for v in report.rejected}
     admitted = {v.rel_path: v for v in report.admitted}
     assert "docs/dump-like.md" in admitted
     assert admitted["docs/dump-like.md"].stage == "fail-open"
     assert "docs/dump-like.md" in {u.rel_path for u in report.unsure}
 
-    # Outside a knowledge root: a genuine uniformity hit still confidently
-    # rejects -- the demotion must not overreach past knowledge roots.
-    assert "ROOT_DUMP.md" in {v.rel_path for v in report.rejected}
+    assert "ROOT_DUMP.md" in admitted
+    assert admitted["ROOT_DUMP.md"].stage == "fail-open"
+    assert "ROOT_DUMP.md" in {u.rel_path for u in report.unsure}
 
 
 # ---------------------------------------------------------------------------
@@ -317,10 +301,6 @@ def test_absent_daecoreignore_is_noop(tmp_path):
 # cascade. Bands reference `ADMIT_HI` / `EXCL_LO` symbolically (they are
 # eval-locked and expected to change).
 
-_KNOW = [1.0, 0.0]   # stub knowledge direction
-_JUNK = [0.0, 1.0]   # stub junk direction (orthonormal to knowledge)
-
-
 def _vec_for_margin(margin: float) -> list[float]:
     """A 2D unit vector whose nearest-exemplar knowledge_sim - junk_sim equals
     `margin` against the orthonormal (_KNOW, _JUNK) stub prototypes. Solves
@@ -328,56 +308,6 @@ def _vec_for_margin(margin: float) -> list[float]:
     clamped = max(-1.0, min(1.0, margin / math.sqrt(2)))
     theta = math.acos(clamped) - math.pi / 4
     return [math.cos(theta), math.sin(theta)]
-
-
-class _MarkerEmbedder:
-    """Deterministic stub: maps a marker substring in a text to a fixed vector.
-
-    Mirrors test_prototypes.py's stub. Called as `embed_fn(texts)` (the
-    ProtoScorer convention) for BOTH the stub prototype set and the file
-    samples, so the full cascade's Stage-2 margin is deterministic without ONNX.
-    Records every call's input texts (`self.calls`) so regression tests can
-    assert embed_fn was (or was NOT) invoked for a given candidate.
-    """
-
-    def __init__(self, mapping: dict[str, list[float]], default: list[float]):
-        self._mapping = mapping
-        self._default = default
-        self.calls: list[list[str]] = []
-
-    def __call__(self, texts):
-        self.calls.append(list(texts))
-        out = []
-        for t in texts:
-            vec = self._default
-            for marker, v in self._mapping.items():
-                if marker in t:
-                    vec = v
-                    break
-            out.append(vec)
-        return np.asarray(out, dtype=np.float64)
-
-
-def _inject_stub_prototypes(monkeypatch):
-    """Replace the in-wheel prototype set with a tiny orthonormal stub set so
-    the marker embedder above yields a controllable margin. Patches the module
-    global `ProtoScorer.__init__` resolves at call time."""
-    from daecore.admission.prototypes import Prototype
-
-    protos = [
-        Prototype(id="k1", archetype="readme", label="knowledge",
-                  source="daecore", content="KNOWMARK exemplar one"),
-        Prototype(id="k2", archetype="runbook", label="knowledge",
-                  source="daecore", content="KNOWMARK exemplar two"),
-        Prototype(id="j1", archetype="lockfile", label="junk",
-                  source="synthetic", content="JUNKMARK exemplar one"),
-        Prototype(id="j2", archetype="pure_data", label="junk",
-                  source="synthetic", content="JUNKMARK exemplar two"),
-    ]
-    monkeypatch.setattr(
-        "daecore.admission.prototypes.load_prototypes", lambda: list(protos),
-    )
-    return protos
 
 
 def _unsure_note(marker: str) -> str:
@@ -692,7 +622,9 @@ def test_format_report_surfaces_flagged_count_and_section():
     report = AdmissionReport(
         root=Path("."),
         admitted=(flagged_verdict, plain_admit),
-        rejected=(FileVerdict("docs/junk.jsonl", "reject", "stage1", "data dump"),),
+        rejected=(FileVerdict(
+            "docs/junk.jsonl", "reject", "stage1", "matched .daecoreignore",
+        ),),
         unsure=(flagged_verdict,),
         walker_excluded=(),
     )
@@ -790,7 +722,9 @@ def test_build_config_groups_by_dir_and_ext_and_pins_excludes():
             FileVerdict("docs/b.jsonl", "admit", "stage1", "x"),
             FileVerdict("README.md", "admit", "stage1", "x"),
         ),
-        rejected=(FileVerdict("docs/junk.jsonl", "reject", "stage1", "dump"),),
+        rejected=(FileVerdict(
+            "docs/junk.jsonl", "reject", "stage1", "matched .daecoreignore",
+        ),),
         unsure=(),
         walker_excluded=(),
     )
@@ -988,8 +922,9 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path):
     """The run_auto_init-deletion footgun guard.
 
     A registered workspace with NO daecore.toml must still index its knowledge
-    docs (convention discovery via the admission cascade), while a junk .jsonl
-    and a knowledge-shaped fixture under eval/ are filtered out.
+    docs (convention discovery via the admission cascade), while an
+    operator-excluded JSONL file and a knowledge-shaped fixture under eval/ are
+    filtered out.
     """
     from daecore.config import load_config
     from daecore.workspace.registry import load_registry, register_workspace
@@ -1002,9 +937,14 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path):
         "section parser to index it as at least one genuine chunk of prose.\n",
         encoding="utf-8",
     )
-    # Junk that must NOT be indexed.
+    # Valid JSONL syntax is not itself junk evidence. Pin this known telemetry
+    # path with the operator-authoritative exclusion mechanism.
     (docs / "telemetry.jsonl").write_text(
         "\n".join(f'{{"ts": {i}, "event": "x"}}' for i in range(40)),
+        encoding="utf-8",
+    )
+    (repo / ".daecoreignore").write_text(
+        "docs/telemetry.jsonl\n",
         encoding="utf-8",
     )
     # Knowledge-shaped fixture under eval/ -- path-rejected at the walker.

@@ -1,0 +1,179 @@
+"""JSONL admission routing and bounded semantic sampling."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from daecore.admission.cascade import classify_workspace
+from tests.admission._support import (
+    _JUNK,
+    _KNOW,
+    _inject_stub_prototypes,
+    _MarkerEmbedder,
+    _write,
+)
+
+
+def test_jsonl_telemetry_requires_semantic_stage2_evidence(tmp_path, monkeypatch):
+    _inject_stub_prototypes(monkeypatch)
+    body = "\n".join(
+        json.dumps({
+            "ts": i,
+            "event": "JUNK_JSONL click",
+            "user": f"u{i}",
+        })
+        for i in range(40)
+    )
+    _write(tmp_path, "docs/events.jsonl", body)
+    embedder = _MarkerEmbedder(
+        {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK, "JUNK_JSONL": _JUNK},
+        default=_KNOW,
+    )
+
+    report = classify_workspace(tmp_path, embed_fn=embedder)
+
+    rejected = {verdict.rel_path: verdict for verdict in report.rejected}
+    assert rejected["docs/events.jsonl"].stage == "stage2"
+    assert any(
+        "event: JUNK_JSONL click" in sample
+        for call in embedder.calls
+        for sample in call
+    ), "Stage 2 must receive semantic field/value text, not raw JSON syntax"
+
+
+def test_valid_knowledge_jsonl_density_routes_to_stage2(tmp_path, monkeypatch):
+    _inject_stub_prototypes(monkeypatch)
+    body = "\n".join(
+        json.dumps({
+            "question": f"How should retry policy {i} behave?",
+            "answer": "KNOWLEDGE_JSONL use bounded backoff with jitter",
+        })
+        for i in range(40)
+    )
+    _write(tmp_path, "docs/retry_knowledge.jsonl", body)
+    embedder = _MarkerEmbedder(
+        {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK, "KNOWLEDGE_JSONL": _KNOW},
+        default=_JUNK,
+    )
+
+    report = classify_workspace(tmp_path, embed_fn=embedder)
+
+    verdict = {item.rel_path: item for item in report.admitted}[
+        "docs/retry_knowledge.jsonl"
+    ]
+    assert verdict.stage == "stage2"
+    assert verdict.verdict == "admit"
+
+
+def test_json_object_density_remains_a_dump_signal_for_plain_text(tmp_path):
+    body = "\n".join(
+        json.dumps({"ts": i, "event": "generated"})
+        for i in range(40)
+    )
+    _write(tmp_path, "records.txt", body)
+
+    report = classify_workspace(tmp_path, embed_fn=None)
+
+    verdict = {item.rel_path: item for item in report.rejected}["records.txt"]
+    assert verdict.stage == "stage1"
+    assert "json-per-line density" in verdict.reason
+
+
+def test_daecoreignore_precedes_dense_jsonl_stage2_routing(tmp_path):
+    _write(tmp_path, ".daecoreignore", "docs/ignored.jsonl\n")
+    _write(
+        tmp_path,
+        "docs/ignored.jsonl",
+        "\n".join(
+            json.dumps({"question": f"q{i}", "answer": "operator excluded"})
+            for i in range(20)
+        ),
+    )
+
+    def unexpected_embed(_texts):
+        pytest.fail("an ignored file must never reach Stage 2")
+
+    report = classify_workspace(tmp_path, embed_fn=unexpected_embed)
+
+    verdict = {item.rel_path: item for item in report.rejected}[
+        "docs/ignored.jsonl"
+    ]
+    assert verdict.stage == "stage1"
+    assert ".daecoreignore" in verdict.reason
+
+
+def test_jsonl_admission_sample_uses_complete_records_from_three_regions(tmp_path):
+    from daecore.admission.cascade import (
+        ADMISSION_SAMPLE_MAX_CHARS,
+        _JsonlAdmissionSampler,
+        _read_admission_sample,
+        _snapshot_candidate,
+    )
+    from daecore.auto_init.walker import Candidate
+
+    records = [
+        {
+            "marker": f"RECORD_{i:02d}",
+            "payload": f"VALUE_{i:02d}_" + ("x" * (260 + (i % 5) * 137)),
+            "guidance": "Keep the complete record boundary for admission.",
+        }
+        for i in range(16)
+    ]
+    path = _write(
+        tmp_path,
+        "records.jsonl",
+        "\n".join(json.dumps(record) for record in records) + "\n",
+    )
+    raw = path.read_bytes()
+    raw_lines = raw.splitlines(keepends=True)
+    targets = (0, len(raw) // 2, (len(raw) * 3) // 4)
+    expected_markers: list[str] = []
+    for target in targets:
+        cursor = 0
+        for raw_line in raw_lines:
+            cursor += len(raw_line)
+            if target < cursor:
+                expected_markers.append(json.loads(raw_line)["marker"])
+                break
+
+    fallback_sample = _read_admission_sample(path)
+    chunked_sampler = _JsonlAdmissionSampler(len(raw), ADMISSION_SAMPLE_MAX_CHARS)
+    for offset in range(0, len(raw), 37):
+        chunked_sampler.feed(raw[offset:offset + 37])
+    snapshot = _snapshot_candidate(
+        Candidate(path, path.name, len(raw)),
+        destination=None,
+    )
+
+    assert fallback_sample is not None
+    assert chunked_sampler.finish() == fallback_sample
+    assert snapshot.snapshot_admission_sample == fallback_sample
+    assert len(set(expected_markers)) == 3
+    assert len(fallback_sample) <= ADMISSION_SAMPLE_MAX_CHARS
+    for marker in expected_markers:
+        assert f"marker: {marker}" in fallback_sample
+    assert '{"marker"' not in fallback_sample
+
+
+def test_jsonl_admission_sample_skips_oversized_record_without_fragmenting(tmp_path):
+    from daecore.admission.cascade import (
+        JSONL_ADMISSION_RECORD_MAX_BYTES,
+        _read_admission_sample,
+    )
+
+    oversized = json.dumps({
+        "marker": "OVERSIZED_RECORD",
+        "payload": "x" * (JSONL_ADMISSION_RECORD_MAX_BYTES + 100),
+    })
+    recovery = json.dumps({
+        "marker": "RECOVERY_RECORD",
+        "answer": "Use a later complete record instead of a byte fragment.",
+    })
+    path = _write(tmp_path, "oversized.jsonl", f"{oversized}\n{recovery}\n")
+
+    sample = _read_admission_sample(path)
+
+    assert sample is not None
+    assert "marker: RECOVERY_RECORD" in sample
+    assert "OVERSIZED_RECORD" not in sample

@@ -13,7 +13,6 @@ in the same commit, deliberately. The table is also checked in the reverse
 direction — an ``ALLOWED`` entry with no live edge must be removed, so the
 contract can never drift into aspiration.
 """
-
 from __future__ import annotations
 
 import ast
@@ -22,8 +21,7 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "daecore"
 
-# Root modules with zero daecore imports of their own. Importing a leaf
-# creates no layering risk, so leaves are excluded from the edge table.
+# Root modules with zero daecore imports; leaves stay out of the edge table.
 ROOT_LEAVES = {
     "_atomic_file",
     "_branding",
@@ -31,6 +29,8 @@ ROOT_LEAVES = {
     "_integrity",
     "_version",
     "envconf",
+    "filesystem_walk",
+    "json_records",
     "paths",
     "schema_versions",
     "sqlite_identity",

@@ -79,10 +79,10 @@ def test_contracted_and_unstable_are_disjoint():
     assert not (machine.CONTRACTED & machine.UNSTABLE)
 
 
-def test_all_seven_operational_surfaces_are_contracted():
+def test_all_operational_surfaces_are_contracted():
     assert machine.CONTRACTED == {
         'status', 'doctor', 'reconcile', 'update',
-        'runtime versions', 'discover', 'report info',
+        'runtime versions', 'discover', 'report info', 'report ingestion',
     }
 
 

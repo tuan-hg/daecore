@@ -26,18 +26,20 @@ import sys
 
 from tests.architecture import _census
 
-# Top-level distributions that are optional extras: absent under CI's
-# [dev,lora] install (scipy ships via [eval]); strict when installed locally.
+# Optional top-level extras absent from CI's [dev,lora] install.
 KNOWN_OPTIONAL_TOPLEVEL = frozenset({'scipy'})
 
 # Auto section: derivable full-path literals (kept exactly equal to the live
 # harvest so drift is loud).
 AUTO_PROVENANCE_REGISTER = frozenset({
-    'src/daecore/admission.py',
+    'src/daecore/admission/cascade.py',
     'src/daecore/admission/prototypes.py',
+    'src/daecore/auto_init/walker.py',
     'src/daecore/config/__init__.py',
     'src/daecore/config/loader.py',
     'src/daecore/config/schema.py',
+    'src/daecore/filesystem_walk.py',
+    'src/daecore/json_records.py',
     'src/daecore/parsers/__init__.py',
     'src/daecore/parsers/auto.py',
     'src/daecore/parsers/builtin.py',
@@ -60,8 +62,6 @@ MANUAL_PROVENANCE_REGISTER = frozenset({
 })
 
 PROVENANCE_REGISTER = AUTO_PROVENANCE_REGISTER | MANUAL_PROVENANCE_REGISTER
-
-
 def test_provenance_register_is_current():
     derived = _census.harvest_provenance_path_literals()
     assert derived == AUTO_PROVENANCE_REGISTER, (

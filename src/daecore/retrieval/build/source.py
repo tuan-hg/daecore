@@ -61,6 +61,7 @@ def iter_workspace_chunk_windows(
     enrich: bool,
     max_groups: int,
     projector=None,
+    on_parsed=None,
 ):
     """Parse the frozen source plan one file at a time."""
     from daecore.parsers import source_text_overrides
@@ -76,9 +77,12 @@ def iter_workspace_chunk_windows(
         for source in config.sources:
             is_auto = getattr(source, "parser", None) == "auto"
             if is_auto and not include_auto:
+                if on_parsed is not None:
+                    for path in _planned_paths(config, source):
+                        on_parsed(source, path, None, [])
                 continue
             for path in _planned_paths(config, source):
-                chunks, _outcome = ix._parse_source_path(
+                chunks, outcome = ix._parse_source_path(
                     source, path, config.repo_root,
                 )
                 if is_auto:
@@ -94,6 +98,8 @@ def iter_workspace_chunk_windows(
                     for chunk in chunks:
                         chunk["workspace_id"] = workspace_id
                     projector.project_source(chunks, source)
+                if on_parsed is not None:
+                    on_parsed(source, path, outcome, chunks)
                 yield from logical_windows(chunks, max_groups=max_groups)
 
 

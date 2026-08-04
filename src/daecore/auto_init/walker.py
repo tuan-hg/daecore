@@ -1,18 +1,9 @@
-"""Filesystem discovery for convention-based corpus discovery.
+"""Convention-based corpus discovery.
 
-Walks the repo looking for markdown files worth indexing. The corpus-admission
-cascade downstream (`daecore.admission`) decides knowledge-vs-junk per file;
-the walker's only job is finding plausibly-indexable markdown without dragging
-in build artifacts, vendored deps, or rotation logs.
-
-Discovery rules:
-  - `docs/` if present (recursive)
-  - root-level `*.md` files (README, CHANGELOG, CONTRIBUTING, etc.)
-  - any directory containing ≥3 `.md` files within 2 levels of repo root
-    (catches `notes/`, `wiki/`, `journal/`, `adr/`)
-  - skip directory list (POSIX names): see DEFAULT_SKIP_DIRS
-  - depth cap: 6 directory levels under repo_root
-  - very large CHANGELOG.md (>100 KB) treated as rotation artifact
+The walker identifies supported files while the admission cascade decides
+whether their content is useful knowledge.  Traversal is bounded and reports
+whether enumeration completed; an incomplete walk may be inspected, but it is
+never authoritative for index publication.
 """
 from __future__ import annotations
 
@@ -20,8 +11,18 @@ import hashlib
 import os
 import tempfile
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+
+from daecore.filesystem_walk import (
+    TraversalLimits,
+    TraversalReport,
+    logical_path,
+    logical_relative_path,
+    resolved_logical_path,
+    usable_path,
+    walk_files,
+)
 
 
 def _sha256_file(path: Path | str) -> str:
@@ -70,12 +71,9 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     # docs-like but aren't load-bearing for retrieval.
     'templates',
     'fixtures',
-    # Knowledge-SHAPED test inputs live under these. A fixture markdown that
-    # is byte-identical to a real lesson log would clear the Stage-2
-    # embedding gate (the centroid can't tell a real doc from a content-
-    # identical fake) -- so they are rejected here BY PATH at Stage-1,
-    # before the embedding gate ever sees them. This is the documented
-    # closure of the separation probe's only blind spot.
+    # Test and evaluation inputs can be byte-identical to real documents, so a
+    # content classifier cannot distinguish them. Exclude these trees by path
+    # before admission evaluates their contents.
     'eval',
     'tests',
     'test',
@@ -84,8 +82,8 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     '.hg',
     '.bzr',
     '.jj',
-    # Tool-generated working COPIES of the tree — the same blind spot as the
-    # block above, and equally undecidable for a content gate. A mutation
+    # Tool-generated working copies of the tree are equally undecidable for a
+    # content gate. A mutation
     # sandbox (`.stryker-tmp/sandbox-*/`) holds a full copy of the repository,
     # editor local-history keeps a timestamped copy of every edited file, and
     # coverage HTML embeds whole annotated sources. Their markdown IS the real
@@ -141,11 +139,6 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     'storybook-static',
 })
 
-# Cap on directory levels under repo_root the walker will descend.
-# 6 covers `docs/foo/bar/baz/qux/file.md`; deeper means a monorepo or
-# unusual layout that should be configured manually.
-WALK_DEPTH_CAP: int = 6
-
 # CHANGELOG files larger than this are treated as rotation artifacts —
 # their size hurts retrieval (tons of low-signal "bumped X to Y" lines)
 # and they're rarely the docs an agent recalls. User can re-include one
@@ -170,7 +163,7 @@ ExcludeReason = str
 
 @dataclass(frozen=True)
 class Candidate:
-    """One markdown file the walker considers worth indexing."""
+    """One convention-supported file considered for admission."""
     path: Path                 # absolute, resolved
     rel_path: str              # POSIX, repo-root-relative
     size_bytes: int
@@ -207,6 +200,11 @@ class DiscoveryInventory:
     ignore_sha256: str | None
     complete: bool = True
     error: str | None = None
+    # Traversal counters are diagnostic receipt data, not candidate-set
+    # identity. A new non-candidate file may change these counters without
+    # changing any bytes admission evaluated.
+    directories_seen: int = field(default=0, compare=False)
+    files_seen: int = field(default=0, compare=False)
 
 
 class DiscoveryContentSnapshotStore:
@@ -248,7 +246,7 @@ class DiscoveryContentSnapshotStore:
             for item in manifest['files']
         }
         store._original_paths = {
-            str(item['key']): Path(str(item['original_path']))
+            str(item['key']): usable_path(Path(str(item['original_path'])))
             for item in manifest['files']
         }
         store._source_plan = {
@@ -274,8 +272,8 @@ class DiscoveryContentSnapshotStore:
     @staticmethod
     def source_key(repo_root: Path, source_path: Path) -> str:
         """Return a stable key for an in-repo or explicitly external path."""
-        root = Path(os.path.realpath(str(repo_root.resolve())))
-        absolute = Path(os.path.realpath(str(source_path.resolve())))
+        root = resolved_logical_path(repo_root)
+        absolute = resolved_logical_path(source_path)
         try:
             return absolute.relative_to(root).as_posix()
         except ValueError:
@@ -304,11 +302,13 @@ class DiscoveryContentSnapshotStore:
         self._paths[normalized] = snapshot_path
         self._hashes[normalized] = sha256
         if original_path is not None:
-            self._original_paths[normalized] = original_path.resolve()
+            self._original_paths[normalized] = usable_path(
+                resolved_logical_path(original_path)
+            )
 
     def _capture_source(self, repo_root: Path, source_path: Path) -> str:
         """Add one declared source that the convention walker did not copy."""
-        absolute = source_path.resolve()
+        absolute = usable_path(resolved_logical_path(source_path))
         rel_path = self.source_key(repo_root, absolute)
         self._original_paths[rel_path] = absolute
         if rel_path in self._paths:
@@ -390,9 +390,9 @@ class DiscoveryContentSnapshotStore:
             raise RuntimeError('discovery content snapshot store is closed')
         if self._source_plan is None:
             raise RuntimeError('discovery source plan is unavailable')
-        root = repo_root.resolve()
+        root = resolved_logical_path(repo_root)
         return tuple(
-            self._original_paths.get(rel_path, root / rel_path)
+            self._original_paths.get(rel_path, usable_path(root / rel_path))
             for rel_path in self._source_plan[source_name]
         )
 
@@ -400,9 +400,12 @@ class DiscoveryContentSnapshotStore:
         """Map original absolute paths to their immutable snapshot copies."""
         if self._closed:
             return {}
-        root = repo_root.resolve()
+        root = resolved_logical_path(repo_root)
         return {
-            self._original_paths.get(rel_path, (root / rel_path).resolve()): snapshot_path
+            self._original_paths.get(
+                rel_path,
+                usable_path(resolved_logical_path(root / rel_path)),
+            ): snapshot_path
             for rel_path, snapshot_path in self._paths.items()
         }
 
@@ -425,7 +428,9 @@ class DiscoveryContentSnapshotStore:
                 'key': key,
                 'snapshot': name,
                 'sha256': self._hashes[key],
-                'original_path': str(self._original_paths.get(key, key)),
+                'original_path': str(logical_path(
+                    self._original_paths.get(key, key)
+                )),
             })
         return {
             'files': files,
@@ -446,9 +451,13 @@ class DiscoveryContentSnapshotStore:
         """Return the frozen copy for a source path, when the walker saw it."""
         if self._closed:
             return None
-        root = repo_root.resolve()
+        root = resolved_logical_path(repo_root)
         candidate = Path(source_path)
-        absolute = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
+        absolute = (
+            usable_path(resolved_logical_path(candidate))
+            if candidate.is_absolute()
+            else usable_path(resolved_logical_path(root / candidate))
+        )
         rel_path = self.source_key(root, absolute)
         return self._paths.get(rel_path)
 
@@ -474,7 +483,7 @@ def fingerprint_discovery_candidates(
     candidate or ignore file makes the snapshot incomplete rather than
     silently omitting an input.
     """
-    root = repo_root.resolve()
+    root = resolved_logical_path(repo_root)
     fingerprints: list[CandidateFingerprint] = []
     try:
         for candidate in candidates:
@@ -482,7 +491,7 @@ def fingerprint_discovery_candidates(
                 rel_path=str(candidate.rel_path).replace('\\', '/'),
                 sha256=_sha256_file(candidate.path),
             ))
-        ignore_path = root / '.daecoreignore'
+        ignore_path = usable_path(root / '.daecoreignore')
         ignore_sha256 = (
             _sha256_file(ignore_path)
             if ignore_path.is_file()
@@ -503,160 +512,70 @@ def fingerprint_discovery_candidates(
 
 def capture_discovery_inventory(repo_root: Path) -> DiscoveryInventory:
     """Run a fresh walker pass and fingerprint every resulting candidate."""
-    candidates, _excluded = discover_candidates(repo_root)
-    return fingerprint_discovery_candidates(repo_root, candidates)
+    candidates, _excluded, traversal = discover_candidates_with_report(repo_root)
+    inventory = fingerprint_discovery_candidates(repo_root, candidates)
+    return replace(
+        inventory,
+        complete=inventory.complete and traversal.complete,
+        error=inventory.error or traversal.error,
+        directories_seen=traversal.directories_seen,
+        files_seen=traversal.files_seen,
+    )
 
 
 def discover_candidates(
     repo_root: Path,
     *,
     extra_skip_dirs: Iterable[str] = (),
-    extra_skip_globs: Iterable[str] = (),
 ) -> tuple[list[Candidate], list[ExcludedPath]]:
     """Walk `repo_root` and return (candidates, excluded).
 
     `extra_skip_dirs` extends the default skip-dir set; useful for
-    repo-local conventions (e.g. a `_archive/` folder). `extra_skip_globs`
-    is reserved for future use — currently unused by the walker, but
-    accepted so the signature is stable when `.gitignore` co-detection
-    lands in v0.3.
+    repo-local conventions (e.g. a `_archive/` folder).
     """
-    repo_root = repo_root.resolve()
-    skip_dirs = DEFAULT_SKIP_DIRS | frozenset(extra_skip_dirs)
-    candidates: list[Candidate] = []
-    excluded: list[ExcludedPath] = []
-    seen_paths: set[str] = set()
-
-    # Walk the repo root recursively. `_walk_root` already descends into
-    # every non-skip subdirectory (`docs/`, `notes/`, `adr/`, ...) up to
-    # WALK_DEPTH_CAP, so a single root suffices -- the old per-directory
-    # walk-root "promotion" loop was a dead no-op (it appended nothing).
-    _walk_root(
-        root=repo_root,
-        repo_root=repo_root,
-        skip_dirs=skip_dirs,
-        candidates=candidates,
-        excluded=excluded,
-        seen=seen_paths,
+    candidates, excluded, _report = discover_candidates_with_report(
+        repo_root,
+        extra_skip_dirs=extra_skip_dirs,
     )
-
-    # Sort by rel_path so output is deterministic across OSes.
-    candidates.sort(key=lambda c: c.rel_path)
-    excluded.sort(key=lambda e: e.rel_path)
     return candidates, excluded
 
 
-def _walk_root(
+def discover_candidates_with_report(
+    repo_root: Path,
     *,
-    root: Path,
-    repo_root: Path,
-    skip_dirs: frozenset[str],
-    candidates: list[Candidate],
-    excluded: list[ExcludedPath],
-    seen: set[str],
-) -> None:
-    """Recursively walk `root`, populating candidates + excluded.
+    extra_skip_dirs: Iterable[str] = (),
+    limits: TraversalLimits | None = None,
+) -> tuple[list[Candidate], list[ExcludedPath], TraversalReport]:
+    """Discover candidates and retain the traversal completeness receipt."""
 
-    Honors WALK_DEPTH_CAP relative to repo_root. Skip-dir matches at any
-    level halt descent into that subtree.
-    """
-    for path, depth in _iter_dir(root, repo_root, skip_dirs, excluded):
-        if depth > WALK_DEPTH_CAP:
-            try:
-                rel = path.resolve().relative_to(repo_root).as_posix()
-            except ValueError:
-                rel = str(path)
-            excluded.append(ExcludedPath(
-                rel_path=rel,
-                reason=f'depth {depth} exceeds cap {WALK_DEPTH_CAP}',
-            ))
+    repo_root = resolved_logical_path(repo_root)
+    traversal = walk_files(
+        repo_root,
+        recursive=True,
+        skip_dirs=DEFAULT_SKIP_DIRS | frozenset(extra_skip_dirs),
+        containment_root=repo_root,
+        limits=limits,
+    )
+    candidates: list[Candidate] = []
+    excluded = [
+        ExcludedPath(rel_path=issue.rel_path, reason=issue.reason)
+        for issue in traversal.report.issues
+    ]
+    for item in traversal.files:
+        if item.path.suffix.lower() not in INDEXABLE_SUFFIXES:
             continue
+        candidate = _consider_md_file(
+            item.path,
+            repo_root,
+            excluded,
+        )
+        if candidate is not None:
+            candidates.append(candidate)
 
-        if path.is_file() and path.suffix.lower() in INDEXABLE_SUFFIXES:
-            identity = _path_identity(path)
-            if identity in seen:
-                continue
-            seen.add(identity)
-            candidate = _consider_md_file(path, repo_root, excluded)
-            if candidate is not None:
-                candidates.append(candidate)
-
-
-def _iter_dir(
-    root: Path,
-    repo_root: Path,
-    skip_dirs: frozenset[str],
-    excluded: list[ExcludedPath],
-):
-    """Yield (path, depth) pairs for files under `root`, pruning skip-dirs.
-
-    `depth` is measured from repo_root, not `root`, so the depth cap
-    behaves consistently regardless of which walk-root produced the item.
-    """
-    repo_root_resolved = repo_root.resolve()
-    stack: list[tuple[Path, int]] = [(root, _depth_under(root, repo_root_resolved))]
-    visited_dirs: set[str] = set()
-    while stack:
-        current, depth = stack.pop()
-        if depth > WALK_DEPTH_CAP:
-            try:
-                rel = current.resolve().relative_to(repo_root_resolved).as_posix()
-            except ValueError:
-                rel = str(current)
-            excluded.append(ExcludedPath(
-                rel_path=rel,
-                reason=f'depth {depth} exceeds cap {WALK_DEPTH_CAP}',
-            ))
-            continue
-        identity = _path_identity(current)
-        if identity in visited_dirs:
-            continue
-        visited_dirs.add(identity)
-        try:
-            entries = list(current.iterdir())
-        except (PermissionError, OSError) as e:
-            try:
-                rel = current.resolve().relative_to(repo_root_resolved).as_posix()
-            except ValueError:
-                rel = str(current)
-            excluded.append(ExcludedPath(
-                rel_path=rel,
-                reason=f'unreadable: {type(e).__name__}',
-            ))
-            continue
-        for entry in entries:
-            if entry.is_dir():
-                if entry.name in skip_dirs:
-                    try:
-                        rel = entry.resolve().relative_to(repo_root_resolved).as_posix()
-                    except ValueError:
-                        rel = entry.name
-                    excluded.append(ExcludedPath(
-                        rel_path=rel,
-                        reason=f'matched skip-dir {entry.name!r}',
-                    ))
-                    continue
-                stack.append((entry, depth + 1))
-            else:
-                yield entry, depth
-
-
-def _path_identity(path: Path) -> str:
-    """Return one case-normalized identity across aliases and junctions."""
-    try:
-        resolved = path.resolve()
-    except OSError:
-        resolved = path.absolute()
-    return os.path.normcase(str(resolved))
-
-
-def _depth_under(path: Path, root: Path) -> int:
-    """Levels of `path` below `root`. Equal paths → 0."""
-    try:
-        rel = path.resolve().relative_to(root)
-    except ValueError:
-        return 0
-    return len(rel.parts)
+    # Sort by rel_path so output is deterministic across OSes.
+    candidates.sort(key=lambda c: c.rel_path)
+    excluded.sort(key=lambda e: (e.rel_path, e.reason))
+    return candidates, excluded, traversal.report
 
 
 def _consider_md_file(
@@ -664,14 +583,14 @@ def _consider_md_file(
     repo_root: Path,
     excluded: list[ExcludedPath],
 ) -> Candidate | None:
-    """Decide whether one `.md` file becomes a candidate."""
+    """Decide whether one convention-supported file becomes a candidate."""
     try:
-        rel_path = path.resolve().relative_to(repo_root.resolve()).as_posix()
-    except ValueError:
+        resolved_rel_path = logical_relative_path(path, repo_root)
+    except (OSError, ValueError):
         # File resolved outside repo_root (junction/symlink). Drop it
         # rather than index a path that resolves outside repo_root.
         excluded.append(ExcludedPath(
-            rel_path=str(path),
+            rel_path=str(path).replace('\\', '/'),
             reason='resolves outside repo_root (symlink/junction)',
         ))
         return None
@@ -680,7 +599,7 @@ def _consider_md_file(
         size = path.stat().st_size
     except OSError as e:
         excluded.append(ExcludedPath(
-            rel_path=rel_path,
+            rel_path=resolved_rel_path,
             reason=f'stat failed: {type(e).__name__}',
         ))
         return None
@@ -690,7 +609,7 @@ def _consider_md_file(
     # build time and retrieval relevance.
     if path.name.upper() == 'CHANGELOG.MD' and size > LARGE_CHANGELOG_BYTES:
         excluded.append(ExcludedPath(
-            rel_path=rel_path,
+            rel_path=resolved_rel_path,
             reason=f'CHANGELOG.md too large ({size:,} bytes; cap {LARGE_CHANGELOG_BYTES:,})',
         ))
         return None
@@ -698,9 +617,13 @@ def _consider_md_file(
     # Empty files contribute nothing to retrieval. Quietly drop.
     if size == 0:
         excluded.append(ExcludedPath(
-            rel_path=rel_path,
+            rel_path=resolved_rel_path,
             reason='empty file',
         ))
         return None
 
-    return Candidate(path=path.resolve(), rel_path=rel_path, size_bytes=size)
+    return Candidate(
+        path=usable_path(path),
+        rel_path=resolved_rel_path,
+        size_bytes=size,
+    )

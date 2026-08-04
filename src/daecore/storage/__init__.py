@@ -66,6 +66,22 @@ from daecore.storage.connections import (  # noqa: F401
     open_db_readonly,
     snapshot_index_copy,
 )
+from daecore.storage.ingestion_reports import (  # noqa: F401
+    INGESTION_REPORT_SCHEMA,
+    IngestionReportEntry,
+    IngestionReportIntegrityError,
+    IngestionReportSummary,
+    begin_ingestion_report,
+    delete_ingestion_entries_for_path,
+    finalize_ingestion_report,
+    read_ingestion_report_entries,
+    read_ingestion_report_summaries,
+    read_ingestion_report_workspace_ids_for_path,
+    refresh_ingestion_report_header,
+    upsert_ingestion_entries,
+    verify_ingestion_report,
+    verify_ingestion_report_summary,
+)
 from daecore.storage.model_policy import (  # noqa: F401
     _DIM_BY_MODEL_PREFIX,
     ALLOWED_EMBEDDER_MODELS,
@@ -100,6 +116,9 @@ from daecore.storage.profiles import (  # noqa: F401
 )
 from daecore.storage.schema import (  # noqa: F401
     CHUNK_COLUMNS,
+    INGESTION_REPORT_ENTRIES_DDL,
+    INGESTION_REPORT_PATH_INDEX_DDL,
+    INGESTION_REPORTS_DDL,
     PROJECTION_IDENTITY_SCHEMA,
     SCHEMA_VERSION,
     chunks_ddl,

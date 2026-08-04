@@ -8,6 +8,7 @@ already produced an embedding under the current model are reused verbatim.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import logging
 import re
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from daecore import envconf, storage
 from daecore.config import Config
+from daecore.filesystem_walk import logical_relative_path, resolved_logical_path
 from daecore.inference import residency
 from daecore.inference.accelerator import probe_memory_snapshot
 from daecore.inference.providers import (
@@ -52,6 +54,7 @@ from daecore.retrieval.workspace_resolution import (
     _workspace_config_from_manifest,  # noqa: F401 — called via indexer
     _ws_source_manifest_key,
 )
+from daecore.storage.schema import canonical_json
 from daecore.term import Progress
 from daecore.term import task as _term_task
 
@@ -102,6 +105,23 @@ def _discovery_inventory_payload(snapshot) -> dict:
             for item in snapshot.candidates
         ],
         'ignore_sha256': snapshot.ignore_sha256,
+        'directories_seen': int(snapshot.directories_seen),
+        'files_seen': int(snapshot.files_seen),
+        **({'error': snapshot.error} if snapshot.error else {}),
+    }
+
+
+def _discovery_inventory_identity_payload(snapshot) -> dict:
+    """Serialize only facts that identify admission's candidate snapshot."""
+
+    return {
+        'schema_version': _DISCOVERY_INVENTORY_SCHEMA,
+        'complete': bool(snapshot.complete),
+        'candidates': [
+            {'path': item.rel_path, 'sha256': item.sha256}
+            for item in snapshot.candidates
+        ],
+        'ignore_sha256': snapshot.ignore_sha256,
         **({'error': snapshot.error} if snapshot.error else {}),
     }
 
@@ -115,6 +135,8 @@ def _frozen_discovery_inventory(config: Config) -> dict:
             'complete': False,
             'candidates': [],
             'ignore_sha256': None,
+            'directories_seen': 0,
+            'files_seen': 0,
             'error': 'AdmissionSnapshotUnavailable',
         }
     return _discovery_inventory_payload(frozen)
@@ -974,7 +996,7 @@ class _BuildEmbedderLease:
             gc.collect()
 
 
-def _collect_chunks(config: Config) -> list[dict]:
+def _collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
     """Walk every [[sources]] entry and return the flat chunk list.
 
     Chunks from auto-parser sources are scanned for injection patterns.
@@ -1005,11 +1027,19 @@ def _collect_chunks(config: Config) -> list[dict]:
         if snapshot_store is not None
         else {}
     )
+    if any(getattr(source, 'parser', None) == 'auto' for source in config.sources):
+        _scan_and_filter_auto_chunks([])
     with source_text_overrides(source_overrides):
         for source in config.sources:
-            chunks = _collect_source_chunks(config, source)
-            if getattr(source, 'parser', None) == 'auto':
-                chunks = _scan_and_filter_auto_chunks(chunks)
+            chunks = (
+                _collect_source_chunks(config, source)
+                if on_parsed is None
+                else _collect_source_chunks(
+                    config,
+                    source,
+                    on_parsed=on_parsed,
+                )
+            )
             raw.extend(chunks)
     return raw
 
@@ -1057,7 +1087,358 @@ def _parse_source_path(source, path: Path, repo_root: Path):
     return list(outcome.chunks), outcome
 
 
-def _collect_source_chunks(config: Config, source) -> list[dict]:
+def _ingestion_report_header(config: Config) -> dict[str, object]:
+    """Build the content-free header for one workspace ingestion report."""
+
+    manifest = _sources_to_manifest_data(config.sources)
+    source_manifest_sha256 = hashlib.sha256(
+        canonical_json(manifest).encode("utf-8")
+    ).hexdigest()
+    report = getattr(config, "admission_report", None)
+    inventory = getattr(config, "discovery_inventory", None) or getattr(
+        report,
+        "discovery_inventory",
+        None,
+    )
+    if inventory is None:
+        admission_snapshot_sha256 = None
+        ignore_sha256 = None
+        snapshot_required = bool(
+            getattr(config, "discovery_snapshot_required", False)
+            or report is not None
+            or any(source.origin == "discovered" for source in config.sources)
+        )
+        enumeration_complete = not snapshot_required
+        enumeration_error = (
+            "AdmissionSnapshotUnavailable" if snapshot_required else None
+        )
+        directories_seen = 0
+        files_seen = 0
+    else:
+        payload = _discovery_inventory_identity_payload(inventory)
+        admission_snapshot_sha256 = hashlib.sha256(
+            canonical_json(payload).encode("utf-8")
+        ).hexdigest()
+        ignore_sha256 = inventory.ignore_sha256
+        enumeration_complete = bool(inventory.complete)
+        enumeration_error = inventory.error
+        directories_seen = int(inventory.directories_seen)
+        files_seen = int(inventory.files_seen)
+    return {
+        "workspace_id": config.workspace_id or "",
+        "admission_snapshot_sha256": admission_snapshot_sha256,
+        "ignore_sha256": ignore_sha256,
+        "source_manifest_sha256": source_manifest_sha256,
+        "enumeration_complete": enumeration_complete,
+        "enumeration_error": enumeration_error,
+        "directories_seen": directories_seen,
+        "files_seen": files_seen,
+        "prototype_fingerprint": getattr(report, "prototype_fingerprint", None),
+        "embedder_fingerprint": getattr(
+            report,
+            "embedder_fingerprint",
+            config.embedder_model,
+        ),
+    }
+
+
+def _ingestion_report_seed_entries(config: Config):
+    """Return every discovery decision before parser traversal begins."""
+
+    from daecore.storage.ingestion_reports import IngestionReportEntry
+
+    report = getattr(config, "admission_report", None)
+    if report is None:
+        return []
+    inventory = getattr(report, "discovery_inventory", None)
+    content_hashes = {
+        item.rel_path: item.sha256
+        for item in getattr(inventory, "candidates", ())
+    }
+    discovered_subtypes = {
+        source.origin_subtype
+        for source in config.sources
+        if source.origin == "discovered" and source.origin_subtype is not None
+    }
+    origin_subtype = (
+        next(iter(discovered_subtypes))
+        if len(discovered_subtypes) == 1
+        else ("cascade" if config.discovery.cascade else "convention")
+    )
+    workspace_id = config.workspace_id or ""
+    flagged = {item.rel_path for item in report.unsure}
+    entries = [
+        IngestionReportEntry(
+            workspace_id=workspace_id,
+            entry_kind="admission",
+            source_name="",
+            source_path=verdict.rel_path,
+            origin="discovered",
+            origin_subtype=origin_subtype,
+            verdict=verdict.verdict,
+            stage=verdict.stage,
+            reason=verdict.reason,
+            flagged=verdict.rel_path in flagged,
+            margin=verdict.confidence,
+            input_content_sha256=content_hashes.get(verdict.rel_path),
+        )
+        for verdict in tuple(report.admitted) + tuple(report.rejected)
+    ]
+    entries.extend(
+        IngestionReportEntry(
+            workspace_id=workspace_id,
+            entry_kind="walker",
+            source_name="",
+            source_path=item.rel_path,
+            origin="discovered",
+            origin_subtype=origin_subtype,
+            stage="walker",
+            reason=item.reason,
+        )
+        for item in report.walker_excluded
+    )
+    return sorted(
+        entries,
+        key=lambda item: (item.entry_kind, item.source_name, item.source_path),
+    )
+
+
+def _reconcile_discovered_admission(
+    config: Config,
+    source_path: str,
+    *,
+    present: bool,
+) -> Config:
+    """Reconcile one discovery-owned path against a fresh admission pass.
+
+    Content changes and deletions can be patched into the original receipt.
+    Any unrelated membership, ignore-rule, or policy change still requires a
+    fresh full build.  This keeps publication reconciliation narrow while
+    preserving an exact content-addressed report.
+    """
+
+    from daecore import admission
+
+    previous_report = getattr(config, "admission_report", None)
+    previous_inventory = getattr(previous_report, "discovery_inventory", None)
+    if previous_report is None or previous_inventory is None:
+        raise DiscoveryInputsChangedError(
+            "discovery-owned bytes have no admission receipt; retry the build"
+        )
+
+    model_holder: list = []
+
+    def _embed_fn(texts: list[str]):
+        if not model_holder:
+            model_holder.append(make_embedder(
+                providers=_embedder_providers(),
+                model_id=config.embedder_model,
+            ))
+        return list(model_holder[0].embed(
+            texts,
+            batch_size=EMBED_BATCH_SIZE,
+            parallel=None,
+        ))
+
+    try:
+        current_report = admission.classify_workspace(
+            Path(config.repo_root),
+            embed_fn=_embed_fn,
+            embedder_fingerprint=config.embedder_model,
+            capture_content_snapshot=False,
+        )
+    except Exception as exc:
+        raise DiscoveryInputsChangedError(
+            f"discovery-owned file {source_path!r} could not be re-admitted; "
+            "retry the build"
+        ) from exc
+    finally:
+        model_holder.clear()
+
+    current_inventory = current_report.discovery_inventory
+    if current_inventory is None or not current_inventory.complete:
+        raise DiscoveryInputsChangedError(
+            "discovery enumeration was incomplete during publication "
+            "re-admission; retry the build"
+        )
+    previous_by_path = {
+        item.rel_path: item for item in previous_inventory.candidates
+    }
+    current_by_path = {
+        item.rel_path: item for item in current_inventory.candidates
+    }
+    previous_paths = set(previous_by_path)
+    current_paths = set(current_by_path)
+    allowed_added = (
+        {source_path} if present and source_path not in previous_paths else set()
+    )
+    allowed_removed = (
+        {source_path} if not present and source_path in previous_paths else set()
+    )
+    if (
+        current_paths - previous_paths != allowed_added
+        or previous_paths - current_paths != allowed_removed
+    ):
+        raise DiscoveryInputsChangedError(
+            "unrelated discovery candidate membership changed during "
+            "publication; retry the build"
+        )
+    if previous_inventory.ignore_sha256 != current_inventory.ignore_sha256:
+        raise DiscoveryInputsChangedError(
+            "discovery ignore rules changed during publication; retry the build"
+        )
+    if (
+        previous_report.prototype_fingerprint
+        != current_report.prototype_fingerprint
+        or previous_report.embedder_fingerprint
+        != current_report.embedder_fingerprint
+    ):
+        raise DiscoveryInputsChangedError(
+            "discovery admission policy changed during publication; retry the build"
+        )
+
+    current_verdict = next((
+        verdict
+        for verdict in (*current_report.admitted, *current_report.rejected)
+        if verdict.rel_path == source_path
+    ), None)
+    if present and (
+        current_verdict is None
+        or current_verdict.verdict != "admit"
+        or source_path not in current_by_path
+    ):
+        raise DiscoveryInputsChangedError(
+            f"discovery-owned file {source_path!r} is no longer admissible; "
+            "retry the build"
+        )
+
+    patched_candidates = tuple(sorted(
+        (
+            item
+            for item in previous_inventory.candidates
+            if item.rel_path != source_path
+        ),
+        key=lambda item: item.rel_path,
+    )) + (
+        (current_by_path[source_path],) if present else ()
+    )
+    patched_inventory = dataclasses.replace(
+        previous_inventory,
+        candidates=tuple(sorted(
+            patched_candidates,
+            key=lambda item: item.rel_path,
+        )),
+        directories_seen=current_inventory.directories_seen,
+        files_seen=current_inventory.files_seen,
+    )
+    admitted = sorted(
+        [
+            verdict
+            for verdict in previous_report.admitted
+            if verdict.rel_path != source_path
+        ]
+        + ([current_verdict] if current_verdict is not None else []),
+        key=lambda verdict: verdict.rel_path,
+    )
+    unsure_paths = {verdict.rel_path for verdict in current_report.unsure}
+    unsure = sorted(
+        [
+            verdict
+            for verdict in previous_report.unsure
+            if verdict.rel_path != source_path
+        ]
+        + ([current_verdict] if source_path in unsure_paths else []),
+        key=lambda verdict: verdict.rel_path,
+    )
+    patched_report = dataclasses.replace(
+        previous_report,
+        admitted=tuple(admitted),
+        rejected=tuple(
+            verdict
+            for verdict in previous_report.rejected
+            if verdict.rel_path != source_path
+        ),
+        unsure=tuple(unsure),
+        walker_excluded=tuple(
+            item
+            for item in previous_report.walker_excluded
+            if item.rel_path != source_path
+        ),
+        discovery_inventory=patched_inventory,
+        content_snapshot_store=None,
+    )
+    return dataclasses.replace(
+        config,
+        discovery_inventory=patched_inventory,
+        admission_report=patched_report,
+    )
+
+
+def _ingestion_entries_for_parse(config, source, path, outcome, chunks):
+    """Project one parsed source occurrence into admission and parser rows."""
+
+    from daecore.storage.ingestion_reports import IngestionReportEntry
+
+    workspace_id = config.workspace_id or ""
+    try:
+        source_path = logical_relative_path(path, config.repo_root)
+    except ValueError:
+        source_path = resolved_logical_path(path).as_posix()
+    input_hash = outcome.input_content_hash if outcome is not None else None
+    input_bytes = outcome.input_bytes if outcome is not None else None
+    if outcome is None:
+        from daecore.parsers import resolve_source_path
+
+        try:
+            parser_input = resolve_source_path(path).read_bytes()
+        except OSError:
+            pass
+        else:
+            input_hash = hashlib.sha256(parser_input).hexdigest()
+            input_bytes = len(parser_input)
+    if source.origin == "declared":
+        admission = IngestionReportEntry(
+            workspace_id=workspace_id,
+            entry_kind="admission",
+            source_name=source.name,
+            source_path=source_path,
+            origin=source.origin,
+            origin_subtype=source.origin_subtype,
+            verdict="admit",
+            stage="declared",
+            reason="declared source",
+            input_content_sha256=input_hash,
+        )
+    else:
+        # Discovery decisions are seeded once per candidate with an empty
+        # source name. Parser rows remain source-occurrence-specific so source
+        # overlap is visible without duplicating or inventing admission votes.
+        admission = None
+
+    parser = IngestionReportEntry(
+        workspace_id=workspace_id,
+        entry_kind="parser",
+        source_name=source.name,
+        source_path=source_path,
+        origin=source.origin,
+        origin_subtype=source.origin_subtype,
+        reason=outcome.reason if outcome is not None else "parser was not run",
+        parser_name=source.parser,
+        parser_shape=outcome.verdict.shape if outcome is not None else None,
+        parser_band=outcome.verdict.band if outcome is not None else None,
+        parser_disposition=outcome.disposition if outcome is not None else "unsupported",
+        input_content_sha256=input_hash,
+        input_bytes=input_bytes,
+        records_seen=outcome.records_seen if outcome is not None else 0,
+        records_emitted=outcome.records_emitted if outcome is not None else 0,
+        skipped_records=outcome.skipped_records if outcome is not None else 0,
+        malformed_records=outcome.malformed_records if outcome is not None else 0,
+        chunk_count=len(chunks),
+    )
+    return [entry for entry in (admission, parser) if entry is not None]
+
+
+def _collect_source_chunks(config: Config, source, *, on_parsed=None) -> list[dict]:
     """Parse one source from its frozen membership when a build plan exists."""
     snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
     paths = (
@@ -1074,7 +1455,11 @@ def _collect_source_chunks(config: Config, source) -> list[dict]:
     )
     chunks: list[dict] = []
     for path in paths:
-        parsed, _outcome = _parse_source_path(source, path, config.repo_root)
+        parsed, outcome = _parse_source_path(source, path, config.repo_root)
+        if getattr(source, 'parser', None) == 'auto':
+            parsed = _scan_and_filter_auto_chunks(parsed)
+        if on_parsed is not None:
+            on_parsed(source, path, outcome, parsed)
         chunks.extend(parsed)
     return chunks
 
@@ -1945,6 +2330,7 @@ def delta_update_for_file(
     abs_path: Path,
     *,
     bump_watermark: bool = True,
+    refresh_discovered_admission: bool = False,
 ) -> dict:
     """Apply a chunk-level diff for a single source file.
 
@@ -1966,6 +2352,11 @@ def delta_update_for_file(
     the end so a mid-batch failure leaves the OLD watermark, letting a retry
     re-discover every still-modified file (the chunk/facet writes
     still commit per file regardless — only the watermark is deferred).
+
+    `refresh_discovered_admission` is reserved for the publication reconciler,
+    which supplies a config carrying a freshly approved receipt for this path.
+    Ordinary watcher calls keep the default and therefore cannot inherit a
+    stale admission decision.
 
     Caller responsibility:
       - Hold `_rebuild_lock` to serialize against full rebuilds.
@@ -1990,6 +2381,7 @@ def delta_update_for_file(
 
     parsed_chunks: list[dict] = []
     parse_outcome = None
+    readmission_entries = []
     if file_exists:
         match = _matching_source(config, abs_path)
         if match is None:
@@ -2000,9 +2392,27 @@ def delta_update_for_file(
                 'chunk_count': 0,
             }
         source, source_path_str = match
+        if refresh_discovered_admission:
+            if source.origin != "discovered":
+                raise ValueError(
+                    "only discovery-owned sources carry refreshed admission evidence"
+                )
+            readmission_entries = [
+                entry
+                for entry in _ingestion_report_seed_entries(config)
+                if entry.entry_kind == "admission"
+                and entry.source_path == source_path_str
+            ]
+            if len(readmission_entries) != 1:
+                raise DiscoveryInputsChangedError(
+                    f"changed discovery-owned file {source_path_str!r} has no "
+                    "unique admission evidence; retry the build"
+                )
         parsed_chunks, parse_outcome = _parse_source_path(
             source, abs_path, repo_root,
         )
+        if getattr(source, 'parser', None) == 'auto':
+            parsed_chunks = _scan_and_filter_auto_chunks(parsed_chunks)
         # Per-chunk enrichment (LoRA span classifier) must run on the
         # delta path too — otherwise an edit produces a chunk shape that
         # differs from `build_index`. Sidecar rules are already applied
@@ -2090,6 +2500,19 @@ def delta_update_for_file(
                 "AND source_path = ?",
                 (source_path_str,),
             ).fetchall()
+        if not file_exists and not refresh_discovered_admission:
+            discovered_admission = conn.execute(
+                "SELECT 1 FROM ingestion_report_entries "
+                "WHERE workspace_id = ? AND entry_kind = 'admission' "
+                "AND source_path = ? AND origin = 'discovered' "
+                "AND verdict = 'admit' LIMIT 1",
+                (str(workspace_id or ''), source_path_str),
+            ).fetchone()
+            if discovered_admission is not None:
+                raise storage.IngestionReportIntegrityError(
+                    "a discovery-owned deletion requires fresh admission "
+                    "evidence; run a full refresh"
+                )
         existing_ids = {r['id']: r['rowid'] for r in rows}
         existing_id_set = set(existing_ids)
         # Search/filter-visible projection fields used to decide whether the
@@ -2186,6 +2609,38 @@ def delta_update_for_file(
         cur = conn.cursor()
         cur.execute('BEGIN')
         try:
+            report_workspace_id = str(workspace_id or '')
+            previous_report = storage.verify_ingestion_report_summary(
+                conn,
+                report_workspace_id,
+            )
+            if refresh_discovered_admission:
+                storage.refresh_ingestion_report_header(
+                    conn,
+                    previous_report_sha256=previous_report.report_sha256,
+                    **_ingestion_report_header(config),
+                )
+            if file_exists:
+                storage.upsert_ingestion_entries(
+                    conn,
+                    [
+                        *readmission_entries,
+                        *_ingestion_entries_for_parse(
+                        config,
+                        source,
+                        abs_path,
+                        parse_outcome,
+                        parsed_chunks,
+                        ),
+                    ],
+                )
+            else:
+                storage.delete_ingestion_entries_for_path(
+                    conn,
+                    workspace_id=report_workspace_id,
+                    source_path=source_path_str,
+                    admitted_only=True,
+                )
             for chunk_id_val in to_delete:
                 rowid = existing_ids[chunk_id_val]
                 # FTS5 + vec0 require explicit DELETE-by-rowid; CASCADE
@@ -2263,6 +2718,12 @@ def delta_update_for_file(
                 storage.set_meta(conn, 'indexed_at', str(now_epoch))
                 storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
                 storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+            storage.finalize_ingestion_report(
+                conn,
+                report_workspace_id,
+                changed_paths=(source_path_str,),
+                previous_report_sha256=previous_report.report_sha256,
+            )
             conn.commit()
         except Exception:
             conn.rollback()
@@ -3105,7 +3566,13 @@ def _file_sha256_for_delta(path: Path) -> str | None:
     return digest.hexdigest()
 
 
-def _apply_inventory_delta(pcfg: Config, item, *, index_path: Path):
+def _apply_inventory_delta(
+    pcfg: Config,
+    item,
+    *,
+    index_path: Path,
+    admission_state: dict[str, Config] | None = None,
+):
     """Apply one reconcile delta pinned to *index_path*; report what landed.
 
     The digest sandwich brackets the engine's own read of the file: when the
@@ -3119,17 +3586,53 @@ def _apply_inventory_delta(pcfg: Config, item, *, index_path: Path):
     """
     from daecore.retrieval.build.reconcile import DeltaApplication
 
+    workspace_id = str(getattr(item, "workspace_id", "") or "")
+    effective_config = (
+        admission_state.get(workspace_id, pcfg)
+        if admission_state is not None
+        else pcfg
+    )
     normalized = str(item.normalized_path)
     if normalized.startswith('@absolute:'):
         abs_path = Path(normalized.removeprefix('@absolute:'))
     else:
-        abs_path = Path(pcfg.repo_root) / normalized
+        abs_path = Path(effective_config.repo_root) / normalized
     before = _file_sha256_for_delta(abs_path)
+    delta_config = effective_config
+    refresh_discovered_admission = False
+    if abs_path.is_file():
+        match = _matching_source(effective_config, abs_path)
+        if match is not None and match[0].origin == "discovered":
+            delta_config = _reconcile_discovered_admission(
+                effective_config,
+                match[1],
+                present=True,
+            )
+            refresh_discovered_admission = True
+    else:
+        previous_source = next(
+            (
+                source
+                for source in effective_config.sources
+                if source.name == str(getattr(item, "source_name", "") or "")
+            ),
+            None,
+        )
+        if previous_source is not None and previous_source.origin == "discovered":
+            delta_config = _reconcile_discovered_admission(
+                effective_config,
+                normalized,
+                present=False,
+            )
+            refresh_discovered_admission = True
     result = delta_update_for_file(
-        dataclasses.replace(pcfg, index_path=index_path),
+        dataclasses.replace(delta_config, index_path=index_path),
         abs_path,
         bump_watermark=False,
+        refresh_discovered_admission=refresh_discovered_admission,
     )
+    if admission_state is not None and delta_config is not effective_config:
+        admission_state[workspace_id] = delta_config
     after = _file_sha256_for_delta(abs_path)
     return DeltaApplication(
         action=str(result.get('action') or ''),
@@ -3164,6 +3667,12 @@ def _reconcile_candidate_before_flip(
         record_publication_evidence,
     )
 
+    # Carry the reconciled admission receipt into the post-flip pass.  A file
+    # can change in both publication windows; starting the second window from
+    # the original build receipt would otherwise discard the first window's
+    # newly approved fingerprints.
+    admission_state = resolved_workspace_configs
+
     def _apply_delta(item, change_kind: str):
         pcfg = resolved_workspace_configs.get(item.workspace_id)
         if pcfg is None:
@@ -3176,7 +3685,12 @@ def _reconcile_candidate_before_flip(
         # served generation, while the storage boundary still derives the
         # encryption key from the logical base. A vanished file takes the same
         # function's file-missing delete path.
-        return _apply_inventory_delta(pcfg, item, index_path=target)
+        return _apply_inventory_delta(
+            pcfg,
+            item,
+            index_path=target,
+            admission_state=admission_state,
+        )
 
     conn = storage.open_db(target, encryption_key=target_encryption_key)
     try:
@@ -3221,6 +3735,8 @@ def _post_flip_delta_applier(
     pointer sibling, so it resolves to itself, and the storage boundary still
     derives the encryption key from the logical base.
     """
+    admission_state = dict(resolved_workspace_configs)
+
     def _apply_delta(item, change_kind: str):
         pcfg = resolved_workspace_configs.get(item.workspace_id)
         if pcfg is None:
@@ -3228,7 +3744,12 @@ def _post_flip_delta_applier(
                 f'reconcile observed workspace {item.workspace_id!r}, which this '
                 'publication did not resolve'
             )
-        return _apply_inventory_delta(pcfg, item, index_path=served)
+        return _apply_inventory_delta(
+            pcfg,
+            item,
+            index_path=served,
+            admission_state=admission_state,
+        )
 
     return _apply_delta
 
@@ -4009,6 +4530,8 @@ def build_workspace_index(
     )
     if pcfg is None:
         return build_global_index(config, registry)
+    if pcfg.workspace_id != workspace_id:
+        pcfg = dataclasses.replace(pcfg, workspace_id=workspace_id)
     # Same opt-out the global core reads (~2582): lets an operator force a
     # populated→empty scoped wipe past the fail-closed empty-result guard below.
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
@@ -4019,7 +4542,20 @@ def build_workspace_index(
         try:
             _validate_source_preimages(expected_source_preimages)
             # ScannerUnavailableError propagates fail-closed, as in the full build.
-            raw = _collect_chunks(pcfg)
+            ingestion_entries = []
+
+            def _record_parse(source, path, outcome, chunks):
+                ingestion_entries.extend(
+                    _ingestion_entries_for_parse(
+                        pcfg,
+                        source,
+                        path,
+                        outcome,
+                        chunks,
+                    )
+                )
+
+            raw = _collect_chunks(pcfg, on_parsed=_record_parse)
             raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
             for c in raw:
                 c['workspace_id'] = workspace_id
@@ -4037,6 +4573,7 @@ def build_workspace_index(
                 workspace_id=workspace_id, entry=entry,
                 effective_embedder=effective_embedder, effective_dim=effective_dim,
                 allow_empty=allow_empty,
+                ingestion_entries=ingestion_entries,
                 started_epoch=build_started_epoch,
                 started_micro=build_started_micro,
             )
@@ -4107,6 +4644,7 @@ def _build_workspace_rows_into(
     config: Config, target: Path, pcfg, raw: list[dict], *,
     workspace_id: str, entry, effective_embedder: str, effective_dim: int,
     allow_empty: bool,
+    ingestion_entries=(),
     started_epoch: int | None = None, started_micro: float | None = None,
 ) -> dict:
     """The scoped delete+insert body, run against an uninstalled generation.
@@ -4248,6 +4786,15 @@ def _build_workspace_rows_into(
             cur = conn.cursor()
             cur.execute('BEGIN')
             try:
+                storage.begin_ingestion_report(
+                    conn,
+                    **_ingestion_report_header(pcfg),
+                )
+                storage.upsert_ingestion_entries(
+                    conn,
+                    tuple(_ingestion_report_seed_entries(pcfg))
+                    + tuple(ingestion_entries),
+                )
                 # CORPUS rows only. Memory records are projected into `chunks`
                 # carrying their ORIGIN workspace_id (memory/index_projection.py),
                 # so an unscoped `WHERE workspace_id = ?` would also delete the
@@ -4350,6 +4897,8 @@ def _build_workspace_rows_into(
                         _ws_discovery_inventory_key(workspace_id),
                         json.dumps(inventory, sort_keys=True, separators=(',', ':')),
                     )
+
+                storage.finalize_ingestion_report(conn, workspace_id)
 
                 # Census revalidation runs once, at the caller's pre-flip
                 # boundary: the target generation is invisible until the

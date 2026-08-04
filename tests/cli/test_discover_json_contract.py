@@ -53,7 +53,7 @@ def _sample_report(root) -> AdmissionReport:
         ),
         rejected=(
             FileVerdict(
-                'dump.jsonl', 'reject', 'stage1', 'data dump: json-per-line density 95% >= 80%',
+                'dump.txt', 'reject', 'stage1', 'data dump: line-length uniformity 95% >= 90%',
             ),
         ),
         unsure=(
@@ -87,7 +87,7 @@ def test_success_envelope_and_exit_zero(tmp_path):
     assert obj['root'] == str(root)
     assert obj['summary'] == {'admitted': 1, 'rejected': 1, 'flagged': 1, 'walker_excluded': 1}
     assert obj['admitted'][0]['rel_path'] == 'docs/guide.md'
-    assert obj['rejected'][0]['rel_path'] == 'dump.jsonl'
+    assert obj['rejected'][0]['rel_path'] == 'dump.txt'
     assert obj['flagged'][0]['rel_path'] == 'NOTES.md'
     assert obj['flagged'][0]['confidence'] == -0.05
     assert obj['walker_excluded'][0]['rel_path'] == 'CHANGELOG.md'

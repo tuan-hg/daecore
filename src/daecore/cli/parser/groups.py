@@ -287,10 +287,28 @@ def _wire_store(store_sub, _cli):
 
 
 def _wire_report(report_sub, _cli):
-    """Report group, internal order: stats, oci, routing, observability,
+    """Report group, internal order: stats, ingestion, oci, routing, observability,
     near-dup-shadow, inspect, info, explain."""
     stats_p = report_sub.add_parser('stats', help='Index health and strategy advice')
     stats_p.set_defaults(report_func=_cli.cmd_stats)
+    ingestion_p = report_sub.add_parser(
+        'ingestion',
+        help='Verify and inspect stored discovery, admission, and parser evidence',
+    )
+    ingestion_p.add_argument(
+        '--workspace',
+        help='Restrict the report to one workspace id',
+    )
+    ingestion_p.add_argument(
+        '--path',
+        help='Show evidence for one exact repository-relative path',
+    )
+    ingestion_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit a versioned machine-readable ingestion report',
+    )
+    ingestion_p.set_defaults(report_func=_cli.cmd_ingestion_report)
     # --- Observability reports -----------------------------------------------
     oci_report_p = report_sub.add_parser(
         'oci',

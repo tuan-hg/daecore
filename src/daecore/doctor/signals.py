@@ -63,6 +63,7 @@ SignalName = Literal[
     'generation-integrity',
     'generation-publication',
     'schema',
+    'ingestion-report',
     'embed-geometry',
     'source-quality',
     'live-reindex',

@@ -110,6 +110,7 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 
 _REPORT_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'stats': VisibilityClass.OPERATOR,
+    'ingestion': VisibilityClass.OPERATOR,
     'oci': VisibilityClass.OPERATOR,
     'routing': VisibilityClass.OPERATOR,
     'near-dup-shadow': VisibilityClass.OPERATOR,

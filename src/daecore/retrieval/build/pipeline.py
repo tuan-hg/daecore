@@ -28,6 +28,7 @@ from daecore.retrieval.build.rows import (
     begin_row_staging,
     finalize_row_staging,
     stage_chunk_batch,
+    stage_ingestion_entry_batch,
 )
 from daecore.retrieval.build.source import (
     iter_workspace_chunk_windows,
@@ -51,6 +52,7 @@ from daecore.storage.schema import PROJECTION_VERSION
 from daecore.term import Progress
 
 FACET_WINDOW_GROUPS = 480
+_INGESTION_ENTRY_BATCH = 512
 
 
 @dataclass(frozen=True)
@@ -394,6 +396,45 @@ def run_candidate_pipeline(
                 entry = prepared.entry
                 pcfg = prepared.config
                 workspace_count = 0
+                storage.begin_ingestion_report(
+                    conn,
+                    **ix._ingestion_report_header(pcfg),
+                )
+                storage.upsert_ingestion_entries(
+                    conn,
+                    ix._ingestion_report_seed_entries(pcfg),
+                )
+                conn.commit()
+                pending_ingestion_entries = []
+
+                def _record_parse(
+                    source,
+                    path,
+                    outcome,
+                    chunks,
+                    _pending=pending_ingestion_entries,
+                    _config=pcfg,
+                ):
+                    _pending.extend(
+                        ix._ingestion_entries_for_parse(
+                            _config,
+                            source,
+                            path,
+                            outcome,
+                            chunks,
+                        )
+                    )
+                    if len(_pending) >= _INGESTION_ENTRY_BATCH:
+                        # A long run of zero-chunk outcomes does not yield a
+                        # chunk window, so bound its evidence buffer here. The
+                        # candidate remains unserved until final verification.
+                        stage_ingestion_entry_batch(
+                            conn,
+                            tuple(_pending),
+                            checkpoint_cadence=checkpoint_cadence,
+                        )
+                        _pending.clear()
+
                 windows = iter(
                     iter_workspace_chunk_windows(
                         pcfg,
@@ -401,6 +442,7 @@ def run_candidate_pipeline(
                         enrich=True,
                         max_groups=FACET_WINDOW_GROUPS,
                         projector=projector,
+                        on_parsed=_record_parse,
                     )
                 )
                 while True:
@@ -451,10 +493,28 @@ def run_candidate_pipeline(
                             window,
                             now_epoch=started_epoch,
                             checkpoint_cadence=checkpoint_cadence,
+                            ingestion_entries=tuple(pending_ingestion_entries),
                         )
+                        pending_ingestion_entries.clear()
+                if pending_ingestion_entries:
+                    with metrics.measure("write"):
+                        stage_ingestion_entry_batch(
+                            conn,
+                            tuple(pending_ingestion_entries),
+                            checkpoint_cadence=checkpoint_cadence,
+                        )
+                    pending_ingestion_entries.clear()
+                with metrics.measure("write"):
+                    storage.finalize_ingestion_report(conn, entry.workspace_id)
+                    conn.commit()
                 per_workspace.append((entry.workspace_id, workspace_count))
                 build_progress.update(workspace_index + 1)
         else:
+            for prepared in workspaces:
+                storage.verify_ingestion_report(
+                    conn,
+                    prepared.entry.workspace_id,
+                )
             per_workspace = [
                 (
                     str(prepared.entry.workspace_id),

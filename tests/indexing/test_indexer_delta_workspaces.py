@@ -1,0 +1,160 @@
+"""Workspace isolation for deltas against a shared global index."""
+from __future__ import annotations
+
+import tempfile
+import time
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from daecore import storage
+from daecore.config import Config
+from daecore.retrieval import indexer
+from tests.indexing.test_indexer_delta import (
+    _EMBED_DIM,
+    BODY_A,
+    BODY_B,
+    BODY_C,
+    _chunk_count,
+    _make_config,
+    _stub_embedder,
+)
+
+
+class WorkspaceAwareDeltaTests(unittest.TestCase):
+    """A per-file delta may affect only the owning workspace's rows."""
+
+    _WS_A = "ws-alpha"
+    _WS_B = "ws-beta"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.shared_index = self.root / "shared.db"
+        self.repo_a = self.root / "alpha"
+        self.repo_b = self.root / "beta"
+        (self.repo_a / "docs").mkdir(parents=True)
+        (self.repo_b / "docs").mkdir(parents=True)
+        self.file_a = self.repo_a / "docs" / "notes.md"
+        self.file_b = self.repo_b / "docs" / "notes.md"
+        self.file_a.write_text(f"## Alpha A\n\n{BODY_A}\n")
+        self.file_b.write_text(f"## Beta B\n\n{BODY_B}\n")
+        self._seed_shared_index()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _cfg_for(self, repo: Path, workspace_id: str) -> Config:
+        return replace(
+            _make_config(repo),
+            index_path=self.shared_index,
+            workspace_id=workspace_id,
+            is_global=True,
+        )
+
+    def _seed_shared_index(self) -> None:
+        from tests._helpers.chunks import make_chunk, project_chunks
+
+        conn = storage.open_db(str(self.shared_index))
+        try:
+            storage.init_schema(conn, embed_dim=_EMBED_DIM)
+            for repo, workspace_id, body, heading in (
+                (self.repo_a, self._WS_A, BODY_A, "Alpha A"),
+                (self.repo_b, self._WS_B, BODY_B, "Beta B"),
+            ):
+                config = self._cfg_for(repo, workspace_id)
+                source = config.sources[0]
+                source_file = repo / "docs" / "notes.md"
+                parsed, outcome = indexer._parse_source_path(
+                    source,
+                    source_file,
+                    repo,
+                )
+                storage.begin_ingestion_report(
+                    conn,
+                    **indexer._ingestion_report_header(config),
+                )
+                storage.upsert_ingestion_entries(
+                    conn,
+                    indexer._ingestion_entries_for_parse(
+                        config,
+                        source,
+                        source_file,
+                        outcome,
+                        parsed,
+                    ),
+                )
+                chunk = make_chunk(
+                    f"## {heading}\n\n{body}",
+                    source="docs",
+                    source_path="docs/notes.md",
+                    section_path=heading,
+                    workspace_id=workspace_id,
+                )
+                project_chunks([chunk], source_name="docs")
+                storage.insert_chunk(
+                    conn,
+                    chunk=chunk,
+                    embedding=[0.0] * _EMBED_DIM,
+                    now_epoch=int(time.time()),
+                )
+                storage.finalize_ingestion_report(conn, workspace_id)
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(_chunk_count(self.shared_index), 2)
+
+    def _ws_rows(self, workspace_id: str) -> list[tuple[str, str]]:
+        conn = storage.open_db(str(self.shared_index))
+        try:
+            return [
+                (row["id"], row["content"])
+                for row in conn.execute(
+                    "SELECT id, content FROM chunks "
+                    "WHERE source_path = ? AND workspace_id = ?",
+                    ("docs/notes.md", workspace_id),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+
+    def test_modify_in_workspace_a_leaves_workspace_b_untouched(self) -> None:
+        b_before = self._ws_rows(self._WS_B)
+        self.assertEqual(len(b_before), 1)
+        self.file_a.write_text(f"## Alpha A2\n\n{BODY_C}\n")
+
+        with _stub_embedder():
+            result = indexer.delta_update_for_file(
+                self._cfg_for(self.repo_a, self._WS_A),
+                self.file_a,
+            )
+
+        self.assertEqual(result["action"], "modified")
+        a_rows = self._ws_rows(self._WS_A)
+        self.assertEqual(len(a_rows), 1)
+        self.assertIn("Alpha A2", a_rows[0][1])
+        self.assertEqual(self._ws_rows(self._WS_B), b_before)
+        self.assertEqual(_chunk_count(self.shared_index), 2)
+
+    def test_delete_in_workspace_a_leaves_workspace_b_untouched(self) -> None:
+        b_before = self._ws_rows(self._WS_B)
+        self.assertEqual(len(b_before), 1)
+        self.file_a.unlink()
+
+        with _stub_embedder():
+            result = indexer.delta_update_for_file(
+                self._cfg_for(self.repo_a, self._WS_A),
+                self.file_a,
+            )
+
+        self.assertEqual(result["action"], "deleted")
+        self.assertEqual(self._ws_rows(self._WS_A), [])
+        self.assertEqual(self._ws_rows(self._WS_B), b_before)
+        self.assertEqual(_chunk_count(self.shared_index), 1)
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority(index_and_store_write_authority):
+    yield

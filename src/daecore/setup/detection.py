@@ -84,21 +84,22 @@ def iter_claude_md_paths(root: Path) -> list[Path]:
     while stack:
         current = stack.pop()
         try:
-            entries = list(current.iterdir())
+            entries = os.scandir(current)
         except OSError:
             continue
-        for entry in entries:
-            try:
-                if entry.is_symlink():
-                    continue
-                if entry.is_dir():
-                    if entry.name in _CLAUDE_MD_SKIP_DIRS:
+        with entries:
+            for entry in entries:
+                try:
+                    if entry.is_symlink():
                         continue
-                    stack.append(entry)
-                elif entry.name == 'CLAUDE.md':
-                    matches.append(entry)
-            except OSError:
-                continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name in _CLAUDE_MD_SKIP_DIRS:
+                            continue
+                        stack.append(Path(entry.path))
+                    elif entry.name == 'CLAUDE.md':
+                        matches.append(Path(entry.path))
+                except OSError:
+                    continue
     matches.sort()
     return matches
 

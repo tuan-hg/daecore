@@ -1,7 +1,6 @@
 """Contract tests for CHECK_REGISTRY → three-state partition routing.
 
 Defect class: exhaustive bucket-pinning.
-
 ``tests/doctor/test_three_state.py::PartitionContractTests
 ::test_every_check_registry_name_is_classified`` checks that every
 registry name lands in *exactly one* bucket, but that assertion is
@@ -98,6 +97,7 @@ EXPECTED_BUCKET: dict[str, str] = {
     'generation-integrity':   'upstream_patch_required',
     'generation-publication': 'upstream_patch_required',
     'schema':               'upstream_patch_required',
+    'ingestion-report':     'upstream_patch_required',
     'embed-geometry':       'upstream_patch_required',
     'source-quality':       'upstream_patch_required',
     'live-reindex':         'upstream_patch_required',

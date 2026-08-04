@@ -275,6 +275,14 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_unfixable,
         description='Run daecore refresh to rebuild the index with the current schema.',
     ),
+    'ingestion-report': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description=(
+            'Run `daecore refresh` to rebuild and verify the generation-scoped '
+            'ingestion report; doctor never rewrites report evidence in place.'
+        ),
+    ),
     'embed-geometry': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,

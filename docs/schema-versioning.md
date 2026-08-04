@@ -18,6 +18,13 @@ Protocol envelopes, backups, portable archives, and evaluation artifacts own
 their own versions near their serializers. They are not aliases for the live
 storage schemas above.
 
+The current retrieval-index `SCHEMA_VERSION` is **15**. Schema 15 adds
+generation-scoped `ingestion_reports` and `ingestion_report_entries` tables,
+plus a workspace/path lookup index, so the chunks and their discovery,
+admission, and parser evidence are selected as one immutable generation.
+Existing index generations are not altered in place; `daecore refresh --all`
+builds a fresh schema-15 generation before the pointer changes.
+
 ## Steady-state rule: one schema per surface
 
 The runtime reads and writes only the schema named by each current constant.

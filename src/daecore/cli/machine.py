@@ -100,6 +100,7 @@ CONTRACTED: frozenset[str] = frozenset({
     'runtime versions',
     'discover',
     'report info',
+    'report ingestion',
 })
 """Surfaces under the versioned machine contract."""
 

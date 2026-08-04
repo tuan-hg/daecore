@@ -218,49 +218,28 @@ def _cmd_absorb(args, *, flow) -> int:
             # Resolve the same embed-gated convention plan the build will use.
             # Its disk-backed source snapshot remains attached through approval
             # and is consumed by the scoped build without a second resolve.
-            import dataclasses
-
             from daecore import storage
-            from daecore.admission import build_config_data, classify_workspace
-            from daecore.config.loader import _build_config
             from daecore.retrieval import indexer as _indexer
             from daecore.retrieval.indexer import _collect_source_files
-            model_holder: list = []
-
-            def _embed_fn(texts: list[str]):
-                if not model_holder:
-                    model_holder.append(_indexer.make_embedder(
-                        providers=_indexer._embedder_providers(),
-                        model_id=storage.EMBED_MODEL,
-                    ))
-                return list(model_holder[0].embed(
-                    texts,
-                    batch_size=_indexer.EMBED_BATCH_SIZE,
-                    parallel=None,
-                ))
 
             try:
                 with term.suspend_live_output(stream=sys.stderr):
-                    report = classify_workspace(
+                    cfg = _indexer._autodetect_workspace_config(
                         root,
-                        embed_fn=_embed_fn,
-                        embedder_fingerprint=storage.EMBED_MODEL,
-                        capture_content_snapshot=True,
+                        embedder_model=storage.EMBED_MODEL,
+                        embed_for_admission=True,
+                        scope_label=root.name,
                     )
-                indexable = bool(report.admitted)
+                if cfg is None:
+                    raise RuntimeError('workspace source resolution returned no config')
+                report = cfg.admission_report
+                indexable = bool(report is not None and report.admitted)
                 if indexable:
-                    cfg = dataclasses.replace(
-                        _build_config(build_config_data(report), None, root),
-                        discovery_inventory=report.discovery_inventory,
-                        discovery_snapshot_required=True,
-                        discovery_content_snapshot_store=report.content_snapshot_store,
-                    )
-                    cfg = _indexer._freeze_build_source_plan(cfg)
                     resolved_files = tuple(sorted(_collect_source_files(cfg)))
                     n_sources = len(cfg.sources)
                     indexable = n_sources > 0 and bool(resolved_files)
                 else:
-                    report.content_snapshot_store.close()
+                    _close_config_snapshot(cfg)
                     resolved_files = ()
                     n_sources = 0
             except Exception as e:  # noqa: BLE001

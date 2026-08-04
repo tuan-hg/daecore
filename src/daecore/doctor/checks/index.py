@@ -106,6 +106,98 @@ def _check_schema(config) -> DoctorFinding:
         conn.close()
 
 
+def _check_ingestion_report(config) -> DoctorFinding:
+    """Verify the current generation's stored ingestion explanation."""
+
+    from daecore import storage
+
+    p = _index_snapshot_path(config)
+    if not p.exists():
+        return DoctorFinding('ingestion-report', 'SKIP', 'no index')
+    try:
+        conn = storage.open_db(str(p))
+    except Exception as exc:  # noqa: BLE001 - doctor reports, never crashes
+        return DoctorFinding(
+            'ingestion-report',
+            'FAIL',
+            f'open_db failed: {exc}',
+        )
+    try:
+        summaries = storage.read_ingestion_report_summaries(conn)
+        if not summaries:
+            return DoctorFinding(
+                'ingestion-report',
+                'FAIL',
+                'current index has no ingestion reports; run `daecore refresh`',
+            )
+        incomplete = [item.workspace_id for item in summaries if not item.complete]
+        if incomplete:
+            return DoctorFinding(
+                'ingestion-report',
+                'FAIL',
+                'incomplete ingestion report for workspace(s): '
+                + ', '.join(incomplete),
+            )
+        try:
+            verified = [
+                storage.verify_ingestion_report(conn, item.workspace_id)
+                for item in summaries
+            ]
+        except storage.IngestionReportIntegrityError as exc:
+            return DoctorFinding('ingestion-report', 'FAIL', str(exc))
+
+        chunk_workspaces = {
+            str(row[0] or '')
+            for row in conn.execute(
+                "SELECT DISTINCT workspace_id FROM chunks "
+                "WHERE memory_id IS NULL"
+            )
+        }
+        report_workspaces = {item.workspace_id for item in verified}
+        missing = sorted(chunk_workspaces - report_workspaces)
+        if missing:
+            return DoctorFinding(
+                'ingestion-report',
+                'FAIL',
+                'indexed corpus rows have no ingestion report for workspace(s): '
+                + ', '.join(missing),
+            )
+
+        payload = {
+            'workspaces': len(verified),
+            'admission_candidates': sum(
+                item.admission_candidates for item in verified
+            ),
+            'parser_files': sum(item.parser_files for item in verified),
+            'zero_chunk_files': sum(item.zero_chunk_files for item in verified),
+            'emitted_chunks': sum(item.emitted_chunks for item in verified),
+        }
+        if payload['zero_chunk_files']:
+            return DoctorFinding(
+                'ingestion-report',
+                'WARN',
+                f"{payload['zero_chunk_files']} zero-chunk parser outcome(s); "
+                'run `daecore report ingestion` for file evidence',
+                payload=payload,
+            )
+        workspace_label = 'workspace' if len(verified) == 1 else 'workspaces'
+        return DoctorFinding(
+            'ingestion-report',
+            'OK',
+            f"{len(verified)} {workspace_label}, "
+            f"{payload['parser_files']} parser file(s), report hashes verified",
+            payload=payload,
+        )
+    except Exception as exc:  # noqa: BLE001 - one check cannot crash doctor
+        return DoctorFinding(
+            'ingestion-report',
+            'FAIL',
+            f'ingestion report read failed: {type(exc).__name__}: {exc}',
+        )
+    finally:
+        conn.close()
+
+
 def _check_embed_geometry(config) -> DoctorFinding:
     """Flag when the built index's dense embedding geometry no longer matches
     the configured effective sequence budget (``max_seq_len``).

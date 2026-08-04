@@ -1,0 +1,175 @@
+"""Traversal completeness is an index-publication invariant."""
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.admission.cascade import classify_workspace
+from daecore.auto_init.walker import (
+    DiscoveryContentSnapshotStore,
+    discover_candidates_with_report,
+)
+from daecore.filesystem_walk import (
+    TraversalIncompleteError,
+    TraversalLimits,
+    logical_path,
+    walk_files,
+)
+from daecore.parsers import expand_paths
+from daecore.retrieval import indexer
+
+
+def _write_documents(root, count: int) -> None:
+    for index in range(count):
+        (root / f'document-{index}.md').write_text(
+            f'# Document {index}',
+            encoding='utf-8',
+        )
+
+
+def test_convention_file_limit_returns_an_incomplete_counted_receipt(tmp_path):
+    _write_documents(tmp_path, 2)
+
+    candidates, excluded, traversal = discover_candidates_with_report(
+        tmp_path,
+        limits=TraversalLimits(files=1, directories=10),
+    )
+
+    assert len(candidates) == 1
+    assert traversal.complete is False
+    assert traversal.error == 'TraversalFileLimitExceeded'
+    assert traversal.files_seen == 2
+    assert traversal.files_returned == 1
+    assert any('file safety limit exceeded' in item.reason for item in excluded)
+
+
+def test_convention_directory_limit_is_not_reported_as_a_complete_empty_tree(tmp_path):
+    nested = tmp_path / 'one' / 'two'
+    nested.mkdir(parents=True)
+    (nested / 'knowledge.md').write_text('# Knowledge', encoding='utf-8')
+
+    candidates, _excluded, traversal = discover_candidates_with_report(
+        tmp_path,
+        limits=TraversalLimits(files=10, directories=1),
+    )
+
+    assert candidates == []
+    assert traversal.complete is False
+    assert traversal.error == 'TraversalDirectoryLimitExceeded'
+    assert traversal.directories_seen == 2
+
+
+def test_incomplete_admission_inventory_blocks_authoritative_publication(
+    tmp_path, monkeypatch,
+):
+    from daecore import filesystem_walk
+
+    _write_documents(tmp_path, 2)
+    monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 1)
+
+    report = classify_workspace(tmp_path, embed_fn=None)
+
+    assert report.discovery_inventory is not None
+    assert report.discovery_inventory.complete is False
+    assert report.discovery_inventory.error == 'TraversalFileLimitExceeded'
+    assert report.discovery_inventory.files_seen == 2
+    assert 'enumeration=INCOMPLETE' in report.format_report()
+    config = SimpleNamespace(
+        discovery_inventory=report.discovery_inventory,
+        discovery_snapshot_required=True,
+    )
+    with pytest.raises(
+        indexer.DiscoveryInputsChangedError,
+        match='admission snapshot is incomplete',
+    ):
+        indexer._require_complete_discovery_snapshot(config)
+
+
+def test_declared_recursive_limit_raises_instead_of_returning_partial_files(
+    tmp_path, monkeypatch,
+):
+    from daecore import filesystem_walk
+
+    _write_documents(tmp_path, 2)
+    monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 1)
+
+    with pytest.raises(TraversalIncompleteError) as raised:
+        list(expand_paths('.', None, '*.md', True, tmp_path))
+
+    assert raised.value.report.complete is False
+    assert raised.value.report.files_seen == 2
+    assert raised.value.report.files_returned == 1
+
+
+def test_unreadable_subtree_does_not_stop_sibling_enumeration(tmp_path, monkeypatch):
+    from daecore import filesystem_walk
+
+    unreadable = tmp_path / "a-unreadable"
+    readable = tmp_path / "z-readable"
+    unreadable.mkdir()
+    readable.mkdir()
+    (unreadable / "hidden.md").write_text("# Hidden", encoding="utf-8")
+    (readable / "visible.md").write_text("# Visible", encoding="utf-8")
+    real_scandir = filesystem_walk.os.scandir
+
+    def _scandir(path):
+        if logical_path(path) == unreadable.resolve():
+            raise PermissionError("blocked for traversal test")
+        return real_scandir(path)
+
+    monkeypatch.setattr(filesystem_walk.os, "scandir", _scandir)
+
+    result = walk_files(tmp_path, recursive=True)
+
+    assert [item.rel_path for item in result.files] == ["z-readable/visible.md"]
+    assert result.report.complete is False
+    assert result.report.error == "PermissionError"
+    assert any(item.rel_path == "a-unreadable" for item in result.report.issues)
+
+
+def test_distinct_hardlink_paths_are_both_returned(tmp_path):
+    first = tmp_path / "first.md"
+    second = tmp_path / "second.md"
+    first.write_text("# Shared bytes", encoding="utf-8")
+    try:
+        os.link(first, second)
+    except OSError as exc:
+        pytest.skip(f"hardlinks unavailable: {exc}")
+
+    result = walk_files(tmp_path, recursive=True)
+
+    assert [item.rel_path for item in result.files] == ["first.md", "second.md"]
+    assert result.report.complete is True
+
+
+def test_long_source_snapshot_manifest_keeps_prefix_free_logical_paths(tmp_path):
+    long_dir = tmp_path / 'docs' / ('long-segment-' + 'x' * 180)
+    logical_source = long_dir / 'knowledge.md'
+    physical_source = (
+        Path(f'\\\\?\\{logical_source}')
+        if os.name == 'nt'
+        else logical_source
+    )
+    store = DiscoveryContentSnapshotStore()
+    try:
+        physical_source.parent.mkdir(parents=True)
+        physical_source.write_text('# Knowledge', encoding='utf-8')
+        sources = tuple(expand_paths('docs', None, '*.md', True, tmp_path))
+
+        store.freeze_source_plan(tmp_path, {'knowledge': sources})
+        exported = store.export_to(tmp_path / 'exported')
+
+        expected = f'docs/{long_dir.name}/knowledge.md'
+        assert store.source_inventory[0].rel_path == expected
+        assert exported['files'][0]['original_path'].endswith(
+            expected.replace('/', os.sep)
+        )
+        assert '\\\\?\\' not in exported['files'][0]['original_path']
+    finally:
+        store.close()
+        if os.name == 'nt':
+            shutil.rmtree(Path(f'\\\\?\\{tmp_path}'), ignore_errors=True)

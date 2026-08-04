@@ -429,7 +429,7 @@ In rough order of effectiveness for typical corpora:
    indexed from every source.
 2. **Try `mode = "tm2c2"` with `alpha = 0.7-0.8`.** If the corpus has
    well-titled chunks, dense-leaning fusion often outperforms RRF.
-3. **Audit parser traces and source layout.** The shape detector emits trace metadata for every indexed file. Run `daecore doctor` — it surfaces low-confidence or misclassified files. If a file is being assigned the wrong shape, the doctor output shows the detected shape and the evidence that drove the classification; adjusting the file's structure (e.g. ensuring dated-entry bullets follow the expected `- TYPE (YYYY-MM-DD): body` format) is the recommended fix.
+3. **Audit the stored ingestion evidence and source layout.** Run `daecore doctor` to verify the current generation's ingestion report. Use `daecore report ingestion --workspace WORKSPACE_ID --path RELATIVE_PATH` for one file's stored admission and parser disposition. If the file was assigned the wrong shape, adjust its structure (for example, ensure dated-entry bullets follow `- TYPE (YYYY-MM-DD): body`) and refresh the index.
 4. **Run `daecore report stats`** and check the per-source chunk count. If one
    source dominates 10:1 over others, queries get crowded out by the
    dominant source.

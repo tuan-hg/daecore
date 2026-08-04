@@ -265,8 +265,19 @@ def test_post_flip_deltas_are_pinned_to_the_served_generation(tmp_path, monkeypa
     served = tmp_path / "index.db.gen-0007"
     received = []
 
-    def _recording_delta(cfg, abs_path, *, bump_watermark=True):
-        received.append((Path(cfg.index_path), Path(abs_path), bump_watermark))
+    def _recording_delta(
+        cfg,
+        abs_path,
+        *,
+        bump_watermark=True,
+        refresh_discovered_admission=False,
+    ):
+        received.append((
+            Path(cfg.index_path),
+            Path(abs_path),
+            bump_watermark,
+            refresh_discovered_admission,
+        ))
         return {
             "action": "modified", "source_path": "docs/a.md",
             "inserted": 1, "deleted": 0, "unchanged": 0, "chunk_count": 1,
@@ -290,6 +301,7 @@ def test_post_flip_deltas_are_pinned_to_the_served_generation(tmp_path, monkeypa
     )
     assert received[0][1] == root / "docs" / "a.md"
     assert received[0][2] is False, "publication deltas never bump the watermark"
+    assert received[0][3] is False
     # The applier reports what verifiably landed: the engine's action and the
     # digest of the bytes around the parse.
     assert application.action == "modified"
@@ -311,8 +323,17 @@ def test_publication_delta_decodes_an_authorized_absolute_source(
     external.write_bytes(body)
     received = []
 
-    def _recording_delta(cfg, abs_path, *, bump_watermark=True):
-        received.append(Path(abs_path))
+    def _recording_delta(
+        cfg,
+        abs_path,
+        *,
+        bump_watermark=True,
+        refresh_discovered_admission=False,
+    ):
+        received.append((
+            Path(abs_path),
+            refresh_discovered_admission,
+        ))
         return {"action": "modified"}
 
     monkeypatch.setattr(indexer, "delta_update_for_file", _recording_delta)
@@ -327,7 +348,7 @@ def test_publication_delta_decodes_an_authorized_absolute_source(
         index_path=tmp_path / "index.db.gen-0002",
     )
 
-    assert received == [external]
+    assert received == [(external, False)]
     assert application.content_sha256 == hashlib.sha256(body).hexdigest()
 
 

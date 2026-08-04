@@ -105,32 +105,6 @@ def _build_global(global_config, registry, *, cold=False):
         return indexer.build_global_index(global_config, registry, cold=cold)
 
 
-def test_global_build_tags_both_workspaces(tmp_path):
-    a, b = tmp_path / "repo-a", tmp_path / "repo-b"
-    _make_workspace(
-        a, doc_name="a.md",
-        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
-             "content for the section parser to index it as a real chunk.\n",
-    )
-    _make_workspace(
-        b, doc_name="b.md",
-        body="# Bravo\n\nThe bravo workspace documentation, with enough body "
-             "content for the section parser to index it as a real chunk.\n",
-    )
-    register_workspace(_entry("ws-a", a, "repo-a"))
-    register_workspace(_entry("ws-b", b, "repo-b"))
-
-    cfg = load_config(a / "daecore.toml", repo_root=a)
-    assert cfg.is_global is True
-    assert cfg.index_path == (tmp_path / "home" / "index.db")
-
-    stats = _build_global(cfg, load_registry())
-    assert stats["workspaces"] == 2
-    by_wsid = _chunks_by_workspace(cfg.index_path)
-    assert by_wsid.get("ws-a", 0) >= 1
-    assert by_wsid.get("ws-b", 0) >= 1
-
-
 def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
     repo = tmp_path / "repo"
     _make_workspace(

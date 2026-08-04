@@ -12,6 +12,9 @@ from daecore.storage.model_policy import EMBED_DIM
 from daecore.storage.profiles import SchemaMismatchError
 from daecore.storage.schema import (
     CHUNK_COLUMNS,
+    INGESTION_REPORT_ENTRIES_DDL,
+    INGESTION_REPORT_PATH_INDEX_DDL,
+    INGESTION_REPORTS_DDL,
     PROJECTION_IDENTITY_SCHEMA,
     SCHEMA_VERSION,
     chunks_ddl,
@@ -146,6 +149,9 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         )
 
     cur.execute(chunks_ddl())
+    cur.execute(INGESTION_REPORTS_DDL)
+    cur.execute(INGESTION_REPORT_ENTRIES_DDL)
+    cur.execute(INGESTION_REPORT_PATH_INDEX_DDL)
     cur.executescript("""
     CREATE INDEX IF NOT EXISTS idx_chunks_memory_id ON chunks(memory_id)
         WHERE memory_id IS NOT NULL;

@@ -51,6 +51,7 @@ def stage_chunk_batch(
     *,
     now_epoch: int,
     checkpoint_cadence=None,
+    ingestion_entries=(),
 ) -> RowStageMetrics:
     """Stage one bounded chunk batch with its desired-membership evidence."""
     unique: dict[str, dict] = {}
@@ -63,12 +64,17 @@ def stage_chunk_batch(
         )
         unique.setdefault(chunk_id, chunk)
     if not unique:
+        if ingestion_entries:
+            raise ValueError(
+                "ingestion-only writes require stage_ingestion_entry_batch"
+            )
         return RowStageMetrics(staged=0, reused=0)
 
     staged = 0
     reused = 0
     conn.execute("BEGIN")
     try:
+        storage.upsert_ingestion_entries(conn, tuple(ingestion_entries))
         for chunk_id, chunk in unique.items():
             desired_insert = conn.execute(
                 "INSERT OR IGNORE INTO build_desired_chunks(id) VALUES (?)",
@@ -103,6 +109,31 @@ def stage_chunk_batch(
     if checkpoint_cadence is not None:
         checkpoint_cadence.after_batch(conn)
     return RowStageMetrics(staged=staged, reused=reused)
+
+
+def stage_ingestion_entry_batch(
+    conn,
+    entries,
+    *,
+    checkpoint_cadence=None,
+) -> None:
+    """Commit a bounded evidence-only batch without fabricating a chunk window."""
+
+    entries = tuple(entries)
+    if not entries:
+        return
+    conn.execute("BEGIN")
+    try:
+        storage.upsert_ingestion_entries(conn, entries)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    from daecore.testing.crashpoints import crashpoint
+
+    crashpoint("build-row-window-committed")
+    if checkpoint_cadence is not None:
+        checkpoint_cadence.after_batch(conn)
 
 
 def finalize_row_staging(
@@ -165,4 +196,5 @@ __all__ = [
     "begin_row_staging",
     "finalize_row_staging",
     "stage_chunk_batch",
+    "stage_ingestion_entry_batch",
 ]
