@@ -19,6 +19,9 @@ RERANK_QUERY_CONTENT_TOKENS = 128
 RERANK_SINGLE_TEMPLATE_TOKENS = 2
 RERANK_PAIR_TEMPLATE_TOKENS = 3
 RERANK_QUERY_OVERFLOW_ACTION = "bypass"
+RERANK_PAIR_ORDER = "query-passage"
+RERANK_SCORE_SEMANTICS = "single-logit-descending"
+RERANK_SCORE_TRANSFORM = "identity"
 
 # Backward-compatible name used by the dense model registry. It describes the
 # single-passage total, not a reranker pair total.
@@ -30,6 +33,12 @@ DENSE_SEQUENCE_BUDGET = RETRIEVAL_PASSAGE_TOTAL_TOKENS
 # bound separately below.
 MODERNBERT_CONTENT_TOKENIZER_SHA256 = (
     "6f9182ddbd1771a33efa005a49940184bd36829fb9d300320e669cd0bc8b81af"
+)
+# Exact tokenizer post-processor used to assemble single and pair inputs. The
+# content-tokenizer hash intentionally excludes this material so vocabulary
+# identity and pair-assembly identity remain independently inspectable.
+MODERNBERT_PAIR_TEMPLATE_SHA256 = (
+    "656266c8676a1fea3d65a8d1ed50a165117db796fe4a4bae0438bcf5a7325b0d"
 )
 
 
@@ -105,6 +114,10 @@ def content_tokenizer_fingerprint(tokenizer_json: str | Path) -> str:
     """Hash only tokenizer fields that determine content-token identities."""
 
     payload = json.loads(Path(tokenizer_json).read_text(encoding="utf-8"))
+    return _content_tokenizer_fingerprint(payload)
+
+
+def _content_tokenizer_fingerprint(payload: dict[str, object]) -> str:
     material = {
         key: payload.get(key)
         for key in (
@@ -124,29 +137,100 @@ def content_tokenizer_fingerprint(tokenizer_json: str | Path) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def rerank_profile_identity(
+def tokenizer_post_processor_fingerprint(tokenizer_json: str | Path) -> str:
+    """Hash the exact tokenizer template that assembles model inputs."""
+
+    payload = json.loads(Path(tokenizer_json).read_text(encoding="utf-8"))
+    return _tokenizer_post_processor_fingerprint(payload)
+
+
+def tokenizer_identity_fingerprints(
+    tokenizer_json: str | Path,
+) -> tuple[str, str]:
+    """Read tokenizer JSON once and return content plus pair-template identity."""
+
+    payload = json.loads(Path(tokenizer_json).read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("tokenizer.json must contain an object")
+    return (
+        _content_tokenizer_fingerprint(payload),
+        _tokenizer_post_processor_fingerprint(payload),
+    )
+
+
+def _tokenizer_post_processor_fingerprint(payload: dict[str, object]) -> str:
+    post_processor = payload.get("post_processor")
+    if not isinstance(post_processor, dict):
+        raise ValueError("tokenizer.json has no structured post_processor")
+    encoded = json.dumps(
+        post_processor,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def verify_hf_tokenizer_contract(
+    tokenizer,
+    *,
+    content_tokenizer_sha256: str,
+    pair_template_sha256: str,
+) -> None:
+    """Fail before training when a loaded fast tokenizer drifts from its contract."""
+
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    to_str = getattr(backend, "to_str", None)
+    if not callable(to_str):
+        raise ValueError("reranker training requires a fast tokenizer identity")
+    payload = json.loads(to_str())
+    if not isinstance(payload, dict):
+        raise ValueError("reranker tokenizer identity is malformed")
+    if _content_tokenizer_fingerprint(payload) != content_tokenizer_sha256:
+        raise ValueError("reranker content tokenizer does not match the training contract")
+    if _tokenizer_post_processor_fingerprint(payload) != pair_template_sha256:
+        raise ValueError("reranker pair template does not match the training contract")
+
+
+def rerank_contract_identity(
     *,
     profile: RerankSequenceProfile,
     reranker_model: str,
     reranker_revision: str,
-    dense_model: str,
-    dense_revision: str,
     content_tokenizer_sha256: str,
-    serving: dict[str, object] | None = None,
+    pair_template_sha256: str,
+    pair_order: str = RERANK_PAIR_ORDER,
+    query_prefix: str = "",
+    passage_prefix: str = "",
+    score_semantics: str = RERANK_SCORE_SEMANTICS,
+    score_transform: str = RERANK_SCORE_TRANSFORM,
 ) -> dict[str, object]:
-    """Return the canonical ranking/training identity for one envelope."""
+    """Return backend-independent reranker behavior and training identity.
+
+    Provider, precision, graph format, runtime, and scheduling deliberately do
+    not enter this identity. This hash names intended ranking behavior; it is
+    not proof that a particular serving realization preserves that behavior.
+    Portable realizations carry a separate identity and qualification report.
+    """
 
     material: dict[str, object] = {
-        "schema": "daecore.rerank-sequence-profile.v1",
+        "schema": "daecore.rerank-ranking-contract.v1",
         "content_tokenizer_sha256": content_tokenizer_sha256,
-        "dense_model": dense_model,
-        "dense_revision": dense_revision,
+        "pair_template_sha256": pair_template_sha256,
+        "input_semantics": {
+            "pair_order": pair_order,
+            "passage_prefix": passage_prefix,
+            "query_prefix": query_prefix,
+        },
         "reranker_model": reranker_model,
         "reranker_revision": reranker_revision,
+        "score_semantics": {
+            "higher_is_better": True,
+            "kind": score_semantics,
+            "transform": score_transform,
+        },
         "sequence": profile.identity_payload(),
     }
-    if serving is not None:
-        material["serving"] = dict(serving)
     encoded = json.dumps(
         material,
         ensure_ascii=False,
@@ -171,54 +255,51 @@ def tokenize_hf_rerank_pairs(
     hides an out-of-contract row by silently truncating it.
     """
 
-    query_ids = list(
-        tokenizer(
-            query,
-            add_special_tokens=False,
-            truncation=False,
-        )["input_ids"]
-    )
-    if len(query_ids) > profile.query_content_tokens:
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is None:
+        raise ValueError("reranker training requires a fast tokenizer backend")
+    backend.no_padding()
+    backend.no_truncation()
+
+    query_encoding = backend.encode(query, add_special_tokens=False)
+    if len(query_encoding.ids) > profile.query_content_tokens:
         if profile.query_overflow_action == "truncate-query":
-            query_ids = query_ids[: profile.query_content_tokens]
+            query_encoding.truncate(profile.query_content_tokens)
         else:
             raise RerankQueryOverflow(
-                actual_tokens=len(query_ids),
+                actual_tokens=len(query_encoding.ids),
                 limit=profile.query_content_tokens,
                 action=profile.query_overflow_action,
             )
 
     features: list[dict[str, object]] = []
     for passage in passages:
-        passage_ids = list(
-            tokenizer(
-                passage,
-                add_special_tokens=False,
-                truncation=True,
-                max_length=profile.passage_content_tokens,
-            )["input_ids"]
+        passage_encoding = backend.encode(passage, add_special_tokens=False)
+        passage_encoding.truncate(profile.passage_content_tokens)
+        pair = backend.post_process(
+            query_encoding,
+            passage_encoding,
+            add_special_tokens=True,
         )
-        prepared = dict(
-            tokenizer.prepare_for_model(
-                query_ids,
-                passage_ids,
-                add_special_tokens=True,
-                truncation=False,
-                return_attention_mask=True,
-            )
-        )
-        emitted = prepared.get("input_ids")
         expected_length = (
-            len(query_ids) + len(passage_ids) + profile.pair_template_tokens
+            len(query_encoding.ids)
+            + len(passage_encoding.ids)
+            + profile.pair_template_tokens
         )
-        if not isinstance(emitted, list) or len(emitted) != expected_length:
+        if len(pair.ids) != expected_length:
             raise RuntimeError(
                 "training tokenizer pair template does not match the "
                 "registered sequence profile"
             )
-        if len(emitted) > profile.pair_total_tokens:
+        if len(pair.ids) > profile.pair_total_tokens:
             raise RuntimeError("training tokenizer emitted an over-budget pair")
-        features.append(prepared)
+        feature: dict[str, object] = {
+            "input_ids": list(pair.ids),
+            "attention_mask": list(pair.attention_mask),
+        }
+        if "token_type_ids" in getattr(tokenizer, "model_input_names", ()):
+            feature["token_type_ids"] = list(pair.type_ids)
+        features.append(feature)
 
     return tokenizer.pad(
         features,
@@ -230,17 +311,24 @@ def tokenize_hf_rerank_pairs(
 __all__ = [
     "DENSE_SEQUENCE_BUDGET",
     "MODERNBERT_CONTENT_TOKENIZER_SHA256",
+    "MODERNBERT_PAIR_TEMPLATE_SHA256",
     "RERANK_PAIR_TEMPLATE_TOKENS",
     "PRODUCTION_RERANK_PAIR_TOTAL_TOKENS",
     "PRODUCTION_RERANK_SEQUENCE_PROFILE",
     "RERANK_PASSAGE_TOTAL_TOKENS",
+    "RERANK_PAIR_ORDER",
     "RERANK_QUERY_CONTENT_TOKENS",
     "RERANK_QUERY_OVERFLOW_ACTION",
+    "RERANK_SCORE_SEMANTICS",
+    "RERANK_SCORE_TRANSFORM",
     "RERANK_SINGLE_TEMPLATE_TOKENS",
     "RETRIEVAL_PASSAGE_TOTAL_TOKENS",
     "RerankQueryOverflow",
     "RerankSequenceProfile",
     "content_tokenizer_fingerprint",
-    "rerank_profile_identity",
+    "rerank_contract_identity",
+    "tokenizer_post_processor_fingerprint",
+    "tokenizer_identity_fingerprints",
+    "verify_hf_tokenizer_contract",
     "tokenize_hf_rerank_pairs",
 ]

@@ -268,6 +268,9 @@ packages = ["src/daecore"]
 # `daecore/data/admission_student.json` is the dependency-free selective
 # Stage-2 readout that admits only high-confidence knowledge; its adjacent
 # provenance manifest binds the exact model bytes to passing grouped evidence.
+# `daecore/data/reranker_golden_panel.json` is the public, license-clean
+# numerical conformance panel used to qualify optional reranker runtimes
+# without shipping private evaluation queries or requiring PyTorch on hosts.
 artifacts = [
     "src/daecore/ui/static/dist/**",
     "src/daecore/setup/canonical_source_paths.json",
@@ -276,6 +279,7 @@ artifacts = [
     "src/daecore/data/admission_prototypes.jsonl",
     "src/daecore/data/admission_student.json",
     "src/daecore/data/admission_student.provenance.json",
+    "src/daecore/data/reranker_golden_panel.json",
 ]
 
 [tool.hatch.build.targets.wheel.force-include]

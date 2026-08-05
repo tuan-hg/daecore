@@ -1,10 +1,12 @@
 """LoRA fine-tune the modular Ettin 150M reranker for Daecore.
 
-This trainer deliberately matches ``lora_reranker_finetune.py`` on the same governed
-v8 train/dev bytes, listwise soft-label objective, sequence budget, adapter
-shape, epochs, effective row batch, learning rate, temperature, scheduler, and
-seed. The only intended model treatment is the pretrained reranker
-architecture.
+This trainer matches ``lora_reranker_finetune.py`` on the same governed v8
+train/dev bytes, listwise soft-label objective, sequence budget, adapter shape,
+epochs, effective row batch, learning rate, temperature, scheduler, and seed.
+The pinned Ettin tokenizer requires a newer dependency stack than Daecore's
+general training extra, so this candidate must run in its own exact environment.
+Its result is therefore not evidence for a dependency-controlled,
+architecture-only comparison.
 
 Ettin is a modular Sentence Transformers CrossEncoder, not an
 AutoModelForSequenceClassification checkpoint. Its transformer backbone is
@@ -22,6 +24,7 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import importlib.metadata
 import json
 import shutil
 import sys
@@ -36,10 +39,12 @@ if str(SRC_ROOT) not in sys.path:
 
 from daecore.inference.sequence_budget import (  # noqa: E402
     MODERNBERT_CONTENT_TOKENIZER_SHA256,
+    MODERNBERT_PAIR_TEMPLATE_SHA256,
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
     PRODUCTION_RERANK_SEQUENCE_PROFILE,
-    rerank_profile_identity,
+    rerank_contract_identity,
     tokenize_hf_rerank_pairs,
+    verify_hf_tokenizer_contract,
 )
 from scripts.lora_reranker_finetune import (  # noqa: E402
     LORA_ALPHA,
@@ -77,14 +82,14 @@ RUNTIME_PACKAGES = {
     "sentence-transformers": "5.5.1",
     "transformers": "5.2.0",
 }
+RUNTIME_MODE = "isolated-candidate-environment"
 MAX_LENGTH = PRODUCTION_RERANK_PAIR_TOTAL_TOKENS
-TRAINING_SEQUENCE_IDENTITY = rerank_profile_identity(
+TRAINING_SEQUENCE_IDENTITY = rerank_contract_identity(
     profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
     reranker_model=BASE_MODEL,
     reranker_revision=BASE_REVISION,
-    dense_model="Alibaba-NLP/gte-modernbert-base",
-    dense_revision="e7f32e3c00f91d699e8c43b53106206bcc72bb22",
     content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
+    pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
 )
 SEED = 12
 
@@ -138,6 +143,34 @@ def _file_sha256(path: Path) -> str | None:
     return digest.hexdigest()
 
 
+def _runtime_mismatches() -> dict[str, tuple[str, str | None]]:
+    """Return packages that do not match the candidate's exact runtime."""
+
+    mismatches: dict[str, tuple[str, str | None]] = {}
+    for package, expected in RUNTIME_PACKAGES.items():
+        try:
+            actual = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            actual = None
+        if actual != expected:
+            mismatches[package] = (expected, actual)
+    return mismatches
+
+
+def _require_isolated_runtime() -> None:
+    mismatches = _runtime_mismatches()
+    if not mismatches:
+        return
+    detail = ", ".join(
+        f"{package}={actual or 'missing'} (required {expected})"
+        for package, (expected, actual) in sorted(mismatches.items())
+    )
+    raise SystemExit(
+        "Ettin training requires its isolated, exactly pinned candidate "
+        f"environment; runtime mismatch: {detail}"
+    )
+
+
 def _recipe(args) -> dict[str, object]:
     train_file = Path(
         getattr(args, "train_file", None) or _DEFAULT_TRAIN_FILE
@@ -147,7 +180,7 @@ def _recipe(args) -> dict[str, object]:
     )
     return {
         "schema": "daecore.reranker-training-recipe.v2",
-        "comparison": "matched-v8-architecture",
+        "comparison": "matched-v8-training-semantics",
         "model": {
             "id": BASE_MODEL,
             "revision": BASE_REVISION,
@@ -182,6 +215,7 @@ def _recipe(args) -> dict[str, object]:
             "temperature": getattr(args, "temp", TEMP),
         },
         "runtime_packages": dict(RUNTIME_PACKAGES),
+        "runtime_mode": RUNTIME_MODE,
     }
 
 
@@ -190,6 +224,8 @@ def cmd_plan(args) -> None:
 
 
 def cmd_train(args) -> None:
+    _require_isolated_runtime()
+
     # pyarrow before torch avoids the Windows DLL load-order crash seen by the
     # existing GTE trainer. This is harmless on Kaggle/Linux.
     import os
@@ -232,6 +268,11 @@ def cmd_train(args) -> None:
         revision=BASE_REVISION,
         max_length=MAX_LENGTH,
         model_kwargs={"dtype": torch.float32},
+    )
+    verify_hf_tokenizer_contract(
+        model[0].tokenizer,
+        content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
+        pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
     )
     lora_config = LoraConfig(
         r=LORA_R,

@@ -41,10 +41,12 @@ if str(SRC_ROOT) not in sys.path:
 
 from daecore.inference.sequence_budget import (  # noqa: E402
     MODERNBERT_CONTENT_TOKENIZER_SHA256,
+    MODERNBERT_PAIR_TEMPLATE_SHA256,
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
     PRODUCTION_RERANK_SEQUENCE_PROFILE,
-    rerank_profile_identity,
+    rerank_contract_identity,
     tokenize_hf_rerank_pairs,
+    verify_hf_tokenizer_contract,
 )
 
 # Graded-teacher distillation sets: train/dev built by
@@ -74,13 +76,12 @@ TRAIN_EPOCHS = 2
 TRAIN_BATCH = 8   # (query, candidate) pairs are long; keep memory pressure low
 LR = 1e-5
 MAX_LENGTH = PRODUCTION_RERANK_PAIR_TOTAL_TOKENS
-TRAINING_SEQUENCE_IDENTITY = rerank_profile_identity(
+TRAINING_SEQUENCE_IDENTITY = rerank_contract_identity(
     profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
     reranker_model=BASE_MODEL,
     reranker_revision=BASE_REVISION,
-    dense_model="Alibaba-NLP/gte-modernbert-base",
-    dense_revision="e7f32e3c00f91d699e8c43b53106206bcc72bb22",
     content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
+    pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
 )
 # Distillation temperature. Softens both the teacher's score distribution and
 # the student's logits so the loss carries the teacher's full graded shape (a 3
@@ -241,6 +242,11 @@ def cmd_train(args) -> None:
     tok = AutoTokenizer.from_pretrained(
         BASE_MODEL,
         revision=BASE_REVISION,
+    )
+    verify_hf_tokenizer_contract(
+        tok,
+        content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
+        pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
     )
     base_model = AutoModelForSequenceClassification.from_pretrained(
         BASE_MODEL,

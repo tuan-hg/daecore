@@ -1,6 +1,7 @@
 """Sequence-profile identity and safe-default contracts for reranking."""
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import unittest
 from unittest import mock
@@ -76,26 +77,54 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
         )
         self.assertEqual(embed_len, DENSE_SEQUENCE_BUDGET)
 
-    def test_serving_profile_enters_the_staging_identity(self):
+    def test_ranking_contract_is_independent_of_serving_realization(self):
+        spec = reranker.RERANK_BUNDLE_SPECS[
+            storage.DEFAULT_RERANKER_MODEL
+        ]
+        alternate = dataclasses.replace(
+            spec,
+            artifact_sha256="b" * 64,
+            precision="fp32",
+            required_provider="OpenVINOExecutionProvider",
+            runtime_requirement="onnxruntime-openvino==1.24.0",
+            batch_size=1,
+            length_sort=False,
+            execution_mode="worker",
+        )
+
+        self.assertEqual(
+            spec.ranking_contract_identity(),
+            alternate.ranking_contract_identity(),
+        )
+        self.assertNotEqual(
+            spec.serving_identity()["sha256"],
+            alternate.serving_identity()["sha256"],
+        )
+
+    def test_stage_identity_binds_contract_and_serving_realization(self):
         spec = reranker.RERANK_BUNDLE_SPECS[
             storage.DEFAULT_RERANKER_MODEL
         ]
         identity = reranker._bundle_stage_identity(spec)
         self.assertEqual(
-            identity["ranking_profile"]["sequence"]["pair_total_tokens"],
+            identity["schema"],
+            "daecore.rerank-bundle-stage.v4",
+        )
+        self.assertEqual(
+            identity["ranking_contract"]["sequence"]["pair_total_tokens"],
             PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
         )
         self.assertEqual(
-            identity["ranking_profile"]["serving"],
-            {
-                "artifact_sha256": spec.artifact_sha256,
-                "batch_size": 4,
-                "length_sort": True,
-                "onnx_file": "onnx/model_fp16.onnx",
-                "precision": "fp16",
-                "required_provider": "CUDAExecutionProvider",
-                "runtime_requirement": "onnxruntime-gpu[cuda,cudnn]==1.24.4",
-            },
+            identity["ranking_contract"]["schema"],
+            "daecore.rerank-ranking-contract.v1",
+        )
+        self.assertEqual(
+            identity["serving_realization"],
+            spec.serving_identity(),
+        )
+        self.assertEqual(
+            identity["serving_realization"]["execution_mode"],
+            "in-process",
         )
 
     @staticmethod
@@ -135,3 +164,13 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
             passages,
             ['Warmup context passage for local retrieval inference.'] * 3,
         )
+
+    def test_adaptive_reranker_exposes_the_realization_contract(self):
+        wrapped, gpu = self._custom_adaptive_reranker()
+        gpu.ranking_contract_sha256 = "a" * 64
+        gpu.serving_realization_sha256 = "b" * 64
+        gpu.sequence_profile = object()
+
+        self.assertEqual(wrapped.ranking_contract_sha256, "a" * 64)
+        self.assertEqual(wrapped.serving_realization_sha256, "b" * 64)
+        self.assertIs(wrapped.sequence_profile, gpu.sequence_profile)

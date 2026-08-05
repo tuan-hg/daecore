@@ -5,11 +5,13 @@ from __future__ import annotations
 import dataclasses
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from daecore.inference import lora_reranker as reranker_module
 from daecore.inference.sequence_budget import (
+    MODERNBERT_PAIR_TEMPLATE_SHA256,
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
     PRODUCTION_RERANK_SEQUENCE_PROFILE,
     RERANK_PASSAGE_TOTAL_TOKENS,
@@ -17,7 +19,9 @@ from daecore.inference.sequence_budget import (
     RETRIEVAL_PASSAGE_TOTAL_TOKENS,
     RerankQueryOverflow,
     content_tokenizer_fingerprint,
-    rerank_profile_identity,
+    rerank_contract_identity,
+    tokenize_hf_rerank_pairs,
+    tokenizer_post_processor_fingerprint,
 )
 
 
@@ -111,21 +115,68 @@ def test_query_overflow_is_typed_before_pair_assembly() -> None:
     )
 
 
-def test_content_tokenizer_fingerprint_ignores_only_runtime_geometry(
+def test_training_pair_ids_match_registered_serving_assembly() -> None:
+    tokenizer_path = _registered_tokenizer_path()
+    if not tokenizer_path.is_file():
+        pytest.skip("registered GTE reranker tokenizer is not installed")
+
+    from tokenizers import Tokenizer
+
+    backend = Tokenizer.from_file(str(tokenizer_path))
+
+    def _pad(features, **_kwargs):
+        assert len(features) == 1
+        return {
+            name: [feature[name] for feature in features]
+            for name in features[0]
+        }
+
+    tokenizer = SimpleNamespace(
+        backend_tokenizer=backend,
+        model_input_names=("input_ids", "attention_mask"),
+        pad=_pad,
+    )
+    query = "why did the deployment fail?"
+    passage = "The rollout stopped because the signed configuration drifted."
+
+    training = tokenize_hf_rerank_pairs(
+        tokenizer,
+        query,
+        [passage],
+        profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
+        return_tensors=None,
+    )
+    serving = _envelope_only_reranker()
+    pair = serving._encode_pair(serving._encode_query(query), passage)
+
+    assert training["input_ids"][0] == pair.ids
+    assert training["attention_mask"][0] == pair.attention_mask
+
+
+def test_tokenizer_identity_separates_content_from_pair_template(
     tmp_path: Path,
 ) -> None:
-    original = json.loads(_registered_tokenizer_path().read_text(encoding="utf-8"))
+    tokenizer_path = _registered_tokenizer_path()
+    if not tokenizer_path.is_file():
+        pytest.skip("registered GTE reranker tokenizer is not installed")
+    original = json.loads(tokenizer_path.read_text(encoding="utf-8"))
     changed_geometry = {**original, "padding": None, "truncation": None}
     changed_content = {
         **changed_geometry,
         "normalizer": {"type": "Lowercase"},
     }
+    changed_template = {
+        **changed_geometry,
+        "post_processor": {"type": "Sequence", "processors": []},
+    }
     first = tmp_path / "first.json"
     second = tmp_path / "second.json"
     third = tmp_path / "third.json"
+    fourth = tmp_path / "fourth.json"
     first.write_text(json.dumps(original), encoding="utf-8")
     second.write_text(json.dumps(changed_geometry), encoding="utf-8")
     third.write_text(json.dumps(changed_content), encoding="utf-8")
+    fourth.write_text(json.dumps(changed_template), encoding="utf-8")
 
     assert content_tokenizer_fingerprint(first) == content_tokenizer_fingerprint(
         second
@@ -133,17 +184,25 @@ def test_content_tokenizer_fingerprint_ignores_only_runtime_geometry(
     assert content_tokenizer_fingerprint(first) != content_tokenizer_fingerprint(
         third
     )
+    assert content_tokenizer_fingerprint(first) == content_tokenizer_fingerprint(
+        fourth
+    )
+    assert tokenizer_post_processor_fingerprint(
+        first
+    ) != tokenizer_post_processor_fingerprint(fourth)
+    assert tokenizer_post_processor_fingerprint(
+        first
+    ) == MODERNBERT_PAIR_TEMPLATE_SHA256
 
 
-def test_profile_identity_invalidates_on_every_semantic_field() -> None:
+def test_ranking_contract_identity_invalidates_on_every_semantic_field() -> None:
     profile = PRODUCTION_RERANK_SEQUENCE_PROFILE
-    base = rerank_profile_identity(
+    base = rerank_contract_identity(
         profile=profile,
         reranker_model="reranker-a",
         reranker_revision="revision-a",
-        dense_model="dense-a",
-        dense_revision="revision-b",
         content_tokenizer_sha256="a" * 64,
+        pair_template_sha256="c" * 64,
     )
     variants = [
         {"profile": dataclasses.replace(profile, passage_total_tokens=1023)},
@@ -153,9 +212,13 @@ def test_profile_identity_invalidates_on_every_semantic_field() -> None:
         {"profile": dataclasses.replace(profile, query_overflow_action="refuse")},
         {"reranker_model": "reranker-b"},
         {"reranker_revision": "revision-c"},
-        {"dense_model": "dense-b"},
-        {"dense_revision": "revision-d"},
         {"content_tokenizer_sha256": "b" * 64},
+        {"pair_template_sha256": "d" * 64},
+        {"pair_order": "passage-query"},
+        {"query_prefix": "Represent this query: "},
+        {"passage_prefix": "Passage: "},
+        {"score_semantics": "probability-descending"},
+        {"score_transform": "sigmoid"},
     ]
 
     for changed in variants:
@@ -163,12 +226,30 @@ def test_profile_identity_invalidates_on_every_semantic_field() -> None:
             "profile": profile,
             "reranker_model": "reranker-a",
             "reranker_revision": "revision-a",
-            "dense_model": "dense-a",
-            "dense_revision": "revision-b",
             "content_tokenizer_sha256": "a" * 64,
+            "pair_template_sha256": "c" * 64,
+            "pair_order": "query-passage",
+            "query_prefix": "",
+            "passage_prefix": "",
+            "score_semantics": "single-logit-descending",
+            "score_transform": "identity",
             **changed,
         }
-        assert rerank_profile_identity(**kwargs)["sha256"] != base["sha256"]
+        assert rerank_contract_identity(**kwargs)["sha256"] != base["sha256"]
+
+
+@pytest.mark.parametrize("post_processor", [None, "TemplateProcessing"])
+def test_pair_template_fingerprint_rejects_unstructured_payload(
+    tmp_path: Path,
+    post_processor: object,
+) -> None:
+    path = tmp_path / "tokenizer.json"
+    path.write_text(
+        json.dumps({"post_processor": post_processor}), encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="structured post_processor"):
+        tokenizer_post_processor_fingerprint(path)
 
 
 def test_registered_reranker_sorts_by_exact_length_and_restores_input_order() -> None:

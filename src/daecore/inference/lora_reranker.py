@@ -31,6 +31,7 @@ from __future__ import annotations
 # rules as lora_embedder.DEFAULT_ONNX_DIR: env override first, then the
 # runtime model dir, then the source checkout's `<repo_root>/models/`.
 import contextlib as _contextlib
+import hashlib as _hashlib
 import json as _json
 import os as _os
 import shutil as _shutil
@@ -45,12 +46,15 @@ from daecore.inference._locked_session import LockedSession
 from daecore.inference.accelerator import CUDA_RUNTIME_REQUIREMENT
 from daecore.inference.sequence_budget import (
     MODERNBERT_CONTENT_TOKENIZER_SHA256,
+    MODERNBERT_PAIR_TEMPLATE_SHA256,
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
     PRODUCTION_RERANK_SEQUENCE_PROFILE,
     RerankQueryOverflow,
     RerankSequenceProfile,
     content_tokenizer_fingerprint,
-    rerank_profile_identity,
+    rerank_contract_identity,
+    tokenizer_identity_fingerprints,
+    tokenizer_post_processor_fingerprint,
 )
 from daecore.observability import profile_io as _profile_io
 from daecore.paths import models_home
@@ -522,6 +526,12 @@ class AdaptiveReranker:
             ],
         )
 
+    def __getattr__(self, name: str):
+        gpu = self.__dict__.get("_gpu")
+        if gpu is None:
+            raise AttributeError(name)
+        return getattr(gpu, name)
+
 
 def _gpu_dispatch_available(providers) -> bool:
     """True if the requested provider list includes a GPU provider."""
@@ -533,6 +543,16 @@ def _gpu_dispatch_available(providers) -> bool:
 def _bundle_dir_for_model_id(model_id: str) -> Path:
     """Resolve a `daecore/<bundle-name>` reranker bundle directory."""
     return _source_tree_models_dir() / model_id[len("daecore/"):]
+
+
+def _identity_with_sha256(material: dict[str, object]) -> dict[str, object]:
+    encoded = _json.dumps(
+        material,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return {**material, "sha256": _hashlib.sha256(encoded).hexdigest()}
 
 
 @dataclass(frozen=True)
@@ -554,55 +574,44 @@ class RerankBundleSpec:
     max_seq_len: int = 512
     sequence_profile: RerankSequenceProfile | None = None
     content_tokenizer_sha256: str | None = None
+    pair_template_sha256: str | None = None
     artifact_sha256: str | None = None
     precision: str | None = None
     required_provider: str | None = None
     runtime_requirement: str | None = None
     batch_size: int = 16
     length_sort: bool = False
-    dense_model: str | None = None
-    dense_revision: str | None = None
+    execution_mode: str = "in-process"
 
     @property
     def local_onnx_file(self) -> str:
         return Path(self.onnx_file).name
 
     def serving_identity(self) -> dict[str, object]:
-        return {
+        return _identity_with_sha256({
+            "schema": "daecore.rerank-serving-realization.v1",
             "artifact_sha256": self.artifact_sha256,
             "batch_size": self.batch_size,
+            "execution_mode": self.execution_mode,
             "length_sort": self.length_sort,
             "onnx_file": self.onnx_file,
             "precision": self.precision,
             "required_provider": self.required_provider,
             "runtime_requirement": self.runtime_requirement,
-        }
+        })
 
-    def ranking_profile_identity(self) -> dict[str, object] | None:
+    def ranking_contract_identity(self) -> dict[str, object] | None:
         if self.sequence_profile is None:
             return None
-        if not all(
-            (
-                self.content_tokenizer_sha256,
-                self.artifact_sha256,
-                self.precision,
-                self.required_provider,
-                self.runtime_requirement,
-                self.dense_model,
-                self.dense_revision,
-            )
-        ):
+        if not self.content_tokenizer_sha256 or not self.pair_template_sha256:
             raise ValueError('registered reranker sequence profile is incomplete')
-        return rerank_profile_identity(
+        return rerank_contract_identity(
             profile=self.sequence_profile,
             reranker_model=self.hf_repo,
             reranker_revision=self.revision,
-            dense_model=str(self.dense_model),
-            dense_revision=str(self.dense_revision),
             content_tokenizer_sha256=str(self.content_tokenizer_sha256),
-            serving=self.serving_identity(),
+            pair_template_sha256=str(self.pair_template_sha256),
         )
-
 
 # Reranker bundles daecore stages on first use (download-on-demand keeps the
 # wheel small). A `daecore/<name>` id NOT listed here must be supplied on disk
@@ -619,6 +628,7 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
         max_seq_len=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
         sequence_profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
         content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
+        pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
         artifact_sha256=(
             "18acede2913b05211687cfd627d8b3d85bbb91ad36b44252263322760eb68d7b"
         ),
@@ -627,8 +637,6 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
         runtime_requirement=CUDA_RUNTIME_REQUIREMENT,
         batch_size=4,
         length_sort=True,
-        dense_model="Alibaba-NLP/gte-modernbert-base",
-        dense_revision="e7f32e3c00f91d699e8c43b53106206bcc72bb22",
     ),
 }
 
@@ -636,6 +644,8 @@ _RERANK_STAGE_SENTINEL = ".staged-ok"
 # Dedicated lock so a warmup thread and a first-search thread racing the same
 # cold bundle can't write the dir concurrently. Never the daemon's locks.
 _RERANK_STAGE_LOCK = _threading.Lock()
+_RERANK_BUNDLE_VERIFICATION_CACHE: dict[str, tuple[object, ...]] = {}
+_RERANK_BUNDLE_VERIFICATION_CACHE_LOCK = _threading.Lock()
 
 
 def _sha256(path: Path) -> str:
@@ -647,11 +657,40 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _bundle_verification_stamp(
+    dest: Path,
+    spec: RerankBundleSpec,
+    identity: dict[str, object],
+) -> tuple[object, ...] | None:
+    files = (_RERANK_STAGE_SENTINEL, spec.local_onnx_file, *spec.files)
+    stats: list[tuple[object, ...]] = []
+    try:
+        for filename in files:
+            stat = (dest / filename).stat()
+            stats.append((
+                filename,
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+            ))
+    except OSError:
+        return None
+    identity_json = _json.dumps(
+        identity,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return identity_json, *stats
+
+
 def _bundle_stage_identity(spec: RerankBundleSpec) -> dict[str, object]:
-    """Exact model and input geometry represented by a staged bundle."""
+    """Exact ranking contract and serving realization staged together."""
 
     return {
-        "schema": "daecore.rerank-bundle-stage.v3",
+        "schema": "daecore.rerank-bundle-stage.v4",
         "bundle_id": spec.bundle_id,
         "revision": spec.revision,
         "artifact": {
@@ -661,7 +700,9 @@ def _bundle_stage_identity(spec: RerankBundleSpec) -> dict[str, object]:
         },
         "max_seq_len": spec.max_seq_len,
         "content_tokenizer_sha256": spec.content_tokenizer_sha256,
-        "ranking_profile": spec.ranking_profile_identity(),
+        "pair_template_sha256": spec.pair_template_sha256,
+        "ranking_contract": spec.ranking_contract_identity(),
+        "serving_realization": spec.serving_identity(),
     }
 
 
@@ -725,20 +766,71 @@ def _drop_stage_scratch_cache(dest: Path) -> None:
 
 
 def _bundle_staged_ok(dest: Path, spec: RerankBundleSpec) -> bool:
-    """True only for a complete bundle at the exact registered identity."""
+    """True only when the marker and staged bytes match the registered identity."""
     sentinel = dest / _RERANK_STAGE_SENTINEL
     if not sentinel.is_file():
         return False
     try:
         recorded = _json.loads(sentinel.read_text(encoding="utf-8"))
+        current_identity = _bundle_stage_identity(spec)
     except (OSError, ValueError):
         return False
-    if recorded != _bundle_stage_identity(spec):
+    if recorded != current_identity:
         return False
-    return all(
+    complete = all(
         (dest / f).is_file()
         for f in (spec.local_onnx_file, *spec.files)
     )
+    if not complete:
+        return False
+    cache_key = str(dest.resolve())
+    stamp = _bundle_verification_stamp(dest, spec, current_identity)
+    if stamp is None:
+        return False
+    with _RERANK_BUNDLE_VERIFICATION_CACHE_LOCK:
+        if _RERANK_BUNDLE_VERIFICATION_CACHE.get(cache_key) == stamp:
+            return True
+    try:
+        if (
+            spec.artifact_sha256 is not None
+            and _sha256(dest / spec.local_onnx_file) != spec.artifact_sha256
+        ):
+            return False
+        tokenizer_path = dest / "tokenizer.json"
+        if (
+            spec.content_tokenizer_sha256 is not None
+            and spec.pair_template_sha256 is not None
+        ):
+            observed_content, observed_template = tokenizer_identity_fingerprints(
+                tokenizer_path
+            )
+            if observed_content != spec.content_tokenizer_sha256:
+                return False
+            if observed_template != spec.pair_template_sha256:
+                return False
+        else:
+            if (
+                spec.content_tokenizer_sha256 is not None
+                and content_tokenizer_fingerprint(tokenizer_path)
+                != spec.content_tokenizer_sha256
+            ):
+                return False
+            if (
+                spec.pair_template_sha256 is not None
+                and tokenizer_post_processor_fingerprint(tokenizer_path)
+                != spec.pair_template_sha256
+            ):
+                return False
+    except (OSError, TypeError, ValueError):
+        return False
+    verified_stamp = _bundle_verification_stamp(dest, spec, current_identity)
+    if verified_stamp != stamp:
+        return False
+    with _RERANK_BUNDLE_VERIFICATION_CACHE_LOCK:
+        if len(_RERANK_BUNDLE_VERIFICATION_CACHE) >= 16:
+            _RERANK_BUNDLE_VERIFICATION_CACHE.clear()
+        _RERANK_BUNDLE_VERIFICATION_CACHE[cache_key] = verified_stamp
+    return True
 
 
 def _stage_rerank_bundle(spec: RerankBundleSpec, dest: Path) -> Path:
@@ -830,6 +922,15 @@ def _stage_rerank_bundle(spec: RerankBundleSpec, dest: Path) -> Path:
             if observed_tokenizer != spec.content_tokenizer_sha256:
                 raise RuntimeError(
                     f"staging reranker {spec.bundle_id}: content tokenizer "
+                    "does not match the registered profile"
+                )
+        if spec.pair_template_sha256 is not None:
+            observed_template = tokenizer_post_processor_fingerprint(
+                dest / 'tokenizer.json'
+            )
+            if observed_template != spec.pair_template_sha256:
+                raise RuntimeError(
+                    f"staging reranker {spec.bundle_id}: pair template "
                     "does not match the registered profile"
                 )
         (dest / _RERANK_STAGE_SENTINEL).write_text(
@@ -1006,6 +1107,12 @@ def make_reranker(providers=None, model_id: str | None = None):
                 f"{required} was requested but the ONNX session fell back to "
                 f"{realized}; the registered reranker will be skipped"
             )
+        ranking_contract = bundle_spec.ranking_contract_identity()
+        serving_realization = bundle_spec.serving_identity()
+        if ranking_contract is None:
+            raise RuntimeError("registered reranker has no ranking contract identity")
+        result.ranking_contract_sha256 = str(ranking_contract["sha256"])
+        result.serving_realization_sha256 = str(serving_realization["sha256"])
         _emit_init('total', (_time.perf_counter() - t_total) * 1000)
         return result
 
