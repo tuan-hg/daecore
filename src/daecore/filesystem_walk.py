@@ -181,12 +181,16 @@ def walk_files(
     allow_outside: bool = False,
     limits: TraversalLimits | None = None,
     should_descend: Callable[[str], bool] | None = None,
+    directory_prune_reason: Callable[[str], str | None] | None = None,
 ) -> TraversalResult:
     """Walk files below ``root`` with deterministic ordering and a receipt.
 
     Directory aliases are followed only while their resolved target remains
     inside ``containment_root``.  File and directory identities prevent aliases
-    or junction cycles from multiplying results.
+    or junction cycles from multiplying results. ``directory_prune_reason``
+    applies caller policy before descent and records its returned reason as a
+    non-completeness issue; ``should_descend`` remains a silent search-pruning
+    predicate for paths that cannot match a requested pattern.
     """
 
     limits = limits or TraversalLimits.production()
@@ -270,27 +274,47 @@ def walk_files(
                 continue
 
             if is_directory:
+                relative_directory = entry_logical.relative_to(
+                    root_logical
+                ).as_posix()
                 if _normal_name(entry.name) in normalized_skips:
                     issues.append(TraversalIssue(
                         rel_path=_rel_for_report(entry_logical, root_logical),
                         reason=f'matched skip-dir {entry.name!r}',
                         affects_completeness=False,
                     ))
-                elif (
-                    recursive
-                    and (max_depth is None or current_depth < max_depth)
-                    and (
-                        should_descend is None
-                        or should_descend(
-                            entry_logical.relative_to(root_logical).as_posix()
-                        )
+                else:
+                    descent_in_scope = (
+                        recursive
+                        and (max_depth is None or current_depth < max_depth)
                     )
-                ):
-                    child_directories.append((
-                        entry_physical,
-                        entry_logical,
-                        current_depth + 1,
-                    ))
+                    policy_reason = (
+                        directory_prune_reason(relative_directory)
+                        if descent_in_scope
+                        and directory_prune_reason is not None
+                        else None
+                    )
+                    if policy_reason is not None:
+                        issues.append(TraversalIssue(
+                            rel_path=_rel_for_report(
+                                entry_logical,
+                                root_logical,
+                            ),
+                            reason=policy_reason,
+                            affects_completeness=False,
+                        ))
+                    elif (
+                        descent_in_scope
+                        and (
+                            should_descend is None
+                            or should_descend(relative_directory)
+                        )
+                    ):
+                        child_directories.append((
+                            entry_physical,
+                            entry_logical,
+                            current_depth + 1,
+                        ))
                 continue
             if not is_file:
                 continue

@@ -150,7 +150,7 @@ def _model_cache_candidates(name: str) -> list[Path]:
 
 
 def _check_admission_prototypes(config) -> DoctorFinding:
-    """Surface the health of the corpus-admission Stage-2 prototype axis: the
+    """Surface the health of the corpus-admission Stage-3 prototype axis: the
     in-wheel knowledge-vs-junk exemplar set (``data/admission_prototypes.jsonl``,
     loaded via ``admission.prototypes.load_prototypes()``) and its fingerprint-
     keyed embedded-vector cache under ``<home>/admission/prototype_cache/``.
@@ -164,16 +164,16 @@ def _check_admission_prototypes(config) -> DoctorFinding:
       - FAIL -- the in-wheel prototype set fails to load, or loads with an
         empty knowledge or junk class. ``ProtoScorer`` requires at least one
         exemplar of each class and raises on first use in that state, so
-        Stage-2 would be broken for every workspace until the package data
+        Stage 3 would be broken for every workspace until the package data
         is repaired.
       - WARN -- a thin-but-nonzero class (fewer than the ``mean_top3`` mode's
         own nearest-neighbor count, degrading that mode to mean-of-all), the
         vector cache has not been created yet (normal on a fresh install, or
-        a workspace that has never run a real Stage-2 embed pass -- the
+        a workspace that has never run a real Stage-3 embed pass -- the
         cache is built lazily on first use), or the cache file is present but
         corrupt/unparseable (``ProtoScorer`` treats the same failure shapes
         as a cache miss and silently re-embeds + overwrites on the next
-        Stage-2 pass, so this self-heals rather than staying broken).
+        Stage-3 pass, so this self-heals rather than staying broken).
       - OK -- the prototype set loads with both classes populated, and the
         vector cache (when present) parses with non-empty vectors.
     """
@@ -185,7 +185,7 @@ def _check_admission_prototypes(config) -> DoctorFinding:
         return DoctorFinding(
             'admission-prototypes', 'FAIL',
             f'in-wheel prototype set failed to load ({type(exc).__name__}: {exc}) — '
-            'Stage-2 admission fails open on every uncertain file (no confident '
+            'Stage-3 admission fails open on every student abstention (no semantic '
             'exclude) until the daecore package data is repaired (reinstall daecore).',
         )
 
@@ -197,7 +197,7 @@ def _check_admission_prototypes(config) -> DoctorFinding:
         return DoctorFinding(
             'admission-prototypes', 'FAIL',
             f'prototype set has {counts_detail} — scoring requires at least one '
-            'exemplar of each class and raises on first use; Stage-2 is broken '
+            'exemplar of each class and raises on first use; Stage 3 is broken '
             'until data/admission_prototypes.jsonl is repaired.',
         )
 
@@ -217,11 +217,13 @@ def _check_admission_prototypes(config) -> DoctorFinding:
     def _unused_embed_fn(_texts):
         raise AssertionError('admission-prototypes doctor check must never embed')
 
-    from daecore.inference.model_registry import embed_model_fingerprint
+    from daecore.inference.model_registry import admission_embedder_fingerprint
 
     scorer = ProtoScorer(
         embed_fn=_unused_embed_fn,
-        embedder_fingerprint=embed_model_fingerprint(config.embedder_model),
+        embedder_fingerprint=admission_embedder_fingerprint(
+            config.embedder_model
+        ),
         prototypes=prototypes,
     )
     cache_path = scorer._cache_path()
@@ -230,8 +232,8 @@ def _check_admission_prototypes(config) -> DoctorFinding:
     if not cache_path.exists():
         warnings.append(
             f'vector cache not yet created at {cache_path} — built lazily on the '
-            'first Stage-2 embed pass for a workspace using the discovery cascade; '
-            'run `daecore refresh` (or `daecore discover`) there to warm it'
+            'first Stage-3 embed pass for a workspace using the discovery cascade; '
+            'run `daecore refresh` there to warm it'
         )
     else:
         try:
@@ -242,11 +244,11 @@ def _check_admission_prototypes(config) -> DoctorFinding:
         except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
             # `ProtoScorer._read_cache` treats these same failure shapes as a
             # cache miss and silently re-embeds + overwrites on the next
-            # Stage-2 pass -- self-healing, so this WARNs rather than FAILs
+            # Stage-3 pass -- self-healing, so this WARNs rather than FAILs
             # (same tier as "not yet created").
             warnings.append(
                 f'vector cache at {cache_path} is corrupt/unparseable '
-                f'({type(exc).__name__}: {exc}); self-heals on the next Stage-2 pass'
+                f'({type(exc).__name__}: {exc}); self-heals on the next Stage-3 pass'
             )
         else:
             cache_detail = (

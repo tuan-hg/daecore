@@ -33,10 +33,6 @@ from pathlib import Path
 
 from daecore import term
 from daecore.cli import data
-from daecore.inference.accelerator import (
-    CUDA_RUNTIME_PACKAGE,
-    CUDA_RUNTIME_REQUIREMENT,
-)
 
 # Terminal presentation rides `daecore.term` exclusively: the captured
 # install stages flow through one live phase group, with `term.step`/
@@ -1342,6 +1338,11 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             f'Install runtime daecore-{target_version}',
             'side-by-side install + readiness gate + atomic pointer flip',
         )
+        from daecore.inference.accelerator import (
+            CUDA_RUNTIME_PACKAGE,
+            CUDA_RUNTIME_REQUIREMENT,
+        )
+
         gpu_package = _accelerated_gpu_package(str(_exe(pre_venv, 'python')))
 
         def _prepare_candidate(candidate: Path) -> None:

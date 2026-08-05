@@ -47,7 +47,7 @@ they are the sanctioned pattern for startup latency and optional heavy
 dependencies.
 
 ```
-root leaves   paths · envconf · filesystem_walk · json_records
+root leaves   paths · envconf · document_formats · filesystem_walk · json_records
               · sqlite_identity · time_utils · term · _version · _branding
               · _atomic_file · _exclusive_lock · _integrity
               (import zero daecore code; freely importable by anyone)

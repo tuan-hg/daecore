@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+from unittest import mock
+
+from daecore import admission
+from daecore.auto_init.walker import consider_discovery_file
+
+
+def _write(path, text="useful prose"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_single_file_policy_matches_supported_and_skipped_paths(tmp_path):
+    document = tmp_path / "docs" / "guide.md"
+    private = tmp_path / "eval" / "private" / "labels.md"
+    dependency = tmp_path / "node_modules" / "pkg" / "readme.md"
+    _write(document)
+    _write(private)
+    _write(dependency)
+
+    candidate, exclusion = consider_discovery_file(tmp_path, document)
+    assert candidate is not None and candidate.rel_path == "docs/guide.md"
+    assert exclusion is None
+
+    candidate, exclusion = consider_discovery_file(tmp_path, private)
+    assert candidate is None
+    assert "protected evaluation subtree" in exclusion.reason
+
+    candidate, exclusion = consider_discovery_file(tmp_path, dependency)
+    assert candidate is None
+    assert "skip-dir" in exclusion.reason
+
+
+def test_single_file_evaluation_suffix_policy_applies_at_evaluation_root(tmp_path):
+    root = tmp_path / "benchmarks"
+    report = root / "results" / "finding.log"
+    structured = root / "results" / "metrics.jsonl"
+    _write(report)
+    _write(structured)
+
+    assert consider_discovery_file(root, report)[0] is not None
+    candidate, exclusion = consider_discovery_file(root, structured)
+    assert candidate is None
+    assert "unsupported evaluation report suffix" in exclusion.reason
+
+
+def test_single_file_admission_does_not_enumerate_the_workspace(tmp_path):
+    document = tmp_path / "docs" / "guide.md"
+    _write(document, "# Guide\n\nUseful operating guidance.\n")
+
+    with mock.patch(
+        "daecore.admission.cascade.discover_candidates_with_report",
+        side_effect=AssertionError("single-file admission enumerated the workspace"),
+    ):
+        report = admission.classify_discovery_file(tmp_path, document)
+
+    assert report.admitted_paths == ("docs/guide.md",)
+    assert report.discovery_inventory is not None
+    assert [item.rel_path for item in report.discovery_inventory.candidates] == [
+        "docs/guide.md"
+    ]

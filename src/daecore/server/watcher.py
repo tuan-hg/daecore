@@ -22,6 +22,8 @@ from pathlib import Path
 
 from daecore import envconf
 from daecore.config import Config
+from daecore.document_formats import ADMISSION_ELIGIBLE_SUFFIXES
+from daecore.filesystem_walk import logical_relative_path
 from daecore.observability import query_log
 from daecore.observability.semconv import validate_event_record
 from daecore.retrieval.watch_specs import derive_watch_specs
@@ -150,13 +152,128 @@ def _config_for_event_path(abs_path: Path) -> Config | None:
     return ws_map.get(entry.workspace_id)
 
 
+def _report_discovery_owns_path(config: Config, rel_path: str) -> bool:
+    """Return whether the current discovery receipt owns an existing path."""
+
+    report = getattr(config, "admission_report", None)
+    if report is None:
+        return False
+    if any(
+        getattr(item, "rel_path", None) == rel_path
+        for item in (*report.admitted, *report.rejected)
+    ):
+        return True
+    return any(
+        getattr(item, "rel_path", None) == rel_path
+        and getattr(item, "reason", "") != "covered by declared source"
+        for item in report.walker_excluded
+    )
+
+
+def _stored_corpus_route(config: Config, rel_path: str) -> str | None:
+    """Recover ownership for a deleted path from the sealed ingestion report."""
+
+    workspace_id = str(getattr(config, "workspace_id", "") or "")
+    if not workspace_id:
+        return None
+    from daecore import storage
+    from daecore.storage.index_generations import index_exists
+
+    if not index_exists(Path(config.index_path)):
+        return None
+
+    conn = None
+    try:
+        conn = storage.open_db(str(config.index_path))
+        entries = storage.read_ingestion_report_entries(
+            conn,
+            workspace_id=workspace_id,
+            entry_kind="parser",
+            source_path=rel_path,
+        )
+    except Exception:  # noqa: BLE001 - delete routing falls back to policy evidence
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+    origins = {entry.origin for entry in entries}
+    if "declared" in origins:
+        return "declared"
+    if "discovered" in origins:
+        return "discovered"
+    return None
+
+
+def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
+    """Choose declared or discovery ownership for one filesystem event."""
+
+    from daecore.retrieval.indexer import _matching_source, normalize_source_path
+
+    try:
+        rel_path = normalize_source_path(abs_path, Path(config.repo_root))
+    except (OSError, ValueError):
+        return None
+    if rel_path == ".daecoreignore":
+        return "refresh-required"
+
+    from daecore import admission
+
+    try:
+        ignore_rules = admission.load_ignore_rules(Path(config.repo_root))
+    except (admission.InvalidIgnoreFileError, admission.UnreadableIgnoreFileError):
+        return "refresh-required"
+    if ignore_rules and admission._is_ignored(rel_path, ignore_rules):
+        return None
+
+    if abs_path.is_file():
+        match = _matching_source(config, abs_path)
+        if match is not None:
+            source, _source_path = match
+            return "discovered" if source.origin == "discovered" else "declared"
+    if _report_discovery_owns_path(config, rel_path):
+        return "discovered"
+    stored_route = _stored_corpus_route(config, rel_path)
+    if stored_route is not None:
+        return stored_route
+    if getattr(config, "admission_report", None) is None or not abs_path.is_file():
+        return None
+
+    from daecore.auto_init.walker import consider_discovery_file
+
+    candidate, _exclusion = consider_discovery_file(
+        Path(config.repo_root), abs_path
+    )
+    return "discovered" if candidate is not None else None
+
+
+def _corpus_event_is_ignored(config: Config, abs_path: Path) -> bool:
+    """Distinguish an ignored deleted path from the legacy delete fallback."""
+
+    from daecore import admission
+
+    try:
+        rel_path = logical_relative_path(abs_path, config.repo_root)
+        ignore_rules = admission.load_ignore_rules(Path(config.repo_root))
+    except (
+        OSError,
+        ValueError,
+        admission.InvalidIgnoreFileError,
+        admission.UnreadableIgnoreFileError,
+    ):
+        return False
+    return bool(ignore_rules and admission._is_ignored(rel_path, ignore_rules))
+
+
 def _apply_delta_event(abs_path: Path) -> None:
     """Worker entry: normalize, delta, log, invalidate caches.
 
     Runs on the debounce-drain thread. Acquires ``_rebuild_lock`` so
     background-rebuild + swap cannot interleave with the per-file write.
     """
-    from daecore.retrieval.indexer import delta_update_for_file
+    from daecore.retrieval.indexer import (
+        delta_update_discovered_file,
+        delta_update_for_file,
+    )
     # Resolve the OWNING workspace's config — carries the right repo_root,
     # sources, and workspace_id so the delta is scoped to that workspace's rows
     # in the shared index. None means no registered workspace owns this path -> skip.
@@ -179,20 +296,39 @@ def _apply_delta_event(abs_path: Path) -> None:
     if envconf.get('DAECORE_LIVE_REINDEX_DEBUG'):
         print(f"  APPLY: {abs_path}", file=sys.stderr)
 
-    # Pre-filter: source path must not be in any matching source's
-    # ``exclude_globs``. Watchdog can fire events for paths that normalise
-    # into a source dir but are explicitly excluded (drafts/, build artifacts).
     try:
-        rel_posix = str(Path(abs_path).resolve().relative_to(config.repo_root.resolve()).as_posix())
-    except ValueError:
+        rel_posix = logical_relative_path(abs_path, config.repo_root)
+    except (OSError, ValueError):
         return  # outside repo
-    for source in config.sources:
-        if _is_excluded_by_globs(rel_posix, source.exclude_globs):
-            return
+    route = _corpus_event_route(config, abs_path)
+    if route is None and _corpus_event_is_ignored(config, abs_path):
+        return
+    if abs_path.is_file() and route is None:
+        return
+    if route == "refresh-required":
+        message = (
+            "workspace ignore policy changed or could not be read; "
+            "run `daecore refresh` to reconcile the complete workspace"
+        )
+        print(f"daecore live-reindex: {message}", file=sys.stderr)
+        _append_reindex_event({
+            'kind': 'error', 'source_path': rel_posix,
+            'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0,
+            'error': message,
+        })
+        return
 
     try:
         with _state._rebuild_lock:
-            result = delta_update_for_file(config, abs_path)
+            if route == "discovered":
+                result, config = delta_update_discovered_file(config, abs_path)
+                workspace_id = str(config.workspace_id or "")
+                if workspace_id:
+                    with _state._singleton_lock:
+                        if _state._watcher_workspace_configs is not None:
+                            _state._watcher_workspace_configs[workspace_id] = config
+            else:
+                result = delta_update_for_file(config, abs_path)
     except Exception as e:  # noqa: BLE001 — never crash the watcher
         print(
             f"daecore live-reindex: delta failed for {abs_path} ({e})",
@@ -463,6 +599,16 @@ def _is_native_memory_event_path(config: Config, path: Path) -> bool:
         return False
 
 
+def _is_corpus_event_candidate(path: Path) -> bool:
+    """Cheap parser-surface filter before workspace, ignore, or index reads."""
+
+    if path.name == ".daecoreignore":
+        return True
+    from daecore.parsers.auto import AUTO_PARSER_SUFFIXES
+
+    return path.suffix.lower() in AUTO_PARSER_SUFFIXES
+
+
 def _path_within_or_equal(path: str | Path, root: str | Path) -> bool:
     path_text = os.path.normcase(os.path.abspath(os.fspath(path)))
     root_text = os.path.normcase(os.path.abspath(os.fspath(root)))
@@ -472,7 +618,8 @@ def _path_within_or_equal(path: str | Path, root: str | Path) -> bool:
 def _make_watcher_handler():
     """Build a watchdog handler that filters and enqueues watched events.
 
-    Corpus source files are markdown-only and matched against ``[[sources]]``.
+    Declared source files and discovery-eligible document formats are matched
+    against the owning workspace policy.
     Consented native Claude/Codex memory files are matched by source directory
     plus known native filename.
     """
@@ -481,23 +628,37 @@ def _make_watcher_handler():
     class _Handler(FileSystemEventHandler):
         def _accept(self, path: str) -> bool:
             config = _get_config()
-            if _is_native_memory_event_path(config, Path(path)):
+            candidate = Path(path)
+            if _is_native_memory_event_path(config, candidate):
                 return True
-            if not path.lower().endswith('.md'):
+            if not _is_corpus_event_candidate(candidate):
                 return False
-            # Match check: only enqueue if a [[sources]] block covers the file.
-            # Cheap (O(sources)); avoids burning the worker thread on noise. The
-            # owning workspace's config (resolved by containment) supplies the
-            # right sources + repo_root. A path no registered workspace owns
-            # resolves to None -> skip.
             try:
-                from daecore.retrieval.indexer import _matching_source
-                match_cfg = _config_for_event_path(Path(path))
+                match_cfg = _config_for_event_path(candidate)
                 if match_cfg is None:
                     return False
-                return _matching_source(match_cfg, Path(path)) is not None
+                return _corpus_event_route(match_cfg, candidate) is not None
             except Exception:  # noqa: BLE001
                 return False
+
+        def _accept_deleted(self, path: str) -> bool:
+            config = _get_config()
+            candidate = Path(path)
+            if _is_native_memory_event_path(config, candidate):
+                return True
+            if not _is_corpus_event_candidate(candidate):
+                return False
+            try:
+                match_cfg = _config_for_event_path(candidate)
+                if match_cfg is not None:
+                    route = _corpus_event_route(match_cfg, candidate)
+                    if route is not None:
+                        return True
+                    if _corpus_event_is_ignored(match_cfg, candidate):
+                        return False
+            except Exception:  # noqa: BLE001
+                pass
+            return candidate.suffix.lower() in ADMISSION_ELIGIBLE_SUFFIXES
 
         def _handle(self, src_path: str) -> None:
             if not self._accept(src_path):
@@ -515,13 +676,7 @@ def _make_watcher_handler():
         def on_deleted(self, event):
             if event.is_directory:
                 return
-            # File-deletion accepts native paths and markdown paths even when
-            # the deleted file can no longer be matched by the indexer.
-            config = _get_config()
-            if (
-                _is_native_memory_event_path(config, Path(event.src_path))
-                or event.src_path.lower().endswith('.md')
-            ):
+            if self._accept_deleted(event.src_path):
                 _enqueue_event(event.src_path)
 
         def on_moved(self, event):
@@ -529,14 +684,9 @@ def _make_watcher_handler():
                 return
             # Treat as DELETE(old) + CREATE(new). Net result: chunks for old
             # path go away; new path gets indexed if it matches.
-            config = _get_config()
-            if (
-                _is_native_memory_event_path(config, Path(event.src_path))
-                or event.src_path.lower().endswith('.md')
-            ):
+            if self._accept_deleted(event.src_path):
                 _enqueue_event(event.src_path)
-            if event.dest_path.lower().endswith('.md'):
-                self._handle(event.dest_path)
+            self._handle(event.dest_path)
 
     return _Handler()
 

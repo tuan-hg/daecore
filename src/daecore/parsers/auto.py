@@ -19,6 +19,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from daecore.document_formats import (
+    MARKDOWN_DOCUMENT_SUFFIXES,
+    PLAINTEXT_DOCUMENT_SUFFIXES,
+)
 from daecore.parsers import (
     ChunkDict,
     ExtractionOutcome,
@@ -42,7 +46,9 @@ Shape = Literal[
 # declared-source only so alternate streams, package/config JSON, and bulk
 # datasets are not swept accidentally.
 AUTO_PARSER_SUFFIXES: frozenset[str] = frozenset(
-    {'.md', '.txt', '.jsonl', '.ndjson', '.csv', '.json'}
+    MARKDOWN_DOCUMENT_SUFFIXES
+    | PLAINTEXT_DOCUMENT_SUFFIXES
+    | {'.log', '.jsonl', '.ndjson', '.csv', '.json'}
 )
 
 # Confidence bands by the top-2 RELATIVE detection margin (see `detect_shape`):
@@ -252,8 +258,13 @@ def detect_shape(path: Path, content: str) -> ShapeVerdict:
         return ShapeVerdict('csv_records', 'CONFIDENT', score=1.0, evidence=('ext:.csv',))
     if suffix == '.json':
         return ShapeVerdict('json_document', 'CONFIDENT', score=1.0, evidence=('ext:.json',))
-    if suffix == '.txt':
-        return ShapeVerdict('plaintext_blocks', 'CONFIDENT', score=1.0, evidence=('ext:.txt',))
+    if suffix in PLAINTEXT_DOCUMENT_SUFFIXES or suffix == '.log':
+        return ShapeVerdict(
+            'plaintext_blocks',
+            'CONFIDENT',
+            score=1.0,
+            evidence=(f'ext:{suffix}',),
+        )
 
     scores, evidence = score_shapes(path, content)
     ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)

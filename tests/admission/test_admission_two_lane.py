@@ -35,6 +35,7 @@ import pytest
 import daecore.admission as admission
 from daecore.config.loader import ConfigError, _parse_discovery
 from daecore.config.schema import Config, DiscoveryConfig, FusionConfig
+from tests.admission._support import _AbstainingStudent
 
 _INDEX_KEY = b"h" * 32
 
@@ -268,7 +269,10 @@ def test_bad_toml_falls_back_to_discovery_unaffected(tmp_path, capsys):
 # .daecoreignore precedence: wins over a declared source, loudly
 # ---------------------------------------------------------------------------
 
-def test_daecoreignore_suppresses_declared_source_file_with_warning(tmp_path, capsys):
+@pytest.mark.parametrize("cascade", [True, False])
+def test_daecoreignore_suppresses_declared_source_file_with_warning(
+    tmp_path, capsys, cascade,
+):
     from daecore.retrieval import indexer
     from daecore.retrieval.indexer import _collect_source_files
 
@@ -278,7 +282,8 @@ def test_daecoreignore_suppresses_declared_source_file_with_warning(tmp_path, ca
     _write(repo, ".daecoreignore", "docs/scratch.md\n")
     _write(
         repo, "daecore.toml",
-        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\nglob = "*.md"\n',
+        f'schema_version = 1\n\n[discovery]\ncascade = {str(cascade).lower()}\n\n'
+        '[[sources]]\nname = "docs"\npath = "docs"\nglob = "*.md"\n',
     )
 
     cfg = indexer._resolve_workspace_config(_entry("ws", repo, "repo"), embedder_model="x")
@@ -451,7 +456,7 @@ def _write_repo_with_trusted_centroid_and_stray(repo: Path) -> None:
 
 def test_hybrid_default_does_not_load_embedder(tmp_path):
     """Hot-path callers (embed_for_admission=False, the default) must never
-    load the Stage-2 embedder even when the discovery lane leaves an UNSURE
+    load the Stage-3 embedder even when the discovery lane leaves an UNSURE
     remainder file -- same contract `_autodetect_workspace_config` already
     gives the toml-less path (daemon crash-loop regression class)."""
     from daecore.retrieval import indexer
@@ -465,7 +470,13 @@ def test_hybrid_default_does_not_load_embedder(tmp_path):
         calls["n"] += 1
         return _FakeEmbedder()
 
-    with mock.patch.object(indexer, "make_embedder", side_effect=_factory):
+    with (
+        mock.patch.object(indexer, "make_embedder", side_effect=_factory),
+        mock.patch(
+            "daecore.admission.cascade.load_student_model",
+            return_value=_AbstainingStudent(),
+        ),
+    ):
         cfg = indexer._resolve_workspace_config(_entry("ws", repo, "repo"), embedder_model="x")
 
     assert cfg is not None
@@ -474,7 +485,7 @@ def test_hybrid_default_does_not_load_embedder(tmp_path):
 
 def test_hybrid_build_path_loads_embedder_once(tmp_path):
     """The real index-BUILD path (embed_for_admission=True) DOES load the
-    Stage-2 embedder for the discovery lane (a trusted, non-cold-start
+    Stage-3 embedder for the discovery lane (a trusted, non-cold-start
     centroid resolves the stray file), memoized to exactly one instance."""
     from daecore.retrieval import indexer
     from daecore.retrieval.indexer import _collect_source_files
@@ -488,7 +499,13 @@ def test_hybrid_build_path_loads_embedder_once(tmp_path):
         calls["n"] += 1
         return _FakeEmbedder()
 
-    with mock.patch.object(indexer, "make_embedder", side_effect=_factory):
+    with (
+        mock.patch.object(indexer, "make_embedder", side_effect=_factory),
+        mock.patch(
+            "daecore.admission.cascade.load_student_model",
+            return_value=_AbstainingStudent(),
+        ),
+    ):
         cfg = indexer._resolve_workspace_config(
             _entry("ws", repo, "repo"), embedder_model="x", embed_for_admission=True,
         )
@@ -647,6 +664,10 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
             manifest_index_path=cfg.index_path,
         )
     assert pinned is not None
+    assert pinned.admission_report is not None, (
+        "the cold watcher config must restore build-time admission evidence"
+    )
+    assert pinned.discovery_inventory is pinned.admission_report.discovery_inventory
     assert calls["n"] == 0, (
         "the manifest-pinned watcher resolve must NOT re-run the discovery "
         f"cascade (classify_workspace), got {calls['n']} call(s) — that is the "

@@ -1,11 +1,9 @@
 """Package-layering contract — the tree structure is an enforced invariant.
 
-``ALLOWED`` maps each daecore package to the NON-LEAF packages it may import
-at MODULE level. Root leaf modules (``ROOT_LEAVES``) are freely importable
+``ALLOWED`` records each package's permitted module-level non-leaf imports.
+Root leaf modules (``ROOT_LEAVES``) are freely importable
 and are asserted to import no daecore code themselves, so they never appear
-as targets in the table. Function-scoped (lazy) imports are exempt by
-design: they are the sanctioned pattern for startup latency and optional
-heavy dependencies.
+as targets in the table. Lazy imports remain available for optional dependencies.
 
 A new module-level edge outside this table is an architecture change, not a
 convenience: update the table AND docs/ARCHITECTURE.md ("Package layering")
@@ -28,6 +26,7 @@ ROOT_LEAVES = {
     "_exclusive_lock",
     "_integrity",
     "_version",
+    "document_formats",
     "envconf",
     "filesystem_walk",
     "json_records",

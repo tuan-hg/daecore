@@ -119,6 +119,15 @@ def rerank_providers() -> list[str]:
     return _detect_best_rerank_providers()
 
 
+def _configured_intra_op_threads() -> int | None:
+    """Return the positive global ORT override, or ``None`` for auto."""
+    try:
+        override = int(envconf.get('DAECORE_ORT_INTRA_OP_THREADS') or 0)
+    except (TypeError, ValueError):
+        return None
+    return override if override > 0 else None
+
+
 def resident_intra_op_threads() -> int:
     """Intra-op thread cap for long-lived ONNX sessions.
 
@@ -132,16 +141,45 @@ def resident_intra_op_threads() -> int:
     """
     import os
 
-    try:
-        override = int(envconf.get('DAECORE_ORT_INTRA_OP_THREADS') or 0)
-    except (TypeError, ValueError):
-        override = 0
-    if override > 0:
+    override = _configured_intra_op_threads()
+    if override is not None:
         return override
     return max(1, min(4, os.cpu_count() or 1))
 
 
-def resident_session_options(*, log_severity_level: int | None = None):
+def admission_intra_op_threads() -> int:
+    """Thread cap for the bounded CPU-only Stage-3 admission pass.
+
+    Unlike daemon-resident query sessions, admission embeds a bulk file set and
+    releases its dedicated model afterward. Use up to one and a half workers per
+    physical core, bounded by the logical-core count and eighteen. That includes
+    useful SMT capacity without entering the measured twenty-thread
+    oversubscription cliff. The global ORT override remains authoritative.
+    """
+    import os
+
+    override = _configured_intra_op_threads()
+    if override is not None:
+        return override
+    logical = max(1, os.cpu_count() or 1)
+    physical = None
+    try:
+        import psutil
+
+        physical = psutil.cpu_count(logical=False)
+    except Exception:  # noqa: BLE001 - topology probing must degrade safely
+        pass
+    if not physical:
+        physical = max(1, (logical + 1) // 2)
+    topology_target = (3 * int(physical) + 1) // 2
+    return max(1, min(18, logical, topology_target))
+
+
+def resident_session_options(
+    *,
+    log_severity_level: int | None = None,
+    intra_op_threads: int | None = None,
+):
     """``ort.SessionOptions`` for daemon-resident / long-lived sessions:
     capped thread pools, worker spinning DISABLED.
 
@@ -156,8 +194,14 @@ def resident_session_options(*, log_severity_level: int | None = None):
     """
     import onnxruntime as ort
 
+    if intra_op_threads is not None and intra_op_threads < 1:
+        raise ValueError('intra-op thread count must be positive')
     so = ort.SessionOptions()
-    so.intra_op_num_threads = resident_intra_op_threads()
+    so.intra_op_num_threads = (
+        intra_op_threads
+        if intra_op_threads is not None
+        else resident_intra_op_threads()
+    )
     so.inter_op_num_threads = 1
     so.add_session_config_entry('session.intra_op.allow_spinning', '0')
     so.add_session_config_entry('session.inter_op.allow_spinning', '0')
@@ -170,6 +214,7 @@ __all__ = [
     '_detect_best_providers',
     '_detect_best_rerank_providers',
     '_embedder_providers',
+    'admission_intra_op_threads',
     'query_path_providers',
     'rerank_providers',
     'resident_intra_op_threads',

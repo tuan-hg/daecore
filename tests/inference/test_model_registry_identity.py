@@ -86,6 +86,41 @@ class SpecConsistencyTests(unittest.TestCase):
         self.assertNotEqual(original, changed)
         self.assertEqual(original, mr.embed_model_fingerprint(GTE))
 
+    def test_admission_fingerprint_binds_the_deterministic_cpu_realization(self):
+        base = mr.embed_model_fingerprint(GTE)
+
+        with (
+            mock.patch(
+                "daecore.inference.providers.admission_intra_op_threads",
+                return_value=7,
+            ),
+            mock.patch.object(
+                mr,
+                "_admission_runtime_identity",
+                return_value="runtime-a",
+            ),
+        ):
+            fingerprint = mr.admission_embedder_fingerprint(GTE)
+
+        self.assertEqual(
+            fingerprint,
+            f"{base}|admission-provider=CPUExecutionProvider"
+            "|admission-max-tokens=512"
+            "|admission-compaction="
+            "full-sample-head-half-middle-quarter-late-quarter-roundtrip-v2"
+            "|admission-batch-size=1|admission-runtime=runtime-a",
+        )
+
+    def test_admission_fingerprint_reads_the_owned_token_budget(self):
+        from daecore.admission import prototypes
+
+        with mock.patch.object(prototypes, "ADMISSION_SAMPLE_MAX_TOKENS", 384):
+            fingerprint = mr.admission_embedder_fingerprint(
+                GTE,
+            )
+
+        self.assertIn("|admission-max-tokens=384|", fingerprint)
+
 
 class StageIdentityTests(unittest.TestCase):
     @staticmethod

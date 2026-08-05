@@ -39,15 +39,12 @@ def _config() -> SimpleNamespace:
 
 
 def _expected_cache_path() -> Path:
-    """Compute the SAME fingerprint-keyed path the check itself resolves,
-    by constructing a real `ProtoScorer` exactly like the check does --
-    exercises the production fingerprint/hash logic instead of duplicating
-    it by hand."""
-    from daecore.inference.model_registry import embed_model_fingerprint
+    """Resolve the check's fingerprint-keyed path through production code."""
+    from daecore.inference.model_registry import admission_embedder_fingerprint
 
     scorer = admission_prototypes.ProtoScorer(
         embed_fn=lambda texts: [],  # never called; path computation is pure
-        embedder_fingerprint=embed_model_fingerprint(_TEST_EMBEDDER_MODEL),
+        embedder_fingerprint=admission_embedder_fingerprint(_TEST_EMBEDDER_MODEL),
         prototypes=admission_prototypes.load_prototypes(),
     )
     return scorer._cache_path()
@@ -79,7 +76,7 @@ def test_warn_when_cache_missing():
 
     assert finding.status == 'WARN'
     assert 'not yet created' in finding.message
-    assert 'daecore refresh' in finding.message or 'daecore discover' in finding.message
+    assert 'daecore refresh' in finding.message and 'daecore discover' not in finding.message
 
 
 def test_warn_when_cache_corrupt():

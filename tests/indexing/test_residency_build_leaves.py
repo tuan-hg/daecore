@@ -148,7 +148,7 @@ class TestCoresidentPerfNotDegraded:
 
 
 # --------------------------------------------------------------------------
-# _BuildEmbedderLease: one lazy session, shared, releasable, identity-pinned
+# _BuildEmbedderLease: one lazy dense session, releasable and identity-pinned
 # --------------------------------------------------------------------------
 class _FakeSession:
     def __init__(self, model_id, providers):
@@ -170,7 +170,7 @@ class TestBuildEmbedderLease:
 
         monkeypatch.setattr(indexer, "make_embedder", _fake_make)
         lease = indexer._BuildEmbedderLease(
-            model_id=model_id, providers=providers, seq_len=512,
+            model_id=model_id, providers=providers,
         )
         return lease, made
 
@@ -219,7 +219,6 @@ class TestBuildEmbedderLease:
         lease.release()
         assert lease.live is False
         assert made == []
-
 
 # --------------------------------------------------------------------------
 # ComprehensionClassifier.release: drop the ONNX session for sequential residency

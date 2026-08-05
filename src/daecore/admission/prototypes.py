@@ -1,10 +1,11 @@
-"""Two-class Stage-2 admission scoring with fixed in-wheel exemplars.
+"""Two-class Stage-3 admission scoring with fixed in-wheel exemplars.
 
 Every workspace is scored against the same authored knowledge and junk shapes
-from ``data/admission_prototypes.jsonl``. Public Daecore text and generic
-synthetic examples are safe to ship; private evaluation content is never
-packaged. A fixed set keeps a file's semantic score independent of whatever
-other files happen to be present in its workspace.
+from ``data/admission_prototypes.jsonl``. The packaged set contains only
+bounded, independently authored synthetic examples; private evaluation and
+repository-snapshot text never enter it. The production teacher embeds each
+sample independently, so its score cannot change with batch neighbors or
+workspace enumeration order.
 
 All modes use ``knowledge_score - junk_score`` as the three-band margin:
 
@@ -35,6 +36,7 @@ from typing import Literal
 
 import numpy as np
 
+from daecore._atomic_file import atomic_write_bytes
 from daecore.paths import home
 
 Label = Literal['knowledge', 'junk']
@@ -54,10 +56,12 @@ _MEAN_TOP_K: int = 3
 # budget, and the value is part of the vector-cache fingerprint.
 ADMISSION_SAMPLE_MAX_TOKENS: int = 512
 
-# The cascade imports this module, so the matching sample-side character cap
-# cannot be imported back without a cycle. Capping exemplar text here prevents
-# the embedder's wider live sequence limit from changing prototype vectors.
-_PROTOTYPE_EMBED_MAX_CHARS: int = ADMISSION_SAMPLE_MAX_TOKENS * 4
+# Samples and shipped exemplars share this character-level sampling envelope.
+# It bounds file I/O and keeps every production exemplar whole; it is not a
+# token estimate. The dedicated admission tokenizer independently enforces the
+# exact 512-token geometry by compacting the sampled material across its head,
+# middle, and tail. The scorer retains the character cap for custom callers.
+ADMISSION_SAMPLE_MAX_CHARS: int = ADMISSION_SAMPLE_MAX_TOKENS * 4
 
 # `embed_fn(texts) -> one vector per text`, coerced to a 2D float array here.
 # The cascade accepts arrays or plain lists; this module normalizes through
@@ -86,7 +90,7 @@ class Prototype:
     id: str
     archetype: str
     label: Label
-    source: str          # 'daecore' (live public text) | 'curated' | 'synthetic'
+    source: str          # packaged production set uses independently authored synthetic text
     content: str
 
 
@@ -143,7 +147,7 @@ def prototype_fingerprint(
 
     The marker remains useful on fail-open passes where no embedder ran: it
     still records the exemplar set and budget that governed the configured
-    Stage-2 route, while ``embedder_fingerprint`` separately records whether a
+    Stage-3 route, while ``embedder_fingerprint`` separately records whether a
     concrete model identity was available.
     """
 
@@ -159,18 +163,48 @@ def prototype_fingerprint(
 def _load_prototypes_cached() -> tuple[Prototype, ...]:
     text = _prototypes_raw_bytes().decode('utf-8')
     protos: list[Prototype] = []
-    for line in text.splitlines():
+    seen_ids: set[str] = set()
+    required_fields = {'id', 'archetype', 'label', 'source', 'content'}
+    for line_number, line in enumerate(text.splitlines(), start=1):
         line = line.strip()
         if not line:
             continue
         raw = json.loads(line)
-        protos.append(Prototype(
+        if not isinstance(raw, dict) or set(raw) != required_fields:
+            raise ValueError(
+                f"shipped prototype row {line_number} has invalid fields"
+            )
+        if any(not isinstance(raw[field], str) for field in required_fields):
+            raise ValueError(
+                f"shipped prototype row {line_number} must contain strings"
+            )
+        prototype = Prototype(
             id=raw['id'],
             archetype=raw['archetype'],
             label=raw['label'],
-            source=raw.get('source', 'unknown'),
+            source=raw['source'],
             content=raw['content'],
-        ))
+        )
+        if (
+            not prototype.id
+            or prototype.id in seen_ids
+            or not prototype.archetype
+            or prototype.label not in {'knowledge', 'junk'}
+            or prototype.source != 'synthetic'
+            or not prototype.content.strip()
+        ):
+            raise ValueError(
+                f"shipped prototype row {line_number} has invalid metadata"
+            )
+        if len(prototype.content) > ADMISSION_SAMPLE_MAX_CHARS:
+            raise ValueError(
+                f"shipped prototype {prototype.id!r} exceeds the "
+                f"{ADMISSION_SAMPLE_MAX_CHARS}-character admission budget"
+            )
+        seen_ids.add(prototype.id)
+        protos.append(prototype)
+    if not protos:
+        raise ValueError("shipped prototype set is empty")
     return tuple(protos)
 
 
@@ -210,6 +244,19 @@ def _l2_normalize_vec(vec: np.ndarray) -> np.ndarray:
     if norm == 0.0:
         return vec
     return vec / norm
+
+
+def _vector_cache_sha256(know: np.ndarray, junk: np.ndarray) -> str:
+    """Hash exact cached matrices, including class and shape boundaries."""
+
+    digest = hashlib.sha256()
+    for label, matrix in ((b"knowledge", know), (b"junk", junk)):
+        values = np.asarray(matrix, dtype="<f8", order="C")
+        digest.update(label)
+        digest.update(json.dumps(values.shape, separators=(",", ":")).encode())
+        digest.update(b"\0")
+        digest.update(values.tobytes(order="C"))
+    return digest.hexdigest()
 
 
 def _mean_top_k(sims: np.ndarray, k: int) -> np.ndarray:
@@ -259,8 +306,8 @@ class ProtoScorer:
         self._embed_fn = embed_fn
         self._embedder_fingerprint = embedder_fingerprint
         self._mode = mode
-        # The token clamp the prototype vectors are embedded at -- part of the
-        # cache key (`fingerprint`) so a geometry change re-derives them.
+        # The exact token clamp used for prototype vectors is part of the cache
+        # key (`fingerprint`) so a geometry change re-derives them.
         self._embed_budget = embed_budget
         self._prototypes = tuple(
             prototypes if prototypes is not None else load_prototypes()
@@ -308,10 +355,18 @@ class ProtoScorer:
         self._loaded_fingerprint = self.fingerprint
 
     def _embed_prototypes(self) -> tuple[np.ndarray, np.ndarray]:
-        # Apply the sample-side budget before embedding so a wider model limit
-        # cannot change the exemplar geometry.
-        texts = [p.content[:_PROTOTYPE_EMBED_MAX_CHARS] for p in self._prototypes]
-        vectors = _l2_normalize_rows(np.asarray(self._embed_fn(texts), dtype=np.float64))
+        # Apply the shared character envelope before the embedder's independent
+        # exact-token clamp. Shipped exemplars are short enough to remain whole.
+        texts = [p.content[:ADMISSION_SAMPLE_MAX_CHARS] for p in self._prototypes]
+        vectors = np.asarray(self._embed_fn(texts), dtype=np.float64)
+        if (
+            vectors.ndim != 2
+            or vectors.shape[0] != len(texts)
+            or vectors.shape[1] < 1
+            or not np.isfinite(vectors).all()
+        ):
+            raise ValueError("prototype embedder returned an invalid finite matrix")
+        vectors = _l2_normalize_rows(vectors)
         know_idx = [i for i, p in enumerate(self._prototypes) if p.label == 'knowledge']
         junk_idx = [i for i, p in enumerate(self._prototypes) if p.label == 'junk']
         if not know_idx or not junk_idx:
@@ -327,6 +382,8 @@ class ProtoScorer:
             raw = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             return None
+        if not isinstance(raw, dict):
+            return None
         if raw.get('fingerprint') != self.fingerprint:
             return None
         try:
@@ -334,7 +391,21 @@ class ProtoScorer:
             junk = np.asarray(raw['junk_vectors'], dtype=np.float64)
         except (KeyError, TypeError, ValueError):
             return None
-        if know.ndim != 2 or junk.ndim != 2 or know.shape[0] == 0 or junk.shape[0] == 0:
+        expected_knowledge = sum(
+            prototype.label == 'knowledge' for prototype in self._prototypes
+        )
+        expected_junk = len(self._prototypes) - expected_knowledge
+        if (
+            know.ndim != 2
+            or junk.ndim != 2
+            or know.shape[0] != expected_knowledge
+            or junk.shape[0] != expected_junk
+            or know.shape[1] < 1
+            or know.shape[1] != junk.shape[1]
+            or not np.isfinite(know).all()
+            or not np.isfinite(junk).all()
+            or raw.get('vectors_sha256') != _vector_cache_sha256(know, junk)
+        ):
             return None
         return know, junk
 
@@ -346,9 +417,18 @@ class ProtoScorer:
                 'fingerprint': self.fingerprint,
                 'knowledge_vectors': know.tolist(),
                 'junk_vectors': junk.tolist(),
+                'vectors_sha256': _vector_cache_sha256(know, junk),
             }
-            path.write_text(json.dumps(payload), encoding='utf-8')
-        except OSError:
+            atomic_write_bytes(
+                path,
+                json.dumps(
+                    payload,
+                    allow_nan=False,
+                    separators=(',', ':'),
+                    sort_keys=True,
+                ).encode('utf-8'),
+            )
+        except (OSError, ValueError):
             # The cache is a pure optimization (lazy-embed-once). A write
             # failure (read-only disk, permissions) must not break scoring --
             # the vectors are already held in memory on `self`.
@@ -386,6 +466,18 @@ class ProtoScorer:
             arr = arr[None, :]
         if arr.shape[0] == 0:
             return []
+        if (
+            arr.ndim != 2
+            or arr.shape[1] != self._knowledge_vectors.shape[1]
+        ):
+            raise ValueError("sample vectors must be a dimension-aligned matrix")
+        finite_rows = np.isfinite(arr).all(axis=1)
+        if not finite_rows.all():
+            # A provider failure for one input must not discard the remaining
+            # workspace. Replace only the bad row with the existing zero-vector
+            # fail-open sentinel; its band is forced to ``uncertain`` below.
+            arr = arr.copy()
+            arr[~finite_rows] = 0.0
         # Detect a zero-norm (degenerate) sample BEFORE normalization --
         # normalizing would silently divide-by-1 and mask it, and its margin
         # computes to exactly 0.0 in every mode (dot product with anything is
@@ -393,7 +485,10 @@ class ProtoScorer:
         # that as a confident, UNFLAGGED admit with no real signal behind it
         # (silent admit-everything if the embedder degrades). Force such rows
         # to the fail-open 'uncertain' band regardless of the computed margin.
-        degenerate = np.linalg.norm(arr, axis=1) <= _ZERO_NORM_EPSILON
+        degenerate = (
+            ~finite_rows
+            | (np.linalg.norm(arr, axis=1) <= _ZERO_NORM_EPSILON)
+        )
         arr = _l2_normalize_rows(arr)
         know_sims, junk_sims = self._class_sims(arr, mode)
         margins = know_sims - junk_sims
@@ -431,6 +526,7 @@ def _band_for_margin(margin: float) -> Band:
 
 
 __all__ = [
+    'ADMISSION_SAMPLE_MAX_CHARS',
     'ADMISSION_SAMPLE_MAX_TOKENS',
     'ADMIT_HI',
     'DEFAULT_SCORING_MODE',

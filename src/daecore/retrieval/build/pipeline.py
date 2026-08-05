@@ -296,10 +296,13 @@ def run_candidate_pipeline(
 
     `decision` is the build's `ResidencyDecision`. It never reorders stages; it
     only shapes model-session lifetimes. Under SEQUENTIAL the classifier session
-    is released after the last classify window and before the embedder session is
-    created (with a memory re-probe between), and any admission-time embedder
-    session is released before classify begins — so the two models are never
-    resident at once. CORESIDENT keeps today's behavior. The decision (plus any
+    is released after the last classify window and before the dense embedder
+    session is created (with a memory re-probe between). The caller has already
+    released the separate CPU admission session before entering this function.
+    The release below guarantees no prematurely materialized dense session
+    overlaps classification; the lease creates the dense session only at the
+    classify-to-embed boundary.
+    CORESIDENT keeps the classifier/dense behavior. The decision (plus any
     mid-build pressure noted at the classify->embed boundary) is persisted as the
     `residency_decision` meta on the finalized candidate.
 
@@ -365,10 +368,8 @@ def run_candidate_pipeline(
         per_workspace: list[tuple[str, int]] = []
         embedded_classifications = 0
         classify_seconds = 0.0
-        # SEQUENTIAL: an admission-time embedder session must not still hold the
-        # accelerator when the classifier session builds during classify. Release
-        # it first (release-then-load in both directions); a no-op if admission
-        # never loaded one, or on a non-releasable embedder.
+        # SEQUENTIAL defensively drops any live dense session before classify.
+        # The build caller already released the distinct CPU admission session.
         if sequential:
             _release_embedder = getattr(embedder, "release", None)
             if _release_embedder is not None:
@@ -723,21 +724,12 @@ def run_candidate_pipeline(
                 entry = prepared.entry
                 pcfg = prepared.config
                 toml_present = (Path(entry.root_path) / "daecore.toml").exists()
-                if not toml_present or pcfg.discovery.cascade:
-                    storage.set_meta(
-                        conn,
-                        ix._ws_source_manifest_key(entry.workspace_id),
-                        json.dumps(ix._sources_to_manifest_data(pcfg.sources)),
-                    )
-                    storage.set_meta(
-                        conn,
-                        ix._ws_discovery_inventory_key(entry.workspace_id),
-                        json.dumps(
-                            ix._frozen_discovery_inventory(pcfg),
-                            sort_keys=True,
-                            separators=(",", ":"),
-                        ),
-                    )
+                ix._persist_workspace_discovery_metadata(
+                    conn,
+                    workspace_id=entry.workspace_id,
+                    config=pcfg,
+                    toml_present=toml_present,
+                )
             # Finalization is the point of no return for the checkpoint tables:
             # it drops `build_sources`/`build_manifest`/`build_stages` and seals
             # a receipt over the corpus rows as they stand. A caller that still

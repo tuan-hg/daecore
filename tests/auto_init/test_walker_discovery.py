@@ -2,11 +2,10 @@
 
 The walker is the model-free filesystem substrate the corpus-admission cascade
 consumes (`daecore.admission`). These tests pin its contract directly -- skip
-dirs (including the new eval/ tests/ path-reject of knowledge-shaped fixtures),
-oversize-CHANGELOG / empty-file guards, root-level files, and supported prose/data
-extension allow-list. The legacy parser-shape inference / naming / emitter tests
-were removed with that deleted code; this file preserves the still-live walker
-contract.
+dirs, protected evaluation inputs, oversize-CHANGELOG / empty-file guards,
+root-level files, and the supported prose/data extension allow-list. The legacy
+parser-shape inference / naming / emitter tests were removed with that deleted
+code; this file preserves the still-live walker contract.
 """
 from __future__ import annotations
 
@@ -14,9 +13,9 @@ from pathlib import Path
 
 from daecore.auto_init.walker import (
     DEFAULT_SKIP_DIRS,
-    INDEXABLE_SUFFIXES,
     LARGE_CHANGELOG_BYTES,
     discover_candidates,
+    discover_candidates_with_report,
 )
 
 
@@ -59,20 +58,64 @@ def test_skips_dot_git(tmp_path):
     assert ".git" in DEFAULT_SKIP_DIRS
 
 
-def test_skips_eval_and_tests_dirs(tmp_path):
-    # Knowledge-shaped fixtures under eval/ tests/ test/ are excluded by path;
-    # byte-identical fixture content must never reach the admission model.
+def test_discovers_evaluation_reports_but_prunes_inputs_and_copies(tmp_path):
+    # Human-readable findings are knowledge. Raw records, private inputs, and
+    # workspace copies remain outside automatic admission.
     _seed(tmp_path, {
         "docs/real.md": "# real",
+        "docs/private/guide.md": "# private deployment guide",
+        "logs/runtime.log": "ordinary runtime noise",
+        "eval/results/run/report.md": "# measured verdict",
+        "eval/results/run/analysis.rst": "Analysis\n========\n\nMeasured result.",
+        "eval/results/run/notes.mdx": "# Notes\n\nMeasured result.",
+        "eval/results/run/timing.log": "benchmark completed in 2.4 seconds",
+        "eval/research/notes.txt": "candidate mechanism and observations",
+        "case/EVAL/results/report.md": "# case-insensitive evaluation path",
+        "eval/results/run/raw.jsonl": '{"private": "record"}\n',
+        "eval/_Private_Runs/labels.md": "# private labels",
+        "eval/corpus/source.md": "# copied source",
+        "eval/results/run/batches/judgment.md": "# labeling batch",
+        "eval/results/run/sample_workspaces/repo/docs/copy.md": "# copied repo",
         "eval/fixtures/lessons.md": "# fake lessons",
         "tests/data/decisions.md": "# fake decisions",
         "test/notes.md": "# fake notes",
     })
-    cands, _ = discover_candidates(tmp_path)
+    cands, excluded, traversal = discover_candidates_with_report(tmp_path)
     paths = {c.rel_path for c in cands}
-    assert "docs/real.md" in paths
-    assert not any(p.startswith(("eval/", "tests/", "test/")) for p in paths)
-    for d in ("eval", "tests", "test", "fixtures", "templates"):
+    assert {
+        "docs/real.md",
+        "docs/private/guide.md",
+        "eval/results/run/report.md",
+        "eval/results/run/analysis.rst",
+        "eval/results/run/notes.mdx",
+        "eval/results/run/timing.log",
+        "eval/research/notes.txt",
+        "case/EVAL/results/report.md",
+    } <= paths
+    assert {
+        "eval/results/run/raw.jsonl",
+        "logs/runtime.log",
+        "eval/_Private_Runs/labels.md",
+        "eval/corpus/source.md",
+        "eval/results/run/batches/judgment.md",
+        "eval/results/run/sample_workspaces/repo/docs/copy.md",
+        "eval/fixtures/lessons.md",
+        "tests/data/decisions.md",
+        "test/notes.md",
+    }.isdisjoint(paths)
+    assert traversal.complete is True
+    assert any(
+        item.rel_path == "eval/_Private_Runs"
+        and "protected evaluation subtree" in item.reason
+        for item in excluded
+    )
+    assert any(
+        item.rel_path == "eval/results/run/sample_workspaces"
+        and "protected evaluation subtree" in item.reason
+        for item in excluded
+    )
+    assert "eval" not in DEFAULT_SKIP_DIRS
+    for d in ("tests", "test", "fixtures", "templates"):
         assert d in DEFAULT_SKIP_DIRS
     # `archive` is intentionally NOT skipped: archived knowledge (compacted-out
     # logs, historical docs) is recallable temporal memory, gated per-content by
@@ -151,4 +194,3 @@ def test_discovers_convention_safe_extensions_only(tmp_path):
         "docs/f.ndjson",
         "docs/g.py",
     }.isdisjoint(paths)
-    assert INDEXABLE_SUFFIXES == frozenset({".md", ".txt", ".jsonl"})

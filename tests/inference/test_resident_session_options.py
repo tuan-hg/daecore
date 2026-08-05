@@ -1,11 +1,8 @@
 """Resident ONNX session options — the idle-CPU-burn regression guard.
 
-Defect class: a long-lived `daecore serve` daemon's resident ONNX sessions
-were built with default SessionOptions — an intra-op worker per core with
-spin-waiting enabled — and an idle daemon was observed holding ~12 of 20
-logical cores in a stuck native-threadpool spin state. These tests pin the
-centralized options every resident session must be built with, and that the
-session-construction sites actually use them.
+Resident sessions once used default SessionOptions: one spinning intra-op
+worker per core left an idle daemon holding about 12 of 20 logical cores.
+These tests pin the centralized options and every session-construction site.
 """
 from __future__ import annotations
 
@@ -42,7 +39,6 @@ class ResidentIntraOpThreadsTests(unittest.TestCase):
             self.assertGreaterEqual(n, 1)
             self.assertLessEqual(n, 4)
 
-
 class ResidentSessionOptionsTests(unittest.TestCase):
     def test_caps_pools_and_disables_spinning(self) -> None:
         so = resident_session_options()
@@ -60,7 +56,6 @@ class ResidentSessionOptionsTests(unittest.TestCase):
         # Default untouched (ORT default is 2/WARNING) — only opt-in quieting.
         self.assertNotEqual(resident_session_options().log_severity_level, 3)
 
-
 class SessionSitesUseResidentOptionsTests(unittest.TestCase):
     """Every resident InferenceSession construction site passes the shared
     options. Source-level pin: cheaper than booting real sessions, and it
@@ -74,10 +69,14 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
         self.assertIn('resident_session_options(log_severity_level=3)', src)
 
     def test_lora_embedder_and_reranker_pass_sess_options(self) -> None:
-        for rel in ('daecore/inference/lora_embedder.py',
-                    'daecore/inference/lora_reranker.py'):
-            src = self._source(rel)
-            self.assertIn('sess_options=resident_session_options()', src, rel)
+        self.assertIn(
+            'sess_options=resident_session_options(intra_op_threads=intra_op_threads)',
+            self._source('daecore/inference/lora_embedder.py'),
+        )
+        self.assertIn(
+            'sess_options=resident_session_options()',
+            self._source('daecore/inference/lora_reranker.py'),
+        )
 
     def test_fastembed_gets_thread_cap(self) -> None:
         from daecore.retrieval import indexer

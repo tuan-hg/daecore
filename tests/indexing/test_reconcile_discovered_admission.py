@@ -55,6 +55,10 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         "# Retired\n\nGuidance that is removed before publication.\n",
         encoding="utf-8",
     )
+    (repo / "ROOT.md").write_text(
+        "# Root note\n\nUseful project guidance outside a named knowledge directory.\n",
+        encoding="utf-8",
+    )
     register_workspace(WorkspaceEntry(
         workspace_id="ws-discovered",
         display_name="discovered",
@@ -106,6 +110,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
     assert "SECOND-READMISSION" in content
     assert "Guidance that is removed" not in content
     assert report.complete
+    assert report.student_fingerprint is not None
 
     current_admission = admission.classify_workspace(
         repo,
@@ -131,6 +136,49 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         index_path=config.index_path,
         workspace_id="ws-discovered",
     )
+    new_document = repo / "wiki" / "new-guide.md"
+    new_document.parent.mkdir()
+    new_document.write_text(
+        "# New guide\n\nA newly created convention document.\n",
+        encoding="utf-8",
+    )
+    with mock.patch.object(
+        indexer,
+        "make_embedder",
+        return_value=_FakeEmbedder(),
+    ):
+        delta, watcher_config = indexer.delta_update_discovered_file(
+            watcher_config,
+            new_document,
+        )
+    assert delta["action"] == "created"
+    conn = storage.open_db(config.index_path)
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM chunks WHERE source_path = ?",
+            ("wiki/new-guide.md",),
+        ).fetchone()[0] > 0
+        storage.verify_ingestion_report(conn, "ws-discovered")
+    finally:
+        conn.close()
+
+    new_document.write_text("", encoding="utf-8")
+    delta, watcher_config = indexer.delta_update_discovered_file(
+        watcher_config,
+        new_document,
+    )
+    assert delta["action"] == "no_chunks"
+    assert delta["deleted"] > 0
+    conn = storage.open_db(config.index_path)
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM chunks WHERE source_path = ?",
+            ("wiki/new-guide.md",),
+        ).fetchone()[0] == 0
+        storage.verify_ingestion_report(conn, "ws-discovered")
+    finally:
+        conn.close()
+
     document.unlink()
     with pytest.raises(storage.IngestionReportIntegrityError):
         indexer.delta_update_for_file(watcher_config, document)

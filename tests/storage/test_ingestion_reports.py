@@ -33,6 +33,7 @@ def _begin(conn, workspace_id: str = "ws-a") -> None:
         files_seen=7,
         prototype_fingerprint="model|prototypes|maxseq=512",
         embedder_fingerprint="model",
+        student_fingerprint="student-model",
     )
 
 
@@ -107,7 +108,7 @@ def test_current_schema_creates_generation_report_tables():
         }
         assert "idx_ingestion_report_path_workspace" in indexes
         assert storage.get_meta(conn, "schema_version") == str(storage.SCHEMA_VERSION)
-        assert storage.SCHEMA_VERSION == 15
+        assert storage.SCHEMA_VERSION == 16
     finally:
         conn.close()
 
@@ -160,6 +161,7 @@ def test_report_finalization_persists_counts_and_content_hash():
         assert summary.parser_files == 1
         assert summary.zero_chunk_files == 0
         assert summary.emitted_chunks == 2
+        assert summary.student_fingerprint == "student-model"
         assert len(summary.source_snapshot_sha256) == 64
         assert len(summary.report_sha256) == 64
         assert storage.verify_ingestion_report(conn, "ws-a") == summary

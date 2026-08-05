@@ -1,4 +1,4 @@
-"""Unit tests for the Stage-2 admission prototype scorer.
+"""Unit tests for the Stage-3 admission prototype scorer.
 
 Covers package-data loading, content-aware vector caching, scoring reductions,
 and the three-band margin decision. Unit tests use a deterministic embedder;
@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from daecore.admission.prototypes import (
+    ADMISSION_SAMPLE_MAX_CHARS,
     ADMIT_HI,
     DEFAULT_SCORING_MODE,
     EXCL_LO,
@@ -41,55 +42,44 @@ from daecore.admission.prototypes import (
 
 def test_load_prototypes_returns_expected_counts():
     protos = load_prototypes()
-    assert len(protos) == 53
+    assert len(protos) == 72
     n_knowledge = sum(1 for p in protos if p.label == 'knowledge')
     n_junk = sum(1 for p in protos if p.label == 'junk')
-    assert n_knowledge == 21
-    assert n_junk == 32
+    assert n_knowledge == 36
+    assert n_junk == 36
     # Every exemplar has real content and a recognised label/source.
     for p in protos:
         assert p.content.strip()
         assert p.label in ('knowledge', 'junk')
         assert p.source in ('daecore', 'curated', 'synthetic')
-    # The wheel contains only public Daecore text and authored generic
-    # exemplars. No private evaluation-corpus content is packaged.
-    assert sum(1 for p in protos if p.label == 'knowledge' and p.source == 'daecore') == 14
-    assert sum(1 for p in protos if p.label == 'knowledge' and p.source == 'curated') == 1
-    assert sum(1 for p in protos if p.label == 'knowledge' and p.source == 'synthetic') == 6
-    assert all(p.source == 'synthetic' for p in protos if p.label == 'junk')
-
-
-def test_knowledge_prototype_sources_still_exist():
-    """A calibrated exemplar must not silently outlive its claimed source."""
-    root = Path(__file__).resolve().parents[2]
-    prototype_path = root / "src" / "daecore" / "data" / "admission_prototypes.jsonl"
-    rows = [
-        json.loads(line)
-        for line in prototype_path.read_text(encoding="utf-8").splitlines()
-    ]
-    missing = [
-        row["path"]
-        for row in rows
-        if row["label"] == "knowledge"
-        and row["source"] == "daecore"
-        and not (root / row["path"]).is_file()
-    ]
-    assert missing == []
+    # Every exemplar is independently authored and bounded below the live
+    # sample budget. The wheel therefore ships neither private evaluation text
+    # nor snapshots that can silently drift away from a source document.
+    assert all(p.source == 'synthetic' for p in protos)
+    assert max(len(p.content) for p in protos) <= ADMISSION_SAMPLE_MAX_CHARS
 
 
 def test_load_prototypes_covers_required_archetypes():
     protos = load_prototypes()
-    archetypes = {p.archetype for p in protos}
     knowledge_archetypes = {
-        'design_adr_spec', 'runbook', 'readme', 'log_style',
-        'plain_text_knowledge', 'structured_knowledge_record',
+        'architecture_spec', 'decision_record', 'interface_contract',
+        'policy_constraints', 'project_findings', 'readme_overview',
+        'runbook_procedure', 'structured_knowledge_record',
+        'troubleshooting_guide',
     }
     junk_archetypes = {
-        'lockfile', 'generated_dist_min', 'source_map', 'test_snapshot',
-        'coverage_output', 'pure_data', 'vendored_third_party', 'giant_generated_types',
+        'build_manifest', 'coverage_report', 'dependency_inventory',
+        'execution_trace', 'generated_bundle', 'generated_data_table',
+        'machine_mapping', 'serialized_snapshot', 'telemetry_metrics',
     }
-    assert knowledge_archetypes <= archetypes
-    assert junk_archetypes <= archetypes
+    by_class: dict[str, dict[str, int]] = {'knowledge': {}, 'junk': {}}
+    for prototype in protos:
+        counts = by_class[prototype.label]
+        counts[prototype.archetype] = counts.get(prototype.archetype, 0) + 1
+    assert set(by_class['knowledge']) == knowledge_archetypes
+    assert set(by_class['junk']) == junk_archetypes
+    assert set(by_class['knowledge'].values()) == {4}
+    assert set(by_class['junk'].values()) == {4}
 
 
 def test_load_prototypes_is_cached_and_reentrant():
@@ -101,38 +91,14 @@ def test_load_prototypes_is_cached_and_reentrant():
     assert [p.id for p in first] == [p.id for p in second]
 
 
-def test_public_source_prototypes_match_every_claimed_source():
-    """Public-source exemplars must not preserve superseded guidance."""
+def test_shipped_prototypes_have_no_external_source_dependency():
+    """The production asset must be self-contained and license-safe."""
     root = Path(__file__).resolve().parents[2]
     prototype_path = root / "src" / "daecore" / "data" / "admission_prototypes.jsonl"
     rows = [json.loads(line) for line in prototype_path.read_text(encoding="utf-8").splitlines()]
-    sourced = [
-        row
-        for row in rows
-        if row["label"] == "knowledge" and row["source"] == "daecore"
-    ]
-    assert sourced
-    for row in sourced:
-        assert row.get("path"), f"public prototype {row['id']} must name its source"
-        assert row["content"] == (root / row["path"]).read_text(encoding="utf-8")
-
-
-def test_curated_source_prototypes_are_bounded_public_snapshots():
-    """Volatile public sources may contribute a stable, bounded exemplar."""
-    root = Path(__file__).resolve().parents[2]
-    prototype_path = root / "src" / "daecore" / "data" / "admission_prototypes.jsonl"
-    rows = [json.loads(line) for line in prototype_path.read_text(encoding="utf-8").splitlines()]
-    curated = [
-        row
-        for row in rows
-        if row["label"] == "knowledge" and row["source"] == "curated"
-    ]
-    assert curated
-    for row in curated:
-        assert row.get("path"), f"curated prototype {row['id']} must name its origin"
-        assert (root / row["path"]).is_file()
-        assert row["content"].strip()
-        assert len(row["content"]) <= 4096
+    assert rows
+    assert all(row["source"] == "synthetic" for row in rows)
+    assert all("path" not in row for row in rows)
 
 
 # ---------------------------------------------------------------------------
@@ -328,6 +294,36 @@ def test_cache_hit_on_second_instance_never_reembeds_prototypes(tmp_path):
     assert result.band == 'admit'
 
 
+def test_tampered_vector_cache_is_rebuilt_before_scoring(tmp_path):
+    protos = _stub_prototypes()
+    cache_dir = tmp_path / "cache"
+    embedder = _DirectionEmbedder(
+        {"NORTH": _NORTH, "SOUTH": _SOUTH},
+        default=_NORTH,
+    )
+    first = ProtoScorer(
+        embed_fn=embedder,
+        embedder_fingerprint="stub-model-v1",
+        prototypes=protos,
+        cache_dir=cache_dir,
+    )
+    first.score("x")
+    cached = json.loads(first._cache_path().read_text(encoding="utf-8"))
+    cached["knowledge_vectors"][0][0] = 0.25
+    first._cache_path().write_text(json.dumps(cached), encoding="utf-8")
+    calls_before = len(embedder.calls)
+
+    second = ProtoScorer(
+        embed_fn=embedder,
+        embedder_fingerprint="stub-model-v1",
+        prototypes=protos,
+        cache_dir=cache_dir,
+    )
+    second.score("x")
+
+    assert len(embedder.calls) == calls_before + 2
+
+
 def test_fingerprint_change_invalidates_cache(tmp_path):
     """A different `embedder_fingerprint` (embedder swap) must force a
     fresh embed of the prototype set rather than reuse a stale cache entry."""
@@ -407,25 +403,15 @@ def test_batch_scoring_embeds_samples_in_one_call(tmp_path):
     assert [r.band for r in results] == ['admit', 'exclude', 'admit']
 
 
-def test_prototype_embedding_is_clamp_invariant_when_capped(tmp_path):
-    """A prototype whose content exceeds the 2048-char (512-token) admission
-    budget must embed IDENTICALLY regardless of the underlying embedder's
-    own live token clamp -- proving the exemplar text cap makes prototype
-    embedding independent of `DENSE_SEQUENCE_BUDGET` (512 vs 1024), matching
-    how admission SAMPLES are already char-capped before reaching embed_fn.
+def test_custom_prototype_is_bounded_by_the_character_envelope(tmp_path):
+    """Custom callers cannot send material beyond the sampling envelope.
 
-    Simulates the embedder's own clamp via a stub that only "sees" the first
-    N characters of whatever text it is handed. A marker is placed just past
-    the 2048-char admission cap (position 2200) but within a simulated
-    4096-char (1024-token) clamp: pre-fix, the uncapped prototype content
-    reaches the embedder whole, so a 512-clamp stub and a 1024-clamp stub
-    truncate it at DIFFERENT points and see different markers -- producing
-    DIFFERENT vectors for the identical prototype. Post-fix, the prototype
-    text is pre-capped at 2048 chars before either stub ever sees it, so the
-    marker (at 2200) is absent under BOTH clamps -- identical vectors.
+    Exact token geometry is enforced by the dedicated admission embedder and
+    fingerprinted separately; this unit test pins only the scorer's defensive
+    character boundary.
     """
     long_content = ("x" * 2200) + "LATE_MARKER" + ("x" * 5000)
-    assert len(long_content) > 2048, "sanity: prototype must exceed the admission char cap"
+    assert len(long_content) > ADMISSION_SAMPLE_MAX_CHARS
     protos = [
         Prototype(id="k1", archetype="readme", label="knowledge", source="daecore",
                   content=long_content),
@@ -433,32 +419,22 @@ def test_prototype_embedding_is_clamp_invariant_when_capped(tmp_path):
                   content="short junk exemplar"),
     ]
 
-    def _make_clamped_embedder(clamp_chars: int):
-        def _embed(texts):
-            out = []
-            for t in texts:
-                seen = t[:clamp_chars]
-                out.append([1.0, 0.0] if "LATE_MARKER" in seen else [0.0, 1.0])
-            return np.asarray(out, dtype=np.float64)
-        return _embed
+    seen: list[list[str]] = []
 
-    probe = np.asarray([1.0, 0.0])  # aligned with "marker seen"
+    def _embed(texts):
+        seen.append(list(texts))
+        return np.asarray([[1.0, 0.0] for _ in texts], dtype=np.float64)
 
-    scorer_512 = ProtoScorer(
-        embed_fn=_make_clamped_embedder(512 * 4), embedder_fingerprint="m",
-        prototypes=protos, cache_dir=tmp_path / "c512",
+    scorer = ProtoScorer(
+        embed_fn=_embed,
+        embedder_fingerprint="m",
+        prototypes=protos,
+        cache_dir=tmp_path / "cache",
     )
-    scorer_1024 = ProtoScorer(
-        embed_fn=_make_clamped_embedder(1024 * 4), embedder_fingerprint="m",
-        prototypes=protos, cache_dir=tmp_path / "c1024",
-    )
-    score_512 = scorer_512.score_vectors(probe, mode="nearest")[0]
-    score_1024 = scorer_1024.score_vectors(probe, mode="nearest")[0]
+    scorer.score_vectors(np.asarray([1.0, 0.0]), mode="nearest")
 
-    assert score_512.knowledge_sim == pytest.approx(score_1024.knowledge_sim), (
-        "the same prototype must embed identically under a 512 vs 1024 "
-        "embedder clamp once its text is capped"
-    )
+    assert seen[0][0] == long_content[:ADMISSION_SAMPLE_MAX_CHARS]
+    assert "LATE_MARKER" not in seen[0][0]
 
 
 def test_prototype_set_without_both_labels_raises(tmp_path):

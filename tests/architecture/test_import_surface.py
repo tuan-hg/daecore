@@ -11,11 +11,9 @@ until the submodule import runs.
 ``test_provenance_register_is_current``: full-path ``src/daecore/...py``
 literals in public eval code are source-identity contracts — eval hashes those
 files (or checks ``__file__`` against them) as implementation provenance.
-Moving executed code out of a registered file keeps imports green while the
-recorded hash stops binding the code that ran. Any refactor slice touching a
-registered file requires the campaign-quiescence gate. If this test fails, a
-hash contract was added or removed: update the register AND the owning plan
-gate consciously — never by reflex.
+Moving code can leave imports green while the recorded hash no longer binds what ran.
+Any refactor slice touching a registered file requires the campaign-quiescence gate.
+If this test fails, update the register and owning plan gate consciously.
 """
 from __future__ import annotations
 
@@ -28,18 +26,19 @@ from tests.architecture import _census
 
 # Optional top-level extras absent from CI's [dev,lora] install.
 KNOWN_OPTIONAL_TOPLEVEL = frozenset({'scipy'})
-
 # Auto section: derivable full-path literals (kept exactly equal to the live
 # harvest so drift is loud).
 AUTO_PROVENANCE_REGISTER = frozenset({
     'src/daecore/admission/cascade.py',
-    'src/daecore/admission/prototypes.py',
+    'src/daecore/admission/prototypes.py', 'src/daecore/admission/student.py',
     'src/daecore/auto_init/walker.py',
     'src/daecore/config/__init__.py',
     'src/daecore/config/loader.py',
     'src/daecore/config/schema.py',
+    'src/daecore/document_formats.py',
     'src/daecore/filesystem_walk.py',
-    'src/daecore/json_records.py',
+    'src/daecore/inference/admission_teacher.py', 'src/daecore/inference/model_registry.py',
+    'src/daecore/inference/providers.py', 'src/daecore/inference/sequence_budget.py', 'src/daecore/json_records.py',
     'src/daecore/parsers/__init__.py',
     'src/daecore/parsers/auto.py',
     'src/daecore/parsers/builtin.py',
@@ -62,6 +61,7 @@ MANUAL_PROVENANCE_REGISTER = frozenset({
 })
 
 PROVENANCE_REGISTER = AUTO_PROVENANCE_REGISTER | MANUAL_PROVENANCE_REGISTER
+
 def test_provenance_register_is_current():
     derived = _census.harvest_provenance_path_literals()
     assert derived == AUTO_PROVENANCE_REGISTER, (

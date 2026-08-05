@@ -49,7 +49,41 @@ def _authority(index_and_store_write_authority):
     yield
 
 
+class _StubTokenizer:
+    def __init__(self):
+        self.truncation = None
+
+    def enable_truncation(self, *, max_length):
+        self.truncation = {"max_length": max_length}
+
+    def to_str(self):
+        return "{}"
+
+    @classmethod
+    def from_str(cls, _payload):
+        return cls()
+
+    def no_truncation(self):
+        self.truncation = None
+
+    def no_padding(self):
+        return None
+
+    def encode(self, text, *, add_special_tokens=False):
+        ids = list(range(1, len(str(text).split()) + 1))
+        if add_special_tokens:
+            ids = [101, *ids, 102]
+        return SimpleNamespace(ids=ids)
+
+    @staticmethod
+    def num_special_tokens_to_add(_is_pair):
+        return 2
+
+
 class _StubEmbedder:
+    def __init__(self):
+        self.model = SimpleNamespace(tokenizer=_StubTokenizer())
+
     def embed(self, texts, batch_size=None, parallel=None):
         return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 
@@ -296,57 +330,6 @@ def test_gate_consults_profile_matching_this_embedder(tmp_path, monkeypatch):
     assert decision.mode is residency.ResidencyMode.CORESIDENT, decision.rule
     assert decision.rule == "coresident-profile", decision.rule
     assert decision.profile_used is True
-
-
-# --------------------------------------------------------------------------
-# Shared build-local embedder lease: admission + embed, construction per mode
-# --------------------------------------------------------------------------
-def _run_with_forced_admission_embed(cfg, monkeypatch, *, snapshot):
-    """Build cfg with a counting make_embedder and a forced admission-time embed
-    through the shared lease. Returns the construction count."""
-    constructs: list = []
-
-    def _fake_make(providers=None, model_id=None):
-        constructs.append(1)
-        return _StubEmbedder()
-
-    monkeypatch.setattr(indexer, "make_embedder", _fake_make)
-    monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: snapshot)
-    monkeypatch.setattr(indexer, "_load_ingest_classifier", lambda c, providers=None: None)
-
-    orig_resolve = indexer._resolve_workspace_config
-
-    def _wrap_resolve(entry, *, embed_lease=None, **kw):
-        # Simulate the admission Stage-2 gate embedding through the shared lease.
-        if embed_lease is not None:
-            list(embed_lease.embed(["probe knowledge text"]))
-        return orig_resolve(entry, embed_lease=embed_lease, **kw)
-
-    monkeypatch.setattr(indexer, "_resolve_workspace_config", _wrap_resolve)
-    with mock.patch.dict(os.environ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
-        result = indexer.build_global_index(cfg, load_registry())
-    assert result["chunk_count"] >= 1
-    return constructs
-
-
-def test_coresident_reuses_one_session_across_admission_and_embed(tmp_path, monkeypatch):
-    # CORESIDENT: admission builds the session, the embed pass reuses it — one
-    # construction total. Killing mutation: a separate embed-pass embedder (not
-    # the shared lease) -> two constructions.
-    cfg = _register_one(tmp_path)
-    constructs = _run_with_forced_admission_embed(cfg, monkeypatch, snapshot=_ROOMY)
-    assert len(constructs) == 1
-
-
-def test_sequential_rebuilds_after_release_two_constructions(tmp_path, monkeypatch):
-    # SEQUENTIAL: admission builds, the lease is released before classify, and
-    # the embed pass rebuilds — two constructions, but never two live at once.
-    # Killing mutation: not releasing -> one construction (embed reuses the
-    # admission session, breaking the never-coresident guarantee).
-    cfg = _register_one(tmp_path)
-    constructs = _run_with_forced_admission_embed(cfg, monkeypatch, snapshot=_MID)
-    assert len(constructs) == 2
 
 
 # --------------------------------------------------------------------------

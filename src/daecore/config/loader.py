@@ -658,7 +658,10 @@ def _compute_registry_signature(registry, embedder_model: str) -> str:
     not enough: editing a registered workspace's `[[sources]]`/parser/sidecar
     settings leaves membership
     unchanged but changes what the build core indexes for that workspace, so the
-    shared index would be served stale.
+    shared index would be served stale. Each existing workspace also contributes
+    the exact `.daecoreignore` content hash. This remains a cheap byte read for
+    convention workspaces and makes an offline policy edit visible at the first
+    cold-start staleness check without running admission.
 
     Folds each registered workspace into the signature in `workspace_id` order.
     A toml-PRESENT workspace is resolved through the same helper the build core
@@ -668,7 +671,10 @@ def _compute_registry_signature(registry, embedder_model: str) -> str:
     the admission embedding gate (autodetect), and this fold is on the
     `load_config` hot path (see the loop below), so embedding here would hang
     every CLI call and the daemon startup. The sentinel still flips when a toml
-    (re)appears, so a workspace coming/going is detected without embedding.
+    (re)appears or the ignore policy changes, so those states are detected
+    without embedding. An invalid or unreadable ignore policy propagates because
+    silently serving through an unknown exclusion policy is not a fail-soft
+    state.
     `index_signature()` excludes `index_path`, so per-workspace index_path
     differences in global mode do not perturb the fold.
 
@@ -692,6 +698,7 @@ def _compute_registry_signature(registry, embedder_model: str) -> str:
     """
     import hashlib as _hashlib
 
+    from daecore import admission as _admission
     from daecore.retrieval.indexer import _resolve_workspace_config
     from daecore.storage import SCHEMA_VERSION as _schema_version
 
@@ -709,27 +716,42 @@ def _compute_registry_signature(registry, embedder_model: str) -> str:
             # seconds-to-minutes hang -- and on a live daemon, a relay
             # spawn-timeout crash-loop. So only a toml-PRESENT workspace is
             # resolved (a pure parse, no model); a toml-less or root-gone
-            # workspace contributes a cheap sentinel. The sentinel still flips
-            # when a toml (re)appears, so a workspace coming/going is detected and
-            # marked stale -- without ever embedding here. Per-doc freshness for a
-            # convention workspace is the file watcher's and an explicit
-            # `refresh`'s job, never this fingerprint's. Fail-soft: any error maps
-            # to MISSING so one bad sibling cannot abort recall.
+            # workspace contributes a cheap sentinel plus its ignore-policy
+            # hash. The sentinel still flips when a toml (re)appears or that
+            # policy changes, so the workspace is marked stale without ever
+            # embedding here. Per-doc freshness for a convention workspace is
+            # the file watcher's and an explicit `refresh`'s job, never this
+            # fingerprint's. Fail-soft: ordinary errors map to MISSING so one
+            # bad sibling cannot abort recall. Ignore-policy errors propagate
+            # because that file is an explicit exclusion boundary.
             try:
                 root = Path(entry.root_path)
                 if not root.is_dir():
                     sig = "MISSING"
-                elif (root / 'daecore.toml').exists():
-                    # skip_discovery_lane=True: see the docstring above --
-                    # this fold must not pay a full-repo discovery walk per
-                    # toml-present workspace on every CLI call / daemon boot.
-                    pcfg = _resolve_workspace_config(
-                        entry, embedder_model=embedder_model,
-                        skip_discovery_lane=True,
-                    )
-                    sig = pcfg.index_signature() if pcfg is not None else "MISSING"
                 else:
-                    sig = "NOTOML"
+                    _rules, ignore_sha256 = _admission.load_ignore_policy(root)
+                    ignore_identity = ignore_sha256 or "ABSENT"
+                    if (root / 'daecore.toml').exists():
+                        # skip_discovery_lane=True: see the docstring above --
+                        # this fold must not pay a full-repo discovery walk per
+                        # toml-present workspace on every CLI call / daemon boot.
+                        pcfg = _resolve_workspace_config(
+                            entry, embedder_model=embedder_model,
+                            skip_discovery_lane=True,
+                        )
+                        config_identity = (
+                            pcfg.index_signature()
+                            if pcfg is not None
+                            else "MISSING"
+                        )
+                    else:
+                        config_identity = "NOTOML"
+                    sig = f"{config_identity}:IGNORE={ignore_identity}"
+            except (
+                _admission.InvalidIgnoreFileError,
+                _admission.UnreadableIgnoreFileError,
+            ):
+                raise
             except Exception:  # noqa: BLE001
                 sig = "MISSING"
             parts.append(f"{entry.workspace_id}={sig}")

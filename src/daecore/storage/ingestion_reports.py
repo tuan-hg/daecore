@@ -56,6 +56,7 @@ class IngestionReportSummary:
     files_seen: int
     prototype_fingerprint: str | None
     embedder_fingerprint: str | None
+    student_fingerprint: str | None
     admission_candidates: int
     admitted_files: int
     rejected_files: int
@@ -178,6 +179,7 @@ def begin_ingestion_report(
     files_seen: int,
     prototype_fingerprint: str | None,
     embedder_fingerprint: str | None,
+    student_fingerprint: str | None = None,
 ) -> None:
     """Start one workspace report and discard an incomplete predecessor."""
 
@@ -194,11 +196,12 @@ def begin_ingestion_report(
             source_snapshot_sha256, ignore_sha256, source_manifest_sha256,
             enumeration_complete, enumeration_error, directories_seen,
             files_seen, prototype_fingerprint, embedder_fingerprint,
+            student_fingerprint,
             entry_accumulator, source_accumulator,
             admission_candidates, admitted_files, rejected_files, flagged_files,
             walker_excluded, parser_files, nonparsed_files, zero_chunk_files,
             emitted_chunks, complete, report_sha256, finalized_at
-        ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL)
+        ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL)
         ON CONFLICT(workspace_id) DO UPDATE SET
             report_schema = excluded.report_schema,
             admission_snapshot_sha256 = excluded.admission_snapshot_sha256,
@@ -211,6 +214,7 @@ def begin_ingestion_report(
             files_seen = excluded.files_seen,
             prototype_fingerprint = excluded.prototype_fingerprint,
             embedder_fingerprint = excluded.embedder_fingerprint,
+            student_fingerprint = excluded.student_fingerprint,
             entry_accumulator = excluded.entry_accumulator,
             source_accumulator = excluded.source_accumulator,
             admission_candidates = 0,
@@ -238,6 +242,7 @@ def begin_ingestion_report(
             int(files_seen),
             prototype_fingerprint,
             embedder_fingerprint,
+            student_fingerprint,
             _ACCUMULATOR_IDENTITY,
             _ACCUMULATOR_IDENTITY,
         ),
@@ -258,6 +263,7 @@ def refresh_ingestion_report_header(
     files_seen: int,
     prototype_fingerprint: str | None,
     embedder_fingerprint: str | None,
+    student_fingerprint: str | None = None,
 ) -> None:
     """Refresh report provenance while preserving its accumulated evidence.
 
@@ -293,6 +299,7 @@ def refresh_ingestion_report_header(
             files_seen = ?,
             prototype_fingerprint = ?,
             embedder_fingerprint = ?,
+            student_fingerprint = ?,
             complete = 0,
             finalized_at = NULL
         WHERE workspace_id = ?
@@ -307,6 +314,7 @@ def refresh_ingestion_report_header(
             int(files_seen),
             prototype_fingerprint,
             embedder_fingerprint,
+            student_fingerprint,
             workspace_id,
         ),
     )
@@ -702,6 +710,7 @@ def _report_sha256(
         "files_seen": int(header["files_seen"]),
         "prototype_fingerprint": header["prototype_fingerprint"],
         "embedder_fingerprint": header["embedder_fingerprint"],
+        "student_fingerprint": header["student_fingerprint"],
         "entry_accumulator": entry_accumulator,
         **counts,
     }

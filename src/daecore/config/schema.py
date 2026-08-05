@@ -599,15 +599,15 @@ class Config:
         # policy above. The file is tiny (a handful of gitignore-style
         # lines), so hashing it on the hot path is negligible, and a content
         # hash means only a real edit -- not a bare touch -- flips the
-        # signature. An absent/unreadable file contributes None (a no-op), so
-        # workspaces without one are unaffected; adding the first entry moves
+        # signature. An absent file contributes None (a no-op), so workspaces
+        # without one are unaffected; adding the first entry moves
         # None -> a hash and reads the index stale, exactly as intended.
         ignore_fp: str | None = None
         if self.repo_root is not None:
             try:
                 ignore_bytes = (self.repo_root / '.daecoreignore').read_bytes()
                 ignore_fp = _hashlib.sha256(ignore_bytes).hexdigest()[:16]
-            except OSError:
+            except FileNotFoundError:
                 ignore_fp = None
         from daecore.inference.model_registry import embed_model_fingerprint
 

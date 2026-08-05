@@ -110,7 +110,12 @@ LORA_EMBED_DIM = 768
 class LoraOnnxEmbedder:
     """fastembed-shaped wrapper around a local ONNX model + HF tokenizer."""
 
-    def __init__(self, onnx_dir: str | Path | None = None, providers=None):
+    def __init__(
+        self,
+        onnx_dir: str | Path | None = None,
+        providers=None,
+        intra_op_threads: int | None = None,
+    ):
         # Trust-boundary note: `onnx_dir` is loaded as a tokenizer + ONNX
         # bundle. The directory must come from a trusted source — it's
         # typically `DAECORE_LORA_ONNX_DIR`, set by the user in their own
@@ -150,7 +155,7 @@ class LoraOnnxEmbedder:
         from daecore.inference.providers import resident_session_options
         self.session = LockedSession(ort.InferenceSession(
             self.weights_path,
-            sess_options=resident_session_options(),
+            sess_options=resident_session_options(intra_op_threads=intra_op_threads),
             providers=providers or ["CPUExecutionProvider"],
         ))
         _emit_init('session_create', (_time.perf_counter() - t) * 1000)

@@ -50,8 +50,10 @@ from daecore.retrieval.workspace_resolution import (
     _discovery_lane_report,  # noqa: F401 — resolved via indexer
     _merge_discovery_lane,  # noqa: F401 — resolved via indexer
     _resolve_workspace_config,
+    _sources_from_admission_report,
     _sources_to_manifest_data,
     _workspace_config_from_manifest,  # noqa: F401 — called via indexer
+    _workspace_manifest_payload,
     _ws_source_manifest_key,
 )
 from daecore.storage.schema import canonical_json
@@ -140,6 +142,43 @@ def _frozen_discovery_inventory(config: Config) -> dict:
             'error': 'AdmissionSnapshotUnavailable',
         }
     return _discovery_inventory_payload(frozen)
+
+
+def _persist_workspace_discovery_metadata(
+    conn,
+    *,
+    workspace_id: str,
+    config: Config,
+    toml_present: bool,
+) -> None:
+    """Replace one workspace's build-pinned discovery metadata atomically."""
+
+    manifest_key = _ws_source_manifest_key(workspace_id)
+    inventory_key = _ws_discovery_inventory_key(workspace_id)
+    storage.delete_meta(conn, manifest_key)
+    storage.delete_meta(conn, inventory_key)
+    discovery_eligible = not toml_present or config.discovery.cascade
+    report = config.admission_report
+    if not discovery_eligible or report is None:
+        return
+    storage.set_meta(
+        conn,
+        manifest_key,
+        json.dumps(
+            _workspace_manifest_payload(config.sources, report),
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
+    )
+    storage.set_meta(
+        conn,
+        inventory_key,
+        json.dumps(
+            _frozen_discovery_inventory(config),
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
+    )
 
 
 def _require_complete_discovery_snapshot(config: Config):
@@ -794,13 +833,20 @@ class _CpuBatchCapEmbedder:
         return getattr(self._inner, name)
 
 
-def _maybe_cap_cpu_batch(result, providers, model_id=None):
+def _maybe_cap_cpu_batch(result, providers, model_id=None, *, cap: int | None = None):
     """Apply the host-memory safety cap only when no accelerator is requested."""
     from daecore.inference.residency import embedder_target_for_providers
 
     if embedder_target_for_providers(providers) != "cpu":
         return result
-    return _CpuBatchCapEmbedder(result, _auto_cpu_embed_cap(_embedder_seq_len(model_id)))
+    if cap is not None and cap < 1:
+        raise ValueError("CPU batch cap must be positive")
+    effective_cap = (
+        cap
+        if cap is not None
+        else _auto_cpu_embed_cap(_embedder_seq_len(model_id))
+    )
+    return _CpuBatchCapEmbedder(result, effective_cap)
 
 
 _FASTEMBED_REQUIRED_TOKENIZER_ARTIFACTS = frozenset({
@@ -880,7 +926,13 @@ def _repair_fastembed_missing_artifact(
     return True
 
 
-def make_embedder(providers=None, model_id: str | None = None):
+def make_embedder(
+    providers=None,
+    model_id: str | None = None,
+    *,
+    intra_op_threads: int | None = None,
+    cpu_batch_cap: int | None = None,
+):
     """Return an embedder for `model_id` (defaults to `storage.EMBED_MODEL`).
 
     Routes `daecore/*` model ids to `LoraOnnxEmbedder` (local ONNX bundle);
@@ -920,11 +972,19 @@ def make_embedder(providers=None, model_id: str | None = None):
         from daecore.inference.lora_embedder import LoraOnnxEmbedder
         _emit_embed_init('lora_module_import', (time.perf_counter() - t) * 1000)
         t = time.perf_counter()
-        result = LoraOnnxEmbedder(providers=providers)
+        result = LoraOnnxEmbedder(
+            providers=providers,
+            intra_op_threads=intra_op_threads,
+        )
         _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
         _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
         result = _maybe_cap_dml_batch(result, providers, model_id=effective)
-        return _maybe_cap_cpu_batch(result, providers, model_id=effective)
+        return _maybe_cap_cpu_batch(
+            result,
+            providers,
+            model_id=effective,
+            cap=cpu_batch_cap,
+        )
     t = time.perf_counter()
     from fastembed import TextEmbedding
     _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
@@ -939,7 +999,13 @@ def make_embedder(providers=None, model_id: str | None = None):
     # treatment resident_session_options gives its own sessions — the cap
     # bounds the worst-case spin burn instead (see providers module).
     from daecore.inference.providers import resident_intra_op_threads
-    threads = resident_intra_op_threads()
+    threads = (
+        intra_op_threads
+        if intra_op_threads is not None
+        else resident_intra_op_threads()
+    )
+    if threads < 1:
+        raise ValueError("intra-op thread count must be positive")
 
     def _load_fastembed():
         return TextEmbedding(
@@ -967,27 +1033,92 @@ def make_embedder(providers=None, model_id: str | None = None):
     _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
     _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
     result = _maybe_cap_dml_batch(result, providers, model_id=effective)
-    return _maybe_cap_cpu_batch(result, providers, model_id=effective)
+    return _maybe_cap_cpu_batch(
+        result,
+        providers,
+        model_id=effective,
+        cap=cpu_batch_cap,
+    )
+
+
+def make_admission_embedder(*, model_id: str):
+    """Build the deterministic CPU embedder at the exact admission budget.
+
+    The registered dense model permits 1,024 tokens. Stage-3 admission is a
+    separate 512-token contract, so its dedicated session narrows the mutable
+    tokenizer after construction. The dense session is built independently and
+    retains its full passage window.
+    """
+
+    from daecore.admission.prototypes import ADMISSION_SAMPLE_MAX_TOKENS
+    from daecore.inference.model_registry import ADMISSION_CPU_BATCH_CAP
+    from daecore.inference.providers import admission_intra_op_threads
+
+    result = make_embedder(
+        providers=query_path_providers(),
+        model_id=model_id,
+        intra_op_threads=admission_intra_op_threads(),
+        cpu_batch_cap=ADMISSION_CPU_BATCH_CAP,
+    )
+    engine = getattr(result, "model", None)
+    tokenizer = getattr(engine, "tokenizer", None)
+    if tokenizer is None:
+        tokenizer = getattr(result, "tokenizer", None)
+    serialize_tokenizer = getattr(tokenizer, "to_str", None)
+    clone_tokenizer = getattr(type(tokenizer), "from_str", None)
+    if not callable(serialize_tokenizer) or not callable(clone_tokenizer):
+        raise RuntimeError(
+            "admission embedder does not expose a cloneable tokenizer"
+        )
+    analysis_tokenizer = clone_tokenizer(serialize_tokenizer())
+    no_truncation = getattr(analysis_tokenizer, "no_truncation", None)
+    no_padding = getattr(analysis_tokenizer, "no_padding", None)
+    if not callable(no_truncation) or not callable(no_padding):
+        raise RuntimeError(
+            "admission embedder does not expose tokenizer geometry controls"
+        )
+    no_truncation()
+    no_padding()
+    if getattr(analysis_tokenizer, "truncation", None) is not None:
+        raise RuntimeError("admission analysis tokenizer remained truncated")
+    enable_truncation = getattr(tokenizer, "enable_truncation", None)
+    if not callable(enable_truncation):
+        raise RuntimeError(
+            "admission embedder does not expose a configurable tokenizer"
+        )
+    enable_truncation(max_length=ADMISSION_SAMPLE_MAX_TOKENS)
+    truncation = getattr(tokenizer, "truncation", None)
+    if (
+        not isinstance(truncation, dict)
+        or truncation.get("max_length") != ADMISSION_SAMPLE_MAX_TOKENS
+    ):
+        raise RuntimeError("admission tokenizer did not accept the 512-token limit")
+    from daecore.inference.admission_teacher import AdmissionTeacherEmbedder
+
+    return AdmissionTeacherEmbedder(
+        result,
+        tokenizer=analysis_tokenizer,
+        max_tokens=ADMISSION_SAMPLE_MAX_TOKENS,
+    )
 
 
 class _BuildEmbedderLease:
-    """One build-local embedder session, shared across the admission Stage-2
-    gate and the pipeline embed/memory passes.
+    """Build-local deterministic-admission and dense embedder sessions.
 
-    Frozen identity `(model_id, providers, seq_len)`; the session is built
-    lazily on first `.session()`/`.embed()` and reused, so a warm build that
-    never has a real vector miss constructs no model at all. `.release()` drops
-    the session (and `gc.collect()`s) so a later pass rebuilds it — the seam
-    SEQUENTIAL residency uses to guarantee the embedder and the classifier are
-    never resident at once. Never a module global: exactly one per build, so a
-    released session can never be observed by another build."""
+    Stage-3 admission is CPU-only because the registered int8 graph is not
+    numerically repeatable on DirectML near a hard decision boundary. Dense
+    corpus embedding retains the configured GPU-first provider list. Both are
+    lazy and build-local; callers release the admission session before dense
+    embedding, so the two sessions need not coexist.
+    """
 
-    def __init__(self, *, model_id: str, providers=None, seq_len: int | None = None):
+    def __init__(self, *, model_id: str, providers=None):
         self._model_id = model_id
         self._providers = tuple(providers) if providers is not None else None
-        self._seq_len = seq_len
         self._session = None
+        self._admission_session = None
         self.constructions = 0
+        self.admission_constructions = 0
 
     @property
     def model_id(self) -> str:
@@ -996,6 +1127,10 @@ class _BuildEmbedderLease:
     @property
     def live(self) -> bool:
         return self._session is not None
+
+    @property
+    def admission_live(self) -> bool:
+        return self._admission_session is not None
 
     def session(self):
         if self._session is None:
@@ -1009,9 +1144,37 @@ class _BuildEmbedderLease:
     def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE, parallel=None):
         return self.session().embed(texts, batch_size=batch_size, parallel=parallel)
 
+    def admission_session(self):
+        if self._admission_session is None:
+            self._admission_session = make_admission_embedder(
+                model_id=self._model_id,
+            )
+            self.admission_constructions += 1
+        return self._admission_session
+
+    def embed_admission(
+        self,
+        texts,
+        batch_size: int = EMBED_BATCH_SIZE,
+        parallel=None,
+    ):
+        return self.admission_session().embed(
+            texts,
+            batch_size=batch_size,
+            parallel=parallel,
+        )
+
+    def release_admission(self) -> None:
+        if self._admission_session is not None:
+            self._admission_session = None
+            import gc
+
+            gc.collect()
+
     def release(self) -> None:
-        if self._session is not None:
+        if self._session is not None or self._admission_session is not None:
             self._session = None
+            self._admission_session = None
             import gc
 
             gc.collect()
@@ -1155,6 +1318,7 @@ def _ingestion_report_header(config: Config) -> dict[str, object]:
         "directories_seen": directories_seen,
         "files_seen": files_seen,
         "prototype_fingerprint": getattr(report, "prototype_fingerprint", None),
+        "student_fingerprint": getattr(report, "student_fingerprint", None),
         "embedder_fingerprint": getattr(
             report,
             "embedder_fingerprint",
@@ -1230,13 +1394,7 @@ def _reconcile_discovered_admission(
     *,
     present: bool,
 ) -> Config:
-    """Reconcile one discovery-owned path against a fresh admission pass.
-
-    Content changes and deletions can be patched into the original receipt.
-    Any unrelated membership, ignore-rule, or policy change still requires a
-    fresh full build.  This keeps publication reconciliation narrow while
-    preserving an exact content-addressed report.
-    """
+    """Re-admit one discovery-owned path without enumerating its workspace."""
 
     from daecore import admission
 
@@ -1251,8 +1409,7 @@ def _reconcile_discovered_admission(
 
     def _embed_fn(texts: list[str]):
         if not model_holder:
-            model_holder.append(make_embedder(
-                providers=_embedder_providers(),
+            model_holder.append(make_admission_embedder(
                 model_id=config.embedder_model,
             ))
         return list(model_holder[0].embed(
@@ -1262,13 +1419,15 @@ def _reconcile_discovered_admission(
         ))
 
     try:
-        from daecore.inference.model_registry import embed_model_fingerprint
+        from daecore.inference.model_registry import admission_embedder_fingerprint
 
-        current_report = admission.classify_workspace(
+        current_report = admission.classify_discovery_file(
             Path(config.repo_root),
+            Path(config.repo_root) / source_path,
             embed_fn=_embed_fn,
-            embedder_fingerprint=embed_model_fingerprint(config.embedder_model),
-            capture_content_snapshot=False,
+            embedder_fingerprint=admission_embedder_fingerprint(
+                config.embedder_model
+            ),
         )
     except Exception as exc:
         raise DiscoveryInputsChangedError(
@@ -1284,27 +1443,11 @@ def _reconcile_discovered_admission(
             "discovery enumeration was incomplete during publication "
             "re-admission; retry the build"
         )
-    previous_by_path = {
-        item.rel_path: item for item in previous_inventory.candidates
-    }
-    current_by_path = {
-        item.rel_path: item for item in current_inventory.candidates
-    }
-    previous_paths = set(previous_by_path)
-    current_paths = set(current_by_path)
-    allowed_added = (
-        {source_path} if present and source_path not in previous_paths else set()
-    )
-    allowed_removed = (
-        {source_path} if not present and source_path in previous_paths else set()
-    )
-    if (
-        current_paths - previous_paths != allowed_added
-        or previous_paths - current_paths != allowed_removed
+    if any(
+        item.rel_path != source_path for item in current_inventory.candidates
     ):
         raise DiscoveryInputsChangedError(
-            "unrelated discovery candidate membership changed during "
-            "publication; retry the build"
+            "single-file admission returned unrelated candidate evidence"
         )
     if previous_inventory.ignore_sha256 != current_inventory.ignore_sha256:
         raise DiscoveryInputsChangedError(
@@ -1319,74 +1462,75 @@ def _reconcile_discovered_admission(
         raise DiscoveryInputsChangedError(
             "discovery admission policy changed during publication; retry the build"
         )
+    if previous_report.student_fingerprint != current_report.student_fingerprint:
+        raise DiscoveryInputsChangedError(
+            "discovery admission policy changed during publication; retry the build"
+        )
 
     current_verdict = next((
         verdict
         for verdict in (*current_report.admitted, *current_report.rejected)
         if verdict.rel_path == source_path
     ), None)
-    if present and (
-        current_verdict is None
-        or current_verdict.verdict != "admit"
-        or source_path not in current_by_path
-    ):
+    current_exclusion = next((
+        item
+        for item in current_report.walker_excluded
+        if item.rel_path == source_path
+    ), None)
+    current_fingerprint = next(iter(current_inventory.candidates), None)
+    if present and current_verdict is None and current_exclusion is None:
         raise DiscoveryInputsChangedError(
-            f"discovery-owned file {source_path!r} is no longer admissible; "
-            "retry the build"
+            f"discovery-owned file {source_path!r} produced no admission evidence"
         )
 
-    patched_candidates = tuple(sorted(
-        (
-            item
-            for item in previous_inventory.candidates
-            if item.rel_path != source_path
-        ),
-        key=lambda item: item.rel_path,
-    )) + (
-        (current_by_path[source_path],) if present else ()
-    )
+    patched_candidates = [
+        item
+        for item in previous_inventory.candidates
+        if item.rel_path != source_path
+    ]
+    if present and current_fingerprint is not None:
+        patched_candidates.append(current_fingerprint)
     patched_inventory = dataclasses.replace(
         previous_inventory,
-        candidates=tuple(sorted(
-            patched_candidates,
-            key=lambda item: item.rel_path,
-        )),
-        directories_seen=current_inventory.directories_seen,
-        files_seen=current_inventory.files_seen,
+        candidates=tuple(sorted(patched_candidates, key=lambda item: item.rel_path)),
     )
-    admitted = sorted(
-        [
-            verdict
-            for verdict in previous_report.admitted
-            if verdict.rel_path != source_path
-        ]
-        + ([current_verdict] if current_verdict is not None else []),
-        key=lambda verdict: verdict.rel_path,
-    )
+    admitted = [
+        verdict
+        for verdict in previous_report.admitted
+        if verdict.rel_path != source_path
+    ]
+    rejected = [
+        verdict
+        for verdict in previous_report.rejected
+        if verdict.rel_path != source_path
+    ]
+    if current_verdict is not None:
+        target = admitted if current_verdict.verdict == "admit" else rejected
+        target.append(current_verdict)
     unsure_paths = {verdict.rel_path for verdict in current_report.unsure}
-    unsure = sorted(
-        [
-            verdict
-            for verdict in previous_report.unsure
-            if verdict.rel_path != source_path
-        ]
-        + ([current_verdict] if source_path in unsure_paths else []),
-        key=lambda verdict: verdict.rel_path,
-    )
+    unsure = [
+        verdict
+        for verdict in previous_report.unsure
+        if verdict.rel_path != source_path
+    ]
+    if current_verdict is not None and source_path in unsure_paths:
+        unsure.append(current_verdict)
+    walker_excluded = [
+        item
+        for item in previous_report.walker_excluded
+        if item.rel_path != source_path
+    ]
+    if present and current_exclusion is not None:
+        walker_excluded.append(current_exclusion)
     patched_report = dataclasses.replace(
         previous_report,
-        admitted=tuple(admitted),
-        rejected=tuple(
-            verdict
-            for verdict in previous_report.rejected
-            if verdict.rel_path != source_path
-        ),
-        unsure=tuple(unsure),
-        walker_excluded=tuple(
-            item
-            for item in previous_report.walker_excluded
-            if item.rel_path != source_path
-        ),
+        admitted=tuple(sorted(admitted, key=lambda item: item.rel_path)),
+        rejected=tuple(sorted(rejected, key=lambda item: item.rel_path)),
+        unsure=tuple(sorted(unsure, key=lambda item: item.rel_path)),
+        walker_excluded=tuple(sorted(
+            walker_excluded,
+            key=lambda item: (item.rel_path, item.reason),
+        )),
         discovery_inventory=patched_inventory,
         content_snapshot_store=None,
     )
@@ -2405,32 +2549,42 @@ def delta_update_for_file(
     parsed_chunks: list[dict] = []
     parse_outcome = None
     readmission_entries = []
+    admission_allows_projection = True
     if file_exists:
-        match = _matching_source(config, abs_path)
-        if match is None:
-            return {
-                'action': 'no_match',
-                'source_path': source_path_str,
-                'inserted': 0, 'deleted': 0, 'unchanged': 0,
-                'chunk_count': 0,
-            }
-        source, source_path_str = match
         if refresh_discovered_admission:
-            if source.origin != "discovered":
-                raise ValueError(
-                    "only discovery-owned sources carry refreshed admission evidence"
-                )
             readmission_entries = [
                 entry
                 for entry in _ingestion_report_seed_entries(config)
-                if entry.entry_kind == "admission"
-                and entry.source_path == source_path_str
+                if entry.source_path == source_path_str
+                and entry.entry_kind in {"admission", "walker"}
             ]
             if len(readmission_entries) != 1:
                 raise DiscoveryInputsChangedError(
                     f"changed discovery-owned file {source_path_str!r} has no "
-                    "unique admission evidence; retry the build"
+                    "unique admission or walker evidence; retry the build"
                 )
+            evidence = readmission_entries[0]
+            admission_allows_projection = (
+                evidence.entry_kind == "admission"
+                and evidence.verdict == "admit"
+            )
+        if admission_allows_projection:
+            match = _matching_source(config, abs_path)
+            if match is None:
+                return {
+                    'action': 'no_match',
+                    'source_path': source_path_str,
+                    'inserted': 0, 'deleted': 0, 'unchanged': 0,
+                    'chunk_count': 0,
+                }
+            source, source_path_str = match
+            if refresh_discovered_admission and source.origin != "discovered":
+                raise ValueError(
+                    "only discovery-owned sources carry refreshed admission evidence"
+                )
+
+    file_is_projected = file_exists and admission_allows_projection
+    if file_is_projected:
         parsed_chunks, parse_outcome = _parse_source_path(
             source, abs_path, repo_root,
         )
@@ -2601,7 +2755,7 @@ def delta_update_for_file(
         # so there is no per-corpus classifier state to load or reconcile.
         unchanged_facet_ids: set[str] = set()
         facets_restamped = False
-        if file_exists and parsed_chunks:
+        if file_is_projected and parsed_chunks:
             _classify_and_stamp_facets(
                 config, parsed_chunks, classifier=_load_ingest_classifier(config),
                 workspace_id=workspace_id,
@@ -2643,7 +2797,7 @@ def delta_update_for_file(
                     previous_report_sha256=previous_report.report_sha256,
                     **_ingestion_report_header(config),
                 )
-            if file_exists:
+            if file_is_projected:
                 storage.upsert_ingestion_entries(
                     conn,
                     [
@@ -2657,12 +2811,23 @@ def delta_update_for_file(
                         ),
                     ],
                 )
-            else:
+            elif file_exists and refresh_discovered_admission:
+                # A present discovery-owned file can cease to be admissible.
+                # Persist its fresh reject/walker evidence, remove the prior
+                # parser/admit relationship, and project it as zero chunks.
+                storage.upsert_ingestion_entries(conn, readmission_entries)
                 storage.delete_ingestion_entries_for_path(
                     conn,
                     workspace_id=report_workspace_id,
                     source_path=source_path_str,
                     admitted_only=True,
+                )
+            else:
+                storage.delete_ingestion_entries_for_path(
+                    conn,
+                    workspace_id=report_workspace_id,
+                    source_path=source_path_str,
+                    admitted_only=not refresh_discovered_admission,
                 )
             for chunk_id_val in to_delete:
                 rowid = existing_ids[chunk_id_val]
@@ -2741,6 +2906,24 @@ def delta_update_for_file(
                 storage.set_meta(conn, 'indexed_at', str(now_epoch))
                 storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
                 storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+            if refresh_discovered_admission:
+                storage.set_meta(
+                    conn,
+                    _ws_source_manifest_key(report_workspace_id),
+                    json.dumps(_workspace_manifest_payload(
+                        config.sources,
+                        config.admission_report,
+                    )),
+                )
+                storage.set_meta(
+                    conn,
+                    _ws_discovery_inventory_key(report_workspace_id),
+                    json.dumps(
+                        _frozen_discovery_inventory(config),
+                        sort_keys=True,
+                        separators=(',', ':'),
+                    ),
+                )
             storage.finalize_ingestion_report(
                 conn,
                 report_workspace_id,
@@ -2755,6 +2938,8 @@ def delta_update_for_file(
         # Determine action label for the SSE event consumer.
         if not file_exists:
             action = 'deleted'
+        elif not file_is_projected:
+            action = 'no_chunks'
         elif not existing_id_set:
             action = 'created'
         elif to_insert or to_delete:
@@ -2796,6 +2981,59 @@ def delta_update_for_file(
             conn.close()
         except Exception:
             pass
+
+
+def delta_update_discovered_file(
+    config: Config,
+    abs_path: Path,
+    *,
+    bump_watermark: bool = True,
+) -> tuple[dict, Config]:
+    """Re-admit and apply one convention-discovered filesystem event.
+
+    The returned config carries the patched admission receipt and synthesized
+    source set. Callers that process later events must retain it; otherwise a
+    newly admitted directory would disappear from their routing state.
+    """
+
+    if getattr(config, "admission_report", None) is None:
+        raise ValueError("single-file discovery admission requires a receipt")
+    sources = tuple(config.sources)
+    declared_sources = tuple(
+        source for source in sources if source.origin != "discovered"
+    )
+    discovered_subtypes = {
+        source.origin_subtype
+        for source in sources
+        if source.origin == "discovered" and source.origin_subtype is not None
+    }
+    if len(discovered_subtypes) == 1:
+        subtype = next(iter(discovered_subtypes))
+    else:
+        subtype = "cascade" if declared_sources else "convention"
+    abs_path = Path(abs_path)
+    source_path = normalize_source_path(abs_path, Path(config.repo_root))
+    updated = _reconcile_discovered_admission(
+        config,
+        source_path,
+        present=abs_path.is_file(),
+    )
+    updated = dataclasses.replace(
+        updated,
+        sources=declared_sources + _sources_from_admission_report(
+            Path(updated.repo_root),
+            updated.admission_report,
+            subtype=subtype,
+            reserved_names=tuple(source.name for source in declared_sources),
+        ),
+    )
+    result = delta_update_for_file(
+        updated,
+        abs_path,
+        bump_watermark=bump_watermark,
+        refresh_discovered_admission=True,
+    )
+    return result, updated
 
 
 def _bump_index_watermark(config: Config) -> None:
@@ -3433,7 +3671,7 @@ def _residency_gate(config: Config, build_class, *, embedder_providers=None):
     can exist, escalating to the offline maintenance path when a live build
     cannot fit its models.
 
-    Called ahead of workspace resolution on purpose: the admission Stage-2
+    Called ahead of workspace resolution on purpose: the admission Stage-3
     embedder is the earliest session a build constructs, so the escalation check
     has to fire before the first `_resolve_workspace_config`, or a live build
     could load a model it was about to be told it has no room for. Under an
@@ -4082,7 +4320,7 @@ def _build_global_index_leased(
     serving, _pointer_repair_required = _resolve_rebuild_source(src_path)
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
 
-    # Residency gate — BEFORE any workspace resolution so the admission Stage-2
+    # Residency gate — BEFORE any workspace resolution so the admission Stage-3
     # embedder can never load ahead of a decision that would forbid it. COLD when
     # no populated index serves this root yet, else FULL; both escalate the same
     # way (decide() branches only DELTA out of escalation eligibility).
@@ -4106,7 +4344,6 @@ def _build_global_index_leased(
     embed_lease = _BuildEmbedderLease(
         model_id=config.embedder_model,
         providers=embedder_providers,
-        seq_len=_embedder_seq_len(config.embedder_model),
     )
     # The prior best throughput under this build's stack, read BEFORE the build
     # overwrites it — a fresh candidate always folds best==last, so a healthy run
@@ -4153,6 +4390,7 @@ def _build_global_index_leased(
                     embedder_model=config.embedder_model,
                     embed_for_admission=True,
                     scope_label='all workspaces',
+                    reuse_admission_decisions=not cold,
                     embed_lease=embed_lease,
                 )
             if pcfg is None:
@@ -4204,6 +4442,10 @@ def _build_global_index_leased(
                     allow_scanner_fallback=allow_empty,
                 ),
             ))
+        # Admission uses a deterministic CPU-only session shared across the
+        # workspace loop. Drop it before any dense-provider session can be
+        # constructed by the pipeline.
+        embed_lease.release_admission()
         if skipped and not allow_empty:
             raise EmptyRebuildError(
                 "registered workspace(s) could not be resolved completely; "
@@ -4261,11 +4503,9 @@ def _build_global_index_leased(
             )
 
         contract = _current_semantic_contract()
-        # The lease is built from `config.embedder_model` before the contract
-        # exists; reusing its session across admission and the embed pass is only
-        # correct if the sealed contract embeds with that same model. Assert it so
-        # a future contract change can never silently embed through a mismatched
-        # shared session.
+        # Both build-local sessions are created from `config.embedder_model`
+        # before the contract exists. Assert the sealed dense contract retains
+        # that model identity.
         assert contract.embedder_model == embed_lease.model_id
         build_metrics.add_stage("admit", time.perf_counter() - admit_started)
 
@@ -4469,6 +4709,7 @@ def _build_global_index_leased(
         result['metrics'] = build_metrics.as_dict()
         return result
     finally:
+        embed_lease.release()
         for pcfg in resolved_workspace_configs.values():
             _release_discovery_content_snapshot(pcfg)
 
@@ -4908,30 +5149,14 @@ def _build_workspace_rows_into(
                     ),
                     classify_n=clf_total,
                 )
-                try:
-                    # Source manifest: written for a toml-LESS workspace (so the
-                    # daemon/watcher reconstruct its convention-resolved sources
-                    # without re-walking) AND for a toml-PRESENT workspace whose
-                    # discovery cascade is ON. The watcher resolves a
-                    # cascade workspace with embed_for_admission=False, which
-                    # fails OPEN and admits a SUPERSET of the build's source set;
-                    # pinning the build-time set here lets the watcher use it
-                    # instead of re-resolving that oscillating superset.
-                    _toml_present = (Path(entry.root_path) / 'daecore.toml').exists()
-                    if not _toml_present or pcfg.discovery.cascade:
-                        storage.set_meta(
-                            conn, _ws_source_manifest_key(workspace_id),
-                            json.dumps(_sources_to_manifest_data(pcfg.sources)),
-                        )
-                except Exception:  # noqa: BLE001 — manifest is an optimization
-                    pass
-                if pcfg.discovery.cascade or not (Path(entry.root_path) / 'daecore.toml').exists():
-                    inventory = _frozen_discovery_inventory(pcfg)
-                    storage.set_meta(
-                        conn,
-                        _ws_discovery_inventory_key(workspace_id),
-                        json.dumps(inventory, sort_keys=True, separators=(',', ':')),
-                    )
+                _persist_workspace_discovery_metadata(
+                    conn,
+                    workspace_id=workspace_id,
+                    config=pcfg,
+                    toml_present=(
+                        Path(entry.root_path) / 'daecore.toml'
+                    ).exists(),
+                )
 
                 storage.finalize_ingestion_report(conn, workspace_id)
 

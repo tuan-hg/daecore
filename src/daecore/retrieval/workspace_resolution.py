@@ -14,6 +14,8 @@ Embedder access and build-pipeline helpers resolve through
 """
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -43,16 +45,58 @@ def _stamp_discovered_sources(data: dict, subtype: str) -> dict:
     return stamped
 
 
+def _sources_from_admission_report(
+    root: Path,
+    report,
+    *,
+    subtype: str = "convention",
+    reserved_names: tuple[str, ...] = (),
+) -> tuple:
+    """Rebuild discovery-owned source rows from an admission receipt."""
+
+    from daecore import admission as _admission
+    from daecore.config import loader as _loader
+
+    data = _stamp_discovered_sources(
+        _admission.build_config_data(report),
+        subtype,
+    )
+    if not data.get("sources"):
+        return ()
+    sources = _loader._build_config(
+        data,
+        None,
+        root,
+        trusted_source_provenance=True,
+    ).sources
+    used_names = set(reserved_names)
+    rebuilt = []
+    for source in sources:
+        name = source.name
+        if name in used_names:
+            base, suffix = name, 2
+            while name in used_names:
+                name = _admission._cap_source_name(
+                    f"{base}_{suffix}", salt=str(suffix)
+                )
+                suffix += 1
+            source = dataclasses.replace(source, name=name)
+        used_names.add(name)
+        rebuilt.append(source)
+    return tuple(rebuilt)
+
+
 def _autodetect_workspace_config(
     root: Path, *, embedder_model: str | None = None, embed_for_admission: bool = False,
     scope_label: str | None = None, persistent_admission_cache: bool = True,
+    reuse_admission_decisions: bool = True,
     embed_lease=None,
 ):
     """Build a Config for a workspace root with no `daecore.toml` via the
     corpus-admission cascade (convention discovery).
 
-    Runs `admission.classify_workspace` -- Stage-1 path/structure checks plus
-    the Stage-2 two-class prototype scorer -- over walker-discovered files,
+    Runs `admission.classify_workspace` -- deterministic rules, the selective
+    sparse student, and the semantic prototype fallback -- over discovered files,
     then synthesizes a `[[sources]]` set directly from the admitted file set
     (one source per admitted directory+extension, `exclude_globs` pinning the
     resolved set to exactly the admit set). This REPLACES the old
@@ -61,11 +105,11 @@ def _autodetect_workspace_config(
     `daecore.toml` (pure convention discovery; the registry records the
     workspace).
 
-    `embed_for_admission` gates the Stage-2 prototype scorer (the model cost). It is
+    `embed_for_admission` gates the Stage-3 prototype teacher (the model cost). It is
     True ONLY on the index BUILD path, where knowledge-vs-junk filtering is the
     job. The recall-tool surface and the watcher's routing map resolve sources
-    without embedding, leaving this False: Stage-2 fail-opens (admits every
-    unsure file, loads no model). The registry-signature fold never calls this
+    without embedding, leaving this False: student abstentions fail open (and
+    load no model). The registry-signature fold never calls this
     function for toml-less workspaces at all -- it uses a cheap sentinel
     instead (see `_resolve_workspace_config`). A no-embed
     pass over-admits slightly vs the build, but the index built WITH the embed is
@@ -73,9 +117,8 @@ def _autodetect_workspace_config(
     a no-op delta. When the embedder can't be loaded (or isn't requested),
     admission fails OPEN -- a doc is never dropped because the model was absent.
 
-    When requested, the Stage-2 embedder is loaded lazily and ONLY when Stage-1
-    leaves UNSURE files -- a workspace whose docs all sit under canonical
-    knowledge roots admits at Stage-1 with no model cost even on the build path.
+    When requested, the Stage-3 teacher loads only for rows on which Stage 1 and
+    the student abstain. A workspace resolved before Stage 3 pays no model cost.
 
     Returns None only on an unexpected failure (the workspace then contributes
     no chunks rather than aborting the whole global build). A workspace that
@@ -86,34 +129,37 @@ def _autodetect_workspace_config(
     from daecore.retrieval import indexer as _ix
 
     # `_embed_fn` loads the embedder lazily INSIDE the call -- `classify_workspace`
-    # invokes it only when Stage-1 leaves UNSURE files, so a workspace whose docs
-    # all sit under canonical knowledge roots pays no model cost. A load failure
+    # invokes it only when Stage 1 and the student abstain. A load failure
     # propagates and admission's fail-open (no-embedder branch) keeps every
     # unsure file rather than dropping it.
     #
-    # The embedder is memoized across calls: `stage2_admit_unsure` invokes
+    # The embedder is memoized across calls: the Stage-3 scorer invokes
     # `embed_fn` twice in one pass (prototype vectors, then unsure samples), and
     # `make_embedder` is NOT cached -- it builds a fresh model every call (the
     # `factory_call` step, observed >1000s on Win11 cold disk). The whole point of
     # the lazy-load-only-on-UNSURE seam is to BOUND model-load cost to workspaces
-    # that need Stage-2; loading the model twice per such workspace would double
+    # that need Stage 3; loading the model twice per such workspace would double
     # exactly the cost this seam exists to contain. One instance per workspace.
     #
-    # On the index-build path a shared `embed_lease` collapses this per-workspace
-    # memo into the ONE build-local embedder session the pipeline embed pass also
-    # uses, so admission and embed never hold two sessions at once (residency).
+    # On the index-build path `embed_lease` owns one deterministic CPU admission
+    # session across workspaces. The build releases it before constructing the
+    # configured dense-provider session.
     _model_holder: list = []
-    from daecore.inference.model_registry import embed_model_fingerprint
+    from daecore.inference.model_registry import admission_embedder_fingerprint
 
     effective_model = embedder_model or storage.EMBED_MODEL
-    model_fingerprint = embed_model_fingerprint(effective_model)
+    model_fingerprint = admission_embedder_fingerprint(effective_model)
 
     def _embed_fn(texts: list[str]):
         if embed_lease is not None:
-            return list(embed_lease.embed(texts, batch_size=_ix.EMBED_BATCH_SIZE))
+            return list(
+                embed_lease.embed_admission(
+                    texts,
+                    batch_size=_ix.EMBED_BATCH_SIZE,
+                )
+            )
         if not _model_holder:
-            _model_holder.append(_ix.make_embedder(
-                providers=_ix._embedder_providers(),
+            _model_holder.append(_ix.make_admission_embedder(
                 model_id=effective_model,
             ))
         model = _model_holder[0]
@@ -121,9 +167,9 @@ def _autodetect_workspace_config(
 
     try:
         if embed_for_admission:
-            # Build path: the Stage-2 prototype gate may cold-load the embedder
-            # (slow, GPU). Surface it so the per-workspace pass reads as work, not
-            # a blank GPU hang. The non-build callers pass embed_for_admission
+            # Build path: the Stage-3 prototype gate may cold-load the CPU embedder.
+            # Surface it so the per-workspace pass reads as work, not a blank
+            # pause. The non-build callers pass embed_for_admission
             # False, load no model, and stay silent (no spinner on the daemon
             # fold / recall / watcher paths). classify_workspace itself writes
             # nothing to stderr, so the spinner's carriage returns never fight it.
@@ -141,19 +187,21 @@ def _autodetect_workspace_config(
                 # Authority legitimately stays 'unknown' for a toml-less
                 # workspace; that is a real absence of signal, not a lane gap.
                 # `embedder_fingerprint` mirrors the model_id `_embed_fn`
-                # actually loads below, activating Stage-2's persistent
+                # actually loads below, activating Stage-3's persistent
                 # prototype-vector cache instead of the ephemeral fallback.
                 report = _admission.classify_workspace(
                     root, embed_fn=_embed_fn,
                     embedder_fingerprint=(
                         model_fingerprint if persistent_admission_cache else None
                     ),
+                    reuse_decisions=reuse_admission_decisions,
                     capture_content_snapshot=True,
                 )
         else:
             report = _admission.classify_workspace(
                 root, embed_fn=None,
                 embedder_fingerprint=model_fingerprint,
+                reuse_decisions=reuse_admission_decisions,
             )
         snapshot_store = report.content_snapshot_store
         if not embed_for_admission and snapshot_store is not None:
@@ -194,6 +242,15 @@ def _autodetect_workspace_config(
             discovery_content_snapshot_store=snapshot_store,
         )
         return _ix._freeze_build_source_plan(resolved)
+    except (
+        _admission.InvalidIgnoreFileError,
+        _admission.UnreadableIgnoreFileError,
+        _ix.DiscoveryInputsChangedError,
+    ):
+        # Ignore policy is an operator safety boundary. Publishing a partial
+        # workspace after failing to read it would turn an exclusion error into
+        # silent inclusion, so this one condition must stop the build.
+        raise
     except Exception as e:  # noqa: BLE001 — one bad workspace must not kill the build
         print(
             f"  daecore: autodetect failed for {root} ({e}); skipping workspace",
@@ -250,13 +307,61 @@ def _sources_to_manifest_data(sources) -> dict:
     return {'schema_version': CONFIG_SCHEMA_VERSION, 'sources': out}
 
 
+_WORKSPACE_MANIFEST_SCHEMA = "daecore.workspace-source-manifest.v2"
+
+
+def _workspace_manifest_payload(sources, admission_report) -> dict[str, object]:
+    """Bind the synthesized source set to the admission receipt that chose it."""
+
+    from daecore.admission.report_codec import report_to_payload
+
+    report_payload = report_to_payload(admission_report)
+    if report_payload is None:
+        raise ValueError("discovery source manifests require an admission receipt")
+    material: dict[str, object] = {
+        "schema": _WORKSPACE_MANIFEST_SCHEMA,
+        "config": _sources_to_manifest_data(sources),
+        "admission_report": report_payload,
+    }
+    digest = hashlib.sha256(
+        json.dumps(
+            material,
+            ensure_ascii=False,
+            allow_nan=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    return {**material, "payload_sha256": digest}
+
+
+def _verified_workspace_manifest(payload: object) -> dict[str, object] | None:
+    if not isinstance(payload, dict) or payload.get("schema") != _WORKSPACE_MANIFEST_SCHEMA:
+        return None
+    claimed = payload.get("payload_sha256")
+    if not isinstance(claimed, str):
+        return None
+    material = dict(payload)
+    material.pop("payload_sha256", None)
+    expected = hashlib.sha256(
+        json.dumps(
+            material,
+            ensure_ascii=False,
+            allow_nan=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    return payload if claimed == expected else None
+
+
 def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
-    """Reconstruct a toml-less workspace's RAW autodetect Config from the source
-    manifest persisted at build (`set_meta`), skipping the convention os.walk.
+    """Reconstruct a build-pinned discovery Config and admission receipt.
 
     Returns None to fall back to autodetect on ANY miss -- no manifest yet
     (registered but never built, or a pre-update index), an absent/unreadable
-    index, an empty source set, or a deserialize error. The fallback is the
+    index, or a deserialize error. A verified empty source set is authoritative.
+    The fallback is the
     load-bearing contract: a manifest miss must never break recall registration.
     """
     try:
@@ -270,20 +375,60 @@ def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
             conn.close()
         if not raw:
             return None
-        data = json.loads(raw)
-        if not data.get('sources'):
+        envelope = _verified_workspace_manifest(json.loads(raw))
+        if envelope is None:
             return None
-        return _loader._build_config(
-            data,
-            None,
-            Path(root),
-            trusted_source_provenance=True,
+        data = envelope.get("config")
+        if not isinstance(data, dict) or not isinstance(data.get('sources'), list):
+            return None
+        if data['sources']:
+            config = _loader._build_config(
+                data,
+                None,
+                Path(root),
+                trusted_source_provenance=True,
+            )
+        else:
+            config = dataclasses.replace(
+                _loader._build_config(
+                    _loader._load_default_from_package(
+                        _loader._companion_paths_probe(Path(root))
+                    ),
+                    None,
+                    Path(root),
+                ),
+                sources=(),
+            )
+        from daecore.admission.report_codec import report_from_payload
+
+        report = report_from_payload(envelope.get("admission_report"), root=Path(root))
+        if report is None or report.discovery_inventory is None:
+            return None
+        return dataclasses.replace(
+            config,
+            admission_report=report,
+            discovery_inventory=report.discovery_inventory,
         )
     except Exception:  # noqa: BLE001 — manifest is an optimization; any failure falls back
         return None
 
 
-def _declared_lane_suppressed_by_ignore(cfg: Config) -> Config:
+def _manifest_matches_current_ignore_policy(config: Config, root: Path) -> bool:
+    """Allow manifest reuse only under the policy that selected its sources."""
+
+    from daecore import admission as _admission
+
+    inventory = config.discovery_inventory
+    if inventory is None:
+        return False
+    _rules, current_sha256 = _admission.load_ignore_policy(root)
+    return inventory.ignore_sha256 == current_sha256
+
+
+def _declared_lane_suppressed_by_ignore(
+    cfg: Config,
+    rules: list[tuple[bool, str]],
+) -> Config:
     """`.daecoreignore` WINS over a declared `[[sources]]` entry (LOCKED).
 
     A declared source's "sovereign" status scopes only to bypassing the
@@ -317,7 +462,6 @@ def _declared_lane_suppressed_by_ignore(cfg: Config) -> Config:
     from daecore import admission as _admission
 
     root = cfg.repo_root
-    rules = _admission.load_ignore_rules(root)
     if not rules:
         return cfg
 
@@ -373,6 +517,7 @@ def _discovery_lane_report(
     root: Path, *, embedder_model: str, embed_for_admission: bool,
     scope_label: str | None,
     persistent_admission_cache: bool = True,
+    reuse_admission_decisions: bool = True,
     embed_lease=None,
 ):
     """Run the admission cascade over `root` for the two-lane HYBRID lane.
@@ -381,7 +526,7 @@ def _discovery_lane_report(
     discovery-lane error must never take down the declared (sovereign) lane;
     the caller (`_merge_discovery_lane`) falls back to declared-only sources.
 
-    Mirrors `_autodetect_workspace_config`'s lazy, memoized Stage-2 embed_fn
+    Mirrors `_autodetect_workspace_config`'s lazy, memoized Stage-3 embed_fn
     (embed only on the real index-BUILD path; hot-path callers -- recall
     tool, watcher -- fail-open with no model load, same contract). Kept as
     its OWN small closure rather than shared with `_autodetect_workspace_config`
@@ -389,7 +534,7 @@ def _discovery_lane_report(
     hybrid lane is new, additive behavior gated behind `[discovery]
     cascade = true`, not a refactor of already-tested code.
 
-    `embedder_model` doubles as the Stage-2 prototype-cache fingerprint (see
+    `embedder_model` doubles as the Stage-3 prototype-cache fingerprint (see
     `admission.classify_workspace`), activating the persistent home cache
     instead of the ephemeral per-pass one.
     """
@@ -397,23 +542,27 @@ def _discovery_lane_report(
     from daecore.retrieval import indexer as _ix
 
     _model_holder: list = []
-    from daecore.inference.model_registry import embed_model_fingerprint
+    from daecore.inference.model_registry import admission_embedder_fingerprint
 
     effective_model = embedder_model or storage.EMBED_MODEL
 
     def _embed_fn(texts: list[str]):
         if embed_lease is not None:
-            return list(embed_lease.embed(texts, batch_size=_ix.EMBED_BATCH_SIZE))
+            return list(
+                embed_lease.embed_admission(
+                    texts,
+                    batch_size=_ix.EMBED_BATCH_SIZE,
+                )
+            )
         if not _model_holder:
-            _model_holder.append(_ix.make_embedder(
-                providers=_ix._embedder_providers(),
+            _model_holder.append(_ix.make_admission_embedder(
                 model_id=effective_model,
             ))
         model = _model_holder[0]
         return list(model.embed(texts, batch_size=_ix.EMBED_BATCH_SIZE, parallel=None))
 
     fingerprint = (
-        embed_model_fingerprint(effective_model)
+        admission_embedder_fingerprint(effective_model)
         if persistent_admission_cache else None
     )
     try:
@@ -425,11 +574,13 @@ def _discovery_lane_report(
                 return _admission.classify_workspace(
                     root, embed_fn=_embed_fn,
                     embedder_fingerprint=fingerprint,
+                    reuse_decisions=reuse_admission_decisions,
                     capture_content_snapshot=True,
                 )
         return _admission.classify_workspace(
             root, embed_fn=None,
             embedder_fingerprint=fingerprint,
+            reuse_decisions=reuse_admission_decisions,
         )
     except Exception as e:  # noqa: BLE001 -- discovery lane is additive; a
         # bug or a walk failure here must never break the declared lane.
@@ -445,6 +596,7 @@ def _merge_discovery_lane(
     cfg: Config, *, embedder_model: str, embed_for_admission: bool,
     scope_label: str | None, skip_discovery_lane: bool,
     persistent_admission_cache: bool = True,
+    reuse_admission_decisions: bool = True,
     embed_lease=None,
 ) -> Config:
     """Two-lane hybrid discovery.
@@ -479,30 +631,43 @@ def _merge_discovery_lane(
     `.daecoreignore` at all; `_declared_lane_suppressed_by_ignore` (the
     single tested precedence point) applies it here.
 
-    Fails open to `cfg` unchanged on any internal error -- this whole lane is
-    additive, layered onto an already-successfully-loaded declared config,
-    and must never regress currently-working declared-only behavior.
+    Discovery failures fall back to `cfg` unchanged because that lane is
+    additive. Ignore-policy read failures remain outside that boundary and
+    stop resolution: an unreadable exclusion policy must not become inclusion.
     """
-    if skip_discovery_lane or not cfg.discovery.cascade:
+    if skip_discovery_lane:
         return cfg
-
-    import dataclasses
 
     from daecore import admission as _admission
     from daecore.config import loader as _loader
     from daecore.retrieval import indexer as _ix
 
-    try:
-        cfg = _declared_lane_suppressed_by_ignore(cfg)
+    # Ignore policy is an operator safety boundary, not an additive discovery
+    # convenience. Read and apply it before the discovery-lane fail-open
+    # boundary so a disabled cascade still honors it and an unreadable policy
+    # cannot silently include declared files.
+    ignore_rules, ignore_sha256 = _admission.load_ignore_policy(cfg.repo_root)
+    cfg = _declared_lane_suppressed_by_ignore(cfg, ignore_rules)
+    if not cfg.discovery.cascade:
+        return cfg
 
+    try:
         report = _discovery_lane_report(
             cfg.repo_root, embedder_model=embedder_model,
             embed_for_admission=embed_for_admission, scope_label=scope_label,
             persistent_admission_cache=persistent_admission_cache,
+            reuse_admission_decisions=reuse_admission_decisions,
             embed_lease=embed_lease,
         )
         if report is None:
             return cfg
+        inventory = report.discovery_inventory
+        if inventory is None or inventory.ignore_sha256 != ignore_sha256:
+            if report.content_snapshot_store is not None:
+                report.content_snapshot_store.close()
+            raise _ix.DiscoveryInputsChangedError(
+                ".daecoreignore changed while resolving workspace sources"
+            )
         snapshot_store = report.content_snapshot_store
         if not embed_for_admission and snapshot_store is not None:
             snapshot_store.close()
@@ -514,9 +679,6 @@ def _merge_discovery_lane(
             discovery_snapshot_required=embed_for_admission,
             discovery_content_snapshot_store=snapshot_store,
         )
-        if not report.admitted:
-            return cfg
-
         declared_paths = {
             resolved_logical_path(path)
             for path in _ix._collect_source_files(cfg)
@@ -528,25 +690,38 @@ def _merge_discovery_lane(
         # while the persisted report has one authoritative admission vote.
         from daecore.auto_init.walker import ExcludedPath
 
-        remainder_admitted = []
-        already_declared = []
-        for v in report.admitted:
-            abs_path = resolved_logical_path(cfg.repo_root / v.rel_path)
-            if abs_path in declared_paths:
-                already_declared.append(v.rel_path)
-            else:
-                remainder_admitted.append(v)
-
-        covered_paths = frozenset(already_declared)
+        all_decision_paths = {
+            verdict.rel_path
+            for verdict in (*report.admitted, *report.rejected)
+        }
+        covered_paths = frozenset(
+            rel_path
+            for rel_path in all_decision_paths
+            if resolved_logical_path(cfg.repo_root / rel_path) in declared_paths
+        )
+        remainder_admitted = [
+            verdict
+            for verdict in report.admitted
+            if verdict.rel_path not in covered_paths
+        ]
         effective_report = dataclasses.replace(
             report,
             admitted=tuple(remainder_admitted),
+            rejected=tuple(
+                verdict
+                for verdict in report.rejected
+                if verdict.rel_path not in covered_paths
+            ),
             unsure=tuple(
                 verdict
                 for verdict in report.unsure
                 if verdict.rel_path not in covered_paths
             ),
-            walker_excluded=report.walker_excluded + tuple(
+            walker_excluded=tuple(
+                item
+                for item in report.walker_excluded
+                if item.rel_path not in covered_paths
+            ) + tuple(
                 ExcludedPath(
                     rel_path=rel_path,
                     reason='covered by declared source',
@@ -596,6 +771,12 @@ def _merge_discovery_lane(
             deduped_sources.append(src)
 
         return dataclasses.replace(cfg, sources=cfg.sources + tuple(deduped_sources))
+    except (
+        _admission.InvalidIgnoreFileError,
+        _admission.UnreadableIgnoreFileError,
+        _ix.DiscoveryInputsChangedError,
+    ):
+        raise
     except Exception as e:  # noqa: BLE001 -- this whole lane is additive; any
         # bug here must fail open to the declared (sovereign) config, never
         # take it down.
@@ -612,6 +793,7 @@ def _resolve_workspace_config(
     manifest_index_path=None, scope_label: str | None = None,
     skip_discovery_lane: bool = False,
     persistent_admission_cache: bool = True,
+    reuse_admission_decisions: bool = True,
     embed_lease=None,
 ):
     """Resolve one registered workspace's indexing Config.
@@ -624,7 +806,7 @@ def _resolve_workspace_config(
     None when the root is gone or no config could build.
 
     `embed_for_admission` forwards to the autodetect path: default False (no
-    Stage-2 model cost -- the signature-fold, recall-tool, and watcher callers);
+    Stage-3 model cost -- the signature-fold, recall-tool, and watcher callers);
     the index build passes True for the knowledge-vs-junk prototype gate.
 
     `manifest_index_path`, when set, lets a workspace reconstruct its source set
@@ -665,12 +847,16 @@ def _resolve_workspace_config(
     def _toml_less_config():
         if manifest_index_path is not None:
             mcfg = _workspace_config_from_manifest(entry.workspace_id, root, manifest_index_path)
-            if mcfg is not None:
+            if (
+                mcfg is not None
+                and _manifest_matches_current_ignore_policy(mcfg, root)
+            ):
                 return mcfg
         return _ix._autodetect_workspace_config(
             root, embedder_model=embedder_model, embed_for_admission=embed_for_admission,
             scope_label=scope_label,
             persistent_admission_cache=persistent_admission_cache,
+            reuse_admission_decisions=reuse_admission_decisions,
             embed_lease=embed_lease,
         )
 
@@ -688,8 +874,8 @@ def _resolve_workspace_config(
             # Watcher/hot-path oscillation guard. A hot-path caller
             # (the watcher) passes `manifest_index_path` and resolves with
             # embed_for_admission=False. Re-running `_merge_discovery_lane`
-            # under that flag fails OPEN (Stage-2 skipped → every Stage-1-unsure
-            # file admitted), producing a SUPERSET of the build's source set, so
+            # under that flag skips Stage 3, so each student abstention admits
+            # fail-open. That produces a superset of the build's source set, so
             # a live edit to a file the build confidently EXCLUDED gets
             # delta-indexed until the next full rebuild re-excludes it. When the
             # build wrote a pinned manifest for this cascade workspace, reuse
@@ -697,21 +883,33 @@ def _resolve_workspace_config(
             # exclude_globs) instead — the SAME build-pinned contract the
             # toml-LESS path already gets via `_toml_less_config`. The toml's
             # own Config-level fields (graph / roots / overrides / discovery)
-            # are preserved; only `sources` is swapped. `skip_discovery_lane`
+            # are preserved; the manifest supplies the build-pinned sources and
+            # their admission evidence. `skip_discovery_lane`
             # (the registry-signature fold) keeps declared-only, never pinned.
-            pinned_sources = None
+            pinned_manifest_config = None
             if (
                 manifest_index_path is not None
                 and not skip_discovery_lane
                 and cfg.discovery.cascade
             ):
-                mcfg = _workspace_config_from_manifest(
+                pinned_manifest_config = _workspace_config_from_manifest(
                     entry.workspace_id, root, manifest_index_path,
                 )
-                if mcfg is not None:
-                    pinned_sources = mcfg.sources
-            if pinned_sources is not None:
-                cfg = dataclasses.replace(cfg, sources=pinned_sources)
+                if (
+                    pinned_manifest_config is not None
+                    and not _manifest_matches_current_ignore_policy(
+                        pinned_manifest_config,
+                        root,
+                    )
+                ):
+                    pinned_manifest_config = None
+            if pinned_manifest_config is not None:
+                cfg = dataclasses.replace(
+                    cfg,
+                    sources=pinned_manifest_config.sources,
+                    admission_report=pinned_manifest_config.admission_report,
+                    discovery_inventory=pinned_manifest_config.discovery_inventory,
+                )
             else:
                 # Two-lane hybrid discovery: a present daecore.toml's
                 # [[sources]] stay sovereign, but
@@ -726,6 +924,7 @@ def _resolve_workspace_config(
                     scope_label=scope_label,
                     skip_discovery_lane=skip_discovery_lane,
                     persistent_admission_cache=persistent_admission_cache,
+                    reuse_admission_decisions=reuse_admission_decisions,
                     embed_lease=embed_lease,
                 )
     else:

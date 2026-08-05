@@ -4,7 +4,7 @@ Read-only sibling of `absorb`: runs the same corpus-admission cascade
 (`admission.classify_workspace`) an `absorb`/`refresh` of a workspace would
 run, and prints the resulting `AdmissionReport` -- admitted / rejected /
 flagged files, each with the stage that decided it, the reason, and (for a
-Stage-2 verdict) the prototype margin. Unlike `absorb`, this never
+    Stage-3 verdict) the prototype margin. Unlike `absorb`, this never
 registers the workspace or writes `~/.daecore/index.db` -- it is a preview
 an operator can run before trusting a repo's convention-discovery result.
 
@@ -19,10 +19,10 @@ full per-file report printed instead of a bare admitted-count.
 
 No persistent disk write: `embedder_fingerprint` is left `None`, so the
 prototype-vector embed this triggers uses the SAME ephemeral-cache path
-`admission.stage2_admit_unsure` falls back to when no caller-verified
+the Stage-3 prototype scorer uses when no caller-verified
 fingerprint is available (a `TemporaryDirectory` torn down before this
 function returns) instead of the persistent, fingerprint-keyed home cache a
-real indexer pass would warm. Stage-2's scoring only depends on the actual
+real indexer pass would warm. Stage-3 scoring only depends on the actual
 embed vectors, not on which cache-key string was used, so the reported
 bands are identical either way -- only the one-time re-embed of the (small,
 in-wheel) prototype set is repeated per run rather than reused.
@@ -48,6 +48,7 @@ def _report_to_dict(report) -> dict:
         'rejected': [dataclasses.asdict(v) for v in report.rejected],
         'flagged': [dataclasses.asdict(v) for v in report.unsure],
         'walker_excluded': [dataclasses.asdict(e) for e in report.walker_excluded],
+        'stage2_error': report.student_error,
         'summary': {
             'admitted': len(report.admitted),
             'rejected': len(report.rejected),
@@ -58,7 +59,7 @@ def _report_to_dict(report) -> dict:
 
 
 def _resolve_embedder_model(args) -> str:
-    """The embedder model id to score Stage-2 samples with.
+    """The embedder model id to score Stage-3 samples with.
 
     Prefers the workspace's resolved config (`daecore.toml` / env override);
     falls back to the env-time default when no config loads. `discover` must
@@ -81,8 +82,7 @@ def cmd_discover(args) -> int:
     from daecore.cli import machine
     from daecore.retrieval.indexer import (
         EMBED_BATCH_SIZE,
-        make_embedder,
-        query_path_providers,
+        make_admission_embedder,
     )
 
     as_json = getattr(args, 'json', False)
@@ -115,9 +115,7 @@ def cmd_discover(args) -> int:
 
     def _embed_fn(texts: list[str]):
         if not _model_holder:
-            _model_holder.append(make_embedder(
-                providers=query_path_providers(), model_id=embedder_model,
-            ))
+            _model_holder.append(make_admission_embedder(model_id=embedder_model))
         model = _model_holder[0]
         return list(model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None))
 
@@ -126,7 +124,7 @@ def cmd_discover(args) -> int:
             # embedder_fingerprint intentionally omitted (defaults to None):
             # see the module docstring -- this keeps the preview from writing
             # to the persistent prototype-vector cache while still running
-            # real Stage-2 scoring through the same `_embed_fn` above.
+            # real Stage-3 scoring through the same `_embed_fn` above.
             report = classify_workspace(root, embed_fn=_embed_fn)
         except Exception as exc:  # noqa: BLE001 — a walk/config failure must not traceback
             task.stop('fail', detail=f'{root}: {exc}')

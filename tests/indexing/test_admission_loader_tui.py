@@ -84,7 +84,7 @@ class AdmissionLoaderTuiTests(unittest.TestCase):
         cfg, out, classify = self._run(embed_for_admission=True)
         self.assertIsInstance(cfg, _FakeCfg)
         self.assertIn('detecting relevant files', out)
-        # the build path actually arms the Stage-2 embedder (lazy inside the fn)
+        # the build path actually arms the Stage-3 embedder (lazy inside the fn)
         self.assertIsNotNone(classify.call_args.kwargs['embed_fn'])
 
     def test_non_build_path_is_silent_and_loads_no_model(self):

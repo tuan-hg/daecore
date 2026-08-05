@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore import admission
 from daecore.admission.cascade import classify_workspace
 from daecore.auto_init.walker import (
     DiscoveryContentSnapshotStore,
@@ -89,6 +90,14 @@ def test_incomplete_admission_inventory_blocks_authoritative_publication(
         indexer._require_complete_discovery_snapshot(config)
 
 
+def test_invalid_utf8_ignore_file_aborts_admission(tmp_path):
+    (tmp_path / ".daecoreignore").write_bytes(b"docs/**\n\xff")
+    (tmp_path / "guide.md").write_text("# Guide", encoding="utf-8")
+
+    with pytest.raises(admission.InvalidIgnoreFileError, match="valid UTF-8"):
+        classify_workspace(tmp_path, embed_fn=None)
+
+
 def test_declared_recursive_limit_raises_instead_of_returning_partial_files(
     tmp_path, monkeypatch,
 ):
@@ -129,6 +138,34 @@ def test_unreadable_subtree_does_not_stop_sibling_enumeration(tmp_path, monkeypa
     assert result.report.complete is False
     assert result.report.error == "PermissionError"
     assert any(item.rel_path == "a-unreadable" for item in result.report.issues)
+
+
+def test_policy_prune_is_reported_without_making_traversal_incomplete(tmp_path):
+    protected = tmp_path / "eval" / "private"
+    protected.mkdir(parents=True)
+    (protected / "labels.md").write_text("# Private labels", encoding="utf-8")
+    visible = tmp_path / "eval" / "results"
+    visible.mkdir(parents=True)
+    (visible / "report.md").write_text("# Public findings", encoding="utf-8")
+
+    result = walk_files(
+        tmp_path,
+        recursive=True,
+        directory_prune_reason=lambda rel_path: (
+            "protected evaluation subtree 'private'"
+            if rel_path == "eval/private"
+            else None
+        ),
+    )
+
+    assert [item.rel_path for item in result.files] == ["eval/results/report.md"]
+    assert result.report.complete is True
+    assert result.report.error is None
+    assert len(result.report.issues) == 1
+    issue = result.report.issues[0]
+    assert issue.rel_path == "eval/private"
+    assert issue.reason == "protected evaluation subtree 'private'"
+    assert issue.affects_completeness is False
 
 
 def test_distinct_hardlink_paths_are_both_returned(tmp_path):

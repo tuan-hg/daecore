@@ -2,10 +2,10 @@
 
 Two submodules behind one surface:
 
-- ``cascade``: the staged classifier (Stage-1 heuristics, Stage-2 embedding
-  gate) and its report/config-building types.
+- ``cascade``: deterministic routing, the selective Stage-2 student, the
+  semantic Stage-3 gate, and report/config-building types.
 - ``prototypes``: the in-wheel exemplar set and the ``ProtoScorer``
-  nearest-exemplar margin scorer that powers Stage-2.
+  nearest-exemplar margin scorer that powers Stage 3.
 
 Consumers import from ``daecore.admission``; the internal split is not part
 of the contract.
@@ -15,14 +15,19 @@ of the contract.
 from daecore.admission.cascade import (  # noqa: F401
     AdmissionReport,
     FileVerdict,
+    InvalidIgnoreFileError,
+    UnreadableIgnoreFileError,
     Verdict,
     _cap_source_name,
     _is_ignored,
     build_config_data,
+    classify_discovery_file,
     classify_workspace,
+    load_ignore_policy,
     load_ignore_rules,
     stage1_classify,
-    stage2_admit_unsure,
+    stage2_select_unsure,
+    stage3_admit_unsure,
 )
 from daecore.admission.prototypes import (
     ADMISSION_SAMPLE_MAX_TOKENS,
@@ -46,16 +51,21 @@ __all__ = [
     'EXCL_LO',
     'EmbedFn',
     'FileVerdict',
+    'InvalidIgnoreFileError',
+    'UnreadableIgnoreFileError',
     'ProtoScore',
     'ProtoScorer',
     'Prototype',
     'ScoringMode',
     'Verdict',
     'build_config_data',
+    'classify_discovery_file',
     'classify_workspace',
+    'load_ignore_policy',
     'load_ignore_rules',
     'load_prototypes',
     'prototype_fingerprint',
     'stage1_classify',
-    'stage2_admit_unsure',
+    'stage2_select_unsure',
+    'stage3_admit_unsure',
 ]

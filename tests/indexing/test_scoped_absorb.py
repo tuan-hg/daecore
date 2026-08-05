@@ -311,6 +311,7 @@ class TestManifestWritten:
             embedder_model=_MODEL,
             is_global=False,
             discovery_inventory=admission_report.discovery_inventory,
+            admission_report=admission_report,
             discovery_content_snapshot_store=admission_report.content_snapshot_store,
         )
         toml_less_cfg = _indexer._freeze_build_source_plan(toml_less_cfg)
@@ -349,7 +350,9 @@ class TestManifestWritten:
         )
         import json
         parsed = json.loads(manifest_val)
-        assert "sources" in parsed, "manifest should contain 'sources' key"
+        assert parsed["schema"] == "daecore.workspace-source-manifest.v2"
+        assert parsed["config"]["sources"]
+        assert parsed["admission_report"]["discovery_inventory"]["complete"] is True
         assert inventory_val is not None, (
             f"expected discovery inventory key '{inventory_key}' to be written"
         )

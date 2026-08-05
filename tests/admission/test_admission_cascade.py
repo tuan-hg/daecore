@@ -4,9 +4,9 @@ Covers the knowledge-vs-junk gate that replaced the legacy `init --auto`
 parser-shape inference probe:
 
   - Stage-1 (pure-Python, no model): data-dump sniff, knowledge-root ADMIT,
-    and the path-reject of knowledge-shaped fixtures under eval/ tests/.
-  - Stage-2 (two-class in-wheel prototype scorer): admit / exclude / uncertain
-    -> admit+flag via a STUB embedder + monkeypatched stub prototypes (no ONNX,
+    and the path-reject of knowledge-shaped test/evaluation fixtures.
+  - Stage-2 selective student and Stage-3 in-wheel prototype scorer: admit /
+    exclude / uncertain -> admit+flag via a STUB embedder and prototypes (no ONNX,
     so this whole file runs in a normal collected pytest pass), plus the
     embedder-unavailable and embedder-exception fail-open contracts. The retired
     one-class cold-start branch is gone -- the prototype set ships in-wheel.
@@ -20,7 +20,7 @@ parser-shape inference probe:
     knowledge docs (>0 chunks) AND a present daecore.toml still wins (read
     support retained).
 
-A real-embedder Stage-2 test is intentionally NOT here -- the prototype-margin
+A real-embedder Stage-3 test is intentionally NOT here -- the prototype-margin
 math is embedder-agnostic and a deterministic stub exercises every branch;
 loading the production gte embedder in a multi-test file native-crashes the run.
 """
@@ -47,6 +47,7 @@ from daecore.admission.cascade import (
 from tests.admission._support import (
     _JUNK,
     _KNOW,
+    _AbstainingStudent,
     _inject_stub_prototypes,
     _MarkerEmbedder,
     _write,
@@ -65,7 +66,9 @@ def test_stage1_rejects_uniform_line_length_dump(tmp_path):
     # the knowledge-root side).
     body = "\n".join(f"row{i:04d},value,2026-06-20,active" for i in range(40))
     _write(tmp_path, "table.txt", body)
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(
+        tmp_path, embed_fn=None, student_model=_AbstainingStudent(),
+    )
     assert "table.txt" in {v.rel_path for v in report.rejected}
 
 
@@ -81,7 +84,9 @@ def test_stage1_admits_prose_under_knowledge_root(tmp_path):
         "- log every retry with the attempt number for incident forensics\n"
     )
     _write(tmp_path, "docs/retry.md", body)
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(
+        tmp_path, embed_fn=None, student_model=_AbstainingStudent(),
+    )
     admitted = {v.rel_path for v in report.admitted}
     assert "docs/retry.md" in admitted
     v = next(v for v in report.admitted if v.rel_path == "docs/retry.md")
@@ -90,8 +95,8 @@ def test_stage1_admits_prose_under_knowledge_root(tmp_path):
 
 def test_knowledge_shaped_fixture_under_eval_rejected_by_path(tmp_path):
     # The probe's only blind spot: a fixture byte-identical to a real lesson
-    # log. It must be rejected BY PATH at the walker (eval/ is a skip-dir), so
-    # it never reaches the embedding gate. Same content under docs/ admits.
+    # log. It must be rejected BY PATH at the walker, so it never reaches the
+    # embedding gate. Same content under docs/ admits.
     lesson_body = (
         "# Lessons\n\n"
         "- TRAP (2026-06-20): a real-looking lesson entry with a root cause and\n"
@@ -107,7 +112,7 @@ def test_knowledge_shaped_fixture_under_eval_rejected_by_path(tmp_path):
         {v.rel_path for v in report.admitted}
         | {v.rel_path for v in report.rejected}
     )
-    # The eval/ and tests/ copies are pruned at the WALKER (skip-dir), so they
+    # The fixture and tests copies are pruned at the walker, so they
     # are neither admitted nor an admission-stage reject -- they never become
     # candidates at all.
     assert "eval/fixtures/lessons.md" not in all_seen
@@ -136,7 +141,9 @@ def test_multi_ext_discovery_md_txt_jsonl(tmp_path):
         tmp_path, "docs/dump.jsonl",
         "\n".join(f'{{"k": {i}, "v": "x"}}' for i in range(30)),
     )
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(
+        tmp_path, embed_fn=None, student_model=_AbstainingStudent(),
+    )
     admitted = {v.rel_path for v in report.admitted}
     assert "docs/notes.txt" in admitted
     assert "docs/qa.jsonl" in admitted
@@ -181,7 +188,10 @@ def test_stage1_admits_aligned_markdown_table_under_knowledge_root(tmp_path):
     assert "docs/compat-matrix.md" in {v.rel_path for v in report.admitted}
 
 
-def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(tmp_path, monkeypatch):
+@pytest.mark.parametrize("suffix", ["md", "markdown", "mdx"])
+def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(
+    tmp_path, monkeypatch, suffix,
+):
     # Similar line lengths alone are not enough to reject Markdown. This holds
     # both under a recognized knowledge root and for a root-level document:
     # either may contain aligned prose, policy clauses, or generated tables.
@@ -192,20 +202,24 @@ def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(tmp_path, m
         admission_mod, "_is_data_dump",
         lambda sample, **_kwargs: (True, "line-length uniformity 95% >= 90%"),
     )
-    _write(tmp_path, "docs/dump-like.md", "irrelevant; the sniff is stubbed\n" * 10)
-    _write(tmp_path, "ROOT_DUMP.md", "irrelevant; the sniff is stubbed\n" * 10)
+    nested = f"docs/dump-like.{suffix}"
+    root = f"ROOT_DUMP.{suffix}"
+    _write(tmp_path, nested, "irrelevant; the sniff is stubbed\n" * 10)
+    _write(tmp_path, root, "irrelevant; the sniff is stubbed\n" * 10)
 
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(
+        tmp_path, embed_fn=None, student_model=_AbstainingStudent(),
+    )
 
-    assert "docs/dump-like.md" not in {v.rel_path for v in report.rejected}
+    assert nested not in {v.rel_path for v in report.rejected}
     admitted = {v.rel_path: v for v in report.admitted}
-    assert "docs/dump-like.md" in admitted
-    assert admitted["docs/dump-like.md"].stage == "fail-open"
-    assert "docs/dump-like.md" in {u.rel_path for u in report.unsure}
+    assert nested in admitted
+    assert admitted[nested].stage == "fail-open"
+    assert nested in {u.rel_path for u in report.unsure}
 
-    assert "ROOT_DUMP.md" in admitted
-    assert admitted["ROOT_DUMP.md"].stage == "fail-open"
-    assert "ROOT_DUMP.md" in {u.rel_path for u in report.unsure}
+    assert root in admitted
+    assert admitted[root].stage == "fail-open"
+    assert root in {u.rel_path for u in report.unsure}
 
 
 # ---------------------------------------------------------------------------
@@ -290,13 +304,13 @@ def test_absent_daecoreignore_is_noop(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Stage-2: two-class in-wheel prototype scorer (stub embedder + stub prototypes)
+# Stage-3: two-class in-wheel prototype scorer (stub embedder + stub prototypes)
 # ---------------------------------------------------------------------------
 #
-# The real ProtoScorer loads the 60 in-wheel prototypes and embeds them via the
+# The real ProtoScorer loads the 72 in-wheel prototypes and embeds them via the
 # production gte model -- which native-crashes a multi-test run. So these tests
 # monkeypatch `load_prototypes` with a tiny orthonormal stub set (knowledge ->
-# KNOWMARK, junk -> JUNKMARK) and drive Stage-2 with a marker->vector stub
+# KNOWMARK, junk -> JUNKMARK) and drive Stage 3 with a marker->vector stub
 # embed_fn, exactly the `test_prototypes.py` convention lifted to the full
 # cascade. Bands reference `ADMIT_HI` / `EXCL_LO` symbolically (they are
 # eval-locked and expected to change).
@@ -312,7 +326,7 @@ def _vec_for_margin(margin: float) -> list[float]:
 
 def _unsure_note(marker: str) -> str:
     # Root-level prose (no knowledge-root segment, not a dump) -> Stage-1 UNSURE,
-    # carrying `marker` for the stub embedder to map at Stage-2.
+    # carrying `marker` for the stub embedder to map at Stage 3.
     return (
         f"# Note\n\nRoot-level prose left UNSURE at Stage-1; the stub embedder\n"
         f"maps this {marker} sample toward a chosen prototype class with a few\n"
@@ -320,38 +334,42 @@ def _unsure_note(marker: str) -> str:
     )
 
 
-def test_stage2_prototype_admits_knowledge_leaning_sample(tmp_path, monkeypatch):
+def test_stage3_prototype_admits_knowledge_leaning_sample(tmp_path, monkeypatch):
     _inject_stub_prototypes(monkeypatch)
     _write(tmp_path, "NOTES.md", _unsure_note("ADMIT_SAMPLE"))
     embedder = _MarkerEmbedder(
         {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK, "ADMIT_SAMPLE": _KNOW}, default=_JUNK,
     )
-    report = classify_workspace(tmp_path, embed_fn=embedder)
+    report = classify_workspace(
+        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(),
+    )
     admitted = {v.rel_path: v for v in report.admitted}
     assert "NOTES.md" in admitted
     v = admitted["NOTES.md"]
-    assert v.stage == "stage2"
+    assert v.stage == "stage3"
     assert v.verdict == "admit"
     # A confident-knowledge admit is NOT flagged for review.
     assert "NOTES.md" not in {u.rel_path for u in report.unsure}
 
 
-def test_stage2_prototype_excludes_junk_leaning_sample(tmp_path, monkeypatch):
+def test_stage3_prototype_excludes_junk_leaning_sample(tmp_path, monkeypatch):
     _inject_stub_prototypes(monkeypatch)
     _write(tmp_path, "NOTES.md", _unsure_note("EXCLUDE_SAMPLE"))
     embedder = _MarkerEmbedder(
         {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK, "EXCLUDE_SAMPLE": _JUNK}, default=_KNOW,
     )
-    report = classify_workspace(tmp_path, embed_fn=embedder)
+    report = classify_workspace(
+        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(),
+    )
     rejected = {v.rel_path: v for v in report.rejected}
     assert "NOTES.md" in rejected, "confident-junk margin must exclude (this is the one sanctioned drop)"
     v = rejected["NOTES.md"]
-    assert v.stage == "stage2"
+    assert v.stage == "stage3"
     assert v.verdict == "reject"
     assert "NOTES.md" not in {a.rel_path for a in report.admitted}
 
 
-def test_stage2_prototype_uncertain_admits_and_flags(tmp_path, monkeypatch):
+def test_stage3_prototype_uncertain_admits_and_flags(tmp_path, monkeypatch):
     from daecore.admission.prototypes import ADMIT_HI, EXCL_LO
 
     _inject_stub_prototypes(monkeypatch)
@@ -362,12 +380,14 @@ def test_stage2_prototype_uncertain_admits_and_flags(tmp_path, monkeypatch):
         {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK, "UNCERTAIN_SAMPLE": uncertain_vec},
         default=_KNOW,
     )
-    report = classify_workspace(tmp_path, embed_fn=embedder)
+    report = classify_workspace(
+        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(),
+    )
     admitted = {v.rel_path: v for v in report.admitted}
     # FAIL-OPEN: the uncertain band ADMITS (never silently drops)...
     assert "NOTES.md" in admitted, "uncertain band must fail-open admit"
     v = admitted["NOTES.md"]
-    assert v.stage == "stage2"
+    assert v.stage == "stage3"
     assert "uncertain" in v.reason
     # ...and FLAGS the admit for operator review (report.unsure).
     assert "NOTES.md" in {u.rel_path for u in report.unsure}
@@ -386,7 +406,9 @@ def test_no_embedder_admits_all_unsure(tmp_path):
         "# Stray\n\nRoot-level prose that is UNSURE at Stage-1; with no embedder\n"
         "it must be admitted, never dropped for lack of a model.\n",
     )
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(
+        tmp_path, embed_fn=None, student_model=_AbstainingStudent(),
+    )
     admitted = {v.rel_path: v for v in report.admitted}
     assert "STRAY.md" in admitted
     v = admitted["STRAY.md"]
@@ -410,7 +432,9 @@ def test_embedder_failure_fails_open(tmp_path):
     def _boom(texts):
         raise RuntimeError("embedder OOM")
 
-    report = classify_workspace(tmp_path, embed_fn=_boom)
+    report = classify_workspace(
+        tmp_path, embed_fn=_boom, student_model=_AbstainingStudent(),
+    )
     admitted = {v.rel_path: v for v in report.admitted}
     assert "STRAY.md" in admitted, "an embed exception must fail OPEN (admit), never drop"
     v = admitted["STRAY.md"]
@@ -419,14 +443,14 @@ def test_embedder_failure_fails_open(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# An unreadable/emptied Stage-2 admission sample must never be embedded -- it
+# An unreadable/emptied Stage-3 admission sample must never be embedded -- it
 # must admit+flag directly, never land in ANY band (including confident-exclude)
 # via a meaningless '' embedding.
 # ---------------------------------------------------------------------------
 
-def test_stage2_whitespace_only_sample_admits_and_flags_without_embedding(tmp_path, monkeypatch):
+def test_stage3_whitespace_only_sample_admits_and_flags_without_embedding(tmp_path, monkeypatch):
     """A real whitespace-only file (non-zero bytes, so the walker's
-    byte-size-based empty-file drop does not remove it) reaches Stage-2 as
+    byte-size-based empty-file drop does not remove it) reaches Stage 3 as
     UNSURE. Its admission sample reads as blank. Pre-fix, `'' or ''` still
     embeds and scores it -- pinned here to the JUNK direction (default),
     landing in the confident-EXCLUDE band. Post-fix it must admit+flag
@@ -435,20 +459,20 @@ def test_stage2_whitespace_only_sample_admits_and_flags_without_embedding(tmp_pa
     # Whitespace-only body: passes the walker (non-zero size) but every line
     # is blank once stripped, so `_read_admission_sample` returns a
     # whitespace-only (falsy-when-stripped) string. Root-level -> Stage-1
-    # UNSURE (not a knowledge root), so Stage-2 actually runs on it.
+    # UNSURE (not a knowledge root), so Stage 3 actually runs on it.
     _write(tmp_path, "BLANK.md", "   \n\t\n   \n")
     embedder = _MarkerEmbedder({"KNOWMARK": _KNOW, "JUNKMARK": _JUNK}, default=_JUNK)
     report = classify_workspace(tmp_path, embed_fn=embedder)
     admitted = {v.rel_path: v for v in report.admitted}
     assert "BLANK.md" in admitted, (
-        "an empty/whitespace Stage-2 sample must fail-open admit, never reject"
+        "an empty/whitespace Stage-3 sample must fail-open admit, never reject"
     )
     v = admitted["BLANK.md"]
     assert v.confidence is None, "no real margin was computed -- it was never embedded"
     assert "BLANK.md" in {u.rel_path for u in report.unsure}, "must be flagged for review"
 
 
-def test_stage2_none_sample_admits_and_flags_without_embedding(tmp_path, monkeypatch):
+def test_stage3_none_sample_admits_and_flags_without_embedding(tmp_path, monkeypatch):
     """An unreadable admission snapshot must fail open without embedding."""
     from daecore.admission import cascade as admission_mod
 
@@ -507,15 +531,15 @@ def test_admission_sample_includes_head_and_interior_windows(tmp_path):
     assert "INTERIORTOKEN" in sample, "an interior window past the head must be appended"
 
 
-def test_admission_sample_caps_at_512_token_budget(tmp_path):
+def test_admission_sample_caps_at_the_character_envelope(tmp_path):
     from daecore.admission.cascade import ADMISSION_SAMPLE_MAX_CHARS, _read_admission_sample
 
     p = _write(tmp_path, "huge.md", "z" * 100_000)
     sample = _read_admission_sample(p)
     assert sample is not None
     assert len(sample) <= ADMISSION_SAMPLE_MAX_CHARS, "sample must cap at the admission budget"
-    # The cap is the admission-local 512-token budget (~2048 chars), decoupled
-    # from the 1024-token retrieval clamp (DENSE_SEQUENCE_BUDGET).
+    # The character envelope is separate from both the exact 512-token
+    # admission clamp and the 1,024-token retrieval window.
     assert ADMISSION_SAMPLE_MAX_CHARS == 2048
 
 
@@ -615,7 +639,7 @@ def test_format_report_surfaces_flagged_count_and_section():
     dimension, not just admitted/rejected/walker-excluded -- an uncertain-band
     admit is exactly the file an operator most needs to see surfaced."""
     flagged_verdict = FileVerdict(
-        "STRAY.md", "admit", "stage2", "uncertain: prototype margin 0.010 -> fail-open admit+flag",
+        "STRAY.md", "admit", "stage3", "uncertain: prototype margin 0.010 -> fail-open admit+flag",
         confidence=0.01,
     )
     plain_admit = FileVerdict("docs/guide.md", "admit", "stage1", "prose under a knowledge root")
@@ -649,6 +673,15 @@ def test_format_report_omits_flagged_section_when_nothing_flagged():
     )
     text = report.format_report()
     assert "flagged=0" in text
+
+
+def test_format_report_surfaces_stage2_degradation():
+    report = AdmissionReport(
+        root=Path("."), admitted=(), rejected=(), unsure=(),
+        student_error="invalid packaged student",
+    )
+
+    assert "stage2=DEGRADED" in report.format_report()
 
 
 def test_classify_report_fingerprints_the_exact_walker_candidates(tmp_path):
@@ -923,7 +956,7 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path):
 
     A registered workspace with NO daecore.toml must still index its knowledge
     docs (convention discovery via the admission cascade), while an
-    operator-excluded JSONL file and a knowledge-shaped fixture under eval/ are
+    operator-excluded JSONL file and a knowledge-shaped evaluation fixture are
     filtered out.
     """
     from daecore.config import load_config
@@ -947,9 +980,9 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path):
         "docs/telemetry.jsonl\n",
         encoding="utf-8",
     )
-    # Knowledge-shaped fixture under eval/ -- path-rejected at the walker.
-    evald = repo / "eval"
-    evald.mkdir()
+    # Knowledge-shaped evaluation fixture -- path-rejected at the walker.
+    evald = repo / "eval" / "fixtures"
+    evald.mkdir(parents=True)
     (evald / "fixture.md").write_text(
         "# Fixture\n\nByte-plausible knowledge content that must be path-rejected\n"
         "so it never reaches the index.\n",
@@ -1011,20 +1044,21 @@ def test_present_toml_still_wins_over_admission(tmp_path):
     assert _chunks_by_workspace(cfg.index_path).get("ws-b", 0) >= 1
 
 
-def test_autodetect_loads_embedder_once_for_stage2(tmp_path):
-    """The lazy-load seam loads the Stage-2 embedder ONCE per workspace.
+def test_autodetect_loads_embedder_once_for_stage3(tmp_path):
+    """The lazy-load seam loads the Stage-3 embedder once per workspace.
 
     `make_embedder` is not memoized -- it builds a fresh model every call (the
-    >1000s `factory_call` on cold disk). The Stage-2 prototype scorer invokes
+    >1000s `factory_call` on cold disk). The Stage-3 prototype scorer invokes
     `embed_fn` twice in one pass (embed the prototype set, then the unsure
     samples). The `_embed_fn` closure must memoize the model so both calls reuse
     one instance; otherwise the lazy-load-only-on-UNSURE seam loads the model
     twice, doubling exactly the cost the seam exists to bound.
 
-    Needs a workspace with UNSURE files so Stage-2 actually fires (the happy-path
-    seam test is all-knowledge-root -> no UNSURE -> Stage-2 never runs -> would
+    Needs a workspace with an UNSURE file that reaches Stage 3 (the happy-path
+    seam test is all-knowledge-root and never runs the teacher, so it would
     not exercise this at all).
     """
+    from daecore.admission import cascade as admission_cascade
     from daecore.retrieval import indexer
 
     repo = tmp_path / "repo-c"
@@ -1050,8 +1084,15 @@ def test_autodetect_loads_embedder_once_for_stage2(tmp_path):
         calls["n"] += 1
         return _FakeEmbedder()
 
-    with mock.patch.object(indexer, "make_embedder", side_effect=_factory):
-        # Stage-2's embed is opt-in: `embed_for_admission=True` is the index
+    with (
+        mock.patch.object(indexer, "make_embedder", side_effect=_factory),
+        mock.patch.object(
+            admission_cascade,
+            "load_student_model",
+            return_value=_AbstainingStudent(),
+        ),
+    ):
+        # Stage-3 embedding is opt-in: `embed_for_admission=True` is the index
         # BUILD path; the signature-fold / recall / watcher callers resolve
         # without it. This test pins the model memoization ON that opt-in path.
         cfg = indexer._autodetect_workspace_config(
@@ -1060,7 +1101,7 @@ def test_autodetect_loads_embedder_once_for_stage2(tmp_path):
 
     assert cfg is not None, "autodetect must build a config for a toml-less repo"
     assert calls["n"] == 1, (
-        f"embedder built {calls['n']} times; the Stage-2 _embed_fn closure must "
+        f"embedder built {calls['n']} times; the Stage-3 _embed_fn closure must "
         "memoize the model so both embed_fn calls reuse one instance"
     )
 
@@ -1072,7 +1113,7 @@ def test_autodetect_default_does_not_load_embedder(tmp_path):
     The registry-signature fold, the recall-tool surface, and the watcher's
     routing map all resolve toml-less workspaces on hot paths (every CLI call,
     the daemon startup, a file event). They need only the source LIST, so
-    Stage-2 must fail-open (admit all unsure, load no model) by default --
+    Stage-3 must fail-open (admit student abstentions, load no model) by default --
     otherwise a single toml-less registered workspace embeds the repo through
     onnxruntime on those hot paths and the daemon spawn-loops past the relay
     timeout.
@@ -1088,7 +1129,7 @@ def test_autodetect_default_does_not_load_embedder(tmp_path):
             "sentences of varying length so the dump sniff reads it as prose.\n",
             encoding="utf-8",
         )
-    # A stray UNSURE file -> Stage-2 WOULD fire if embedding were on by default.
+    # A stray UNSURE file -> Stage 3 would run if embedding were on by default.
     (repo / "STRAY.md").write_text(
         "# Stray note\n\nRoot-level prose left UNSURE by Stage-1.\n",
         encoding="utf-8",

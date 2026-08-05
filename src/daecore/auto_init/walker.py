@@ -12,8 +12,12 @@ import os
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
+from daecore.document_formats import (
+    CONVENTION_DOCUMENT_SUFFIXES,
+    EVALUATION_REPORT_SUFFIXES,
+)
 from daecore.filesystem_walk import (
     TraversalLimits,
     TraversalReport,
@@ -62,7 +66,7 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     # NOTE: `archive` / `_archive` are deliberately NOT skipped. Archived
     # knowledge (compacted-out log entries, superseded-but-historical docs) is
     # valuable temporal corpus memory, and the admission cascade already gates
-    # it per-content (Stage-1 data-dump sniff + Stage-2 knowledge centroid) —
+    # it per-content through the deterministic and semantic admission gates —
     # real prose is admitted, junk is rejected — so a blunt dir-name skip here
     # would pre-empt admission and silently drop recallable history. Archive
     # dirs under a build root (`build/archive/`, `dist/…`) are still skipped
@@ -71,10 +75,9 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     # docs-like but aren't load-bearing for retrieval.
     'templates',
     'fixtures',
-    # Test and evaluation inputs can be byte-identical to real documents, so a
-    # content classifier cannot distinguish them. Exclude these trees by path
-    # before admission evaluates their contents.
-    'eval',
+    # Test inputs can be byte-identical to real documents, so a content
+    # classifier cannot distinguish them. Evaluation trees use the narrower
+    # policy below: reports remain eligible while inputs and copies are pruned.
     'tests',
     'test',
     # Remaining VCS metadata dirs, siblings of `.git` above.
@@ -87,8 +90,8 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     # sandbox (`.stryker-tmp/sandbox-*/`) holds a full copy of the repository,
     # editor local-history keeps a timestamped copy of every edited file, and
     # coverage HTML embeds whole annotated sources. Their markdown IS the real
-    # markdown, so no centroid can separate `docs/README.md` from a byte-
-    # identical copy of it: Stage-2 admitting the copy is the CORRECT answer to
+    # markdown, so no content classifier can separate `docs/README.md` from a
+    # byte-identical copy: admitting the copy is the correct semantic answer to
     # the question it was asked, and the defect is that the question reaches it
     # at all. Left unskipped they also MULTIPLY — one document reappears once
     # per surviving sandbox or saved revision, competing with its own original.
@@ -145,17 +148,121 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
 # manually in a hand-authored daecore.toml override.
 LARGE_CHANGELOG_BYTES: int = 100_000
 
-# Extensions the walker considers indexable. The universal `auto` parser
+# Base extensions the walker considers indexable. The universal `auto` parser
 # detects each convention-safe file's shape (markdown variants / plain text /
 # JSONL) at index time. NDJSON, CSV, and ordinary JSON remain available to
 # explicit declared sources through that parser, but are intentionally not
 # swept by convention discovery: broad structured-data walking would pull
 # alternate streams, configuration, and machine datasets into ordinary
-# workspaces. The data-dump sniff in the
-# admission cascade (not the walker) rejects junk among discovered forms. The
-# walker stays shape-agnostic: its only job is finding plausibly-indexable
-# prose without dragging in build artifacts.
-INDEXABLE_SUFFIXES: frozenset[str] = frozenset({'.md', '.txt', '.jsonl'})
+# workspaces. Evaluation trees use the narrower report allowlist below. The
+# data-dump sniff in the admission cascade rejects junk among discovered forms.
+INDEXABLE_SUFFIXES: frozenset[str] = CONVENTION_DOCUMENT_SUFFIXES
+
+# Evaluation directories mix durable findings with raw corpora, labels, model
+# artifacts, and copied workspaces. Automatic discovery keeps human-readable
+# findings narrow; structured evidence remains available through an explicit
+# declared source when an operator intentionally wants it indexed.
+EVALUATION_ROOT_NAMES: frozenset[str] = frozenset({
+    'eval',
+    'evals',
+    'evaluation',
+    'evaluations',
+    'benchmark',
+    'benchmarks',
+})
+
+# Names are normalized by case-folding and treating underscores like hyphens.
+# These are provenance classes, not project-specific result directory names.
+_EVALUATION_PROTECTED_DIRS: frozenset[str] = frozenset({
+    # Private or sensitive evidence.
+    'private',
+    'sensitive',
+    'secrets',
+    # Raw evaluation inputs and labeling/training material.
+    'raw',
+    'corpus',
+    'corpora',
+    'dataset',
+    'datasets',
+    'batches',
+    'pools',
+    'qrels',
+    'labels',
+    'training',
+    'training-data',
+    'training-sets',
+    'golden',
+    'golden-set',
+    'golden-sets',
+    'source-bank',
+    'source-banks',
+    'source-allocation',
+    'source-allocations',
+    'sessions',
+    'real-sessions',
+    'captures',
+    'traces',
+    # Embedded environments and generated model state.
+    'sandbox',
+    'quarantine',
+    'repo',
+    'repos',
+    'home',
+    'workspace',
+    'workspaces',
+    'sample-workspace',
+    'sample-workspaces',
+    'model',
+    'models',
+    'checkpoint',
+    'checkpoints',
+})
+
+_EVALUATION_PROTECTED_PREFIXES: tuple[str, ...] = (
+    'private-',
+    'sensitive-',
+    'secret-',
+    'raw-',
+)
+
+
+def _evaluation_path_parts(
+    rel_path: str,
+    *,
+    root_is_evaluation: bool = False,
+) -> tuple[str, ...] | None:
+    """Return normalized parts at and below an evaluation-root segment."""
+
+    parts = tuple(part.casefold() for part in PurePosixPath(rel_path).parts)
+    if root_is_evaluation:
+        return ('eval', *parts)
+    for index, part in enumerate(parts):
+        if part in EVALUATION_ROOT_NAMES:
+            return parts[index:]
+    return None
+
+
+def _evaluation_directory_prune_reason(
+    rel_path: str,
+    *,
+    root_is_evaluation: bool = False,
+) -> str | None:
+    """Explain a protected evaluation subtree, or allow traversal."""
+
+    evaluation_parts = _evaluation_path_parts(
+        rel_path,
+        root_is_evaluation=root_is_evaluation,
+    )
+    if evaluation_parts is None:
+        return None
+    for part in evaluation_parts[1:]:
+        normalized = part.replace('_', '-').lstrip('.-')
+        if (
+            normalized in _EVALUATION_PROTECTED_DIRS
+            or normalized.startswith(_EVALUATION_PROTECTED_PREFIXES)
+        ):
+            return f"protected evaluation subtree {part!r}"
+    return None
 
 
 ExcludeReason = str
@@ -492,11 +599,14 @@ def fingerprint_discovery_candidates(
                 sha256=_sha256_file(candidate.path),
             ))
         ignore_path = usable_path(root / '.daecoreignore')
-        ignore_sha256 = (
-            _sha256_file(ignore_path)
-            if ignore_path.is_file()
-            else None
-        )
+        if ignore_path.exists():
+            if not ignore_path.is_file():
+                raise IsADirectoryError(
+                    ".daecoreignore is not a regular file"
+                )
+            ignore_sha256 = _sha256_file(ignore_path)
+        else:
+            ignore_sha256 = None
     except OSError as exc:
         return DiscoveryInventory(
             candidates=tuple(fingerprints),
@@ -540,6 +650,67 @@ def discover_candidates(
     return candidates, excluded
 
 
+def consider_discovery_file(
+    repo_root: Path,
+    path: Path,
+    *,
+    extra_skip_dirs: Iterable[str] = (),
+) -> tuple[Candidate | None, ExcludedPath | None]:
+    """Apply the walker's path policy to one live filesystem event.
+
+    This is the incremental counterpart to the full discovery walk. It does no
+    directory enumeration, but applies the same containment, skip-directory,
+    protected-evaluation, suffix, size, and empty-file rules.
+    """
+
+    root = resolved_logical_path(repo_root)
+    candidate_path = Path(path)
+    try:
+        rel_path = logical_relative_path(candidate_path, root)
+    except (OSError, ValueError):
+        return None, ExcludedPath(
+            rel_path=str(candidate_path).replace("\\", "/"),
+            reason="resolves outside repo_root (symlink/junction)",
+        )
+    parts = PurePosixPath(rel_path).parts
+    normalized_skips = {
+        os.path.normcase(name)
+        for name in DEFAULT_SKIP_DIRS | frozenset(extra_skip_dirs)
+    }
+    for part in parts[:-1]:
+        if os.path.normcase(part) in normalized_skips:
+            return None, ExcludedPath(
+                rel_path=rel_path,
+                reason=f"matched skip-dir {part!r}",
+            )
+    root_is_evaluation = root.name.casefold() in EVALUATION_ROOT_NAMES
+    evaluation_reason = _evaluation_directory_prune_reason(
+        PurePosixPath(*parts[:-1]).as_posix(),
+        root_is_evaluation=root_is_evaluation,
+    )
+    if evaluation_reason is not None:
+        return None, ExcludedPath(rel_path=rel_path, reason=evaluation_reason)
+    evaluation_parts = _evaluation_path_parts(
+        rel_path,
+        root_is_evaluation=root_is_evaluation,
+    )
+    eligible_suffixes = (
+        EVALUATION_REPORT_SUFFIXES
+        if evaluation_parts is not None
+        else INDEXABLE_SUFFIXES
+    )
+    suffix = candidate_path.suffix.lower()
+    if suffix not in eligible_suffixes:
+        scope = "evaluation report" if evaluation_parts is not None else "discovery"
+        return None, ExcludedPath(
+            rel_path=rel_path,
+            reason=f"unsupported {scope} suffix {suffix or '<none>'!r}",
+        )
+    excluded: list[ExcludedPath] = []
+    candidate = _consider_file(candidate_path, root, excluded)
+    return candidate, excluded[0] if excluded else None
+
+
 def discover_candidates_with_report(
     repo_root: Path,
     *,
@@ -549,12 +720,17 @@ def discover_candidates_with_report(
     """Discover candidates and retain the traversal completeness receipt."""
 
     repo_root = resolved_logical_path(repo_root)
+    root_is_evaluation = repo_root.name.casefold() in EVALUATION_ROOT_NAMES
     traversal = walk_files(
         repo_root,
         recursive=True,
         skip_dirs=DEFAULT_SKIP_DIRS | frozenset(extra_skip_dirs),
         containment_root=repo_root,
         limits=limits,
+        directory_prune_reason=lambda rel_path: _evaluation_directory_prune_reason(
+            rel_path,
+            root_is_evaluation=root_is_evaluation,
+        ),
     )
     candidates: list[Candidate] = []
     excluded = [
@@ -562,9 +738,19 @@ def discover_candidates_with_report(
         for issue in traversal.report.issues
     ]
     for item in traversal.files:
-        if item.path.suffix.lower() not in INDEXABLE_SUFFIXES:
+        suffix = item.path.suffix.lower()
+        evaluation_parts = _evaluation_path_parts(
+            item.rel_path,
+            root_is_evaluation=root_is_evaluation,
+        )
+        eligible_suffixes = (
+            EVALUATION_REPORT_SUFFIXES
+            if evaluation_parts is not None
+            else INDEXABLE_SUFFIXES
+        )
+        if suffix not in eligible_suffixes:
             continue
-        candidate = _consider_md_file(
+        candidate = _consider_file(
             item.path,
             repo_root,
             excluded,
@@ -578,7 +764,7 @@ def discover_candidates_with_report(
     return candidates, excluded, traversal.report
 
 
-def _consider_md_file(
+def _consider_file(
     path: Path,
     repo_root: Path,
     excluded: list[ExcludedPath],

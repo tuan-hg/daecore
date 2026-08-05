@@ -461,3 +461,10 @@ def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
         'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
         (key, value),
     )
+
+
+def delete_meta(conn: sqlite3.Connection, key: str) -> None:
+    """Remove one metadata value when a generation no longer owns it."""
+
+    _ensure_meta_table(conn)
+    conn.execute('DELETE FROM daecore_meta WHERE key = ?', (key,))

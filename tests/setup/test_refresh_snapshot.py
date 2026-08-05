@@ -45,6 +45,8 @@ def test_admission_report_payload_round_trips_content_free_evidence(tmp_path: Pa
         discovery_inventory=inventory,
         prototype_fingerprint="prototype-set",
         embedder_fingerprint="embedder-model",
+        student_fingerprint="student-model",
+        student_error=None,
     )
 
     payload = refresh_snapshot._admission_payload(report)
@@ -59,6 +61,7 @@ def test_admission_report_payload_round_trips_content_free_evidence(tmp_path: Pa
     assert restored.discovery_inventory == inventory
     assert restored.prototype_fingerprint == "prototype-set"
     assert restored.embedder_fingerprint == "embedder-model"
+    assert restored.student_fingerprint == "student-model"
     assert restored.content_snapshot_store is None
     assert "content" not in repr(payload).lower()
 
@@ -125,7 +128,9 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
             "config_exists": False,
             "config_sha256": None,
             "sources": _sources_to_manifest_data((source,)),
-            "discovery_inventory": refresh_snapshot._discovery_payload(inventory),
+            "discovery_inventory": refresh_snapshot._admission_payload(report)[
+                "discovery_inventory"
+            ],
             "admission_report": refresh_snapshot._admission_payload(report),
             "snapshot_dir": snapshot_dir,
             "snapshot": exported,

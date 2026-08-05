@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 PROJECTION_IDENTITY_SCHEMA = "stable-projection-identity.v1"
 PROJECTION_VERSION = "corpus-projection.v1"
 INGESTION_REPORT_SCHEMA = "ingestion-report.v1"
@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS ingestion_reports (
     files_seen                    INTEGER NOT NULL CHECK (files_seen >= 0),
     prototype_fingerprint         TEXT,
     embedder_fingerprint          TEXT,
+    student_fingerprint           TEXT,
     entry_accumulator             TEXT NOT NULL CHECK (
         length(entry_accumulator) = 768
         AND entry_accumulator NOT GLOB '*[^0-9a-f]*'

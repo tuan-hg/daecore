@@ -107,6 +107,7 @@ from daecore.storage.profiles import (  # noqa: F401
     _ensure_meta_table,
     _table_present,
     check_version_drift,
+    delete_meta,
     get_chunk_count,
     get_chunk_counts_by_source,
     get_meta,

@@ -9,6 +9,7 @@ from daecore.admission.cascade import classify_workspace
 from tests.admission._support import (
     _JUNK,
     _KNOW,
+    _AbstainingStudent,
     _inject_stub_prototypes,
     _MarkerEmbedder,
     _write,
@@ -31,10 +32,12 @@ def test_jsonl_telemetry_requires_semantic_stage2_evidence(tmp_path, monkeypatch
         default=_KNOW,
     )
 
-    report = classify_workspace(tmp_path, embed_fn=embedder)
+    report = classify_workspace(
+        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(),
+    )
 
     rejected = {verdict.rel_path: verdict for verdict in report.rejected}
-    assert rejected["docs/events.jsonl"].stage == "stage2"
+    assert rejected["docs/events.jsonl"].stage == "stage3"
     assert any(
         "event: JUNK_JSONL click" in sample
         for call in embedder.calls
@@ -57,12 +60,14 @@ def test_valid_knowledge_jsonl_density_routes_to_stage2(tmp_path, monkeypatch):
         default=_JUNK,
     )
 
-    report = classify_workspace(tmp_path, embed_fn=embedder)
+    report = classify_workspace(
+        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(),
+    )
 
     verdict = {item.rel_path: item for item in report.admitted}[
         "docs/retry_knowledge.jsonl"
     ]
-    assert verdict.stage == "stage2"
+    assert verdict.stage == "stage3"
     assert verdict.verdict == "admit"
 
 

@@ -40,6 +40,17 @@ def derive_watch_specs(configs: Iterable[object]) -> list[tuple[Path, bool]]:
     """
     specs: list[tuple[Path, bool]] = []
     for cfg in configs:
+        # `.daecoreignore` is a workspace-wide policy file. Watching the root
+        # non-recursively lets the event layer surface its required full
+        # reconciliation even when every declared source lives below it.
+        specs.append((Path(cfg.repo_root).resolve(), False))
+        if getattr(cfg, "admission_report", None) is not None:
+            # Discovery owns a workspace surface, not only the directories
+            # that happened to contain admitted files at build time. This also
+            # covers a declared-plus-discovery workspace before its first
+            # additional file is admitted. Every event still passes through
+            # the one-file walker and admission cascade before projection.
+            specs.append((Path(cfg.repo_root).resolve(), True))
         for source in cfg.sources:
             if source.path:
                 p = (cfg.repo_root / source.path).resolve()

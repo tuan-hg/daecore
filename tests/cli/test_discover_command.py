@@ -20,7 +20,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import numpy as np
 import pytest
 
 from daecore.admission import AdmissionReport, FileVerdict
@@ -28,13 +27,7 @@ from daecore.auto_init.walker import ExcludedPath
 from daecore.cli import discover_commands
 from daecore.cli.discover_commands import cmd_discover
 from daecore.retrieval import indexer
-
-_DIM = 768
-
-
-class _FakeEmbedder:
-    def embed(self, texts, batch_size=None, parallel=None):
-        return [np.ones(_DIM, dtype=np.float32) for _ in texts]
+from tests.cli._discover_fakes import FakeAdmissionEmbedder
 
 
 @pytest.fixture(autouse=True)
@@ -46,7 +39,7 @@ def _home(tmp_path, monkeypatch):
 def _discover(root: Path, **kw) -> int:
     args = SimpleNamespace(path=str(root), json=False, config=None, **kw)
     with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, 'make_embedder', return_value=_FakeEmbedder(),
+        indexer, 'make_embedder', return_value=FakeAdmissionEmbedder(),
     ) as fake_make_embedder:
         os.environ.pop('DAECORE_COMPREHENSION_CLASSIFIER_DIR', None)
         rc = cmd_discover(args)
@@ -80,16 +73,16 @@ def test_discover_admits_knowledge_root_doc_without_embedding(tmp_path, capsys):
     assert 'ADMITTED' in out
     assert 'guide.md' in out
     # Every doc sits under docs/ (a knowledge root) -> Stage-1 admits it ->
-    # Stage-2 never runs -> the embedder is never loaded (no model cost paid
+    # Stage 3 never runs -> the embedder is never loaded (no model cost paid
     # for a workspace whose docs are all confidently in-place).
     fake_make_embedder.assert_not_called()
 
 
-def test_discover_exercises_real_embed_path_for_ambiguous_file(tmp_path):
+def test_discover_uses_student_before_loading_embedder_for_ambiguous_file(tmp_path):
     root = tmp_path / 'repo-ambiguous'
     root.mkdir(parents=True)
     # Root-level, no knowledge-root path segment -> Stage-1 UNSURE (prose,
-    # no knowledge-root signal) -> reaches Stage-2 -> the embedder loads.
+    # no knowledge-root signal) -> reaches the selective student first.
     (root / 'NOTES.md').write_text(
         'Some scratch notes about the project that a human wrote, long enough '
         'to read as prose rather than a short abstain-on-too-few-lines file. '
@@ -101,7 +94,7 @@ def test_discover_exercises_real_embed_path_for_ambiguous_file(tmp_path):
     rc, fake_make_embedder = _discover(root)
 
     assert rc == 0
-    fake_make_embedder.assert_called_once()
+    fake_make_embedder.assert_not_called()
     # embedder_fingerprint is intentionally left None (see the module
     # docstring): the cache must stay ephemeral, never the persistent
     # `<home>/admission/prototype_cache/` a real indexer pass would warm.

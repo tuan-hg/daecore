@@ -711,7 +711,7 @@ def _check_discovery_cascade_notice(config) -> DoctorFinding:
         cannot be queried back out of ``chunks``.
       - Re-running the admission cascade here (``_merge_discovery_lane`` /
         ``admission.classify_workspace``) would cost a full repo walk (plus
-        a possible Stage-2 embed) on every ``daecore doctor`` invocation --
+        a possible Stage-3 embed) on every ``daecore doctor`` invocation --
         every other check in this module is a cheap, pure read of already-
         persisted state, and this one stays consistent with that contract.
 
