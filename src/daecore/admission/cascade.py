@@ -1,9 +1,9 @@
 """Corpus admission cascade: knowledge-vs-junk gate for convention discovery.
 
-Replaces the legacy `init --auto` parser-shape inference workflow. The job here
-is the opposite of shape detection: decide whether a walker-discovered file is
-*knowledge worth indexing* (operator prose in a canonical knowledge root) or
-*junk* (a telemetry dump, a fixture, a build artifact that slipped the walker).
+This layer is separate from parser-shape detection. It decides whether a
+walker-discovered file is *knowledge worth indexing* (operator prose in a
+canonical knowledge root) or *junk* (a telemetry dump, fixture, or build
+artifact that slipped the walker).
 
 Three stages, cheapest first:
 
@@ -13,17 +13,18 @@ Three stages, cheapest first:
       REJECT  -- excluded path/ext, or a structural data dump
       UNSURE  -- neither confidently prose nor confidently junk
 
-  Stage-2 (selective sparse gate, UNSURE files only): a dependency-free word
-    n-gram readout admits only high-confidence in-distribution knowledge.
-    Everything else abstains. The qualified production policy is one-sided,
-    so this stage can reduce semantic-model work but cannot remove a file.
+  Stage-2 (selective structural gate, eligible UNSURE files only): a small,
+    dependency-free readout over document-shape features admits and flags only
+    qualified high-confidence knowledge. Machine-shaped or out-of-route files
+    abstain. This stage reduces semantic-model work but cannot remove a file.
 
   Stage-3 (embedding gate, Stage-2 abstentions only): a two-class, in-wheel
     prototype scorer (`prototypes.ProtoScorer`, nearest-exemplar). Each sample
     is embedded independently against a fixed authored knowledge-vs-junk
     exemplar set (shipped in the wheel), producing a signed
-    margin banded three ways: confident-knowledge -> admit, confident-junk ->
-    exclude (the only sanctioned drop), uncertain -> admit + FLAG (fail-open).
+    margin banded three ways: confident-knowledge -> admit, a low margin with
+    direct junk-class support -> exclude (the only sanctioned drop), every
+    other result -> admit + FLAG (fail-open).
     This is deterministic across repos (the same file resolves the same way
     everywhere), unlike the retired one-class workspace-self-centroid.
 
@@ -41,9 +42,9 @@ Knowledge-shaped fixtures under test and protected evaluation subtrees are
 excluded by walker provenance rules before Stage 1. Human-readable evaluation
 findings remain eligible because a directory name is not evidence of junk.
 
-The three-band margin thresholds (`ADMIT_HI` / `EXCL_LO`, in `prototypes`) are
-held constant unless a prospectively defined routed evaluation justifies a
-change. Structural sniff cutoffs remain conservative and independently tested.
+The three-band decision thresholds (`ADMIT_HI` / `EXCL_LO` /
+`JUNK_SUPPORT_MIN`, in `prototypes`) are held constant unless governed evidence
+justifies a change. Structural sniff cutoffs remain conservative and tested.
 """
 from __future__ import annotations
 
@@ -53,7 +54,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from itertools import islice
@@ -64,16 +65,22 @@ from daecore.admission.decision_cache import (
     AdmissionCachedDecision,
     AdmissionDecisionCache,
     admission_policy_fingerprint,
+    admission_route_fingerprint,
 )
 from daecore.admission.prototypes import (
     ADMISSION_SAMPLE_MAX_CHARS,
     ADMIT_HI,
     DEFAULT_SCORING_MODE,
     EXCL_LO,
+    JUNK_SUPPORT_MIN,
     ProtoScorer,
     prototype_fingerprint,
 )
-from daecore.admission.student import StudentModel, load_student_model
+from daecore.admission.student import (
+    STAGE2_ELIGIBLE_PROSE_REASON,
+    StudentModel,
+    load_student_model,
+)
 from daecore.auto_init.walker import (
     Candidate,
     CandidateFingerprint,
@@ -217,7 +224,7 @@ class FileVerdict:
     verdict: Verdict
     stage: Literal['stage1', 'stage2', 'stage3', 'fail-open']
     reason: str
-    confidence: float | None = None   # Student probability or prototype margin
+    confidence: float | None = None   # Student logit or prototype margin
     # Provenance: 'cascade' marks a discovery-lane admit; None for the declared
     # lane / non-discovery callers. Consumed by report/doctor/audit, not ranking.
     discovered_by: str | None = None
@@ -289,7 +296,7 @@ class AdmissionReport:
 def _format_verdict_confidence(verdict: FileVerdict) -> str:
     if verdict.confidence is None:
         return ''
-    label = 'probability' if verdict.stage == 'stage2' else 'margin'
+    label = 'logit' if verdict.stage == 'stage2' else 'margin'
     return f' ({label}={verdict.confidence:.2f})'
 
 
@@ -1019,7 +1026,7 @@ def stage1_classify(
 
     # Prose-shaped but outside a recognised knowledge root (e.g. a root-level
     # NOTES.md, or a stray .txt). Plausible knowledge -- defer to Stage-2.
-    return FileVerdict(rel, 'unsure', 'stage1', 'prose, no knowledge-root signal')
+    return FileVerdict(rel, 'unsure', 'stage1', STAGE2_ELIGIBLE_PROSE_REASON)
 
 
 # ---------------------------------------------------------------------------
@@ -1058,22 +1065,123 @@ def _decision_input_sha256(candidate: Candidate) -> str | None:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _deduplicate_model_candidates(
+    candidates: Sequence[Candidate],
+    *,
+    stage1_reasons: Mapping[str, str],
+) -> tuple[list[Candidate], dict[str, tuple[Candidate, ...]]]:
+    """Select one representative per exact input and Stage-1 route.
+
+    The persistent decision cache helps later refreshes. This local grouping
+    also avoids scoring byte-identical files repeatedly during their first
+    workspace pass. Candidates without a verified snapshot identity or route
+    remain independent.
+    """
+
+    representatives: list[Candidate] = []
+    groups: dict[str, list[Candidate]] = {}
+    representative_by_key: dict[tuple[str, str], Candidate] = {}
+    for candidate in candidates:
+        identity = _decision_input_sha256(candidate)
+        reason = stage1_reasons.get(candidate.rel_path)
+        key = (
+            (identity, reason)
+            if identity is not None and isinstance(reason, str) and reason
+            else None
+        )
+        representative = representative_by_key.get(key) if key is not None else None
+        if representative is None:
+            representative = candidate
+            representatives.append(candidate)
+            groups[candidate.rel_path] = [candidate]
+            if key is not None:
+                representative_by_key[key] = candidate
+        else:
+            groups[representative.rel_path].append(candidate)
+    return representatives, {
+        rel_path: tuple(group)
+        for rel_path, group in groups.items()
+    }
+
+
+def _expand_model_verdicts(
+    verdicts: Sequence[FileVerdict],
+    groups: Mapping[str, Sequence[Candidate]],
+) -> list[FileVerdict]:
+    """Fan one representative decision back out to every matching path."""
+
+    expanded: list[FileVerdict] = []
+    for verdict in verdicts:
+        group = groups.get(verdict.rel_path)
+        if not group:
+            expanded.append(verdict)
+            continue
+        expanded.extend(
+            replace(verdict, rel_path=candidate.rel_path)
+            for candidate in group
+        )
+    return expanded
+
+
+def _expand_model_flags(
+    flagged_paths: set[str],
+    groups: Mapping[str, Sequence[Candidate]],
+) -> None:
+    """Apply a representative review flag to all equivalent paths."""
+
+    representative_flags = tuple(
+        rel_path for rel_path in groups if rel_path in flagged_paths
+    )
+    for rel_path in representative_flags:
+        flagged_paths.update(candidate.rel_path for candidate in groups[rel_path])
+
+
+def _expand_model_errors(
+    errors: Sequence[str],
+    groups: Mapping[str, Sequence[Candidate]],
+) -> list[str]:
+    """Retain per-path diagnostics when one equivalent sample fails."""
+
+    expanded: list[str] = []
+    for error in errors:
+        rel_path, separator, detail = error.partition(": ")
+        group = groups.get(rel_path)
+        if not separator or not group:
+            expanded.append(error)
+            continue
+        expanded.extend(
+            f"{candidate.rel_path}: {detail}"
+            for candidate in group
+        )
+    return expanded
+
+
 def stage2_select_unsure(
     unsure_candidates: list[Candidate],
     model: StudentModel,
+    *,
+    stage1_reasons: Mapping[str, str],
 ) -> tuple[list[FileVerdict], list[Candidate], list[str]]:
-    """Decide high-confidence samples and return abstentions for Stage 3.
+    """Admit qualified shortcuts and return every other file for Stage 3.
 
     A malformed sample or one-row scoring error is an abstention, not a
-    workspace-wide failure. The packaged model is one-sided and therefore
-    emits only admit or abstain; the generic reject branch remains enforced
-    for a prospectively qualified bidirectional artifact.
+    workspace-wide failure. The packaged model is strictly one-sided: Stage 2
+    can produce only an admit-and-flag shortcut or an abstention. Stage-1 route
+    eligibility is frozen in the artifact and checked before feature work.
     """
 
     decided: list[FileVerdict] = []
     abstained: list[Candidate] = []
     errors: list[str] = []
     for candidate in unsure_candidates:
+        stage1_reason = stage1_reasons.get(candidate.rel_path)
+        if stage1_reason is None:
+            abstained.append(candidate)
+            errors.append(f"{candidate.rel_path}: missing Stage-1 route evidence")
+            continue
+        if not model.may_shortcut_stage1_reason(stage1_reason):
+            abstained.append(candidate)
+            continue
         sample = _candidate_admission_sample(candidate)
         if sample is None or not sample.strip():
             abstained.append(candidate)
@@ -1084,25 +1192,18 @@ def stage2_select_unsure(
             abstained.append(candidate)
             errors.append(f"{candidate.rel_path}: {type(exc).__name__}")
             continue
-        reason = (
-            f"student knowledge probability {score.knowledge_probability:.3f}; "
-            f"known-feature fraction {score.known_feature_fraction:.3f}"
-        )
         if score.band == "admit":
+            if score.shortcut_logit is None:
+                abstained.append(candidate)
+                errors.append(f"{candidate.rel_path}: Stage-2 admit has no logit")
+                continue
             decided.append(FileVerdict(
                 candidate.rel_path,
                 "admit",
                 "stage2",
-                reason,
-                confidence=score.knowledge_probability,
-            ))
-        elif score.band == "reject":
-            decided.append(FileVerdict(
-                candidate.rel_path,
-                "reject",
-                "stage2",
-                reason,
-                confidence=score.knowledge_probability,
+                f"structural student logit {score.shortcut_logit:.3f} >= "
+                f"shortcut threshold {model.shortcut_logit_min:.3f}",
+                confidence=score.shortcut_logit,
             ))
         else:
             abstained.append(candidate)
@@ -1218,7 +1319,7 @@ def _score_prototypes(
             mode=DEFAULT_SCORING_MODE,
             cache_dir=cache_dir,
         )
-        scores = scorer.score_batch(samples)   # one batched embed; may raise
+        scores = scorer.score_batch(samples)
         for c, s in zip(scoreable, scores, strict=True):
             if s.band == 'admit':
                 v = FileVerdict(
@@ -1229,14 +1330,18 @@ def _score_prototypes(
             elif s.band == 'exclude':
                 v = FileVerdict(
                     c.rel_path, 'reject', 'stage3',
-                    f'prototype margin {s.margin:.3f} <= excl_lo {EXCL_LO:.2f}',
+                    f'prototype margin {s.margin:.3f} <= excl_lo {EXCL_LO:.2f}; '
+                    f'junk similarity {s.junk_sim:.3f} >= support_min '
+                    f'{JUNK_SUPPORT_MIN:.2f}',
                     confidence=s.margin,
                 )
             else:  # uncertain -> admit + FLAG (fail-open)
                 v = FileVerdict(
                     c.rel_path, 'admit', 'stage3',
-                    f'uncertain: prototype margin {s.margin:.3f} in '
-                    f'(excl_lo {EXCL_LO:.2f}, admit_hi {ADMIT_HI:.2f}) -> fail-open admit+flag',
+                    f'uncertain: prototype margin {s.margin:.3f}; junk '
+                    f'similarity {s.junk_sim:.3f}; reject requires margin <= '
+                    f'{EXCL_LO:.2f} and junk support >= {JUNK_SUPPORT_MIN:.2f} '
+                    '-> fail-open admit+flag',
                     confidence=s.margin,
                 )
                 flagged.append(v)
@@ -1255,11 +1360,11 @@ def stage3_admit_unsure(
     set (`ProtoScorer`, nearest-exemplar) and band it three ways:
 
       - margin >= ADMIT_HI  -> admit     (confident knowledge)
-      - margin <= EXCL_LO   -> reject     (confident junk -- the ONLY sanctioned
+      - margin <= EXCL_LO and junk similarity >= JUNK_SUPPORT_MIN
+                              -> reject    (supported junk -- the ONLY sanctioned
                                            drop)
-      - between             -> uncertain -> admit + FLAG (fail-open --
-                                           an uncertain file is admitted, never
-                                           silently dropped)
+      - otherwise            -> uncertain -> admit + FLAG (fail-open -- an
+                                           uncertain file is never dropped)
 
     Returns (all_verdicts, flagged). NO cold-start branch: the prototype set
     ships in-wheel and is always present, so there is never a too-few-docs
@@ -1362,6 +1467,7 @@ def classify_workspace(
     unsure1 = [v for v in stage1 if v.verdict == 'unsure']
 
     stage2_candidates = [by_path[v.rel_path] for v in unsure1]
+    stage1_reasons = {verdict.rel_path: verdict.reason for verdict in unsure1}
 
     # Stage-3 fail-open and uncertain-band admits are surfaced for review.
     flagged_paths: set[str] = set()
@@ -1391,24 +1497,43 @@ def classify_workspace(
             stage3_scoring_mode=DEFAULT_SCORING_MODE,
             admit_hi=ADMIT_HI,
             excl_lo=EXCL_LO,
+            junk_support_min=JUNK_SUPPORT_MIN,
         )
         cache_backend = decision_cache or AdmissionDecisionCache()
-    cache_hits: dict[str, AdmissionCachedDecision] = {}
+    routed_policy_by_path = {
+        candidate.rel_path: admission_route_fingerprint(
+            policy_fingerprint,
+            stage1_reasons[candidate.rel_path],
+        )
+        for candidate in stage2_candidates
+    } if policy_fingerprint is not None else {}
+    cache_hits: dict[tuple[str, str], AdmissionCachedDecision] = {}
     if (
         reuse_decisions
         and cache_backend is not None
         and policy_fingerprint is not None
     ):
-        cache_hits = cache_backend.lookup_many(tuple(
-            identity
-            for candidate in stage2_candidates
-            if (identity := _decision_input_sha256(candidate)) is not None
-        ), policy_fingerprint)
+        identities_by_policy: dict[str, list[str]] = {}
+        for candidate in stage2_candidates:
+            identity = _decision_input_sha256(candidate)
+            if identity is None:
+                continue
+            routed_policy = routed_policy_by_path[candidate.rel_path]
+            identities_by_policy.setdefault(routed_policy, []).append(identity)
+        for routed_policy, identities in identities_by_policy.items():
+            for identity, decision in cache_backend.lookup_many(
+                tuple(identities),
+                routed_policy,
+            ).items():
+                cache_hits[(identity, routed_policy)] = decision
     uncached_candidates: list[Candidate] = []
     for candidate in stage2_candidates:
         input_identity = _decision_input_sha256(candidate)
+        routed_policy = routed_policy_by_path.get(candidate.rel_path)
         cached = (
-            cache_hits.get(input_identity) if input_identity is not None else None
+            cache_hits.get((input_identity, routed_policy))
+            if input_identity is not None and routed_policy is not None
+            else None
         )
         if cached is None:
             uncached_candidates.append(candidate)
@@ -1424,15 +1549,26 @@ def classify_workspace(
         if cached.flagged:
             flagged_paths.add(candidate.rel_path)
 
-    if not uncached_candidates or active_student is None:
+    model_candidates, equivalent_candidate_groups = _deduplicate_model_candidates(
+        uncached_candidates,
+        stage1_reasons=stage1_reasons,
+    )
+
+    if not model_candidates or active_student is None:
         stage2_verdicts: list[FileVerdict] = []
-        stage3_candidates = uncached_candidates
+        stage3_candidates = model_candidates
     else:
         stage2_verdicts, stage3_candidates, student_errors = stage2_select_unsure(
-            uncached_candidates,
+            model_candidates,
             active_student,
+            stage1_reasons=stage1_reasons,
         )
+        flagged_paths.update(verdict.rel_path for verdict in stage2_verdicts)
         if student_errors:
+            student_errors = _expand_model_errors(
+                student_errors,
+                equivalent_candidate_groups,
+            )
             shown = "; ".join(student_errors[:3])
             suffix = (
                 ""
@@ -1475,12 +1611,17 @@ def classify_workspace(
         else:
             flagged_paths.update(verdict.rel_path for verdict in flagged)
 
-    fresh_verdicts = (*stage2_verdicts, *stage3_verdicts)
+    _expand_model_flags(flagged_paths, equivalent_candidate_groups)
+    representative_verdicts = (*stage2_verdicts, *stage3_verdicts)
+    fresh_verdicts = _expand_model_verdicts(
+        representative_verdicts,
+        equivalent_candidate_groups,
+    )
     if cache_backend is not None and policy_fingerprint is not None:
         cache_rows: list[
             tuple[str, str, AdmissionCachedDecision]
         ] = []
-        for verdict in fresh_verdicts:
+        for verdict in representative_verdicts:
             candidate = by_path[verdict.rel_path]
             if (
                 verdict.stage not in {"stage2", "stage3"}
@@ -1491,7 +1632,7 @@ def classify_workspace(
             cache_rows.append(
                 (
                     input_identity,
-                    policy_fingerprint,
+                    routed_policy_by_path[verdict.rel_path],
                     AdmissionCachedDecision(
                         verdict=verdict.verdict,
                         stage=verdict.stage,

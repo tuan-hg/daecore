@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 
 from daecore.admission.prototypes import Prototype
+from daecore.admission.student import StudentScore
 
 _KNOW = [1.0, 0.0]
 _JUNK = [0.0, 1.0]
@@ -16,13 +16,14 @@ class _AbstainingStudent:
     """Force the semantic fallback when a test is specifically about Stage 3."""
 
     fingerprint = "abstaining-student-test"
+    shortcut_logit_min = 0.0
+
+    @staticmethod
+    def may_shortcut_stage1_reason(_reason):
+        return True
 
     def score(self, _text):
-        return SimpleNamespace(
-            band="abstain",
-            knowledge_probability=0.5,
-            known_feature_fraction=0.0,
-        )
+        return StudentScore(0.0, "abstain", "test-abstention")
 
 
 def _write(root: Path, rel: str, body: str) -> Path:

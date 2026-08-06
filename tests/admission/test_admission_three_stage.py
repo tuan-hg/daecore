@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import daecore.admission.cascade as cascade
 from daecore.admission.prototypes import ProtoScore
+from daecore.admission.student import StudentScore
 
 
 def _write_unsure(tmp_path):
@@ -19,18 +18,23 @@ def _write_unsure(tmp_path):
 
 class _Student:
     fingerprint = "student-test"
+    shortcut_logit_min = 0.5
 
     def __init__(self, band="abstain", *, raises=False):
         self.band = band
         self.raises = raises
 
+    @staticmethod
+    def may_shortcut_stage1_reason(_reason):
+        return True
+
     def score(self, _text):
         if self.raises:
             raise RuntimeError("student unavailable")
-        return SimpleNamespace(
-            band=self.band,
-            knowledge_probability=0.99 if self.band == "admit" else 0.5,
-            known_feature_fraction=0.75,
+        return StudentScore(
+            0.99 if self.band == "admit" else 0.0,
+            self.band,
+            None if self.band == "admit" else "test-abstention",
         )
 
 
@@ -60,6 +64,7 @@ def test_stage2_confident_admit_skips_the_semantic_embedder(tmp_path):
     )
 
     assert report.admitted[0].stage == "stage2"
+    assert report.unsure == report.admitted
     assert report.student_fingerprint == "student-test"
 
 

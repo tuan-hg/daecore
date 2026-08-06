@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-from types import SimpleNamespace
 
 import daecore.admission.cascade as cascade
 from daecore.admission.decision_cache import (
     AdmissionCachedDecision,
     AdmissionDecisionCache,
     admission_policy_fingerprint,
+    admission_route_fingerprint,
 )
 from daecore.admission.prototypes import ProtoScore
+from daecore.admission.student import STAGE2_ELIGIBLE_PROSE_REASON, StudentScore
 from daecore.auto_init.walker import Candidate
 
 
@@ -100,6 +101,7 @@ def test_policy_identity_binds_sample_geometry_and_stage3_decision_rule():
         "stage3_scoring_mode": "nearest",
         "admit_hi": 0.0,
         "excl_lo": -0.12,
+        "junk_support_min": 0.70,
     }
     baseline = admission_policy_fingerprint(**common)
 
@@ -109,6 +111,21 @@ def test_policy_identity_binds_sample_geometry_and_stage3_decision_rule():
     assert admission_policy_fingerprint(
         **(common | {"excl_lo": -0.10})
     ) != baseline
+    assert admission_policy_fingerprint(
+        **(common | {"junk_support_min": 0.71})
+    ) != baseline
+
+
+def test_routed_policy_identity_binds_the_stage1_decision_context():
+    policy = "a" * 64
+
+    assert admission_route_fingerprint(
+        policy,
+        STAGE2_ELIGIBLE_PROSE_REASON,
+    ) != admission_route_fingerprint(
+        policy,
+        "structured JSONL requires semantic review",
+    )
 
 
 def test_decision_input_identity_binds_exact_sample_not_only_source_bytes(tmp_path):
@@ -145,13 +162,14 @@ def test_cascade_reuses_exact_semantic_decision_and_cold_bypasses_it(
 
     class Student:
         fingerprint = "student-test"
+        shortcut_logit_min = 0.5
+
+        @staticmethod
+        def may_shortcut_stage1_reason(_reason):
+            return True
 
         def score(self, _text):
-            return SimpleNamespace(
-                band="abstain",
-                knowledge_probability=0.5,
-                known_feature_fraction=0.5,
-            )
+            return StudentScore(0.0, "abstain", "test-abstention")
 
     class Scorer:
         def __init__(self, *args, **kwargs):
@@ -184,3 +202,184 @@ def test_cascade_reuses_exact_semantic_decision_and_cold_bypasses_it(
     assert second.unsure == first.unsure
     assert cold.admitted[0].stage == "stage3"
     assert calls["scores"] == 2
+
+
+def test_cascade_does_not_reuse_a_shortcut_across_stage1_routes(
+    tmp_path,
+    monkeypatch,
+):
+    document = tmp_path / "outside.md"
+    document.write_text(
+        "Operational note\n\nThe release decision is reviewed before rollout.\n",
+        encoding="utf-8",
+    )
+    route = {"reason": STAGE2_ELIGIBLE_PROSE_REASON}
+    calls = {"scores": 0}
+
+    def classify(candidate, _ignore_rules):
+        return cascade.FileVerdict(
+            candidate.rel_path,
+            "unsure",
+            "stage1",
+            route["reason"],
+        )
+
+    class Student:
+        fingerprint = "student-test"
+        shortcut_logit_min = 0.5
+
+        @staticmethod
+        def may_shortcut_stage1_reason(reason):
+            return reason == STAGE2_ELIGIBLE_PROSE_REASON
+
+        @staticmethod
+        def score(_text):
+            return StudentScore(1.0, "admit")
+
+    class Scorer:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        @staticmethod
+        def score_batch(texts):
+            calls["scores"] += 1
+            return [ProtoScore(0.8, 0.1, 0.7, "admit") for _ in texts]
+
+    monkeypatch.setattr(cascade, "stage1_classify", classify)
+    monkeypatch.setattr(cascade, "ProtoScorer", Scorer)
+    cache = AdmissionDecisionCache(tmp_path / "decisions.sqlite3")
+    arguments = {
+        "student_model": Student(),
+        "embed_fn": lambda texts: [[1.0, 0.0] for _ in texts],
+        "embedder_fingerprint": "embedder-test",
+        "decision_cache": cache,
+    }
+
+    first = cascade.classify_workspace(tmp_path, **arguments)
+    route["reason"] = "structured JSONL requires semantic review"
+    second = cascade.classify_workspace(tmp_path, **arguments)
+
+    assert first.admitted[0].stage == "stage2"
+    assert second.admitted[0].stage == "stage3"
+    assert calls["scores"] == 1
+
+
+def test_cascade_scores_identical_cold_files_once_and_fans_out_the_decision(
+    tmp_path,
+    monkeypatch,
+):
+    text = (
+        "Operational decision\n\n"
+        "The operator reviews the queue before approving a release.\n"
+        "A rollback is required when the verification signal differs.\n"
+        "Record the reason in the handover note for the next shift.\n"
+    )
+    (tmp_path / "outside-a.md").write_text(text, encoding="utf-8")
+    (tmp_path / "outside-b.md").write_text(text, encoding="utf-8")
+    calls = {"student_rows": 0, "stage3_rows": 0}
+
+    class Student:
+        fingerprint = "student-test"
+        shortcut_logit_min = 0.5
+
+        @staticmethod
+        def may_shortcut_stage1_reason(_reason):
+            return True
+
+        @staticmethod
+        def score(_text):
+            calls["student_rows"] += 1
+            return StudentScore(0.0, "abstain", "test-abstention")
+
+    class Scorer:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        @staticmethod
+        def score_batch(texts):
+            calls["stage3_rows"] += len(texts)
+            return [ProtoScore(0.5, 0.4, 0.1, "uncertain") for _ in texts]
+
+    monkeypatch.setattr(cascade, "ProtoScorer", Scorer)
+
+    report = cascade.classify_workspace(
+        tmp_path,
+        student_model=Student(),
+        embed_fn=lambda texts: [[1.0, 0.0] for _ in texts],
+        embedder_fingerprint="embedder-test",
+        decision_cache=AdmissionDecisionCache(tmp_path / "decisions.sqlite3"),
+    )
+
+    assert calls == {"student_rows": 1, "stage3_rows": 1}
+    assert [verdict.rel_path for verdict in report.admitted] == [
+        "outside-a.md",
+        "outside-b.md",
+    ]
+    assert {verdict.stage for verdict in report.admitted} == {"stage3"}
+    assert {verdict.reason for verdict in report.admitted} == {
+        "uncertain: prototype margin 0.100; junk similarity 0.400; "
+        "reject requires margin <= -0.12 and junk support >= 0.70 -> "
+        "fail-open admit+flag"
+    }
+    assert report.unsure == report.admitted
+
+
+def test_cold_deduplication_never_crosses_stage1_routes(tmp_path, monkeypatch):
+    text = (
+        "Operational decision\n\n"
+        "The operator reviews the queue before approving a release.\n"
+        "A rollback is required when the verification signal differs.\n"
+    )
+    (tmp_path / "outside-a.md").write_text(text, encoding="utf-8")
+    (tmp_path / "outside-b.md").write_text(text, encoding="utf-8")
+
+    def classify(candidate, _ignore_rules):
+        reason = (
+            STAGE2_ELIGIBLE_PROSE_REASON
+            if candidate.rel_path == "outside-a.md"
+            else "structured JSONL requires semantic review"
+        )
+        return cascade.FileVerdict(
+            candidate.rel_path,
+            "unsure",
+            "stage1",
+            reason,
+        )
+
+    class Student:
+        fingerprint = "student-test"
+        shortcut_logit_min = 0.5
+
+        @staticmethod
+        def may_shortcut_stage1_reason(reason):
+            return reason == STAGE2_ELIGIBLE_PROSE_REASON
+
+        @staticmethod
+        def score(_text):
+            return StudentScore(1.0, "admit")
+
+    class Scorer:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        @staticmethod
+        def score_batch(texts):
+            return [ProtoScore(0.1, 0.8, -0.7, "exclude") for _ in texts]
+
+    monkeypatch.setattr(cascade, "stage1_classify", classify)
+    monkeypatch.setattr(cascade, "ProtoScorer", Scorer)
+
+    report = cascade.classify_workspace(
+        tmp_path,
+        student_model=Student(),
+        embed_fn=lambda texts: [[1.0, 0.0] for _ in texts],
+        embedder_fingerprint="embedder-test",
+        reuse_decisions=False,
+    )
+
+    assert [(verdict.rel_path, verdict.stage) for verdict in report.admitted] == [
+        ("outside-a.md", "stage2"),
+    ]
+    assert [(verdict.rel_path, verdict.stage) for verdict in report.rejected] == [
+        ("outside-b.md", "stage3"),
+    ]

@@ -4,9 +4,8 @@ Covers package-data loading, content-aware vector caching, scoring reductions,
 and the three-band margin decision. Unit tests use a deterministic embedder;
 model-backed behavior belongs to the routed admission evaluation.
 
-Boundary tests reference `ADMIT_HI` / `EXCL_LO` symbolically rather than
-hardcoding the current calibrated values. These tests pin the banding logic
-(`>= admit`, `<= exclude`, else uncertain), not today's values.
+Boundary tests reference the exported thresholds symbolically. These tests pin
+the two-signal reject rule, not only today's numeric values.
 """
 from __future__ import annotations
 
@@ -23,9 +22,10 @@ from daecore.admission.prototypes import (
     ADMIT_HI,
     DEFAULT_SCORING_MODE,
     EXCL_LO,
+    JUNK_SUPPORT_MIN,
     ProtoScorer,
     Prototype,
-    _band_for_margin,
+    _band_for_score,
     load_prototypes,
 )
 
@@ -106,34 +106,34 @@ def test_shipped_prototypes_have_no_external_source_dependency():
 # ---------------------------------------------------------------------------
 
 def test_band_admits_at_and_above_admit_hi():
-    assert _band_for_margin(ADMIT_HI) == 'admit'
-    assert _band_for_margin(ADMIT_HI + 1.0) == 'admit'
+    assert _band_for_score(ADMIT_HI, 0.0) == 'admit'
+    assert _band_for_score(ADMIT_HI + 1.0, 0.0) == 'admit'
 
 
 def test_band_excludes_at_and_below_excl_lo():
-    assert _band_for_margin(EXCL_LO) == 'exclude'
-    assert _band_for_margin(EXCL_LO - 1.0) == 'exclude'
+    assert _band_for_score(EXCL_LO, JUNK_SUPPORT_MIN) == 'exclude'
+    assert _band_for_score(EXCL_LO - 1.0, JUNK_SUPPORT_MIN + 0.1) == 'exclude'
+
+
+def test_low_margin_without_direct_junk_support_is_uncertain():
+    assert _band_for_score(EXCL_LO - 1.0, JUNK_SUPPORT_MIN - 0.01) == 'uncertain'
 
 
 def test_band_uncertain_strictly_between_thresholds():
     assert EXCL_LO < ADMIT_HI, 'thresholds must define a non-empty uncertain band'
     midpoint = (ADMIT_HI + EXCL_LO) / 2.0
-    assert _band_for_margin(midpoint) == 'uncertain'
+    assert _band_for_score(midpoint, 1.0) == 'uncertain'
     # Just inside each edge.
     epsilon = (ADMIT_HI - EXCL_LO) / 1000.0
-    assert _band_for_margin(ADMIT_HI - epsilon) == 'uncertain'
-    assert _band_for_margin(EXCL_LO + epsilon) == 'uncertain'
+    assert _band_for_score(ADMIT_HI - epsilon, 1.0) == 'uncertain'
+    assert _band_for_score(EXCL_LO + epsilon, 1.0) == 'uncertain'
 
 
 def test_shipped_thresholds_match_routed_evaluation_contract():
-    """The route-aligned prototype promotion retained the conservative bands.
-
-    The open grouped panel produced zero exclusions across 556 calibration
-    positives without threshold search. A future re-derivation must update
-    this guard together with a new prospectively frozen evaluation receipt.
-    """
+    """The support guard is bound to the governed aggregate evidence."""
     assert ADMIT_HI == pytest.approx(0.0)
     assert EXCL_LO == pytest.approx(-0.12)
+    assert JUNK_SUPPORT_MIN == pytest.approx(0.70)
 
 
 # ---------------------------------------------------------------------------
@@ -642,7 +642,7 @@ def test_zero_norm_sample_vector_is_uncertain_not_confident_admit(tmp_path):
     """An all-zero (degenerate) sample embedding -- e.g. a broken or
     misconfigured embedder -- must never confident-admit. A zero vector
     dot-products to 0.0 against every exemplar in every mode, so its margin
-    computes to exactly 0.0, which equals ADMIT_HI: pre-fix, `_band_for_margin`
+    computes to exactly 0.0, which equals ADMIT_HI: pre-fix, `_band_for_score`
     reads that as a confident, UNFLAGGED admit with no real signal behind it
     (silent admit-everything if the embedder degrades). It must land in the
     fail-open 'uncertain' band instead."""

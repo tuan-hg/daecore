@@ -1,10 +1,9 @@
-"""Fast selective classifier for Stage-2 document admission.
+"""Fast one-sided structural classifier for Stage-2 document admission.
 
-The packaged model is a small word n-gram TF-IDF logistic readout. It has no
-runtime ML dependency: training and model selection live in the evaluation
-tooling, while this module performs the frozen transform and score directly.
-Only high-confidence predictions decide a file. Out-of-distribution or
-borderline samples abstain for the semantic Stage-3 gate.
+The packaged model is a small standardized logistic readout over deterministic,
+language-independent document-shape features. It has no training-framework
+dependency at runtime. Only qualified high-confidence knowledge predictions
+skip the semantic Stage-3 gate, and every other outcome abstains to Stage 3.
 """
 from __future__ import annotations
 
@@ -12,185 +11,336 @@ import hashlib
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import cache
 from importlib import resources
 from typing import Literal
 
-StudentBand = Literal["admit", "reject", "abstain"]
+StudentBand = Literal["admit", "abstain"]
+STAGE2_ELIGIBLE_PROSE_REASON = "prose, no knowledge-root signal"
 
-_SCHEMA = "daecore.admission-student.v1"
+_SCHEMA = "daecore.admission-student.v4"
 _RESOURCE = "data/admission_student.json"
 _PROVENANCE_RESOURCE = "data/admission_student.provenance.json"
-_PROVENANCE_SCHEMA = "daecore.admission-student-provenance.v1"
+_PROVENANCE_SCHEMA = "daecore.admission-student-provenance.v4"
+_REQUIRED_STAGE2_GATES = frozenset({
+    "artifact_contains_no_text_vocabulary",
+    "bypassed_stage3_exclusions_zero",
+    "false_public_exclusions_zero",
+    "file_latency_p95_ms_max",
+    "files_per_second_min",
+    "runtime_decision_parity",
+    "runtime_logit_parity",
+    "runtime_veto_parity",
+    "shortcut_coverage_min",
+})
 _TOKEN_RE = re.compile(r"(?u)\b\w\w+\b")
+_KEY_VALUE_RE = re.compile(r"^\s*[\w.-]+\s*[:=]\s*\S+")
+_TIMESTAMP_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]")
+_ASSIGNMENT_RE = re.compile(r"(?<!\w)[A-Za-z_][\w.-]*=")
+_NUMBER_RE = re.compile(
+    r"(?<!\w)[+-]?(?:\d+(?:\.\d+)?|0x[0-9a-fA-F]+)(?!\w)"
+)
+
+_FEATURE_NAMES = (
+    "log_chars",
+    "log_lines",
+    "nonempty_line_fraction",
+    "mean_line_length",
+    "median_line_length",
+    "line_length_stddev",
+    "max_line_length",
+    "alphabetic_fraction",
+    "digit_fraction",
+    "whitespace_fraction",
+    "punctuation_fraction",
+    "sentence_terminator_fraction",
+    "word_density",
+    "unique_word_fraction",
+    "heading_line_fraction",
+    "list_line_fraction",
+    "fence_line_fraction",
+    "pipe_line_fraction",
+    "key_value_line_fraction",
+    "record_line_fraction",
+    "csv_line_fraction",
+    "timestamp_line_fraction",
+    "long_line_fraction",
+    "repeated_line_fraction",
+)
 
 
 @dataclass(frozen=True)
 class StudentScore:
     """One selective prediction from the admission student."""
 
-    knowledge_probability: float
-    known_feature_fraction: float
+    shortcut_logit: float | None
     band: StudentBand
+    abstain_reason: str | None = None
 
 
 @dataclass(frozen=True)
 class StudentModel:
     """Validated, dependency-free representation of the packaged readout."""
 
-    features: tuple[str, ...]
-    idf: tuple[float, ...]
+    feature_names: tuple[str, ...]
+    mean: tuple[float, ...]
+    scale: tuple[float, ...]
     coefficient: tuple[float, ...]
     intercept: float
-    reject_probability_max: float | None
-    admit_probability_min: float
-    known_feature_fraction_min: float
+    shortcut_logit_min: float
+    eligible_stage1_reasons: frozenset[str]
+    multi_assignment_line_fraction_min: float
+    numeric_table_line_fraction_min: float
     fingerprint: str
     training_receipt: Mapping[str, object]
-    _feature_index: Mapping[str, int] = field(repr=False, compare=False)
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, object]) -> StudentModel:
-        """Validate and load one frozen model payload."""
+        """Validate and load one frozen structural model payload."""
 
         if payload.get("schema") != _SCHEMA:
             raise ValueError("unsupported admission student schema")
-        analyzer = payload.get("analyzer")
         expected_analyzer = {
-            "kind": "word-ngram",
-            "lowercase": True,
-            "ngram_range": [1, 2],
-            "binary_term_frequency": True,
-            "l2_normalize": True,
+            "kind": "structural-document-v1",
+            "feature_names": list(_FEATURE_NAMES),
+            "standardize": True,
         }
-        if analyzer != expected_analyzer:
+        if payload.get("analyzer") != expected_analyzer:
             raise ValueError("unsupported admission student analyzer")
 
-        features_raw = payload.get("features")
-        idf_raw = payload.get("idf")
-        coefficient_raw = payload.get("coefficient")
-        if not all(isinstance(value, list) for value in (
-            features_raw, idf_raw, coefficient_raw,
-        )):
-            raise ValueError("admission student vectors must be JSON arrays")
-        features = tuple(str(value) for value in features_raw)
-        if not features or any(not value for value in features):
-            raise ValueError("admission student features must be non-empty")
-        if len(set(features)) != len(features):
-            raise ValueError("admission student features must be unique")
+        mean = _finite_vector(payload.get("mean"), "mean")
+        scale = _finite_vector(payload.get("scale"), "scale")
+        coefficient = _finite_vector(payload.get("coefficient"), "coefficient")
+        if not (
+            len(mean) == len(scale) == len(coefficient) == len(_FEATURE_NAMES)
+        ):
+            raise ValueError("admission student vector lengths differ")
+        if any(value <= 0.0 for value in scale):
+            raise ValueError("admission student scales must be positive")
         try:
-            idf = tuple(float(value) for value in idf_raw)
-            coefficient = tuple(float(value) for value in coefficient_raw)
             intercept = float(payload["intercept"])
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("admission student weights are malformed") from exc
-        if len(features) != len(idf) or len(features) != len(coefficient):
-            raise ValueError("admission student vector lengths differ")
-        if not all(math.isfinite(value) and value > 0.0 for value in idf):
-            raise ValueError("admission student IDF values must be finite and positive")
-        if not all(math.isfinite(value) for value in (*coefficient, intercept)):
-            raise ValueError("admission student weights must be finite")
+            raise ValueError("admission student intercept is malformed") from exc
+        if not math.isfinite(intercept):
+            raise ValueError("admission student intercept must be finite")
 
         thresholds = payload.get("thresholds")
         if not isinstance(thresholds, Mapping):
             raise ValueError("admission student thresholds are missing")
         try:
-            admit_min = float(thresholds["admit_probability_min"])
-            known_min = float(thresholds["known_feature_fraction_min"])
+            shortcut_logit_min = float(thresholds["shortcut_logit_min"])
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("admission student thresholds are malformed") from exc
-        reject_raw = thresholds.get("reject_probability_max")
-        try:
-            reject_max = None if reject_raw is None else float(reject_raw)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("admission student reject threshold is malformed") from exc
-        if not (
-            0.0 <= admit_min <= 1.0
-            and 0.0 <= known_min <= 1.0
-            and all(math.isfinite(value) for value in (admit_min, known_min))
-            and (
-                reject_max is None
-                or (math.isfinite(reject_max) and 0.0 <= reject_max < admit_min)
-            )
+            raise ValueError("admission student threshold is malformed") from exc
+        if not math.isfinite(shortcut_logit_min):
+            raise ValueError("admission student threshold must be finite")
+
+        semantics = payload.get("semantics")
+        if semantics != {
+            "calibrated_probability": False,
+            "negative": "abstain-to-stage3",
+            "positive": "admit-and-flag",
+            "target": "human-knowledge-versus-machine-output",
+        }:
+            raise ValueError("unsupported admission student semantics")
+
+        routing = payload.get("routing")
+        if not isinstance(routing, Mapping):
+            raise ValueError("admission student routing policy is missing")
+        reasons_raw = routing.get("eligible_stage1_reasons")
+        if (
+            set(routing) != {
+                "eligible_stage1_reasons",
+                "ineligible_action",
+                "machine_structure_vetoes",
+            }
+            or not isinstance(reasons_raw, list)
+            or not reasons_raw
+            or any(not isinstance(value, str) or not value for value in reasons_raw)
+            or len(set(reasons_raw)) != len(reasons_raw)
+            or routing.get("ineligible_action") != "abstain-to-stage3"
+            or set(reasons_raw) != {STAGE2_ELIGIBLE_PROSE_REASON}
         ):
-            raise ValueError("admission student thresholds are incoherent")
+            raise ValueError("admission student Stage-1 routing is malformed")
+        vetoes = routing.get("machine_structure_vetoes")
+        if not isinstance(vetoes, Mapping):
+            raise ValueError("admission student machine-structure vetoes are missing")
+        try:
+            multi_assignment_min = float(
+                vetoes["multi_assignment_line_fraction_min"]
+            )
+            numeric_table_min = float(vetoes["numeric_table_line_fraction_min"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("admission student veto thresholds are malformed") from exc
+        if not all(
+            math.isfinite(value) and 0.0 < value <= 1.0
+            for value in (multi_assignment_min, numeric_table_min)
+        ):
+            raise ValueError("admission student veto thresholds are incoherent")
 
         receipt = payload.get("training_receipt")
         if not isinstance(receipt, Mapping):
             raise ValueError("admission student training receipt is missing")
-        canonical = json.dumps(
-            payload,
-            ensure_ascii=False,
-            allow_nan=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
+        for key in ("train_identity_sha256", "calibration_identity_sha256"):
+            if not _is_sha256(receipt.get(key)):
+                raise ValueError(f"admission student {key} is malformed")
+
         return cls(
-            features=features,
-            idf=idf,
+            feature_names=_FEATURE_NAMES,
+            mean=mean,
+            scale=scale,
             coefficient=coefficient,
             intercept=intercept,
-            reject_probability_max=reject_max,
-            admit_probability_min=admit_min,
-            known_feature_fraction_min=known_min,
-            fingerprint=hashlib.sha256(canonical).hexdigest(),
+            shortcut_logit_min=shortcut_logit_min,
+            eligible_stage1_reasons=frozenset(reasons_raw),
+            multi_assignment_line_fraction_min=multi_assignment_min,
+            numeric_table_line_fraction_min=numeric_table_min,
+            fingerprint=_canonical_sha256(payload),
             training_receipt=dict(receipt),
-            _feature_index={feature: index for index, feature in enumerate(features)},
         )
+
+    def may_shortcut_stage1_reason(self, reason: str) -> bool:
+        """Return whether the frozen policy permits Stage 2 on this route."""
+
+        return reason in self.eligible_stage1_reasons
 
     def score(self, text: str) -> StudentScore:
-        """Score one admission sample and abstain outside the qualified region."""
+        """Score one eligible sample and abstain outside the qualified region."""
 
-        # Match scikit-learn's ``lowercase=True`` analyzer exactly. ``casefold``
-        # is more aggressive for some Unicode text and would make the shipped
-        # dependency-free scorer diverge from the model that was fitted.
-        tokens = _TOKEN_RE.findall(text.lower())
-        feature_candidates = set(tokens)
-        feature_candidates.update(
-            f"{left} {right}" for left, right in zip(tokens, tokens[1:], strict=False)
-        )
-        known = [
-            self._feature_index[feature]
-            for feature in feature_candidates
-            if feature in self._feature_index
-        ]
-        known_fraction = (
-            len(known) / len(feature_candidates) if feature_candidates else 0.0
-        )
-        norm = math.sqrt(sum(self.idf[index] ** 2 for index in known))
-        linear = self.intercept
-        if norm > 0.0:
-            linear += sum(
-                self.coefficient[index] * self.idf[index] / norm
-                for index in known
+        if not isinstance(text, str):
+            raise TypeError("admission student input must be text")
+        features, multi_assignment, numeric_table = _structural_signal(text)
+        if multi_assignment >= self.multi_assignment_line_fraction_min:
+            return StudentScore(None, "abstain", "multi-assignment-lines")
+        if numeric_table >= self.numeric_table_line_fraction_min:
+            return StudentScore(None, "abstain", "numeric-table-lines")
+
+        logit = self.intercept + math.fsum(
+            coefficient * ((value - mean) / scale)
+            for coefficient, value, mean, scale in zip(
+                self.coefficient,
+                features,
+                self.mean,
+                self.scale,
+                strict=True,
             )
-        probability = _sigmoid(linear)
-        if not known or known_fraction < self.known_feature_fraction_min:
-            band: StudentBand = "abstain"
-        elif (
-            self.reject_probability_max is not None
-            and probability <= self.reject_probability_max
-        ):
-            band = "reject"
-        elif probability >= self.admit_probability_min:
-            band = "admit"
-        else:
-            band = "abstain"
-        return StudentScore(
-            knowledge_probability=probability,
-            known_feature_fraction=known_fraction,
-            band=band,
         )
+        if not math.isfinite(logit):
+            raise ValueError("admission student produced a non-finite logit")
+        if logit >= self.shortcut_logit_min:
+            return StudentScore(logit, "admit")
+        return StudentScore(logit, "abstain", "below-shortcut-threshold")
 
 
-def _sigmoid(value: float) -> float:
-    if value >= 0.0:
-        inverse = math.exp(-value)
-        return 1.0 / (1.0 + inverse)
-    forward = math.exp(value)
-    return forward / (1.0 + forward)
+def _finite_vector(value: object, label: str) -> tuple[float, ...]:
+    if not isinstance(value, list):
+        raise ValueError(f"admission student {label} must be a JSON array")
+    try:
+        vector = tuple(float(item) for item in value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"admission student {label} is malformed") from exc
+    if not vector or not all(math.isfinite(item) for item in vector):
+        raise ValueError(f"admission student {label} must be finite and non-empty")
+    return vector
+
+
+def _structural_signal(text: str) -> tuple[tuple[float, ...], float, float]:
+    """Extract the frozen 24-feature vector and two deterministic vetoes."""
+
+    lines = text.splitlines()
+    nonempty: list[str] = []
+    lengths: list[int] = []
+    repeated: Counter[str] = Counter()
+    heading_lines = list_lines = fence_lines = pipe_lines = 0
+    key_value_lines = record_lines = csv_lines = timestamp_lines = 0
+    long_lines = multi_assignment_lines = numeric_table_lines = 0
+    for line in lines:
+        if not line.strip():
+            continue
+        nonempty.append(line)
+        lengths.append(len(line))
+        stripped = line.strip()
+        repeated[stripped.lower()] += 1
+        left = line.lstrip()
+        heading_lines += left.startswith(("#", "=", "*"))
+        list_lines += left.startswith(("- ", "* ", "+ "))
+        fence_lines += left.startswith(("```", "~~~"))
+        pipe_lines += "|" in line
+        key_value_lines += bool(_KEY_VALUE_RE.match(line))
+        record_lines += left.startswith(("{", "[")) and line.rstrip().endswith(
+            ("}", "]")
+        )
+        csv_lines += line.count(",") >= 2
+        timestamp_lines += bool(_TIMESTAMP_RE.search(line))
+        long_lines += len(line) > 160
+        multi_assignment_lines += len(_ASSIGNMENT_RE.findall(line)) >= 3
+        numeric_table_lines += "|" in line and len(_NUMBER_RE.findall(line)) >= 3
+
+    chars = max(1, len(text))
+    line_count = len(lines)
+    nonempty_count = len(nonempty)
+    denominator = max(1, nonempty_count)
+    numeric_lengths = lengths or [0]
+    mean_length = math.fsum(numeric_lengths) / len(numeric_lengths)
+    ordered_lengths = sorted(numeric_lengths)
+    midpoint = len(ordered_lengths) // 2
+    if len(ordered_lengths) % 2:
+        median_length = float(ordered_lengths[midpoint])
+    else:
+        median_length = (
+            ordered_lengths[midpoint - 1] + ordered_lengths[midpoint]
+        ) / 2.0
+    stddev = math.sqrt(
+        math.fsum((length - mean_length) ** 2 for length in numeric_lengths)
+        / len(numeric_lengths)
+    )
+
+    words = _TOKEN_RE.findall(text)
+    alphabetic = digits = whitespace = 0
+    sentence_terminators = 0
+    for character in text:
+        alphabetic += character.isalpha()
+        digits += character.isdigit()
+        whitespace += character.isspace()
+        sentence_terminators += character in ".!?。！？"
+    punctuation = chars - alphabetic - digits - whitespace
+
+    def fraction(count: int) -> float:
+        return count / denominator
+
+    features = (
+        math.log1p(chars),
+        math.log1p(line_count),
+        nonempty_count / max(1, line_count),
+        mean_length,
+        median_length,
+        stddev,
+        float(max(numeric_lengths)),
+        alphabetic / chars,
+        digits / chars,
+        whitespace / chars,
+        punctuation / chars,
+        sentence_terminators / chars,
+        len(words) / chars,
+        len({word.lower() for word in words}) / max(1, len(words)),
+        fraction(heading_lines),
+        fraction(list_lines),
+        fraction(fence_lines),
+        fraction(pipe_lines),
+        fraction(key_value_lines),
+        fraction(record_lines),
+        fraction(csv_lines),
+        fraction(timestamp_lines),
+        fraction(long_lines),
+        max(repeated.values(), default=0) / denominator,
+    )
+    return (
+        features,
+        multi_assignment_lines / denominator,
+        numeric_table_lines / denominator,
+    )
 
 
 def _canonical_sha256(payload: Mapping[str, object]) -> str:
@@ -217,6 +367,8 @@ def _verify_student_provenance(
     model: StudentModel,
     provenance: Mapping[str, object],
 ) -> bool:
+    """Verify the packaged artifact and its Stage-2-specific qualification."""
+
     if provenance.get("schema") != _PROVENANCE_SCHEMA:
         return False
     claimed = provenance.get("payload_sha256")
@@ -230,24 +382,80 @@ def _verify_student_provenance(
     qualification = provenance.get("qualification")
     if not isinstance(artifact, Mapping) or not isinstance(qualification, Mapping):
         return False
-    packet_sha256 = model.training_receipt.get("packet_sha256")
-    gates = qualification.get("gates")
+    receipt = model.training_receipt
+    stage2 = qualification.get("stage2")
+    stage3 = qualification.get("stage3_support_guard")
+    reports = qualification.get("reports")
+    if not all(isinstance(value, Mapping) for value in (stage2, stage3, reports)):
+        return False
+    gates = stage2.get("gates")
+    metrics = stage2.get("metrics")
+    if not isinstance(gates, Mapping) or not isinstance(metrics, Mapping):
+        return False
+    from daecore.admission.prototypes import JUNK_SUPPORT_MIN
+
+    try:
+        coverage = float(metrics["shortcut_coverage"])
+        speed = float(metrics["files_per_second"])
+        p95_ms = float(metrics["file_latency_p95_ms"])
+        decision_parity = float(metrics["runtime_decision_parity"])
+        logit_error = float(metrics["runtime_max_abs_logit_error"])
+        veto_parity = float(metrics["runtime_veto_parity"])
+        holdout_rows = int(metrics["holdout_rows"])
+        bypassed = int(metrics["bypassed_stage3_exclusions"])
+        false_exclusions = int(metrics["false_public_exclusions"])
+        support_min = float(stage3["junk_support_min"])
+        known_rows = int(stage3["knowledge_rows"])
+        stage3_false_exclusions = int(stage3["false_knowledge_exclusions"])
+        junk_rows = int(stage3["junk_rows"])
+        junk_exclusions = int(stage3["junk_exclusions"])
+    except (KeyError, TypeError, ValueError):
+        return False
     return bool(
         artifact.get("payload_sha256") == model.fingerprint
         and artifact.get("packaged_bytes_sha256")
         == hashlib.sha256(artifact_bytes).hexdigest()
-        and _is_sha256(packet_sha256)
-        and artifact.get("packet_sha256") == packet_sha256
-        and qualification.get("passed") is True
-        and _is_sha256(qualification.get("report_sha256"))
-        and _is_sha256(qualification.get("scores_sha256"))
-        and isinstance(qualification.get("holdout_role"), str)
-        and bool(qualification.get("holdout_role"))
-        and isinstance(qualification.get("holdout"), Mapping)
-        and isinstance(qualification.get("thresholds"), Mapping)
-        and isinstance(gates, Mapping)
-        and bool(gates)
+        and artifact.get("train_identity_sha256")
+        == receipt.get("train_identity_sha256")
+        and artifact.get("calibration_identity_sha256")
+        == receipt.get("calibration_identity_sha256")
+        and qualification.get("qualified") is True
+        and stage2.get("qualified") is True
+        and set(gates) == _REQUIRED_STAGE2_GATES
         and all(value is True for value in gates.values())
+        and all(
+            math.isfinite(value)
+            for value in (
+                coverage,
+                speed,
+                p95_ms,
+                decision_parity,
+                logit_error,
+                veto_parity,
+                support_min,
+            )
+        )
+        and holdout_rows > 0
+        and coverage >= 0.80
+        and speed >= 2_000.0
+        and p95_ms <= 1.0
+        and decision_parity == 1.0
+        and logit_error <= 1e-12
+        and veto_parity == 1.0
+        and bypassed == 0
+        and false_exclusions == 0
+        and stage3.get("adopted") is True
+        and math.isclose(support_min, JUNK_SUPPORT_MIN)
+        and known_rows > 0
+        and stage3_false_exclusions == 0
+        and junk_rows > 0
+        and 0 < junk_exclusions <= junk_rows
+        and set(reports) == {
+            "stage2_qualification",
+            "stage2_runtime_correction",
+            "stage3_support_qualification",
+        }
+        and all(_is_sha256(value) for value in reports.values())
     )
 
 
@@ -280,6 +488,7 @@ def student_fingerprint() -> str:
 
 
 __all__ = [
+    "STAGE2_ELIGIBLE_PROSE_REASON",
     "StudentBand",
     "StudentModel",
     "StudentScore",

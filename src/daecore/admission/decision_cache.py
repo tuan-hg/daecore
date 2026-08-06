@@ -36,6 +36,7 @@ def admission_policy_fingerprint(
     stage3_scoring_mode: str,
     admit_hi: float,
     excl_lo: float,
+    junk_support_min: float,
 ) -> str:
     """Hash every model and geometry identity that can change a decision."""
 
@@ -48,6 +49,24 @@ def admission_policy_fingerprint(
         "stage3_scoring_mode": stage3_scoring_mode,
         "admit_hi": admit_hi,
         "excl_lo": excl_lo,
+        "junk_support_min": junk_support_min,
+    }
+    return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
+
+
+def admission_route_fingerprint(
+    policy_fingerprint: str,
+    stage1_reason: str,
+) -> str:
+    """Bind a cached model decision to the Stage-1 route that permitted it."""
+
+    _validate_sha256(policy_fingerprint, "admission policy")
+    if not isinstance(stage1_reason, str) or not stage1_reason:
+        raise ValueError("Stage-1 admission route is missing")
+    payload = {
+        "schema": "daecore.admission-decision-route.v1",
+        "policy_fingerprint": policy_fingerprint,
+        "stage1_reason": stage1_reason,
     }
     return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
 

@@ -76,12 +76,15 @@ _RESOURCE_NAME = 'data/admission_prototypes.jsonl'
 # Bands apply to ``knowledge_score - junk_score``. The route-aligned prototype
 # promotion retained these conservative values without threshold search: the
 # grouped open calibration panel produced zero false exclusions across 556
-# positive documents. Margins at or below ``EXCL_LO`` are confident junk;
-# values between the constants remain fail-open admits that are flagged for
-# review. Any future mode, exemplar, or budget change requires a new
-# prospectively frozen routed evaluation before these values move.
+# positive documents. A reject now requires both a margin at or below
+# ``EXCL_LO`` and direct junk-class support at or above ``JUNK_SUPPORT_MIN``.
+# The support guard removed false exclusions caused by weak, nearly tied class
+# similarities while retaining useful junk exclusions. Every other low-margin
+# result remains a fail-open admit that is flagged for review. Any future mode,
+# exemplar, budget, or decision-rule change requires new governed evidence.
 ADMIT_HI: float = 0.00
 EXCL_LO: float = -0.12
+JUNK_SUPPORT_MIN: float = 0.70
 
 
 @dataclass(frozen=True)
@@ -481,7 +484,7 @@ class ProtoScorer:
         # Detect a zero-norm (degenerate) sample BEFORE normalization --
         # normalizing would silently divide-by-1 and mask it, and its margin
         # computes to exactly 0.0 in every mode (dot product with anything is
-        # 0), which equals ADMIT_HI. Left unchecked, `_band_for_margin` reads
+        # 0), which equals ADMIT_HI. Left unchecked, `_band_for_score` reads
         # that as a confident, UNFLAGGED admit with no real signal behind it
         # (silent admit-everything if the embedder degrades). Force such rows
         # to the fail-open 'uncertain' band regardless of the computed margin.
@@ -497,7 +500,11 @@ class ProtoScorer:
                 knowledge_sim=float(k),
                 junk_sim=float(j),
                 margin=float(m),
-                band='uncertain' if is_degenerate else _band_for_margin(float(m)),
+                band=(
+                    'uncertain'
+                    if is_degenerate
+                    else _band_for_score(float(m), float(j))
+                ),
             )
             for k, j, m, is_degenerate in zip(know_sims, junk_sims, margins, degenerate, strict=True)
         ]
@@ -517,10 +524,10 @@ class ProtoScorer:
         return self.score_batch([sample_text], mode=mode)[0]
 
 
-def _band_for_margin(margin: float) -> Band:
+def _band_for_score(margin: float, junk_similarity: float) -> Band:
     if margin >= ADMIT_HI:
         return 'admit'
-    if margin <= EXCL_LO:
+    if margin <= EXCL_LO and junk_similarity >= JUNK_SUPPORT_MIN:
         return 'exclude'
     return 'uncertain'
 
@@ -531,6 +538,7 @@ __all__ = [
     'ADMIT_HI',
     'DEFAULT_SCORING_MODE',
     'EXCL_LO',
+    'JUNK_SUPPORT_MIN',
     'EmbedFn',
     'ProtoScore',
     'ProtoScorer',
