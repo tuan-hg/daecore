@@ -2484,9 +2484,9 @@ class AcceleratorPreflightTests:
         monkeypatch.setattr(
             loader,
             '_compute_registry_signature',
-            lambda observed, model: (
+            lambda observed, model, reranker: (
                 'after-intake'
-                if observed is registry and model == 'embedder'
+                if observed is registry and model == 'embedder' and reranker == 'daecore/gte-reranker-modernbert'
                 else pytest.fail('unexpected registry-signature inputs')
             ),
         )
@@ -2955,9 +2955,9 @@ class AcceleratorPreflightTests:
         monkeypatch.setattr(
             loader,
             '_compute_registry_signature',
-            lambda observed, model: (
+            lambda observed, model, reranker: (
                 'after-intake'
-                if observed is registry and model == 'embedder'
+                if observed is registry and model == 'embedder' and reranker == 'daecore/gte-reranker-modernbert'
                 else pytest.fail('unexpected registry-signature inputs')
             ),
         )

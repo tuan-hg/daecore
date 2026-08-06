@@ -33,19 +33,9 @@ from daecore.config import (
     SourceConfig,
 )
 from daecore.retrieval import indexer
-
-# ---------------------------------------------------------------------------
-# Stub embedder — yields numeric vectors through the same iterable contract as
-# the production embedder.
-# ---------------------------------------------------------------------------
+from tests._helpers.chunk_geometry import FakeEmbedder, character_geometry
 
 _EMBED_DIM = 768
-
-
-class _FakeEmbedder:
-    def embed(self, texts, batch_size=32, parallel=1):  # noqa: ARG002
-        for _ in texts:
-            yield [0.0] * _EMBED_DIM
 
 
 # ---------------------------------------------------------------------------
@@ -195,14 +185,20 @@ class _stub_embedder:
         self._p1 = patch.object(
             indexer, '_embedder_providers', return_value=['CPUExecutionProvider']
         )
-        self._p2 = patch.object(indexer, 'make_embedder', return_value=_FakeEmbedder())
+        self._p2 = patch.object(indexer, 'make_embedder', return_value=FakeEmbedder())
         self._p3 = patch.object(indexer, '_load_ingest_classifier', return_value=None)
+        self._p4 = patch(
+            'daecore.retrieval.build.identity.passage_geometry_for_config',
+            side_effect=lambda *_args, **_kwargs: character_geometry(),
+        )
         self._p1.start()
         self._p2.start()
         self._p3.start()
+        self._p4.start()
         return self
 
     def __exit__(self, *_):
+        self._p4.stop()
         self._p3.stop()
         self._p2.stop()
         self._p1.stop()
@@ -654,24 +650,14 @@ class DeltaDurabilityTests(unittest.TestCase):
         )
 
     # ------------------------------------------------------------------
-    # FIX 2 — a duplicate chunk_id must dedupe like a full build, not roll back
+    # FIX 2 — repeated atoms must retain the same occurrence identity as a full build
     # ------------------------------------------------------------------
 
-    def test_duplicate_chunk_id_dedupes_like_full_build(self) -> None:
-        """An edit whose parse yields a duplicate chunk_id (two identical H2
-        sections) must succeed and produce a full-build-identical index.
-
-        Mutation (no dedupe): both duplicate chunks reach `to_insert`; the
-        second `insert_chunk` hits the FTS5/vec0 rowid uniqueness constraint
-        and rolls the delta back — where a full build of the same corpus
-        collapses them and succeeds. The control assertion below proves the
-        corpus genuinely produces a colliding chunk_id.
-        """
+    def test_repeated_atoms_match_full_build_occurrence_identity(self) -> None:
+        """Byte-identical sibling sections remain distinct on both build paths."""
         dup_body = "Duplicate section body long enough to clear the chunking gate here."
-        # Control: confirm the corpus genuinely yields a colliding chunk_id, so
-        # this test is non-vacuous (a parser that disambiguated would void it).
-        # FLAGGED (Rule B): "markdown_section" no longer registered; "auto" dispatches
-        # to parse_sections for this H2 content, producing the same duplicate chunk_ids.
+        # Control: the parser's legacy content key still collides here. The
+        # production projection must distinguish the two section occurrences.
         from daecore.parsers import get as get_parser
         self.a.write_text(f"## Dup\n\n{dup_body}\n\n## Dup\n\n{dup_body}\n")
         parsed = list(get_parser("auto")(self.a, "docs", {}, self.repo))
@@ -686,17 +672,16 @@ class DeltaDurabilityTests(unittest.TestCase):
 
         with _stub_embedder():
             r = indexer.delta_update_for_file(self.cfg, self.a)
-        # Delta succeeded (no rollback). Only the deduped single chunk inserts.
+        # Atom ordinals distinguish both siblings before vector/FTS insertion.
         self.assertEqual(r["action"], "modified")
-        self.assertEqual(_source_path_count(self.cfg.index_path, "docs/a.md"), 1)
+        self.assertEqual(_source_path_count(self.cfg.index_path, "docs/a.md"), 2)
 
         delta_snap = _facet_snapshot(self.cfg.index_path)
         full_snap = self._full_build_snapshot()
         self.assertEqual(
             delta_snap,
             full_snap,
-            "delta with a duplicate chunk_id must equal a full rebuild of the "
-            "identical corpus (both dedupe first-write-wins)",
+            "delta and full builds must assign the same identities to repeated atoms",
         )
 
 

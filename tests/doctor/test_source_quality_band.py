@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from daecore.parsers.builtin import MAX_SECTION_CHARS
 
 _LONG = "sufficiently long chunk content that clears the fifty character short floor easily"
@@ -203,13 +205,14 @@ def test_oversized_unsplit_blob_warns(tmp_path):
     assert "ops_log" in f.message
 
 
-def test_split_chunk_is_not_flagged_as_blob(tmp_path):
-    # An oversized chunk that WAS split carries a `(part N/M)` suffix → not a blob.
+@pytest.mark.parametrize("suffix", ["part 1/2", "passage 1/2", "token geometry 1/2"])
+def test_split_chunk_is_not_flagged_as_blob(tmp_path, suffix):
+    # Geometry-stamped oversized chunks are known bounded continuations.
     from daecore.doctor import checks
 
     db = _make_index(tmp_path, [
-        ("docs", "docs/a.md", _OVERSIZED, None, None, "## Big section (part 1/2)"),
-        ("docs", "docs/a.md", _OVERSIZED, None, None, "## Big section (part 2/2)"),
+        ("docs", "docs/a.md", _OVERSIZED, None, None, f"## Big section ({suffix})"),
+        ("docs", "docs/a.md", _OVERSIZED, None, None, f"## Big section ({suffix})"),
     ])
     f = checks._check_source_quality(_cfg(db, "docs"))
     assert f.status == "OK"
@@ -226,9 +229,6 @@ def test_under_threshold_oversized_is_ok(tmp_path):
     f = checks._check_source_quality(_cfg(db, "bulk"))
     assert f.status == "OK"
     assert "oversized" not in f.message
-
-
-import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

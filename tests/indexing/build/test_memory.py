@@ -67,13 +67,13 @@ def test_memory_projection_reuses_packed_serving_vectors_in_bounded_batches(tmp_
     assert metrics.embedded == 1
     assert embedder.calls == [["missed"]]
     rows = candidate.execute(
-        "SELECT chunks.memory_id, vec_chunks.embedding FROM chunks "
+        "SELECT chunks.memory_id, chunks.id, chunks.parent_id, "
+        "vec_chunks.embedding FROM chunks "
         "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
         "WHERE chunks.memory_id IS NOT NULL ORDER BY chunks.memory_id"
     ).fetchall()
-    values = {
-        str(row[0]): float(np.frombuffer(row[1], dtype=np.float32)[0]) for row in rows
-    }
+    assert all(str(row[1]) == str(row[2]) for row in rows)
+    values = {str(row[0]): float(np.frombuffer(row[3], dtype=np.float32)[0]) for row in rows}
     assert values[cached.id] == np.float32(0.2)
     assert values[missed.id] == np.float32(0.8)
 

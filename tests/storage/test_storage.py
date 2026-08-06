@@ -31,7 +31,7 @@ def _current_chunks_ddl() -> str:
         f'{name} {column_types.get(name, "TEXT")}'
         for name in storage.CHUNK_COLUMNS
     )
-    return f'CREATE TABLE chunks ({columns})'
+    return f'CREATE TABLE chunks ({columns}); CREATE TABLE chunk_parents ({columns})'
 
 
 class ChunkIdTests(unittest.TestCase):

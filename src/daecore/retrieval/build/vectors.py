@@ -9,6 +9,7 @@ from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
     complete_stage,
     read_stage,
+    vector_membership,
     verify_stage_membership,
 )
 
@@ -77,16 +78,6 @@ def reuse_serving_vectors(
         copied += len(inserts)
         bytes_copied += sum(len(packed) for _, packed in inserts)
     return VectorStageMetrics(reused=copied, bytes_copied=bytes_copied)
-
-
-def _vector_membership(conn):
-    rows = conn.execute(
-        "SELECT chunks.id FROM chunks "
-        "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
-        "WHERE chunks.memory_id IS NULL "
-        "ORDER BY chunks.id"
-    )
-    return (str(row[0]) for row in rows)
 
 
 _MISSING_VECTOR_ORDER_TABLE = "build_missing_vector_order"
@@ -177,7 +168,7 @@ def embed_missing_vectors(
         verify_stage_membership(
             candidate,
             stage="embed",
-            actual_item_ids=_vector_membership(candidate),
+            actual_item_ids=vector_membership(candidate),
             ordered_unique=True,
         )
         return VectorStageMetrics()
@@ -255,7 +246,7 @@ def embed_missing_vectors(
         complete_stage(
             candidate,
             stage="embed",
-            item_ids=_vector_membership(candidate),
+            item_ids=vector_membership(candidate),
             completed_at=_now(),
             ordered_unique=True,
         )

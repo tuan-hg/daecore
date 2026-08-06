@@ -12,6 +12,7 @@ import pytest
 from daecore import storage
 from daecore.config import Config
 from daecore.retrieval import indexer
+from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
 from tests.indexing.test_indexer_delta import (
     _EMBED_DIM,
     BODY_A,
@@ -60,6 +61,7 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
         conn = storage.open_db(str(self.shared_index))
         try:
             storage.init_schema(conn, embed_dim=_EMBED_DIM)
+            stamp_geometry_meta(conn, character_geometry())
             for repo, workspace_id, body, heading in (
                 (self.repo_a, self._WS_A, BODY_A, "Alpha A"),
                 (self.repo_b, self._WS_B, BODY_B, "Beta B"),

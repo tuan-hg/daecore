@@ -650,7 +650,11 @@ _computing_registry_signature: contextvars.ContextVar[bool] = contextvars.Contex
 )
 
 
-def _compute_registry_signature(registry, embedder_model: str) -> str:
+def _compute_registry_signature(
+    registry,
+    embedder_model: str,
+    reranker_model: str,
+) -> str:
     """Global-mode staleness signature folding EACH workspace's index_signature().
 
     Single-repo mode uses `Config.index_signature()` for stale detection; global
@@ -699,10 +703,16 @@ def _compute_registry_signature(registry, embedder_model: str) -> str:
     import hashlib as _hashlib
 
     from daecore import admission as _admission
+    from daecore.config.schema import _reranker_passage_geometry_identity
     from daecore.retrieval.indexer import _resolve_workspace_config
     from daecore.storage import SCHEMA_VERSION as _schema_version
 
-    parts: list[str] = [registry.signature(), embedder_model, str(_schema_version)]
+    parts: list[str] = [
+        registry.signature(),
+        embedder_model,
+        _reranker_passage_geometry_identity(reranker_model) or "",
+        str(_schema_version),
+    ]
     token = _computing_registry_signature.set(True)
     try:
         for entry in sorted(registry.workspaces, key=lambda e: e.workspace_id):
@@ -835,7 +845,11 @@ def _build_config(
     # the unbounded recursion. _compute_registry_signature no-ops over zero
     # workspaces (returns a stable hash of the empty registry + embedder).
     if not _computing_registry_signature.get():
-        registry_signature = _compute_registry_signature(_reg, embedder_model)
+        registry_signature = _compute_registry_signature(
+            _reg,
+            embedder_model,
+            reranker_model,
+        )
 
     fusion = _parse_fusion(data.get("fusion") or {})
     spatial_bias = _parse_spatial_bias(

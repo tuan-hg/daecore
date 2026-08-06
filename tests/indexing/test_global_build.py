@@ -282,8 +282,10 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     # it routes to the classifier; that makes it the cacheable probe.
     _make_workspace(
         a, doc_name="freeform.md",
-        body="# Notes\n\nSome free-form notes about a decision reached during "
-             "the meeting today, with enough body to index as a real chunk.\n",
+        body="# Notes\n\n" + (
+            "Some free-form notes about a decision reached during the meeting, "
+            "with enough substantive detail to preserve as canonical context. " * 80
+        ) + "\n",
     )
     register_workspace(_entry("ws-a", a, "repo-a"))
     cfg = load_config(a / "daecore.toml", repo_root=a)
@@ -330,6 +332,13 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     assert mem_text in seen, "cold global build must embed the memory content"
     rows = _chunks_by_workspace(cfg.index_path)
     assert rows.get("ws-a", 0) >= 1
+    conn = storage.open_db(cfg.index_path)
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM chunk_parents WHERE workspace_id='ws-a'"
+        ).fetchone()[0] > 0
+    finally:
+        conn.close()
 
     # Warm build (no content change): both caches must hit.
     calls["n"] = 0

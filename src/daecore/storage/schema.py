@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 PROJECTION_IDENTITY_SCHEMA = "stable-projection-identity.v1"
 PROJECTION_VERSION = "corpus-projection.v1"
 INGESTION_REPORT_SCHEMA = "ingestion-report.v1"
@@ -42,6 +42,12 @@ CHUNK_COLUMNS = (
     "atom_identity",
     "passage_content_hash",
     "projection_version",
+    "geometry_version",
+    "parent_id",
+    "parent_qrel_target_id",
+    "parent_content_hash",
+    "passage_ordinal",
+    "passage_count",
     "source",
     "source_path",
     "section_path",
@@ -234,6 +240,20 @@ CREATE TABLE {existence}{table} (
         AND passage_content_hash NOT GLOB '*[^0-9a-f]*'
     ),
     projection_version           TEXT NOT NULL,
+    geometry_version             TEXT NOT NULL,
+    parent_id                    TEXT NOT NULL,
+    parent_qrel_target_id        TEXT NOT NULL CHECK (
+        length(parent_qrel_target_id) = 64
+        AND parent_qrel_target_id NOT GLOB '*[^0-9a-f]*'
+    ),
+    parent_content_hash          TEXT NOT NULL CHECK (
+        length(parent_content_hash) = 64
+        AND parent_content_hash NOT GLOB '*[^0-9a-f]*'
+    ),
+    passage_ordinal              INTEGER NOT NULL CHECK (passage_ordinal >= 0),
+    passage_count                INTEGER NOT NULL CHECK (
+        passage_count >= 1 AND passage_ordinal < passage_count
+    ),
     source                       TEXT NOT NULL,
     source_path                  TEXT,
     section_path                 TEXT,
@@ -313,6 +333,11 @@ CREATE TABLE {existence}{table} (
         OR (memory_id IS NOT NULL AND corpus_state IS NULL AND attention IS NOT NULL
             AND correction_revision_identity IS NOT NULL AND coverage_state IS NULL
             AND clock_confidence IS NULL)
+    ),
+    CHECK (
+        (memory_id IS NULL AND length(parent_id) = 32
+         AND parent_id NOT GLOB '*[^0-9a-f]*')
+        OR (memory_id IS NOT NULL AND parent_id = id)
     ),
     CHECK (
         (coverage_state = 'complete' AND coverage_gap_evidence IS NULL)
@@ -471,6 +496,7 @@ def stable_qrel_target_id(
     revision_occurrence_id: str,
     atom_identity: str,
     passage_hash: str,
+    passage_ordinal: int | None = None,
     memory_id: str | None = None,
     correction_revision_identity: str | None = None,
 ) -> str:
@@ -494,7 +520,17 @@ def stable_qrel_target_id(
             "atom_identity": atom_identity,
             "passage_content_hash": passage_hash,
         }
+        if passage_ordinal is not None:
+            if passage_ordinal < 0:
+                raise ValueError("passage_ordinal must be non-negative")
+            payload = {
+                **payload,
+                "identity_schema": "qrel-target.corpus-passage.v1",
+                "passage_ordinal": passage_ordinal,
+            }
     else:
+        if passage_ordinal is not None:
+            raise ValueError("memory identity cannot carry a passage ordinal")
         if not memory_id.strip() or not str(correction_revision_identity or "").strip():
             raise ValueError("memory identity requires memory and correction identities")
         payload = {

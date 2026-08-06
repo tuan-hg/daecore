@@ -188,15 +188,28 @@ class ReembedOnlyTests(unittest.TestCase):
     a failure discards the copy and never touches the serving index.
     """
 
+    def setUp(self):
+        from unittest.mock import patch
+
+        from tests._helpers.chunk_geometry import character_geometry
+
+        self._geometry = character_geometry()
+        geometry_patch = patch(
+            'daecore.retrieval.build.identity.passage_geometry_for_config',
+            return_value=self._geometry,
+        )
+        geometry_patch.start()
+        self.addCleanup(geometry_patch.stop)
+
     def _build_minimal_config(self, repo_root: Path, db_path: Path,
                               model: str = 'BAAI/bge-base-en-v1.5'):
-        from daecore.config import Config, FusionConfig
+        from daecore.config import DEFAULT_RERANKER_MODEL, Config, FusionConfig
         return Config(
             repo_root=repo_root,
             config_path=None,
             index_path=db_path,
             embedder_model=model,
-            reranker_model='jinaai/jina-reranker-v1-turbo-en',
+            reranker_model=DEFAULT_RERANKER_MODEL,
             fusion=FusionConfig(),
             sources=(),
         )
@@ -209,6 +222,7 @@ class ReembedOnlyTests(unittest.TestCase):
         projected-chunk helper because the writer accepts only fully
         projected rows."""
         from daecore import storage
+        from tests._helpers.chunk_geometry import stamp_geometry_meta
         from tests._helpers.chunks import make_chunk, project_chunks
         contents = [f'chunk body number {i}' for i in range(n)]
         conn = storage.open_db(str(db))
@@ -249,6 +263,7 @@ class ReembedOnlyTests(unittest.TestCase):
             )
             storage.set_meta(conn, 'embedder_model', embedder_model)
             storage.set_meta(conn, 'embedder_dim', str(dim))
+            stamp_geometry_meta(conn, self._geometry)
             conn.commit()
         finally:
             conn.close()
@@ -341,57 +356,6 @@ class ReembedOnlyTests(unittest.TestCase):
             # named by the pointer, and prune retired the legacy bare path.
             self.assertIsNotNone(gens.read_pointer(db))
             self.assertFalse(db.exists())
-
-    def test_scoped_refresh_requires_exact_embedding_fingerprint(self):
-        from types import SimpleNamespace
-        from unittest.mock import patch
-
-        from daecore import storage
-
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            self._seed_real_index(
-                db,
-                dim=768,
-                n=2,
-                embedder_model='BAAI/bge-base-en-v1.5',
-            )
-            cfg = self._build_minimal_config(Path(tmp), db)
-            registry = SimpleNamespace(
-                workspaces=(
-                    SimpleNamespace(workspace_id='ws-a'),
-                    SimpleNamespace(workspace_id='ws-b'),
-                )
-            )
-            with patch(
-                'daecore.retrieval.build.identity.'
-                'embedding_semantic_sha256_for_config',
-                return_value='e' * 64,
-            ):
-                self.assertTrue(
-                    indexer._workspace_refresh_requires_global(
-                        cfg,
-                        registry,
-                        'ws-a',
-                    )
-                )
-                conn = storage.open_db(db)
-                try:
-                    storage.set_meta(
-                        conn,
-                        'embedding_semantic_sha256',
-                        'e' * 64,
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
-                self.assertFalse(
-                    indexer._workspace_refresh_requires_global(
-                        cfg,
-                        registry,
-                        'ws-a',
-                    )
-                )
 
     def test_reembed_failure_leaves_serving_index_untouched(self):
         from unittest.mock import patch

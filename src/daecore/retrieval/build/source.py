@@ -61,6 +61,7 @@ def iter_workspace_chunk_windows(
     enrich: bool,
     max_groups: int,
     projector=None,
+    geometry=None,
     on_parsed=None,
 ):
     """Parse the frozen source plan one file at a time."""
@@ -88,9 +89,11 @@ def iter_workspace_chunk_windows(
                 if is_auto:
                     chunks = ix._scan_and_filter_auto_chunks(chunks)
                 if enrich:
-                    chunks = ix._enrich_chunks_after_parse(
-                        config, chunks, full_corpus=False
-                    )
+                    chunks = ix._enrich_chunks_after_parse(config, chunks, full_corpus=False)
+                if on_parsed is not None:
+                    on_parsed(source, path, outcome, chunks)
+                if geometry is not None:
+                    chunks = geometry.canonicalize(chunks)
                 if projector is not None:
                     workspace_id = str(getattr(config, "workspace_id", "") or "")
                     if not workspace_id:
@@ -98,8 +101,6 @@ def iter_workspace_chunk_windows(
                     for chunk in chunks:
                         chunk["workspace_id"] = workspace_id
                     projector.project_source(chunks, source)
-                if on_parsed is not None:
-                    on_parsed(source, path, outcome, chunks)
                 yield from logical_windows(chunks, max_groups=max_groups)
 
 

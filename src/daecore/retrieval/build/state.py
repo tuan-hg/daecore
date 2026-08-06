@@ -7,6 +7,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from itertools import chain
 
 from daecore.retrieval.build.contract import (
     BUILD_STATE_VERSION,
@@ -16,6 +17,7 @@ from daecore.retrieval.build.contract import (
     WorkspaceSourcePosture,
     _is_sha256,
 )
+from daecore.storage.schema import CHUNK_COLUMNS
 
 
 class BuildStateIntegrityError(ValueError):
@@ -149,7 +151,7 @@ _BUILD_PUBLICATION_COLUMNS = (
 
 
 FINALIZED_BUILD_RECEIPT_META = "resumable_build_receipt"
-_FINALIZED_BUILD_RECEIPT_VERSION = 1
+_FINALIZED_BUILD_RECEIPT_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -224,6 +226,10 @@ CREATE TABLE IF NOT EXISTS build_stages (
 );
 
 CREATE TABLE IF NOT EXISTS build_desired_chunks (
+    id TEXT PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS build_desired_chunk_parents (
     id TEXT PRIMARY KEY
 );
 
@@ -838,16 +844,22 @@ def clear_finalized_build_receipt(conn: sqlite3.Connection) -> None:
     )
 
 
-def _corpus_membership(conn: sqlite3.Connection) -> Iterable[str]:
-    return (
-        str(row[0])
-        for row in conn.execute(
-            "SELECT id FROM chunks WHERE memory_id IS NULL ORDER BY id"
-        )
+def corpus_membership(conn: sqlite3.Connection) -> Iterable[str]:
+    """Return the complete, collision-safe canonical row membership."""
+
+    chunks = (
+        f"chunk:{row[0]}"
+        for row in conn.execute("SELECT id FROM chunks WHERE memory_id IS NULL ORDER BY id")
     )
+    parents = (
+        f"parent:{row[0]}" for row in conn.execute("SELECT id FROM chunk_parents ORDER BY id")
+    )
+    return chain(chunks, parents)
 
 
-def _vector_membership(conn: sqlite3.Connection) -> Iterable[str]:
+def vector_membership(conn: sqlite3.Connection) -> Iterable[str]:
+    """Return searchable corpus ids with materialized dense vectors."""
+
     return (
         str(row[0])
         for row in conn.execute(
@@ -858,13 +870,58 @@ def _vector_membership(conn: sqlite3.Connection) -> Iterable[str]:
     )
 
 
+def _corpus_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
+    """Return ordered row identities bound to every persisted column value."""
+
+    columns = ", ".join(CHUNK_COLUMNS)
+    for table, prefix, predicate in (
+        ("chunks", "chunk", "WHERE memory_id IS NULL"),
+        ("chunk_parents", "parent", ""),
+    ):
+        rows = conn.execute(
+            f"SELECT {columns} FROM {table} {predicate} ORDER BY id"
+        )
+        for row in rows:
+            payload = json.dumps(
+                [row[column] for column in CHUNK_COLUMNS],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            yield f"{prefix}:{row['id']}\x00{payload}"
+
+
+def _vector_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
+    """Return ordered vector identities bound to the exact float bytes."""
+
+    for row in conn.execute(
+        "SELECT chunks.id, vec_chunks.embedding FROM chunks "
+        "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+        "WHERE chunks.memory_id IS NULL ORDER BY chunks.id"
+    ):
+        digest = hashlib.sha256(bytes(row[1])).hexdigest()
+        yield f"{row[0]}\x00{digest}"
+
+
+def _verify_fts_integrity(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute(
+            "INSERT INTO chunks_fts(chunks_fts, rank) VALUES('integrity-check', 1)"
+        )
+    except Exception as exc:
+        raise BuildStateIntegrityError(
+            "candidate FTS payload does not match candidate rows"
+        ) from exc
+
+
 def verify_finalized_build_receipt(
     conn: sqlite3.Connection,
     receipt: FinalizedBuildReceipt,
 ) -> None:
-    rows_count, rows_sha256 = _ordered_unique_membership(_corpus_membership(conn))
+    rows_count, rows_sha256 = _ordered_unique_membership(
+        _corpus_payload_membership(conn)
+    )
     vectors_count, vectors_sha256 = _ordered_unique_membership(
-        _vector_membership(conn)
+        _vector_payload_membership(conn)
     )
     if (rows_count, rows_sha256) != (receipt.rows_count, receipt.rows_sha256):
         raise BuildStateIntegrityError(
@@ -877,6 +934,7 @@ def verify_finalized_build_receipt(
         raise BuildStateIntegrityError(
             "finalized build receipt does not match candidate vectors"
         )
+    _verify_fts_integrity(conn)
 
 
 def restore_finalized_build_state(
@@ -906,14 +964,14 @@ def restore_finalized_build_state(
     complete_stage(
         conn,
         stage="rows",
-        item_ids=_corpus_membership(conn),
+        item_ids=corpus_membership(conn),
         completed_at=receipt.started_at,
         ordered_unique=True,
     )
     complete_stage(
         conn,
         stage="embed",
-        item_ids=_vector_membership(conn),
+        item_ids=vector_membership(conn),
         completed_at=receipt.started_at,
         ordered_unique=True,
     )
@@ -931,16 +989,35 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
     rows = read_stage(conn, "rows")
     vectors = read_stage(conn, "embed")
     assert rows is not None and vectors is not None
+    verify_stage_membership(
+        conn,
+        stage="rows",
+        actual_item_ids=corpus_membership(conn),
+        ordered_unique=True,
+    )
+    verify_stage_membership(
+        conn,
+        stage="embed",
+        actual_item_ids=vector_membership(conn),
+        ordered_unique=True,
+    )
+    rows_count, rows_sha256 = _ordered_unique_membership(
+        _corpus_payload_membership(conn)
+    )
+    vectors_count, vectors_sha256 = _ordered_unique_membership(
+        _vector_payload_membership(conn)
+    )
+    _verify_fts_integrity(conn)
     receipt = FinalizedBuildReceipt(
         version=_FINALIZED_BUILD_RECEIPT_VERSION,
         build_id=manifest.build_id,
         semantic_contract_sha256=manifest.semantic_contract_sha256,
         source_revision_sha256=manifest.source_revision_sha256,
         started_at=manifest.started_at,
-        rows_count=rows.item_count,
-        rows_sha256=rows.membership_sha256,
-        vectors_count=vectors.item_count,
-        vectors_sha256=vectors.membership_sha256,
+        rows_count=rows_count,
+        rows_sha256=rows_sha256,
+        vectors_count=vectors_count,
+        vectors_sha256=vectors_sha256,
     )
     conn.execute(
         "INSERT INTO daecore_meta(key, value) VALUES (?, ?) "
@@ -953,6 +1030,7 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
     # generation's incomplete publication state.
     for table in (
         "build_desired_chunks",
+        "build_desired_chunk_parents",
         "build_workspace_postures",
         "build_sources",
         "build_stages",
@@ -978,14 +1056,14 @@ def reseal_stages_from_corpus(
     complete_stage(
         conn,
         stage="rows",
-        item_ids=_corpus_membership(conn),
+        item_ids=corpus_membership(conn),
         completed_at=completed_at,
         ordered_unique=True,
     )
     complete_stage(
         conn,
         stage="embed",
-        item_ids=_vector_membership(conn),
+        item_ids=vector_membership(conn),
         completed_at=completed_at,
         ordered_unique=True,
     )
@@ -1054,6 +1132,7 @@ def rebase_source_revision(
     """Replace source membership while retaining semantic artifacts."""
     conn.execute("DELETE FROM build_stages")
     conn.execute("DELETE FROM build_desired_chunks")
+    conn.execute("DELETE FROM build_desired_chunk_parents")
     conn.execute("DELETE FROM build_sources")
     conn.execute("DELETE FROM build_workspace_postures")
     _insert_sources(conn, source_revision)
@@ -1079,6 +1158,7 @@ __all__ = [
     "clear_event_hints",
     "clear_finalized_build_receipt",
     "complete_stage",
+    "corpus_membership",
     "count_event_hints",
     "finalize_build_state",
     "initialize_build_state",
@@ -1099,4 +1179,5 @@ __all__ = [
     "restore_finalized_build_state",
     "verify_finalized_build_receipt",
     "verify_stage_membership",
+    "vector_membership",
 ]

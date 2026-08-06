@@ -150,7 +150,6 @@ class BuildResultsTests(unittest.TestCase):
         out = self.s._build_results(rowids, scores, top_k=10, dense_threshold=None)
         self.assertEqual(len(out), 3)
 
-
 class OciRankIntegrationTests(unittest.TestCase):
     """Coordinate-conditioned ranking hooks `_build_results` — the single
     funnel all hybrid paths flow through. The reorder runs on the FULL

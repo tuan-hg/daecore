@@ -218,6 +218,11 @@ DENSE_POOL_TRUNCATED = 'dense_pool_truncated'
 # any supported build compiles with, so the batch size never has to track it.
 _FETCH_ROWS_BATCH = 900
 
+# One bounded retry can recover a sibling-crowded head without turning one
+# query into repeated corpus-deep retrieval. Result budgets remain caps, not a
+# promise to scan until every requested parent slot is filled.
+_PARENT_DEDUPE_RETRY_FACTOR = 8
+
 _WH_WORDS = ("what", "why", "how", "where", "when", "who", "which")
 
 # Query-shape classification for the rerank gate. Cross-encoder LoRA was
@@ -1238,9 +1243,9 @@ class SemanticSearcher:
 
     def _rerank(self, query_text, candidate_rowids, top_k=None):
         # Honor DAECORE_DISABLE_RERANKER to skip the rerank step at query
-        # time without rebuilding. The rerank model isn't part of the
-        # index signature (rerank is purely a reordering of fused
-        # candidates), so toggling this is safe across runs.
+        # time without rebuilding. Model weights and serving realization are
+        # query-time concerns; only a registered tokenizer or passage-envelope
+        # change affects the persisted chunk-geometry signature.
         if envconf.get('DAECORE_DISABLE_RERANKER'):
             return candidate_rowids
         self._init_reranker()
@@ -1249,12 +1254,10 @@ class SemanticSearcher:
         cap, skip = self._rerank_cap(query_text, top_k)
         if skip:
             return candidate_rowids
-        if cap and len(candidate_rowids) > cap:
-            head = candidate_rowids[:cap]
-            tail = candidate_rowids[cap:]
-        else:
-            head = list(candidate_rowids)
-            tail = []
+        head, tail = self._partition_parent_head(
+            candidate_rowids,
+            limit=cap or len(candidate_rowids),
+        )
         scores_by_rowid, _chunk_ids = self._score_passages(query_text, head)
         if not scores_by_rowid:
             return candidate_rowids
@@ -1375,41 +1378,256 @@ class SemanticSearcher:
             # Descriptive columns degrade to None under a partial schema
             # (an interrupted migration): one missing column must not crash
             # result formatting after the query itself already degraded.
-            'source': self._row_get(row, 'source'),
-            'source_path': self._row_get(row, 'source_path'),
-            'section_path': self._row_get(row, 'section_path'),
-            'date': self._row_get(row, 'date'),
-            'type': self._row_get(row, 'type'),
-            'title': self._row_get(row, 'title'),
-            'content_type': self._row_get(row, 'content_type'),
-            'content_types': decode_content_types(self._row_get(row, 'content_types')),
-            'facet_confidence': self._row_get(row, 'facet_confidence'),
-            'facet_posteriors': decode_posteriors(self._row_get(row, 'facet_posteriors')),
-            'memory_id': self._row_get(row, 'memory_id'),
-            'qrel_target_id': self._row_get(row, 'qrel_target_id'),
-            'source_uid': self._row_get(row, 'source_uid'),
-            'revision_occurrence_id': self._row_get(row, 'revision_occurrence_id'),
-            'content_revision_id': self._row_get(row, 'content_revision_id'),
-            'content_blob_id': self._row_get(row, 'content_blob_id'),
-            'atom_identity': self._row_get(row, 'atom_identity'),
-            'passage_content_hash': self._row_get(row, 'passage_content_hash'),
-            'correction_revision_identity': self._row_get(
-                row, 'correction_revision_identity'
-            ),
-            'workspace_id': self._row_get(row, 'workspace_id'),
-            'origin': origin,
-            'origin_subtype': origin_subtype,
-            'standing': row_standing,
-            'governance': row_governance,
-            'corpus_state': self._row_get(row, 'corpus_state'),
-            'attention': self._row_get(row, 'attention'),
-            'overload': metadata.get('overload') is True,
-            'zone': self._row_get(row, 'zone'),
-            'valid_at': self._row_get(row, 'valid_at'),
-            'invalid_at': self._row_get(row, 'invalid_at'),
-            'corpus_date': self._row_get(row, 'corpus_date'),
-            'score': round(float(score), 4) if score is not None else None,
+            "source": self._row_get(row, "source"),
+            "source_path": self._row_get(row, "source_path"),
+            "section_path": self._row_get(row, "section_path"),
+            "date": self._row_get(row, "date"),
+            "type": self._row_get(row, "type"),
+            "title": self._row_get(row, "title"),
+            "content_type": self._row_get(row, "content_type"),
+            "content_types": decode_content_types(self._row_get(row, "content_types")),
+            "facet_confidence": self._row_get(row, "facet_confidence"),
+            "facet_posteriors": decode_posteriors(self._row_get(row, "facet_posteriors")),
+            "memory_id": self._row_get(row, "memory_id"),
+            "qrel_target_id": self._row_get(row, "qrel_target_id"),
+            "source_uid": self._row_get(row, "source_uid"),
+            "revision_occurrence_id": self._row_get(row, "revision_occurrence_id"),
+            "content_revision_id": self._row_get(row, "content_revision_id"),
+            "content_blob_id": self._row_get(row, "content_blob_id"),
+            "atom_identity": self._row_get(row, "atom_identity"),
+            "passage_content_hash": self._row_get(row, "passage_content_hash"),
+            "geometry_version": self._row_get(row, "geometry_version"),
+            "parent_id": self._row_get(row, "parent_id"),
+            "parent_qrel_target_id": self._row_get(row, "parent_qrel_target_id"),
+            "passage_ordinal": self._row_get(row, "passage_ordinal"),
+            "passage_count": self._row_get(row, "passage_count"),
+            "parent_excerpt": None,
+            "correction_revision_identity": self._row_get(row, "correction_revision_identity"),
+            "workspace_id": self._row_get(row, "workspace_id"),
+            "origin": origin,
+            "origin_subtype": origin_subtype,
+            "standing": row_standing,
+            "governance": row_governance,
+            "corpus_state": self._row_get(row, "corpus_state"),
+            "attention": self._row_get(row, "attention"),
+            "overload": metadata.get("overload") is True,
+            "zone": self._row_get(row, "zone"),
+            "valid_at": self._row_get(row, "valid_at"),
+            "invalid_at": self._row_get(row, "invalid_at"),
+            "corpus_date": self._row_get(row, "corpus_date"),
+            "score": round(float(score), 4) if score is not None else None,
         }
+
+    def _attach_parent_context(self, results):
+        """Attach a bounded, occurrence-safe excerpt from retained parents."""
+
+        conn = getattr(self, "conn", None)
+        if conn is None or not results:
+            return results
+        parent_ids = sorted(
+            {
+                str(result.get("parent_id"))
+                for result in results
+                if result.get("parent_id") and result.get("parent_id") != result.get("chunk_id")
+            }
+        )
+        if not parent_ids:
+            return results
+        by_id = {}
+        for start in range(0, len(parent_ids), _FETCH_ROWS_BATCH):
+            batch = parent_ids[start : start + _FETCH_ROWS_BATCH]
+            placeholders = ",".join("?" * len(batch))
+            try:
+                rows = conn.execute(
+                    f"SELECT id, content FROM chunk_parents WHERE id IN ({placeholders})",
+                    tuple(batch),
+                ).fetchall()
+            except DB_OPERATIONAL_ERRORS as exc:
+                if not _is_schema_shape_fault(exc):
+                    raise
+                _degrade_note(self, str(exc))
+                return results
+            by_id.update({str(row["id"]): row["content"] for row in rows})
+        for result in results:
+            parent = by_id.get(str(result.get("parent_id") or ""))
+            passage = str(result.get("text") or result.get("content") or "")
+            result["parent_excerpt"] = self._bounded_parent_excerpt(parent, passage)
+        return results
+
+    @staticmethod
+    def _rendered_passage_anchors(passage: str) -> list[str]:
+        """Return literal source fragments from a structurally rendered child."""
+
+        lines = passage.splitlines()
+        table_marker = next(
+            (
+                index
+                for index, line in enumerate(lines)
+                if line.strip().startswith("<!-- table segment ")
+            ),
+            None,
+        )
+        fence_marker = next(
+            (
+                index
+                for index, line in enumerate(lines)
+                if line.strip().startswith("<!-- fence segment ")
+            ),
+            None,
+        )
+        if table_marker is not None:
+            lines = lines[table_marker + 1 :]
+        elif fence_marker is not None:
+            payload = lines[fence_marker + 2 : -1]
+            lines = payload or lines[fence_marker + 1 :]
+        elif lines:
+            first = lines[0].strip().casefold()
+            tail = first.rsplit(" ", 1)[-1]
+            if (
+                first.startswith(("table ", "fence "))
+                and " segment " in first
+                and "/" in tail
+            ):
+                lines = lines[1:]
+
+        candidates: list[str] = []
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or (
+                stripped.startswith("<!--") and stripped.endswith("-->")
+            ):
+                continue
+            candidates.append(stripped)
+            if stripped.startswith("|") and stripped.endswith("|"):
+                candidates.extend(
+                    cell.strip().replace("\\|", "|")
+                    for cell in stripped[1:-1].split("|")
+                    if cell.strip()
+                )
+        return sorted(set(candidates), key=len, reverse=True)[:32]
+
+    @staticmethod
+    def _bounded_parent_excerpt(parent, passage: str, *, limit: int = 500) -> str | None:
+        """Center on one unambiguous child; never guess between repeats."""
+
+        if not isinstance(parent, str) or not parent or not passage:
+            return None
+        offset = parent.find(passage)
+        if offset >= 0 and parent.find(passage, offset + 1) >= 0:
+            return passage[:limit]
+        match_length = len(passage)
+        if offset < 0:
+            for anchor in SemanticSearcher._rendered_passage_anchors(passage):
+                anchor_offset = parent.find(anchor)
+                if (
+                    anchor_offset >= 0
+                    and parent.find(anchor, anchor_offset + 1) < 0
+                ):
+                    offset = anchor_offset
+                    match_length = len(anchor)
+                    break
+            else:
+                return passage[:limit]
+        if match_length >= limit and match_length == len(passage):
+            return passage[:limit]
+        context = max(0, limit - match_length)
+        start = max(0, offset - context // 2)
+        start = min(start, max(0, len(parent) - limit))
+        return parent[start : start + limit]
+
+    def _dedupe_ranked_rowids(self, rowids, *, limit: int):
+        """Select bounded ranked rowids with at most one child per parent."""
+
+        if limit < 1 or not rowids:
+            return []
+        conn = getattr(self, "conn", None)
+        if conn is None or not callable(getattr(conn, "execute", None)):
+            return list(rowids[:limit])
+        selected = []
+        seen: set[str] = set()
+        batch_size = min(_FETCH_ROWS_BATCH, max(limit * 5, 50))
+        for start in range(0, len(rowids), batch_size):
+            batch = [int(rowid) for rowid in rowids[start : start + batch_size]]
+            placeholders = ",".join("?" * len(batch))
+            try:
+                rows = conn.execute(
+                    f"SELECT rowid, parent_id FROM chunks WHERE rowid IN ({placeholders})",
+                    tuple(batch),
+                ).fetchall()
+            except DB_OPERATIONAL_ERRORS as exc:
+                if not _is_schema_shape_fault(exc):
+                    raise
+                _degrade_note(self, str(exc))
+                return list(rowids[:limit])
+            parents = {int(row["rowid"]): str(row["parent_id"] or row["rowid"]) for row in rows}
+            for rowid in batch:
+                parent_id = parents.get(rowid, str(rowid))
+                if parent_id in seen:
+                    continue
+                seen.add(parent_id)
+                selected.append(rowid)
+                if len(selected) >= limit:
+                    return selected
+        return selected
+
+    def _partition_parent_head(self, rowids, *, limit: int):
+        """Return one bounded representative per parent plus every other row.
+
+        The parent-distinct head is the only part sent to the cross-encoder.
+        The untouched remainder is still delivered to ``_build_results`` so a
+        later sibling can survive a channel-specific dense threshold when the
+        first representative cannot.
+        """
+
+        head = self._dedupe_ranked_rowids(rowids, limit=limit)
+        head_ids = set(head)
+        return head, [rowid for rowid in rowids if rowid not in head_ids]
+
+    @staticmethod
+    def _merge_channel_candidates(
+        shared_order,
+        channel_orders,
+        dense_score_by_rowid,
+    ):
+        """Merge channel candidates without using channel iteration order.
+
+        The bounded shared fusion basis remains authoritative. Candidates
+        deeper than that basis are ordered by the only comparable signal still
+        available across channels: dense cosine. BM25-only ties use their best
+        within-channel rank and rowid for deterministic output.
+        """
+
+        candidates = {
+            int(rowid)
+            for order in channel_orders.values()
+            for rowid in order
+        }
+        head = []
+        seen = set()
+        for rowid in shared_order:
+            rowid = int(rowid)
+            if rowid in candidates and rowid not in seen:
+                head.append(rowid)
+                seen.add(rowid)
+
+        best_channel_rank: dict[int, int] = {}
+        for order in channel_orders.values():
+            for rank, rowid in enumerate(order):
+                rowid = int(rowid)
+                best_channel_rank[rowid] = min(
+                    rank,
+                    best_channel_rank.get(rowid, rank),
+                )
+        tail = sorted(
+            candidates - seen,
+            key=lambda rowid: (
+                rowid not in dense_score_by_rowid,
+                -float(dense_score_by_rowid.get(rowid, 0.0)),
+                best_channel_rank.get(rowid, len(candidates)),
+                rowid,
+            ),
+        )
+        return [*head, *tail]
 
     @staticmethod
     def _filter_pairs_by_allowed(pairs, allowed_rowids):
@@ -1621,16 +1839,21 @@ class SemanticSearcher:
             return True
 
         results = []
+        seen_parents: set[str] = set()
         for index, row in enumerate(rows):
             score = dense_score_by_rowid.get(int(row['rowid']))
             if _cut(row, score):
                 continue
+            parent_id = str(self._row_get(row, "parent_id") or row["id"])
+            if parent_id in seen_parents:
+                continue
+            seen_parents.add(parent_id)
             result = self._to_result(row, score=score)
             if oci_layers is not None:
                 result['oci'] = oci_layers[index]
             results.append(result)
             if len(results) >= top_k:
-                return results
+                return self._attach_parent_context(results)
         # Tail beyond the OCI window: incoming (fused) order, no coordinate
         # promotion. Only fetched when the ranked head underfills top_k after
         # the dense-threshold filter (oci_limit >= 2*top_k makes this rare).
@@ -1638,10 +1861,14 @@ class SemanticSearcher:
             score = dense_score_by_rowid.get(int(row['rowid']))
             if _cut(row, score):
                 continue
+            parent_id = str(self._row_get(row, "parent_id") or row["id"])
+            if parent_id in seen_parents:
+                continue
+            seen_parents.add(parent_id)
             results.append(self._to_result(row, score=score))
             if len(results) >= top_k:
                 break
-        return results
+        return self._attach_parent_context(results)
 
     # ------------------------------------------------------------------
     # Public search
@@ -1684,6 +1911,8 @@ class SemanticSearcher:
         allowed_rowids = (
             self._rowids_for_source(source_filter) if source_filter else None
         )
+        if allowed_rowids is not None and not allowed_rowids:
+            return SearchResults()
 
         # Pool sizing:
         #   - No source filter: oversample 5x or 50, whichever larger.
@@ -1691,36 +1920,49 @@ class SemanticSearcher:
         #     in-source matches that other sources displaced from a
         #     too-small window.
         if allowed_rowids is None:
-            pool_size = max(max_results * 5, 50)
+            pool_size = min(self.chunk_count, max(max_results * 5, 50))
         else:
             pool_size = self.chunk_count
-        pool = self._dense_retrieve(query_embedding, top_n=pool_size)
-        if not pool:
-            return self._maybe_adaptive_expand(
-                SearchResults(),
-                kind="search",
-                query_text=query_text,
-                query_embedding=query_embedding,
-                source_filter=source_filter,
-                original_top_k=max_results,
-                already_expanded=_already_expanded,
-                expand_if_weak=expand_if_weak,
-                threshold=threshold,
-            )
-
+        retry_ceiling = min(
+            self.chunk_count,
+            max(pool_size * 2, max_results * _PARENT_DEDUPE_RETRY_FACTOR),
+        )
         kept_rowids = []
         scores_by_rowid = {}
-        for rowid, sim in pool:
-            if sim < threshold:
-                continue
-            if allowed_rowids is not None and rowid not in allowed_rowids:
-                continue
-            kept_rowids.append(rowid)
-            scores_by_rowid[rowid] = sim
-            if len(kept_rowids) >= max_results:
-                # Enough survivors were found; no need to keep
-                # walking the pool.
+        while True:
+            pool = self._dense_retrieve(query_embedding, top_n=pool_size)
+            if not pool:
                 break
+            candidate_rowids = []
+            candidate_scores = {}
+            for rowid, sim in pool:
+                if sim < threshold:
+                    continue
+                if allowed_rowids is not None and rowid not in allowed_rowids:
+                    continue
+                candidate_rowids.append(rowid)
+                candidate_scores[rowid] = sim
+
+            distinct_rowids = self._dedupe_ranked_rowids(
+                candidate_rowids,
+                limit=max_results,
+            )
+            if len(distinct_rowids) >= len(kept_rowids):
+                kept_rowids = distinct_rowids
+                scores_by_rowid = {
+                    rowid: candidate_scores[rowid] for rowid in distinct_rowids
+                }
+            # Passage siblings can occupy most of a narrow dense head. Widen
+            # once when the head ends above threshold and still cannot fill the
+            # requested number of distinct canonical parents.
+            if (
+                allowed_rowids is not None
+                or len(distinct_rowids) >= max_results
+                or pool_size >= retry_ceiling
+                or pool[-1][1] < threshold
+            ):
+                break
+            pool_size = retry_ceiling
 
         if not kept_rowids:
             return self._maybe_adaptive_expand(
@@ -1736,10 +1978,11 @@ class SemanticSearcher:
             )
 
         rows = self._fetch_rows(kept_rowids)
-        results = [self._to_result(r, score=scores_by_rowid[int(r['rowid'])]) for r in rows]
-        results.sort(key=lambda r: r['score'], reverse=True)
+        results = [self._to_result(r, score=scores_by_rowid[int(r["rowid"])]) for r in rows]
+        results.sort(key=lambda r: r["score"], reverse=True)
+        self._attach_parent_context(results)
         return self._maybe_adaptive_expand(
-            SearchResults(results[:max_results]),
+            SearchResults(results),
             kind="search",
             query_text=query_text,
             query_embedding=query_embedding,
@@ -1851,9 +2094,13 @@ class SemanticSearcher:
             for name, allowed_rowids in channel_rowids.items():
                 channel_dense = self._filter_pairs_by_allowed(dense_pairs, allowed_rowids)
                 channel_bm25 = self._filter_pairs_by_allowed(bm25_pairs, allowed_rowids)
-                if allowed_rowids is not None:
-                    channel_dense = channel_dense[:top_n]
-                    channel_bm25 = channel_bm25[:top_n]
+                # Keep passage siblings until channel-specific thresholds have
+                # run. Collapsing here lets an earlier weak sibling erase a
+                # later eligible one. The cross-encoder head and final results
+                # enforce parent diversity at their own, correctly ordered
+                # boundaries.
+                channel_dense = channel_dense[:top_n]
+                channel_bm25 = channel_bm25[:top_n]
                 if fusion == 'tm2c2':
                     variant_fused = self._tm2c2_fuse(
                         channel_dense, channel_bm25, alpha=alpha,
@@ -2079,9 +2326,7 @@ class SemanticSearcher:
             else self._rrf_fuse(shared_variant_rankings, k=rrf_k)
         )
         candidate_rowids = {
-            rid
-            for channel_fused in fused_by_channel.values()
-            for rid in channel_fused
+            rid for channel_fused in fused_by_channel.values() for rid in channel_fused
         }
         # One filtered pass over the corpus-sized shared order serves both
         # the admission order and the per-rowid hybrid ranks: dict insertion
@@ -2091,16 +2336,11 @@ class SemanticSearcher:
             for rank, rid in enumerate(shared_hybrid_order)
             if rid in candidate_rowids
         }
-        combined_fused = list(hybrid_rank_by_rowid)
-        # The shared rank basis is intentionally bounded. Preserve deeper
-        # admitted rows as an unscored tail without letting channel identity
-        # affect the ordinary top-50 head.
-        combined_seen = set(combined_fused)
-        for channel in channels:
-            for rid in fused_by_channel.get(channel.name, []):
-                if rid not in combined_seen:
-                    combined_fused.append(rid)
-                    combined_seen.add(rid)
+        combined_fused = self._merge_channel_candidates(
+            shared_hybrid_order,
+            fused_by_channel,
+            dense_score_by_rowid,
+        )
         hybrid_rank_by_chunk = {
             str(row['id']): hybrid_rank_by_rowid[int(row['rowid'])]
             for row in self._fetch_rows(list(hybrid_rank_by_rowid))
@@ -2135,8 +2375,10 @@ class SemanticSearcher:
             scored_window: list[int] = []
             unscored_tail = combined_fused
         else:
-            scored_window = combined_fused[:cap]
-            unscored_tail = combined_fused[cap:]
+            scored_window, unscored_tail = self._partition_parent_head(
+                combined_fused,
+                limit=cap,
+            )
 
         # THE single cross-encoder pass.
         scores_by_rowid: dict[int, float] | None = {}
@@ -2278,25 +2520,76 @@ class SemanticSearcher:
         # match — return early rather than retrieving the full corpus for nothing.
         if allowed_rowids is not None and len(allowed_rowids) == 0:
             return SearchResults()
-        retrieval_top_n = top_n if allowed_rowids is None else max(top_n, self.chunk_count)
-
-        (
-            _rankings,
-            _shared_rankings,
-            dense_score_by_rowid,
-            primary_dense_pairs,
-            primary_bm25_pairs,
-        ) = self._generate_candidates(
-            query_text, query_embedding,
-            channel_rowids={'default': allowed_rowids},
-            retrieval_top_n=retrieval_top_n,
-            top_n=top_n,
-            rrf_k=rrf_k,
-            fusion=fusion,
-            alpha=alpha,
-            query_variants=query_variants,
+        candidate_top_n = min(self.chunk_count, max(top_n, RERANK_MAX))
+        distinct_target = min(
+            self.chunk_count,
+            max(top_k, RERANK_MAX if rerank else top_k),
         )
-        variant_rankings = _rankings['default']
+        candidate_ceiling = min(
+            self.chunk_count,
+            max(
+                candidate_top_n * 2,
+                distinct_target * _PARENT_DEDUPE_RETRY_FACTOR,
+            ),
+        )
+        if allowed_rowids is not None:
+            # Filtering already makes retrieval corpus-deep. Ask for the
+            # bounded sibling head once instead of repeating the full scan.
+            candidate_top_n = candidate_ceiling
+        retrieval_top_n = (
+            candidate_top_n
+            if allowed_rowids is None
+            else self.chunk_count
+        )
+        fused = []
+        variant_rankings = []
+        dense_score_by_rowid = {}
+        primary_dense_pairs = []
+        primary_bm25_pairs = []
+        while True:
+            (
+                candidate_rankings,
+                _candidate_shared_rankings,
+                candidate_dense_scores,
+                candidate_dense_pairs,
+                candidate_bm25_pairs,
+            ) = self._generate_candidates(
+                query_text, query_embedding,
+                channel_rowids={'default': allowed_rowids},
+                retrieval_top_n=retrieval_top_n,
+                top_n=candidate_top_n,
+                rrf_k=rrf_k,
+                fusion=fusion,
+                alpha=alpha,
+                query_variants=query_variants,
+            )
+            candidate_variants = candidate_rankings['default']
+            candidate_fused = (
+                candidate_variants[0]
+                if len(candidate_variants) == 1
+                else self._rrf_fuse(candidate_variants, k=rrf_k)
+            )
+            if fused and not candidate_fused:
+                break
+            variant_rankings = candidate_variants
+            fused = candidate_fused
+            dense_score_by_rowid = candidate_dense_scores
+            primary_dense_pairs = candidate_dense_pairs
+            primary_bm25_pairs = candidate_bm25_pairs
+            if (
+                not fused
+                or len(
+                    self._dedupe_ranked_rowids(
+                        fused,
+                        limit=distinct_target,
+                    )
+                ) >= distinct_target
+                or candidate_top_n >= candidate_ceiling
+            ):
+                break
+            candidate_top_n = candidate_ceiling
+            if allowed_rowids is None:
+                retrieval_top_n = candidate_top_n
 
         if not variant_rankings:
             return self._maybe_adaptive_expand(
@@ -2325,11 +2618,6 @@ class SemanticSearcher:
                 },
             )
 
-        fused = (
-            variant_rankings[0]
-            if len(variant_rankings) == 1
-            else self._rrf_fuse(variant_rankings, k=rrf_k)
-        )
         if not fused:
             return self._maybe_adaptive_expand(
                 SearchResults(),

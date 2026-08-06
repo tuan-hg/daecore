@@ -15,29 +15,19 @@ from daecore.retrieval.build.contract import (
     SourceRevision,
     SourceSnapshotItem,
 )
-from daecore.retrieval.build.state import complete_stage, initialize_build_state
+from daecore.retrieval.build.state import (
+    complete_stage,
+    corpus_membership,
+    initialize_build_state,
+)
+from tests._helpers.build_contract import make_build_semantic_contract
 
 
 def _contract(*, parser_hash: str = "1" * 64) -> BuildSemanticContract:
-    return BuildSemanticContract(
-        build_state_version=2,
-        index_schema_version=str(storage.SCHEMA_VERSION),
-        resolved_config_sha256="0" * 64,
-        parser_contract_version=1,
-        facet_contract_version=1,
-        embedding_contract_version=1,
-        projection_contract_version=1,
+    return make_build_semantic_contract(
         parser_artifacts=(ArtifactDigest("parser", parser_hash),),
-        embedder_model="model",
-        embedder_dim=3,
-        embedder_max_seq=16,
         embedder_artifacts=(ArtifactDigest("model.onnx", "2" * 64),),
         tokenizer_artifacts=(ArtifactDigest("tokenizer.json", "3" * 64),),
-        classifier_version=None,
-        classifier_artifacts=(),
-        tau_version=None,
-        precision="float32-le",
-        encrypted_index=False,
     )
 
 
@@ -156,17 +146,11 @@ def test_candidate_assessment_rejects_completed_row_stage_with_missing_row(
     conn = storage.open_db(path)
     try:
         chunk = _staged_chunk()
-        chunk_id = storage.chunk_id(
-            chunk["content"],
-            chunk["source_path"],
-            None,
-            workspace_id="ws",
-        )
         storage.stage_chunk(conn, chunk=chunk, now_epoch=1)
         complete_stage(
             conn,
             stage="rows",
-            item_ids=[chunk_id],
+            item_ids=corpus_membership(conn),
             completed_at="2026-07-18T12:01:00Z",
         )
         conn.execute("DELETE FROM chunks_fts WHERE rowid IN (SELECT rowid FROM chunks)")
@@ -193,14 +177,11 @@ def test_candidate_assessment_rejects_completed_rows_with_missing_fts_entry(
     conn = storage.open_db(path)
     try:
         chunk = _staged_chunk()
-        chunk_id = storage.chunk_id(
-            chunk["content"], chunk["source_path"], None, workspace_id="ws"
-        )
         rowid = storage.stage_chunk(conn, chunk=chunk, now_epoch=1)
         complete_stage(
             conn,
             stage="rows",
-            item_ids=[chunk_id],
+            item_ids=corpus_membership(conn),
             completed_at="2026-07-18T12:01:00Z",
         )
         conn.execute("DELETE FROM chunks_fts WHERE rowid = ?", (rowid,))

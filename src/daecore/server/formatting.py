@@ -5,6 +5,8 @@ import html
 
 from daecore.agentic import format_evidence_line
 
+_CORPUS_EXCERPT_CHARS = 500
+
 
 def score_str(result: dict) -> str:
     score = result.get('score')
@@ -23,6 +25,16 @@ def wrap_excerpt(content: str, source_path: str | None) -> str:
     return f'<corpus-excerpt source="{src}">{safe}</corpus-excerpt>'
 
 
+def _corpus_result_excerpt(result: dict) -> str:
+    """Center a bounded parent excerpt on the passage that actually matched."""
+
+    passage = str(result.get("text") or "")
+    excerpt = result.get("parent_excerpt")
+    return str(excerpt if isinstance(excerpt, str) and excerpt else passage)[
+        :_CORPUS_EXCERPT_CHARS
+    ]
+
+
 def format_simple_results(label: str, results: list[dict]) -> list[str]:
     """Render facet-routed corpus results with visible attribution."""
     if not results:
@@ -32,8 +44,7 @@ def format_simple_results(label: str, results: list[dict]) -> list[str]:
         title = r.get('title') or r.get('section_path') or '?'
         score = score_str(r)
         parts.append(f"### [{score}] {title}")
-        snippet = r.get('text') or ''
-        parts.append(wrap_excerpt(snippet[:500], r.get('source_path')))
+        parts.append(wrap_excerpt(_corpus_result_excerpt(r), r.get('source_path')))
         suffix_bits = []
         if r.get('origin'):
             origin = str(r['origin'])

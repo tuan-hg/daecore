@@ -8,6 +8,7 @@ from daecore import storage
 from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
     complete_stage,
+    corpus_membership,
     read_stage,
     verify_stage_membership,
 )
@@ -23,24 +24,18 @@ def _now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
-def _corpus_membership(conn):
-    rows = conn.execute(
-        "SELECT id FROM chunks WHERE memory_id IS NULL ORDER BY id"
-    )
-    return (str(row[0]) for row in rows)
-
-
 def begin_row_staging(conn) -> bool:
     """Prepare a complete desired-membership walk; return false if already done."""
     if read_stage(conn, "rows") is not None:
         verify_stage_membership(
             conn,
             stage="rows",
-            actual_item_ids=_corpus_membership(conn),
+            actual_item_ids=corpus_membership(conn),
             ordered_unique=True,
         )
         return False
     conn.execute("DELETE FROM build_desired_chunks")
+    conn.execute("DELETE FROM build_desired_chunk_parents")
     conn.commit()
     return True
 
@@ -52,18 +47,20 @@ def stage_chunk_batch(
     now_epoch: int,
     checkpoint_cadence=None,
     ingestion_entries=(),
+    overflow_parents=(),
 ) -> RowStageMetrics:
     """Stage one bounded chunk batch with its desired-membership evidence."""
     unique: dict[str, dict] = {}
     for chunk in chunks:
-        chunk_id = storage.chunk_id(
-            chunk["content"],
-            chunk.get("source_path", ""),
-            chunk.get("section_path"),
-            workspace_id=chunk.get("workspace_id"),
-        )
+        chunk_id = storage.resolve_chunk_id(chunk)
         unique.setdefault(chunk_id, chunk)
-    if not unique:
+    unique_parents: dict[str, dict] = {}
+    for parent in overflow_parents:
+        parent_id = str(parent.get("id") or parent.get("parent_id") or "")
+        if not parent_id:
+            raise ValueError("overflow parent requires a stable parent id")
+        unique_parents.setdefault(parent_id, parent)
+    if not unique and not unique_parents:
         if ingestion_entries:
             raise ValueError(
                 "ingestion-only writes require stage_ingestion_entry_batch"
@@ -75,6 +72,17 @@ def stage_chunk_batch(
     conn.execute("BEGIN")
     try:
         storage.upsert_ingestion_entries(conn, tuple(ingestion_entries))
+        for parent_id, parent in unique_parents.items():
+            desired_insert = conn.execute(
+                "INSERT OR IGNORE INTO build_desired_chunk_parents(id) VALUES (?)",
+                (parent_id,),
+            )
+            if desired_insert.rowcount:
+                storage.stage_chunk_parent(
+                    conn,
+                    chunk=parent,
+                    now_epoch=now_epoch,
+                )
         for chunk_id, chunk in unique.items():
             desired_insert = conn.execute(
                 "INSERT OR IGNORE INTO build_desired_chunks(id) VALUES (?)",
@@ -164,6 +172,10 @@ def finalize_row_staging(
                 conn.execute("DELETE FROM chunks WHERE rowid = ?", (rowid,))
             removed += len(stale)
 
+        conn.execute(
+            "DELETE FROM chunk_parents WHERE id NOT IN (SELECT id FROM build_desired_chunk_parents)"
+        )
+
         missing = conn.execute(
             "SELECT id FROM build_desired_chunks "
             "EXCEPT SELECT id FROM chunks WHERE memory_id IS NULL"
@@ -172,18 +184,30 @@ def finalize_row_staging(
             "SELECT id FROM chunks WHERE memory_id IS NULL "
             "EXCEPT SELECT id FROM build_desired_chunks"
         ).fetchone()
-        if missing is not None or unexpected is not None:
+        missing_parent = conn.execute(
+            "SELECT id FROM build_desired_chunk_parents EXCEPT SELECT id FROM chunk_parents"
+        ).fetchone()
+        unexpected_parent = conn.execute(
+            "SELECT id FROM chunk_parents EXCEPT SELECT id FROM build_desired_chunk_parents"
+        ).fetchone()
+        if (
+            missing is not None
+            or unexpected is not None
+            or missing_parent is not None
+            or unexpected_parent is not None
+        ):
             raise BuildStateIntegrityError(
                 "staged corpus rows do not match the desired source membership"
             )
         complete_stage(
             conn,
             stage="rows",
-            item_ids=_corpus_membership(conn),
+            item_ids=corpus_membership(conn),
             completed_at=completed_at or _now(),
             ordered_unique=True,
         )
         conn.execute("DELETE FROM build_desired_chunks")
+        conn.execute("DELETE FROM build_desired_chunk_parents")
         conn.commit()
     except BaseException:
         conn.rollback()

@@ -14,6 +14,7 @@ from daecore.storage.schema import CHUNK_COLUMNS
 # are write times. Everything else on the current chunks schema must match.
 _VOLATILE_COLUMNS = frozenset({
     "qrel_target_id",
+    "parent_qrel_target_id",
     "revision_occurrence_id",
     "valid_at",
     "observed_at",
@@ -64,6 +65,13 @@ def assert_semantic_equivalent(
             expected,
             f"SELECT {columns} FROM chunks ORDER BY id",
         )
+        assert _rows(
+            actual,
+            f"SELECT {columns} FROM chunk_parents ORDER BY id",
+        ) == _rows(
+            expected,
+            f"SELECT {columns} FROM chunk_parents ORDER BY id",
+        )
 
         actual_vectors = _vectors(actual)
         expected_vectors = _vectors(expected)
@@ -86,6 +94,10 @@ def assert_semantic_equivalent(
             "embedder_fingerprint",
             "embedder_dim",
             "embedder_max_seq",
+            "chunking_contract_version",
+            "geometry_version",
+            "passage_counter_sha256",
+            "passage_total_tokens",
             "config_hash",
         ):
             assert storage.get_meta(actual, key) == storage.get_meta(expected, key)

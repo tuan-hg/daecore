@@ -303,6 +303,12 @@ def retrieve_memory_context(
 
 
 def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
+    text = str(
+        result.get('parent_excerpt')
+        or result.get('text')
+        or result.get('content')
+        or ''
+    )[:500]
     return {
         'channel': 'corpus',
         'chunk_id': result.get('chunk_id'),
@@ -313,7 +319,10 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
         'governance': result.get('governance'),
         'corpus_state': result.get('corpus_state'),
         'corpus_date': result.get('corpus_date'),
-        'text': result.get('text') or result.get('content') or '',
+        # Retrieval and reranking score the bounded child passage. The search
+        # layer may add one bounded, occurrence-safe parent excerpt, but never
+        # substitutes an unrelated parent prefix or an unbounded document.
+        'text': text,
         'source': result.get('source'),
         'source_path': result.get('source_path'),
         'section_path': result.get('section_path'),

@@ -8,6 +8,7 @@ contract; indexer/searcher/server all go through this module.
 
 Tables (production):
   chunks             — full text + metadata, primary table
+  chunk_parents      — retained canonical content for over-window passages
   chunks_fts         — FTS5 (BM25) external-content view of `chunks.content`
   vec_chunks         — sqlite-vec dense embeddings (rowid joins back to chunks)
   daecore_meta          — k/v config (embedder model id, dim, indexed_at, chunking,
@@ -16,11 +17,13 @@ Tables (production):
 Embedding dim is governed by `EMBED_DIM` below. `vec_chunks` is recreated at
 the chosen dim each time `init_schema()` runs.
 
-Stable chunk id:
+Stable fitting-chunk id:
   id = sha256(content + '\\x1f' + source_path + '\\x1f' + (section_path or ''))[:32]
 
-Stability matters: cache reuse keys on this id across re-index runs.
-Same text + same provenance == same id.
+Overflow parents and child passages receive geometry-issued identities that
+also bind the canonical atom and passage ordinal. Writers honor an issued
+``chunk['id']`` and use the fitting-chunk formula only for legacy/unprojected
+callers. Stability matters because cache reuse keys on these ids across builds.
 
 Schema version is bumped whenever the table layout changes. ``init_schema``
 creates only the current shape and refuses any populated non-current layout.
@@ -56,7 +59,9 @@ from daecore.storage.chunk_projection import (  # noqa: F401
     recreate_vec_chunks,
     refresh_chunk_projection,
     reset_corpus,
+    resolve_chunk_id,
     stage_chunk,
+    stage_chunk_parent,
     update_chunk_classifier_stamp,
     upsert_memory_chunk,
 )

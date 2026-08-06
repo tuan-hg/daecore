@@ -446,10 +446,10 @@ def _check_source_quality(config) -> DoctorFinding:
         # Oversized-blob arm: a chunk longer than MAX_SECTION_CHARS that carries
         # no split-suffix is an unsplit blob that truncates at the embedder
         # window. The `sections` / plaintext paths split via `_split_long_body`
-        # (section_path suffix `(part N/M)` / `part N/M` / `block N/M`), so this
-        # targets the bullet / jsonl paths, where one oversized bullet or record
-        # is NOT run through the splitter.
-        from daecore.parsers.builtin import MAX_SECTION_CHARS
+        # Split suffixes include parser parts/blocks plus token-geometry and
+        # residual-passage continuations. This targets extractors that emit one
+        # oversized bullet or record without any bounded continuation stamp.
+        from daecore.chunking.structural import MAX_SECTION_CHARS
         oversized: dict[tuple, int] = {}
         try:
             for ws_id, src_name, n_blob in cur.execute(
@@ -458,7 +458,9 @@ def _check_source_quality(config) -> DoctorFinding:
                 "AND length(content) > ? AND (section_path IS NULL OR ("
                 "section_path NOT LIKE '%(part %/%' "
                 "AND section_path NOT LIKE 'part %/%' "
-                "AND section_path NOT LIKE 'block %/%')) "
+                "AND section_path NOT LIKE 'block %/%' "
+                "AND section_path NOT LIKE '%(passage %/%' "
+                "AND section_path NOT LIKE '%(token geometry %/%')) "
                 "GROUP BY workspace_id, source",
                 (MAX_SECTION_CHARS,),
             ).fetchall():

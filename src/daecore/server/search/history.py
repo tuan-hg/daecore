@@ -164,24 +164,26 @@ def _recent_corpus_items(
     if allowed == set():
         return []
     predicate = (
-        "memory_id IS NULL AND invalid_at IS NULL AND served_to IS NULL "
-        "AND corpus_state = 'live' AND corpus_date IS NOT NULL"
+        "c.memory_id IS NULL AND c.invalid_at IS NULL AND c.served_to IS NULL "
+        "AND c.corpus_state = 'live' AND c.corpus_date IS NOT NULL"
     )
     params: list[object] = []
     if allowed is not None:
         placeholders = ','.join('?' for _ in allowed)
-        predicate += f" AND rowid IN ({placeholders})"
+        predicate += f" AND c.rowid IN ({placeholders})"
         params.extend(sorted(allowed))
     params.append(max_results)
     try:
         rows = conn.execute(
-            "SELECT id, source, source_path, content, corpus_date, origin, "
+            "SELECT id, source, source_path, canonical_content AS content, "
+            "corpus_date, origin, "
             "origin_subtype FROM ("
-            "SELECT id, source, source_path, content, corpus_date, origin, "
-            "origin_subtype, "
-            "ROW_NUMBER() OVER (PARTITION BY source_path "
-            "ORDER BY corpus_date DESC, id ASC) AS recency_rank "
-            "FROM chunks "
+            "SELECT c.id, c.source, c.source_path, "
+            "COALESCE(p.content, c.content) AS canonical_content, "
+            "c.corpus_date, c.origin, c.origin_subtype, "
+            "ROW_NUMBER() OVER (PARTITION BY c.source_path "
+            "ORDER BY c.corpus_date DESC, c.id ASC) AS recency_rank "
+            "FROM chunks AS c LEFT JOIN chunk_parents AS p ON p.id = c.parent_id "
             f"WHERE {predicate}"
             ") WHERE recency_rank = 1 "
             "ORDER BY corpus_date DESC, source_path ASC, id ASC LIMIT ?",
@@ -244,10 +246,12 @@ def _orientation_items_for_refs(
         )
         placeholders = ','.join('?' for _ in corpus_refs)
         rows = conn.execute(
-            "SELECT id, source, source_path, content, corpus_date, origin, "
-            "origin_subtype, rowid FROM chunks "
-            f"WHERE id IN ({placeholders}) AND memory_id IS NULL "
-            "AND invalid_at IS NULL AND served_to IS NULL",
+            "SELECT c.id, c.source, c.source_path, "
+            "COALESCE(p.content, c.content) AS content, c.corpus_date, c.origin, "
+            "c.origin_subtype, c.rowid FROM chunks AS c "
+            "LEFT JOIN chunk_parents AS p ON p.id = c.parent_id "
+            f"WHERE c.id IN ({placeholders}) AND c.memory_id IS NULL "
+            "AND c.invalid_at IS NULL AND c.served_to IS NULL",
             tuple(corpus_refs),
         ).fetchall()
         for row in rows:

@@ -1,0 +1,310 @@
+"""Selected token-true canonical and targeted parent/child geometry."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+from typing import Protocol
+
+from daecore.chunking.contract import (
+    BOUNDED_CANONICAL_SUFFIXES,
+    GEOMETRY_VERSION,
+)
+from daecore.chunking.identity import canonical_parent_id, passage_id
+from daecore.chunking.structural import split_long_body
+from daecore.storage.schema import passage_content_hash, stable_qrel_target_id
+
+_FRAMED_RECORD_SUFFIXES = frozenset({".csv", ".json", ".jsonl", ".ndjson"})
+
+
+class TotalTokenCounter(Protocol):
+    """Count one complete single-passage input, including its template."""
+
+    identity: str
+
+    def count_total(self, text: str) -> int: ...
+
+
+@dataclass(frozen=True)
+class PassageProjection:
+    """Searchable passages plus canonical rows retained only for overflow."""
+
+    passages: list[dict[str, object]]
+    overflow_parents: list[dict[str, object]]
+
+
+def _largest_fitting_prefix(
+    text: str,
+    *,
+    counter: TotalTokenCounter,
+    max_total_tokens: int,
+) -> int:
+    low = 1
+    high = len(text)
+    best = 0
+    while low <= high:
+        midpoint = (low + high) // 2
+        if counter.count_total(text[:midpoint]) <= max_total_tokens:
+            best = midpoint
+            low = midpoint + 1
+        else:
+            high = midpoint - 1
+    return best
+
+
+def _split_to_token_limit(
+    text: str,
+    *,
+    counter: TotalTokenCounter,
+    max_total_tokens: int,
+) -> list[str]:
+    if not text:
+        return []
+    parts: list[str] = []
+    remaining = text
+    while remaining:
+        if counter.count_total(remaining) <= max_total_tokens:
+            parts.append(remaining)
+            break
+        end = _largest_fitting_prefix(
+            remaining,
+            counter=counter,
+            max_total_tokens=max_total_tokens,
+        )
+        if end < 1:
+            raise ValueError("one character exceeds the passage token envelope")
+        parts.append(remaining[:end])
+        remaining = remaining[end:]
+    return parts
+
+
+def split_structured_text_to_char_limit(
+    text: str,
+    *,
+    max_chars: int,
+) -> list[str]:
+    """Split around semantic boundaries while retaining complete source coverage."""
+
+    if max_chars < 64:
+        raise ValueError("structured character budget must be at least 64")
+    return split_long_body(text, max_chars=max_chars)
+
+
+def split_structured_text_to_token_limit(
+    text: str,
+    *,
+    counter: TotalTokenCounter,
+    max_total_tokens: int,
+) -> list[str]:
+    """Fit structural passages to the exact single-passage token envelope."""
+
+    if not text or counter.count_total(text) <= max_total_tokens:
+        return [text] if text else []
+    initial_budget = _largest_fitting_prefix(
+        text,
+        counter=counter,
+        max_total_tokens=max_total_tokens,
+    )
+    if initial_budget < 64:
+        return _split_to_token_limit(
+            text,
+            counter=counter,
+            max_total_tokens=max_total_tokens,
+        )
+    budget = min(len(text) - 1, initial_budget)
+    for _attempt in range(24):
+        if budget < 64:
+            break
+        try:
+            parts = split_structured_text_to_char_limit(text, max_chars=budget)
+        except ValueError:
+            parts = []
+        if parts:
+            observed = [counter.count_total(part) for part in parts]
+            maximum = max(observed)
+            if maximum <= max_total_tokens:
+                return parts
+            budget = min(
+                budget - 16,
+                int(budget * max_total_tokens / maximum * 0.9),
+            )
+        else:
+            budget -= 16
+    raise ValueError(
+        "structured content cannot be framed inside the passage token envelope"
+    )
+
+
+def _is_fraction(value: str) -> bool:
+    numerator, separator, denominator = value.partition("/")
+    return bool(
+        separator
+        and numerator.isdigit()
+        and denominator.isdigit()
+        and int(numerator) > 0
+        and int(denominator) > 0
+    )
+
+
+def _is_detached_parser_frame(text: str) -> bool:
+    """Identify generated record labels that carry no source payload."""
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return False
+    for line in lines:
+        label, separator, value = line.partition(":")
+        if separator and label in {"record", "row"} and value.strip().isdigit():
+            continue
+        if separator and label == "segment" and _is_fraction(value.strip()):
+            continue
+        if separator and label == "columns" and value.strip():
+            continue
+        field, marker, fraction = line.rpartition(" segment ")
+        if marker and field.startswith("field ") and _is_fraction(fraction):
+            continue
+        return False
+    return True
+
+
+def _drop_detached_parser_frames(parts: list[str]) -> list[str]:
+    """Remove parser-generated labels detached from their bounded payload."""
+
+    payload_parts = [part for part in parts if not _is_detached_parser_frame(part)]
+    return payload_parts or parts
+
+
+class HybridChunkGeometry:
+    """Bound structured canonical chunks and project only residual overflows."""
+
+    def __init__(
+        self,
+        *,
+        counter: TotalTokenCounter,
+        max_total_tokens: int,
+    ) -> None:
+        if max_total_tokens < 1:
+            raise ValueError("max_total_tokens must be positive")
+        self.counter = counter
+        self.max_total_tokens = int(max_total_tokens)
+
+    def canonicalize(
+        self,
+        chunks: Sequence[Mapping[str, object]],
+    ) -> list[dict[str, object]]:
+        """Apply token-true canonical sizing only to registered data shapes."""
+
+        projected: list[dict[str, object]] = []
+        for source in chunks:
+            chunk = dict(source)
+            content = str(chunk.get("content") or "")
+            suffix = PurePosixPath(str(chunk.get("source_path") or "")).suffix.lower()
+            parts = (
+                split_structured_text_to_token_limit(
+                    content,
+                    counter=self.counter,
+                    max_total_tokens=self.max_total_tokens,
+                )
+                if suffix in BOUNDED_CANONICAL_SUFFIXES
+                else [content]
+            )
+            if suffix in _FRAMED_RECORD_SUFFIXES:
+                parts = _drop_detached_parser_frames(parts)
+            for ordinal, part in enumerate(parts, start=1):
+                row = dict(chunk)
+                row["content"] = part
+                if len(parts) > 1:
+                    base = str(chunk.get("section_path") or "chunk")
+                    row["section_path"] = f"{base} (token geometry {ordinal}/{len(parts)})"
+                projected.append(row)
+        return projected
+
+    def project(
+        self,
+        canonical_chunks: Sequence[Mapping[str, object]],
+    ) -> PassageProjection:
+        """Create searchable passages and retain only oversized parents."""
+
+        passages: list[dict[str, object]] = []
+        overflow_parents: list[dict[str, object]] = []
+        for source in canonical_chunks:
+            parent = dict(source)
+            content = str(parent.get("content") or "")
+            parent_section = str(parent.get("section_path") or "") or None
+            parent_hash = passage_content_hash(content)
+            parent_qrel = str(parent.get("qrel_target_id") or "")
+            parts = split_structured_text_to_token_limit(
+                content,
+                counter=self.counter,
+                max_total_tokens=self.max_total_tokens,
+            )
+            if not parts:
+                continue
+            parent_id = canonical_parent_id(
+                source_uid=str(parent["source_uid"]),
+                atom_identity=str(parent["atom_identity"]),
+                parent_content_hash=parent_hash,
+            )
+            if len(parts) > 1:
+                parent.update(
+                    id=parent_id,
+                    parent_id=parent_id,
+                    parent_content_hash=parent_hash,
+                    parent_qrel_target_id=parent_qrel,
+                    passage_count=len(parts),
+                    passage_ordinal=0,
+                    geometry_version=GEOMETRY_VERSION,
+                )
+                overflow_parents.append(parent)
+            for ordinal, part in enumerate(parts):
+                row = dict(parent)
+                section_path = parent_section
+                if len(parts) > 1:
+                    base = parent_section or "chunk"
+                    section_path = f"{base} (passage {ordinal + 1}/{len(parts)})"
+                content_hash = passage_content_hash(part)
+                row.update(
+                    id=(
+                        passage_id(
+                            parent_id=parent_id,
+                            passage_ordinal=ordinal,
+                            passage_content_hash=content_hash,
+                        )
+                        if len(parts) > 1
+                        else parent_id
+                    ),
+                    content=part,
+                    section_path=section_path,
+                    parent_id=parent_id,
+                    parent_content_hash=parent_hash,
+                    parent_qrel_target_id=parent_qrel,
+                    passage_content_hash=content_hash,
+                    passage_count=len(parts),
+                    passage_ordinal=ordinal,
+                    geometry_version=GEOMETRY_VERSION,
+                )
+                if len(parts) > 1:
+                    row["qrel_target_id"] = stable_qrel_target_id(
+                        source_uid=str(row["source_uid"]),
+                        revision_occurrence_id=str(row["revision_occurrence_id"]),
+                        atom_identity=str(row["atom_identity"]),
+                        passage_hash=content_hash,
+                        passage_ordinal=ordinal,
+                    )
+                passages.append(row)
+        return PassageProjection(
+            passages=passages,
+            overflow_parents=overflow_parents,
+        )
+
+
+__all__ = [
+    "BOUNDED_CANONICAL_SUFFIXES",
+    "GEOMETRY_VERSION",
+    "HybridChunkGeometry",
+    "PassageProjection",
+    "TotalTokenCounter",
+    "split_structured_text_to_char_limit",
+    "split_structured_text_to_token_limit",
+]

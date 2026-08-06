@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from daecore import storage
+from daecore.chunking import HybridChunkGeometry
+from daecore.retrieval.build.candidate import CandidateCompatibility, assess_candidate
+from daecore.retrieval.build.contract import SourceRevision, SourceSnapshotItem
+from daecore.retrieval.build.state import (
+    complete_stage,
+    corpus_membership,
+    finalize_build_state,
+    initialize_build_state,
+    read_finalized_build_receipt,
+    vector_membership,
+)
+from tests._helpers.build_contract import make_build_semantic_contract
+from tests._helpers.chunks import make_chunk, project_chunks
+
+
+@dataclass(frozen=True)
+class _CharacterCounter:
+    identity: str = "character-counter-v1"
+
+    @staticmethod
+    def count_total(text: str) -> int:
+        return len(text)
+
+
+def _contract():
+    return make_build_semantic_contract()
+
+
+def _revision() -> SourceRevision:
+    return SourceRevision.from_items([
+        SourceSnapshotItem(
+            workspace_id="ws",
+            source_name="docs",
+            normalized_path="docs/long.md",
+            content_sha256="5" * 64,
+        )
+    ])
+
+
+def _finalized_candidate(path: Path) -> tuple[str, int]:
+    conn = storage.open_db(path)
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        initialize_build_state(
+            conn,
+            contract=_contract(),
+            source_revision=_revision(),
+            build_id="build-1",
+            started_at="2026-08-05T00:00:00Z",
+        )
+        parent = make_chunk(
+            "parent content " * 80,
+            source="docs",
+            source_path="docs/long.md",
+            workspace_id="ws",
+        )
+        project_chunks([parent], source_name="docs")
+        projection = HybridChunkGeometry(
+            counter=_CharacterCounter(),
+            max_total_tokens=100,
+        ).project([parent])
+        retained = projection.overflow_parents[0]
+        storage.stage_chunk_parent(conn, chunk=retained, now_epoch=1)
+        for child in projection.passages:
+            storage.insert_chunk(
+                conn,
+                chunk=child,
+                embedding=[0.0, 0.0, 0.0],
+                now_epoch=1,
+            )
+        complete_stage(
+            conn,
+            stage="rows",
+            item_ids=corpus_membership(conn),
+            completed_at="2026-08-05T00:01:00Z",
+            ordered_unique=True,
+        )
+        complete_stage(
+            conn,
+            stage="embed",
+            item_ids=vector_membership(conn),
+            completed_at="2026-08-05T00:02:00Z",
+            ordered_unique=True,
+        )
+        finalize_build_state(conn)
+        conn.commit()
+        receipt = read_finalized_build_receipt(conn)
+        assert receipt is not None
+        assert receipt.build_id == "build-1"
+        assert conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'build_%'"
+        ).fetchone()[0] == 0
+        rowid = int(conn.execute("SELECT rowid FROM chunks ORDER BY id LIMIT 1").fetchone()[0])
+        return str(retained["id"]), rowid
+    finally:
+        conn.close()
+
+
+def _assessment(path: Path):
+    return assess_candidate(
+        path,
+        expected_contract=_contract(),
+        expected_source_revision=_revision(),
+    )
+
+
+def test_finalized_receipt_rejects_changed_parent_payload(tmp_path: Path) -> None:
+    path = tmp_path / "candidate.db"
+    parent_id, _rowid = _finalized_candidate(path)
+    conn = storage.open_db(path)
+    try:
+        conn.execute(
+            "UPDATE chunk_parents SET content = ? WHERE id = ?",
+            ("tampered parent", parent_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    assessment = _assessment(path)
+
+    assert assessment.compatibility is CandidateCompatibility.REJECT
+    assert "corpus rows" in assessment.reason
+
+
+def test_finalized_receipt_rejects_changed_vector_bytes(tmp_path: Path) -> None:
+    path = tmp_path / "candidate.db"
+    _parent_id, rowid = _finalized_candidate(path)
+    conn = storage.open_db(path)
+    try:
+        conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (rowid,))
+        storage.insert_chunk_vector(conn, rowid, [1.0, 0.0, 0.0])
+        conn.commit()
+    finally:
+        conn.close()
+
+    assessment = _assessment(path)
+
+    assert assessment.compatibility is CandidateCompatibility.REJECT
+    assert "vectors" in assessment.reason
+
+
+def test_finalized_receipt_rejects_changed_fts_payload(tmp_path: Path) -> None:
+    path = tmp_path / "candidate.db"
+    _parent_id, rowid = _finalized_candidate(path)
+    conn = storage.open_db(path)
+    try:
+        conn.execute("DELETE FROM chunks_fts WHERE rowid = ?", (rowid,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    assessment = _assessment(path)
+
+    assert assessment.compatibility is CandidateCompatibility.REJECT
+    assert "FTS" in assessment.reason

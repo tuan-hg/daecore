@@ -604,7 +604,7 @@ class ChunkFenceIntegrityTests(unittest.TestCase):
             calls += 1
             return real_atomic_spans(value)
 
-        with mock.patch.object(builtin, '_atomic_spans', side_effect=counted_atomic_spans):
+        with mock.patch('daecore.chunking.structural.atomic_spans', side_effect=counted_atomic_spans):
             chunks = builtin._split_long_body(body)
 
         self.assertTrue(chunks)
@@ -623,7 +623,7 @@ class ChunkFenceIntegrityTests(unittest.TestCase):
             calls += 1
             return real_atomic_spans(value)
 
-        with mock.patch.object(builtin, '_atomic_spans', side_effect=counted_atomic_spans):
+        with mock.patch('daecore.chunking.structural.atomic_spans', side_effect=counted_atomic_spans):
             chunks = builtin._split_long_body(body)
 
         self.assertTrue(chunks)

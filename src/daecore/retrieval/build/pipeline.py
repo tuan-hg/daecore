@@ -100,6 +100,12 @@ def _facet_cache_for_window(
     if not ids:
         return {}
     placeholders = ",".join("?" for _ in ids)
+    parent_hashes = [
+        str(group[0].get("passage_content_hash") or "")
+        for group in ix.group_logical_sections(chunks)
+    ]
+    parent_hashes = [value for value in parent_hashes if value]
+    parent_placeholders = ",".join("?" for _ in parent_hashes)
     out = {}
     # The serving generation supplies ordinary warm-cache hits. Candidate
     # rows are read second and win: they are the newest durable inference work
@@ -121,8 +127,45 @@ def _facet_cache_for_window(
             ).fetchall()
         except Exception:
             continue
+        fitting_rows = ()
+        parent_rows = ()
+        if parent_hashes:
+            try:
+                fitting_rows = source.execute(
+                    "SELECT id, content_types, facet_posteriors, classifier_version, "
+                    "tau_version, content, source_path, section_path, workspace_id "
+                    "FROM chunks WHERE classifier_version IS NOT NULL "
+                    "AND workspace_id = ? AND passage_count = 1 "
+                    f"AND parent_content_hash IN ({parent_placeholders})",
+                    (workspace_id, *parent_hashes),
+                ).fetchall()
+                parent_rows = source.execute(
+                    "SELECT id, content_types, facet_posteriors, classifier_version, "
+                    "tau_version, content, source_path, section_path, workspace_id "
+                    "FROM chunk_parents WHERE classifier_version IS NOT NULL "
+                    "AND workspace_id = ? "
+                    f"AND parent_content_hash IN ({parent_placeholders})",
+                    (workspace_id, *parent_hashes),
+                ).fetchall()
+            except Exception:
+                # Pre-parent generations can still supply ordinary chunk hits.
+                fitting_rows = ()
+                parent_rows = ()
         for row in rows:
             out[str(row[0])] = FacetStamps(
+                content_types=tuple(storage.decode_content_types(row[1])),
+                posteriors=storage.decode_posteriors(row[2]),
+                classifier_version=row[3],
+                tau_version=row[4],
+            )
+        for row in (*fitting_rows, *parent_rows):
+            key = storage.chunk_id(
+                row[5],
+                row[6] or "",
+                row[7],
+                workspace_id=row[8],
+            )
+            out[key] = FacetStamps(
                 content_types=tuple(storage.decode_content_types(row[1])),
                 posteriors=storage.decode_posteriors(row[2]),
                 classifier_version=row[3],
@@ -285,6 +328,7 @@ def run_candidate_pipeline(
     classifier=None,
     metrics: BuildMetrics | None = None,
     decision=None,
+    geometry,
     reuse_inference_artifacts: bool = True,
 ) -> dict:
     """Build or resume one candidate without publishing its generation.
@@ -443,6 +487,7 @@ def run_candidate_pipeline(
                         enrich=True,
                         max_groups=FACET_WINDOW_GROUPS,
                         projector=projector,
+                        geometry=geometry,
                         on_parsed=_record_parse,
                     )
                 )
@@ -454,7 +499,6 @@ def run_candidate_pipeline(
                             break
                     for chunk in window:
                         chunk["workspace_id"] = entry.workspace_id
-                    workspace_count += len(window)
                     with metrics.measure("classify"):
                         facet_cache = _facet_cache_for_window(
                             conn,
@@ -488,13 +532,16 @@ def run_candidate_pipeline(
                             metrics.facets_reused += reused_facets
                             metrics.classifications += classification_count
                             ix._stamp_chunks_from_plan(plan)
+                    projection = geometry.project(window)
+                    workspace_count += len(projection.passages)
                     with metrics.measure("write"):
                         stage_chunk_batch(
                             conn,
-                            window,
+                            projection.passages,
                             now_epoch=started_epoch,
                             checkpoint_cadence=checkpoint_cadence,
                             ingestion_entries=tuple(pending_ingestion_entries),
+                            overflow_parents=projection.overflow_parents,
                         )
                         pending_ingestion_entries.clear()
                 if pending_ingestion_entries:
@@ -666,6 +713,24 @@ def run_candidate_pipeline(
                 conn,
                 "embedding_semantic_sha256",
                 contract.embedding_sha256,
+            )
+            storage.set_meta(
+                conn,
+                "chunking_contract_version",
+                str(contract.chunking_contract_version),
+            )
+            from daecore.chunking import GEOMETRY_VERSION
+
+            storage.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
+            storage.set_meta(
+                conn,
+                "passage_counter_sha256",
+                contract.passage_counter_sha256,
+            )
+            storage.set_meta(
+                conn,
+                "passage_total_tokens",
+                str(contract.passage_total_tokens),
             )
             storage.set_meta(conn, "facet_semantic_sha256", contract.facet_sha256)
             _carry_classifier_anchor(conn, serving)

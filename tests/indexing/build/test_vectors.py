@@ -20,29 +20,11 @@ from daecore.retrieval.build.vectors import (
     embed_missing_vectors,
     reuse_serving_vectors,
 )
+from tests._helpers.build_contract import make_build_semantic_contract
 
 
 def _contract() -> BuildSemanticContract:
-    return BuildSemanticContract(
-        build_state_version=2,
-        index_schema_version=str(storage.SCHEMA_VERSION),
-        resolved_config_sha256="0" * 64,
-        parser_contract_version=1,
-        facet_contract_version=1,
-        embedding_contract_version=1,
-        projection_contract_version=1,
-        parser_artifacts=(),
-        embedder_model="model",
-        embedder_dim=3,
-        embedder_max_seq=16,
-        embedder_artifacts=(),
-        tokenizer_artifacts=(),
-        classifier_version=None,
-        classifier_artifacts=(),
-        tau_version=None,
-        precision="float32-le",
-        encrypted_index=False,
-    )
+    return make_build_semantic_contract()
 
 
 def _open_candidate(path: Path):

@@ -4,10 +4,12 @@ Stable content-addressed ids, the byte-stable JSON codecs for classifier
 columns, schema initialization, and the insert/upsert/delete paths that keep
 ``chunks``, ``chunks_fts``, and ``vec_chunks`` in step.
 """
-import hashlib
+
 import json
 import sqlite3
 
+from daecore.chunking.contract import GEOMETRY_VERSION
+from daecore.chunking.identity import canonical_parent_id, chunk_id, passage_id
 from daecore.storage.model_policy import EMBED_DIM
 from daecore.storage.profiles import SchemaMismatchError
 from daecore.storage.schema import (
@@ -21,25 +23,6 @@ from daecore.storage.schema import (
 )
 
 
-def chunk_id(
-    content: str,
-    source_path: str,
-    section_path: str | None = None,
-    workspace_id: str | None = None,
-) -> str:
-    """Stable, content-addressed id.
-
-    `workspace_id` (global multi-project mode) namespaces the hash so two
-    absorbed repos with an identical file at the same relative path get
-    distinct ids instead of colliding in the shared index. Omitted / None
-    reproduces the original single-repo id byte-for-byte.
-    """
-    raw = content + '\x1f' + source_path + '\x1f' + (section_path or '')
-    if workspace_id:
-        raw = workspace_id + '\x1f' + raw
-    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:32]
-
-
 def memory_chunk_id(memory_id: str) -> str:
     """Stable id for a memory record's index row.
 
@@ -48,6 +31,40 @@ def memory_chunk_id(memory_id: str) -> str:
     in place instead of leaking stale rows.
     """
     return f'mem:{memory_id}'
+
+
+def resolve_chunk_id(chunk: dict, *, workspace_id: str | None = None) -> str:
+    """Validate a geometry-issued id, falling back for unprojected callers."""
+
+    projected = str(chunk.get("id") or "")
+    if projected:
+        passage_count = int(chunk.get("passage_count") or 1)
+        expected = (
+            passage_id(
+                parent_id=str(chunk.get("parent_id") or ""),
+                passage_ordinal=int(chunk.get("passage_ordinal") or 0),
+                passage_content_hash=str(chunk.get("passage_content_hash") or ""),
+            )
+            if passage_count > 1
+            else canonical_parent_id(
+                source_uid=str(chunk.get("source_uid") or ""),
+                atom_identity=str(chunk.get("atom_identity") or ""),
+                parent_content_hash=str(
+                    chunk.get("parent_content_hash")
+                    or chunk.get("passage_content_hash")
+                    or ""
+                ),
+            )
+        )
+        if projected != expected:
+            raise ValueError("projected chunk id does not match its geometry identity")
+        return projected
+    return chunk_id(
+        str(chunk.get("content") or ""),
+        str(chunk.get("source_path") or ""),
+        chunk.get("section_path"),
+        workspace_id=workspace_id or chunk.get("workspace_id"),
+    )
 
 
 def encode_content_types(content_types: object) -> str | None:
@@ -136,10 +153,24 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
     # Inspect before any DDL so an unsupported database is refused unchanged.
     column_names: set[str] = set()
     if chunks_exists:
-        column_names = {row[1] for row in cur.execute('PRAGMA table_info(chunks)')}
-    needs_rebuild = chunks_exists and (
-        existing_version != str(SCHEMA_VERSION)
+        column_names = {row[1] for row in cur.execute("PRAGMA table_info(chunks)")}
+    parents_exists = bool(
+        cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_parents'"
+        ).fetchone()
+    )
+    parent_columns = (
+        {row[1] for row in cur.execute("PRAGMA table_info(chunk_parents)")}
+        if parents_exists
+        else set()
+    )
+    existing_layout = chunks_exists or parents_exists
+    needs_rebuild = existing_layout and (
+        not chunks_exists
+        or not parents_exists
+        or existing_version != str(SCHEMA_VERSION)
         or column_names != set(CHUNK_COLUMNS)
+        or parent_columns != set(CHUNK_COLUMNS)
     )
     if needs_rebuild:
         raise SchemaMismatchError(
@@ -149,6 +180,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         )
 
     cur.execute(chunks_ddl())
+    cur.execute(chunks_ddl("chunk_parents"))
     cur.execute(INGESTION_REPORTS_DDL)
     cur.execute(INGESTION_REPORT_ENTRIES_DDL)
     cur.execute(INGESTION_REPORT_PATH_INDEX_DDL)
@@ -163,6 +195,10 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         ON chunks(revision_occurrence_id, atom_identity);
     CREATE INDEX IF NOT EXISTS idx_chunks_corpus_state ON chunks(corpus_state)
         WHERE corpus_state IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_chunks_parent_id ON chunks(parent_id);
+    DROP INDEX IF EXISTS idx_chunk_parents_source_uid;
+    CREATE INDEX IF NOT EXISTS idx_chunk_parents_workspace_source
+        ON chunk_parents(workspace_id, source_path);
     """)
 
     cur.execute(_vec_chunks_ddl(embed_dim))
@@ -233,6 +269,7 @@ def reset_corpus(conn: sqlite3.Connection) -> None:
         DROP TABLE IF EXISTS chunks_fts;
         DROP TABLE IF EXISTS vec_chunks;
         DELETE FROM chunks;
+        DELETE FROM chunk_parents;
     """)
     conn.commit()
 
@@ -274,6 +311,12 @@ def _chunk_row_values(chunk: dict, *, chunk_id_value: str, now_epoch: int) -> tu
 
     row = dict(chunk)
     row["id"] = chunk_id_value
+    row.setdefault("geometry_version", GEOMETRY_VERSION)
+    row.setdefault("parent_id", chunk_id_value)
+    row.setdefault("parent_qrel_target_id", row.get("qrel_target_id"))
+    row.setdefault("parent_content_hash", row.get("passage_content_hash"))
+    row.setdefault("passage_ordinal", 0)
+    row.setdefault("passage_count", 1)
     row["metadata"] = (
         json.dumps(row["metadata"], sort_keys=True, separators=(",", ":"))
         if row.get("metadata")
@@ -292,6 +335,12 @@ def _chunk_row_values(chunk: dict, *, chunk_id_value: str, now_epoch: int) -> tu
         "atom_identity",
         "passage_content_hash",
         "projection_version",
+        "geometry_version",
+        "parent_id",
+        "parent_qrel_target_id",
+        "parent_content_hash",
+        "passage_ordinal",
+        "passage_count",
         "source",
         "content",
         "content_type",
@@ -312,8 +361,12 @@ def _upsert_chunk_row(
     chunk: dict,
     chunk_id_value: str,
     now_epoch: int,
+    table: str = "chunks",
 ) -> int:
     """Upsert the primary row only; callers own FTS/vector sidecars."""
+
+    if table not in {"chunks", "chunk_parents"}:
+        raise ValueError(f"unsupported chunk row table: {table!r}")
 
     columns = ", ".join(CHUNK_COLUMNS)
     placeholders = ", ".join("?" for _ in CHUNK_COLUMNS)
@@ -324,7 +377,7 @@ def _upsert_chunk_row(
         f"{column}=excluded.{column}" for column in updated_columns
     )
     conn.execute(
-        f"INSERT INTO chunks ({columns}) VALUES ({placeholders}) "
+        f"INSERT INTO {table} ({columns}) VALUES ({placeholders}) "
         f"ON CONFLICT(id) DO UPDATE SET {assignments}",
         _chunk_row_values(
             chunk,
@@ -333,12 +386,39 @@ def _upsert_chunk_row(
         ),
     )
     row = conn.execute(
-        "SELECT rowid FROM chunks WHERE id = ?",
+        f"SELECT rowid FROM {table} WHERE id = ?",
         (chunk_id_value,),
     ).fetchone()
     if row is None:
         raise RuntimeError("chunk upsert did not produce a primary row")
     return int(row[0])
+
+
+def stage_chunk_parent(
+    conn: sqlite3.Connection,
+    *,
+    chunk: dict,
+    now_epoch: int,
+) -> int:
+    """Upsert one non-searchable canonical parent retained for overflow."""
+
+    parent_id = str(chunk.get("id") or chunk.get("parent_id") or "")
+    if not parent_id:
+        raise ValueError("overflow parent requires a stable parent id")
+    expected_parent_id = canonical_parent_id(
+        source_uid=str(chunk.get("source_uid") or ""),
+        atom_identity=str(chunk.get("atom_identity") or ""),
+        parent_content_hash=str(chunk.get("parent_content_hash") or ""),
+    )
+    if parent_id != expected_parent_id:
+        raise ValueError("overflow parent id does not match its geometry identity")
+    return _upsert_chunk_row(
+        conn,
+        chunk=chunk,
+        chunk_id_value=parent_id,
+        now_epoch=now_epoch,
+        table="chunk_parents",
+    )
 
 
 def stage_chunk(
@@ -374,10 +454,7 @@ def stage_chunk(
             "indexing must explicitly DELETE from chunks_fts and vec_chunks "
             "before re-inserting at the same rowid."
         )
-    cid = chunk_id(
-        chunk['content'], chunk.get('source_path', ''), chunk.get('section_path'),
-        workspace_id=chunk.get('workspace_id'),
-    )
+    cid = resolve_chunk_id(chunk)
     cur = conn.cursor()
     rowid = _upsert_chunk_row(
         conn,

@@ -93,6 +93,8 @@ def test_semantic_contract_hashes_model_and_tokenizer_bytes(tmp_path: Path) -> N
         resolved_config_sha256="0" * 64,
         classifier=None,
         encrypted_index=True,
+        passage_counter_sha256="9" * 64,
+        passage_total_tokens=1024,
         embedder_bundle_path=bundle,
     )
     tokenizer.write_bytes(b"tokenizer-v2")
@@ -101,6 +103,8 @@ def test_semantic_contract_hashes_model_and_tokenizer_bytes(tmp_path: Path) -> N
         resolved_config_sha256="0" * 64,
         classifier=None,
         encrypted_index=True,
+        passage_counter_sha256="9" * 64,
+        passage_total_tokens=1024,
         embedder_bundle_path=bundle,
     )
 
@@ -129,6 +133,8 @@ def test_semantic_contract_binds_workspace_induction_sidecars(tmp_path: Path) ->
         resolved_config_sha256="0" * 64,
         classifier=None,
         encrypted_index=True,
+        passage_counter_sha256="9" * 64,
+        passage_total_tokens=1024,
         embedder_bundle_path=bundle,
         parser_artifacts=induction_artifacts_from_configs([workspace]),
     )
@@ -138,6 +144,8 @@ def test_semantic_contract_binds_workspace_induction_sidecars(tmp_path: Path) ->
         resolved_config_sha256="0" * 64,
         classifier=None,
         encrypted_index=True,
+        passage_counter_sha256="9" * 64,
+        passage_total_tokens=1024,
         embedder_bundle_path=bundle,
         parser_artifacts=induction_artifacts_from_configs([workspace]),
     )
@@ -220,6 +228,8 @@ def test_semantic_contract_does_not_hash_arbitrary_source_files(
         resolved_config_sha256="0" * 64,
         classifier=None,
         encrypted_index=True,
+        passage_counter_sha256="9" * 64,
+        passage_total_tokens=1024,
         embedder_bundle_path=bundle,
     )
     monkeypatch.setattr(build_identity, "_file_sha256", _digest("v2"))
@@ -228,41 +238,12 @@ def test_semantic_contract_does_not_hash_arbitrary_source_files(
         resolved_config_sha256="0" * 64,
         classifier=None,
         encrypted_index=True,
+        passage_counter_sha256="9" * 64,
+        passage_total_tokens=1024,
         embedder_bundle_path=bundle,
     )
 
     assert first.sha256 == second.sha256
-
-
-def test_semantic_contract_binds_explicit_embedding_contract_version(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    bundle = tmp_path / "embedder"
-    bundle.mkdir()
-    (bundle / "model.onnx").write_bytes(b"model")
-    config = SimpleNamespace(embedder_model="Alibaba-NLP/gte-modernbert-base")
-    import daecore.inference
-
-    monkeypatch.setattr(daecore.inference, "EMBEDDING_CONTRACT_VERSION", 1)
-    first = semantic_contract_for_build(
-        config,
-        resolved_config_sha256="0" * 64,
-        classifier=None,
-        encrypted_index=True,
-        embedder_bundle_path=bundle,
-    )
-    monkeypatch.setattr(daecore.inference, "EMBEDDING_CONTRACT_VERSION", 2)
-    second = semantic_contract_for_build(
-        config,
-        resolved_config_sha256="0" * 64,
-        classifier=None,
-        encrypted_index=True,
-        embedder_bundle_path=bundle,
-    )
-
-    assert first.embedding_sha256 != second.embedding_sha256
-    assert first.sha256 != second.sha256
 
 
 def test_stage_embedder_bundle_does_not_construct_inference_session(

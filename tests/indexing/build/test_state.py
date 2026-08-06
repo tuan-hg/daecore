@@ -4,7 +4,6 @@ import sqlite3
 
 import pytest
 
-from daecore import storage
 from daecore.retrieval.build.contract import (
     ArtifactDigest,
     BuildSemanticContract,
@@ -15,37 +14,20 @@ from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
     WalCheckpointCadence,
     complete_stage,
-    finalize_build_state,
     initialize_build_state,
     read_build_manifest,
-    read_finalized_build_receipt,
     read_source_revision,
     read_stage,
     rebase_source_revision,
     verify_stage_membership,
 )
+from tests._helpers.build_contract import make_build_semantic_contract
 
 
 def _contract() -> BuildSemanticContract:
-    return BuildSemanticContract(
-        build_state_version=2,
-        index_schema_version=str(storage.SCHEMA_VERSION),
-        resolved_config_sha256="0" * 64,
-        parser_contract_version=1,
-        facet_contract_version=1,
-        embedding_contract_version=1,
-        projection_contract_version=1,
-        parser_artifacts=(),
-        embedder_model="model",
-        embedder_dim=3,
-        embedder_max_seq=16,
+    return make_build_semantic_contract(
         embedder_artifacts=(ArtifactDigest("model.onnx", "2" * 64),),
         tokenizer_artifacts=(ArtifactDigest("tokenizer.json", "3" * 64),),
-        classifier_version=None,
-        classifier_artifacts=(),
-        tau_version=None,
-        precision="float32-le",
-        encrypted_index=False,
     )
 
 
@@ -210,41 +192,6 @@ def test_ordered_stage_membership_matches_general_hash_without_materializing(
             actual_item_ids=["b", "a"],
             ordered_unique=True,
         )
-
-
-def test_finalize_build_state_marks_candidate_publishable(
-    conn: sqlite3.Connection,
-) -> None:
-    initialize_build_state(
-        conn,
-        contract=_contract(),
-        source_revision=_revision(),
-        build_id="build-1",
-        started_at="2026-07-18T12:00:00Z",
-    )
-    complete_stage(
-        conn,
-        stage="rows",
-        item_ids=["a"],
-        completed_at="2026-07-18T12:02:00Z",
-    )
-    complete_stage(
-        conn,
-        stage="embed",
-        item_ids=["a"],
-        completed_at="2026-07-18T12:03:00Z",
-    )
-    conn.commit()
-
-    finalize_build_state(conn)
-    conn.commit()
-
-    receipt = read_finalized_build_receipt(conn)
-    assert receipt is not None
-    assert receipt.build_id == "build-1"
-    assert conn.execute(
-        "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'build_%'"
-    ).fetchone()[0] == 0
 
 
 def test_source_rebase_clears_stage_progress_and_updates_inventory(

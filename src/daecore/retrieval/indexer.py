@@ -1267,6 +1267,13 @@ def _parse_source_path(source, path: Path, repo_root: Path):
             outcome.skipped_records,
             outcome.malformed_records,
             outcome.input_content_hash or '-',
+            # One warning per non-clean file: under an active live region the
+            # term log bridge collapses these to a single count line; non-TTY
+            # runs keep every line for machine logs.
+            extra={
+                'live_aggregate': 'non-clean parser outcomes',
+                'live_aggregate_hint': 'per-file detail via `daecore report ingestion`',
+            },
         )
     return list(outcome.chunks), outcome
 
@@ -2438,6 +2445,62 @@ def _reembed_content_drift(config: Config) -> str | None:
     return None
 
 
+def _geometry_meta_values(geometry) -> dict[str, str]:
+    from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+
+    return {
+        "chunking_contract_version": str(CHUNKING_CONTRACT_VERSION),
+        "geometry_version": GEOMETRY_VERSION,
+        "passage_counter_sha256": geometry.counter.identity,
+        "passage_total_tokens": str(geometry.max_total_tokens),
+    }
+
+
+def _geometry_meta_mismatches(conn, geometry) -> dict[str, tuple[str | None, str]]:
+    expected = _geometry_meta_values(geometry)
+    return {
+        key: (storage.get_meta(conn, key), value)
+        for key, value in expected.items()
+        if storage.get_meta(conn, key) != value
+    }
+
+
+def _reembed_layout_drift(db_path: str) -> str | None:
+    """Return why vector-only reuse cannot trust the stored structural layout."""
+
+    try:
+        conn = storage.open_db(db_path)
+        try:
+            stored_model = storage.get_meta(conn, "embedder_model")
+            stored_dim = storage.get_meta(conn, "embedder_dim")
+            if not stored_model or stored_dim is None:
+                return "the existing index has no complete embedder layout identity"
+            storage.verify_schema(
+                conn,
+                embed_dim=int(stored_dim),
+                embedder_model=stored_model,
+            )
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - uncertainty requires a full rebuild
+        return f"the existing index layout is not current ({type(exc).__name__}: {exc})"
+    return None
+
+
+def _reembed_geometry_drift(db_path: str, geometry) -> str | None:
+    try:
+        conn = storage.open_db(db_path)
+        try:
+            mismatches = _geometry_meta_mismatches(conn, geometry)
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - uncertainty requires a full rebuild
+        return f"the existing passage geometry cannot be verified ({type(exc).__name__}: {exc})"
+    if mismatches:
+        return f"the existing passage geometry is not current ({mismatches})"
+    return None
+
+
 def _source_path_to_abs(config: Config, source_path: str) -> Path:
     stored = Path(source_path)
     if stored.is_absolute():
@@ -2547,6 +2610,10 @@ def delta_update_for_file(
     source_path_str = normalize_source_path(abs_path, repo_root)
 
     parsed_chunks: list[dict] = []
+    parser_evidence_chunks: list[dict] = []
+    canonical_chunks: list[dict] = []
+    overflow_parents: list[dict] = []
+    geometry = None
     parse_outcome = None
     readmission_entries = []
     admission_allows_projection = True
@@ -2600,39 +2667,14 @@ def delta_update_for_file(
         parsed_chunks = _enrich_chunks_after_parse(
             config, parsed_chunks, full_corpus=False,
         )
+        parser_evidence_chunks = [dict(chunk) for chunk in parsed_chunks]
+        from daecore.retrieval.build.identity import passage_geometry_for_config
 
-    # Dedupe by chunk_id, first-write-wins, exactly as the full rebuild does
-    # before row staging. A parser
-    # that emits two chunks with identical content+source_path+section_path
-    # would otherwise carry both into `to_insert`, and the second
-    # `insert_chunk` would hit the FTS5/vec0 rowid uniqueness constraint and
-    # roll the whole delta back — where a full build of the same corpus
-    # collapses them and succeeds. Done at the TOP so every downstream step
-    # (facet stamping, exemplar-set detection, embedding, insert planning)
-    # sees the same deduped set the full build inserts. No-op on the
-    # file-deleted path where `parsed_chunks` is empty.
-    if parsed_chunks:
-        _seen_ids: set[str] = set()
-        _deduped: list[dict] = []
-        for _c in parsed_chunks:
-            _cid = storage.chunk_id(
-                _c['content'], _c.get('source_path', ''), _c.get('section_path'),
-                workspace_id=workspace_id,
-            )
-            if _cid in _seen_ids:
-                continue
-            _seen_ids.add(_cid)
-            _deduped.append(_c)
-        parsed_chunks = _deduped
-
-    new_ids = [
-        storage.chunk_id(
-            c['content'], c.get('source_path', ''), c.get('section_path'),
-            workspace_id=workspace_id,
-        )
-        for c in parsed_chunks
-    ]
-    new_id_set = set(new_ids)
+        geometry = passage_geometry_for_config(config)
+        canonical_chunks = geometry.canonicalize(parsed_chunks)
+        # Only projected canonical rows may reach storage. A canonicalizer is
+        # allowed to remove parser output (for example scalar hygiene).
+        parsed_chunks = []
 
     effective_embedder = config.embedder_model
 
@@ -2657,6 +2699,16 @@ def delta_update_for_file(
 
     conn = storage.open_db(db_path)
     try:
+        if geometry is None:
+            from daecore.retrieval.build.identity import passage_geometry_for_config
+
+            geometry = passage_geometry_for_config(config)
+        mismatched_geometry = _geometry_meta_mismatches(conn, geometry)
+        if mismatched_geometry:
+            raise storage.SchemaMismatchError(
+                "index passage geometry does not match the active tokenizer "
+                f"contract ({mismatched_geometry}); run `daecore refresh --all`"
+            )
         # Scope the existing-row lookup by workspace when this is a global-index
         # delta. A bare `WHERE source_path = ?` would match a SIBLING workspace's
         # same-relative-path rows. The `AND workspace_id = ?` clause is added ONLY
@@ -2670,11 +2722,19 @@ def delta_update_for_file(
                 "AND source_path = ? AND workspace_id = ?",
                 (source_path_str, workspace_id),
             ).fetchall()
+            parent_rows = conn.execute(
+                "SELECT id FROM chunk_parents WHERE source_path = ? AND workspace_id = ?",
+                (source_path_str, workspace_id),
+            ).fetchall()
         else:
             rows = conn.execute(
                 "SELECT id, rowid, content_type, origin, origin_subtype, "
                 "corpus_state FROM chunks WHERE memory_id IS NULL "
                 "AND source_path = ?",
+                (source_path_str,),
+            ).fetchall()
+            parent_rows = conn.execute(
+                "SELECT id FROM chunk_parents WHERE source_path = ?",
                 (source_path_str,),
             ).fetchall()
         if not file_exists and not refresh_discovered_admission:
@@ -2692,6 +2752,7 @@ def delta_update_for_file(
                 )
         existing_ids = {r['id']: r['rowid'] for r in rows}
         existing_id_set = set(existing_ids)
+        existing_parent_ids = {str(row["id"]) for row in parent_rows}
         # Search/filter-visible projection fields used to decide whether the
         # live searcher's cached rowid sets need invalidation.
         old_facets = {
@@ -2700,12 +2761,61 @@ def delta_update_for_file(
             )
             for r in rows
         }
+
+        # Facets belong to canonical semantic units. Residual model-window
+        # children inherit that one stamp; classifying children independently
+        # would make a source's label depend on the passage cut points.
+        facets_restamped = False
+        if file_is_projected and canonical_chunks:
+            _classify_and_stamp_facets(
+                config,
+                canonical_chunks,
+                classifier=_load_ingest_classifier(config),
+                workspace_id=workspace_id,
+            )
+            resolved_workspace_id = str(workspace_id or "")
+            if not resolved_workspace_id:
+                raise ValueError("incremental corpus projection requires a workspace id")
+            for chunk in canonical_chunks:
+                chunk["workspace_id"] = resolved_workspace_id
+            from datetime import UTC, datetime
+
+            from daecore.retrieval.projection import (
+                CorpusProjector,
+                read_previous_source_revisions,
+            )
+            from daecore.storage.schema import PROJECTION_VERSION
+
+            projection_time = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+            CorpusProjector(
+                projection_version=PROJECTION_VERSION,
+                observed_at=projection_time,
+                served_from=projection_time,
+                previous_revisions=read_previous_source_revisions(conn),
+            ).project_source(canonical_chunks, source)
+            if geometry is None:
+                raise AssertionError("projected source has no passage geometry")
+            projection = geometry.project(canonical_chunks)
+            parsed_chunks = projection.passages
+            overflow_parents = projection.overflow_parents
+
+        new_ids = [
+            storage.resolve_chunk_id(chunk, workspace_id=workspace_id)
+            for chunk in parsed_chunks
+        ]
+        new_id_set = set(new_ids)
+        new_parent_ids = {
+            str(parent.get("id") or parent.get("parent_id") or "") for parent in overflow_parents
+        }
+        if "" in new_parent_ids:
+            raise ValueError("overflow parent requires a stable parent id")
         to_delete = existing_id_set - new_id_set
         to_insert = [
             c for c, cid in zip(parsed_chunks, new_ids, strict=True)
             if cid not in existing_id_set
         ]
         unchanged = existing_id_set & new_id_set
+        unchanged_facet_ids = unchanged
 
         # Embed inserts BEFORE the transaction. ONNX inference can take
         # 100ms+ per chunk; doing it inside the transaction would hold
@@ -2723,10 +2833,7 @@ def delta_update_for_file(
                 _t.stop(detail=effective_embedder)
             texts = [c['content'] for c in to_insert]
             insert_ids = [
-                storage.chunk_id(
-                    c['content'], c.get('source_path', ''), c.get('section_path'),
-                    workspace_id=workspace_id,
-                )
+                storage.resolve_chunk_id(c, workspace_id=workspace_id)
                 for c in to_insert
             ]
             # parallel=None → in-process; fastembed's spawn workers can't see
@@ -2741,46 +2848,6 @@ def delta_update_for_file(
             ):
                 new_embeddings[cid] = storage.pack_float32(emb)
             del model
-
-        # Facet + corpus_date stamping covers the FULL set of the document's
-        # current chunks, not just the inserts. A frontmatter-only edit
-        # (`date:`/`type:`/`status:`) changes no chunk content, so
-        # it yields zero inserts — yet the deterministic facets and corpus_date
-        # of every still-present chunk may have moved. Classifying over
-        # unchanged + inserted together also keeps a logical section grouped
-        # correctly (group_logical_sections runs once over the whole doc).
-        #
-        # The comprehension classifier is text-in and version-pinned: the
-        # delta stamps exactly what a full rebuild stamps for the same text,
-        # so there is no per-corpus classifier state to load or reconcile.
-        unchanged_facet_ids: set[str] = set()
-        facets_restamped = False
-        if file_is_projected and parsed_chunks:
-            _classify_and_stamp_facets(
-                config, parsed_chunks, classifier=_load_ingest_classifier(config),
-                workspace_id=workspace_id,
-            )
-            resolved_workspace_id = str(workspace_id or '')
-            if not resolved_workspace_id:
-                raise ValueError('incremental corpus projection requires a workspace id')
-            for chunk in parsed_chunks:
-                chunk['workspace_id'] = resolved_workspace_id
-            from datetime import UTC, datetime
-
-            from daecore.retrieval.projection import (
-                CorpusProjector,
-                read_previous_source_revisions,
-            )
-            from daecore.storage.schema import PROJECTION_VERSION
-
-            projection_time = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
-            CorpusProjector(
-                projection_version=PROJECTION_VERSION,
-                observed_at=projection_time,
-                served_from=projection_time,
-                previous_revisions=read_previous_source_revisions(conn),
-            ).project_source(parsed_chunks, source)
-            unchanged_facet_ids = unchanged
 
         # Single transaction: apply all deletes + inserts atomically.
         cur = conn.cursor()
@@ -2803,11 +2870,11 @@ def delta_update_for_file(
                     [
                         *readmission_entries,
                         *_ingestion_entries_for_parse(
-                        config,
-                        source,
-                        abs_path,
-                        parse_outcome,
-                        parsed_chunks,
+                            config,
+                            source,
+                            abs_path,
+                            parse_outcome,
+                            parser_evidence_chunks,
                         ),
                     ],
                 )
@@ -2838,13 +2905,19 @@ def delta_update_for_file(
                 cur.execute('DELETE FROM chunks WHERE id = ?', (chunk_id_val,))
 
             now_epoch = int(time.time())
-            for chunk in to_insert:
-                cid = storage.chunk_id(
-                    chunk['content'],
-                    chunk.get('source_path', ''),
-                    chunk.get('section_path'),
-                    workspace_id=workspace_id,
+            for parent_id in existing_parent_ids - new_parent_ids:
+                cur.execute(
+                    "DELETE FROM chunk_parents WHERE id = ?",
+                    (parent_id,),
                 )
+            for parent in overflow_parents:
+                storage.stage_chunk_parent(
+                    conn,
+                    chunk=parent,
+                    now_epoch=now_epoch,
+                )
+            for chunk in to_insert:
+                cid = storage.resolve_chunk_id(chunk, workspace_id=workspace_id)
                 emb = new_embeddings[cid]
                 storage.insert_chunk(
                     conn, chunk=chunk, embedding=emb, now_epoch=now_epoch,
@@ -2861,12 +2934,7 @@ def delta_update_for_file(
             # watermarks bump, so the index is never marked fresh while stale.
             if unchanged_facet_ids:
                 stamped_by_id = {
-                    storage.chunk_id(
-                        c['content'],
-                        c.get('source_path', ''),
-                        c.get('section_path'),
-                        workspace_id=workspace_id,
-                    ): c
+                    storage.resolve_chunk_id(c, workspace_id=workspace_id): c
                     for c in parsed_chunks
                 }
                 for cid in unchanged_facet_ids:
@@ -2950,10 +3018,7 @@ def delta_update_for_file(
         # `inserted_ids` / `deleted_ids` let the SSE consumer animate the
         # affected chunks without refetching and diffing the whole index.
         inserted_ids = [
-            storage.chunk_id(
-                c['content'], c.get('source_path', ''), c.get('section_path'),
-                workspace_id=workspace_id,
-            )
+            storage.resolve_chunk_id(c, workspace_id=workspace_id)
             for c in to_insert
         ]
         deleted_ids = list(to_delete)
@@ -3153,18 +3218,32 @@ def _read_existing_facets(conn) -> dict[str, object]:
     try:
         rows = conn.execute(
             "SELECT id, content_types, facet_posteriors, classifier_version, "
-            "tau_version FROM chunks WHERE classifier_version IS NOT NULL"
+            "tau_version, content, source_path, section_path, workspace_id "
+            "FROM chunks WHERE classifier_version IS NOT NULL UNION ALL "
+            "SELECT id, content_types, facet_posteriors, classifier_version, "
+            "tau_version, content, source_path, section_path, workspace_id "
+            "FROM chunk_parents WHERE classifier_version IS NOT NULL"
         ).fetchall()
     except Exception:
         return {}
     out: dict[str, object] = {}
     for r in rows:
-        out[r['id']] = FacetStamps(
+        stamp = FacetStamps(
             content_types=tuple(storage.decode_content_types(r['content_types'])),
             posteriors=storage.decode_posteriors(r['facet_posteriors']),
             classifier_version=r['classifier_version'],
             tau_version=r['tau_version'],
         )
+        out[r['id']] = stamp
+        # Overflow storage ids bind logical atom identity. Facet planning runs
+        # on canonical units before passage projection, so retain the legacy
+        # content key as a cache alias for that pre-projection boundary.
+        out[storage.chunk_id(
+            r['content'],
+            r['source_path'] or '',
+            r['section_path'],
+            workspace_id=r['workspace_id'],
+        )] = stamp
     return out
 
 
@@ -3435,12 +3514,7 @@ def build_index(config: Config) -> dict:
             "here first (or `daecore install`) to intake this repo as a "
             "workspace; `daecore refresh` then rebuilds the shared index."
         )
-    started = time.perf_counter()
-    result = build_global_index(config, registry)
-    duration_ms = (time.perf_counter() - started) * 1000
-    result[LAST_INDEX_DURATION_MS_META] = duration_ms
-    _record_last_index_duration(str(config.index_path), duration_ms)
-    return result
+    return build_global_index(config, registry)
 
 
 def reembed_index(config: Config) -> dict:
@@ -3484,6 +3558,14 @@ def reembed_index(config: Config) -> dict:
         )
         return build_index(config)
 
+    layout_drift = _reembed_layout_drift(db_path)
+    if layout_drift is not None:
+        print(
+            f"  reembed-only: {layout_drift}; running a full refresh instead",
+            file=sys.stderr,
+        )
+        return build_index(config)
+
     # Content-drift guard: reembed re-vectors the EXISTING chunks and never
     # re-reads sources. If the corpus changed since the last build, advancing
     # the freshness markers (config_hash + indexed_at) would stamp stale text
@@ -3508,10 +3590,22 @@ def reembed_index(config: Config) -> dict:
     effective_dim = storage.infer_embed_dim(effective_embedder)
     from daecore.retrieval.build.identity import (
         embedding_semantic_sha256_for_config,
+        passage_geometry_for_config,
         stage_embedder_bundle,
     )
 
     staged_bundle = stage_embedder_bundle(effective_embedder)
+    geometry = passage_geometry_for_config(
+        config,
+        embedder_bundle_path=staged_bundle,
+    )
+    geometry_drift = _reembed_geometry_drift(db_path, geometry)
+    if geometry_drift is not None:
+        print(
+            f"  reembed-only: {geometry_drift}; running a full refresh instead",
+            file=sys.stderr,
+        )
+        return build_index(config)
     embedding_fingerprint = embedding_semantic_sha256_for_config(
         config,
         embedder_bundle_path=staged_bundle,
@@ -4235,11 +4329,19 @@ def build_global_index(
     precommit_validator: Callable[[Path], None] | None = None,
     target_encryption_key: bytes | None = None,
 ) -> dict:
-    """Build and publish one global generation under the lifecycle lease."""
+    """Build and publish one global generation under the lifecycle lease.
+
+    Duration is stamped HERE, at the sole build core, so every caller
+    (`daecore refresh`, `absorb`, the wrapper `build_index`) records it —
+    stamping only in a wrapper left generational builds without the meta and
+    `report stats` showing an unknown build time. Stamped on full publication
+    only: a withheld publication keeps the previous successful duration.
+    """
     from daecore.storage import index_generations as gens
 
+    started = time.perf_counter()
     with gens.generation_lease(config.index_path):
-        return _build_global_index_leased(
+        result = _build_global_index_leased(
             config,
             registry,
             cold=cold,
@@ -4248,6 +4350,11 @@ def build_global_index(
             precommit_validator=precommit_validator,
             target_encryption_key=target_encryption_key,
         )
+    if 'publication_incomplete' not in result:
+        duration_ms = (time.perf_counter() - started) * 1000
+        result[LAST_INDEX_DURATION_MS_META] = duration_ms
+        _record_last_index_duration(str(config.index_path), duration_ms)
+    return result
 
 
 def _resolve_rebuild_source(index_path: str | Path) -> tuple[Path, bool]:
@@ -4357,6 +4464,7 @@ def _build_global_index_leased(
         from daecore.retrieval.build.identity import (
             BuildIdentityError,
             induction_artifacts_from_configs,
+            passage_geometry_for_config,
             resolved_config_sha256_from_configs,
             select_build_classifier,
             semantic_contract_for_build,
@@ -4476,12 +4584,16 @@ def _build_global_index_leased(
         # Stage exact bundle bytes before sealing the contract without paying
         # inference-session construction. The pipeline constructs the model
         # lazily only when a corpus or memory vector is actually missing.
-        embedder_bundle = (
-            stage_embedder_bundle(config.embedder_model) if prepared else None
+        embedder_bundle = stage_embedder_bundle(config.embedder_model) if prepared else None
+        geometry = (
+            passage_geometry_for_config(
+                config,
+                embedder_bundle_path=embedder_bundle,
+            )
+            if prepared
+            else None
         )
-        classifier = select_build_classifier(
-            item.classifier for item in prepared
-        )
+        classifier = select_build_classifier(item.classifier for item in prepared)
         source_revision = source_revision_from_configs(
             (item.config for item in prepared),
             include_auto_by_workspace={
@@ -4497,9 +4609,11 @@ def _build_global_index_leased(
                 classifier=classifier,
                 encrypted_index=True,
                 embedder_bundle_path=embedder_bundle,
-                parser_artifacts=induction_artifacts_from_configs(
-                    item.config for item in prepared
+                parser_artifacts=induction_artifacts_from_configs(item.config for item in prepared),
+                passage_counter_sha256=(
+                    geometry.counter.identity if geometry is not None else "0" * 64
                 ),
+                passage_total_tokens=(geometry.max_total_tokens if geometry is not None else 1),
             )
 
         contract = _current_semantic_contract()
@@ -4580,6 +4694,7 @@ def _build_global_index_leased(
                 classifier=classifier,
                 metrics=build_metrics,
                 decision=residency_decision,
+                geometry=geometry,
                 reuse_inference_artifacts=not cold,
             )
             result['skipped'] = skipped
@@ -4829,6 +4944,10 @@ def build_workspace_index(
             raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
             for c in raw:
                 c['workspace_id'] = workspace_id
+            from daecore.retrieval.build.identity import passage_geometry_for_config
+
+            geometry = passage_geometry_for_config(config)
+            raw = geometry.canonicalize(raw)
 
             gens.refuse_next_generation_candidate(src_path)
             target = gens.begin_generation(src_path)
@@ -4844,6 +4963,7 @@ def build_workspace_index(
                 effective_embedder=effective_embedder, effective_dim=effective_dim,
                 allow_empty=allow_empty,
                 ingestion_entries=ingestion_entries,
+                geometry=geometry,
                 started_epoch=build_started_epoch,
                 started_micro=build_started_micro,
             )
@@ -4902,12 +5022,34 @@ def _workspace_refresh_requires_global(config: Config, registry, workspace_id: s
     try:
         from daecore.retrieval.build.identity import (
             embedding_semantic_sha256_for_config,
+            passage_geometry_for_config,
+            resolve_staged_embedder_bundle,
         )
 
         expected_embedding_semantics = embedding_semantic_sha256_for_config(config)
+        staged_bundle = resolve_staged_embedder_bundle(config.embedder_model)
+        if staged_bundle is None:
+            return True
+        expected_geometry = passage_geometry_for_config(
+            config,
+            embedder_bundle_path=staged_bundle,
+        )
     except Exception:  # noqa: BLE001 - uncertainty requires the safe full path
         return True
-    return indexed_embedding_semantics != expected_embedding_semantics
+    if indexed_embedding_semantics != expected_embedding_semantics:
+        return True
+    expected_geometry_meta = _geometry_meta_values(expected_geometry)
+    try:
+        probe = storage.open_db(str(serving))
+        try:
+            return any(
+                storage.get_meta(probe, key) != value
+                for key, value in expected_geometry_meta.items()
+            )
+        finally:
+            probe.close()
+    except Exception:  # noqa: BLE001 - uncertainty requires the safe full path
+        return True
 
 
 def _build_workspace_rows_into(
@@ -4915,6 +5057,7 @@ def _build_workspace_rows_into(
     workspace_id: str, entry, effective_embedder: str, effective_dim: int,
     allow_empty: bool,
     ingestion_entries=(),
+    geometry,
     started_epoch: int | None = None, started_micro: float | None = None,
 ) -> dict:
     """The scoped delete+insert body, run against an uninstalled generation.
@@ -4924,6 +5067,8 @@ def _build_workspace_rows_into(
     """
     conn = storage.open_db(str(target))
     try:
+        from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+
         storage.init_schema(conn, embed_dim=effective_dim)
         from datetime import UTC, datetime
 
@@ -4962,22 +5107,24 @@ def _build_workspace_rows_into(
         )
         plans = [plan] if plan is not None else []
 
-        chunk_ids = [
-            storage.chunk_id(
-                c['content'], c.get('source_path', ''), c.get('section_path'),
-                workspace_id=workspace_id,
-            )
-            for c in raw
-        ]
-        seen: set[str] = set()
-        ded_chunks: list[dict] = []
-        ded_ids: list[str] = []
-        for c, cid in zip(raw, chunk_ids, strict=True):
-            if cid in seen:
-                continue
-            seen.add(cid)
-            ded_chunks.append(c)
-            ded_ids.append(cid)
+        def _dedupe_passages(projection):
+            seen: set[str] = set()
+            chunks: list[dict] = []
+            ids: list[str] = []
+            for chunk in projection.passages:
+                chunk_id_value = storage.resolve_chunk_id(
+                    chunk,
+                    workspace_id=workspace_id,
+                )
+                if chunk_id_value in seen:
+                    continue
+                seen.add(chunk_id_value)
+                chunks.append(chunk)
+                ids.append(chunk_id_value)
+            return chunks, ids
+
+        initial_projection = geometry.project(raw)
+        ded_chunks, ded_ids = _dedupe_passages(initial_projection)
 
         needs = [i for i, cid in enumerate(ded_ids) if cid not in cache]
         clf_total = sum(len(p['clf_idx']) for p in plans)
@@ -5043,6 +5190,12 @@ def _build_workspace_rows_into(
             perf_classify_s = time.perf_counter() - t_classify
             for p in plans:
                 _stamp_chunks_from_plan(p)
+            final_projection = geometry.project(raw)
+            final_chunks, final_ids = _dedupe_passages(final_projection)
+            if final_ids != ded_ids:
+                raise AssertionError("facet stamping changed passage identity")
+            ded_chunks = final_chunks
+            overflow_parents = final_projection.overflow_parents
 
             now_epoch = (
                 int(time.time()) if started_epoch is None else started_epoch
@@ -5119,6 +5272,17 @@ def _build_workspace_rows_into(
                     cur.execute('DELETE FROM vec_chunks WHERE rowid = ?', (r['rowid'],))
                     cur.execute('DELETE FROM chunks WHERE id = ?', (r['id'],))
 
+                cur.execute(
+                    "DELETE FROM chunk_parents WHERE workspace_id = ?",
+                    (workspace_id,),
+                )
+                for parent in overflow_parents:
+                    storage.stage_chunk_parent(
+                        conn,
+                        chunk=parent,
+                        now_epoch=now_epoch,
+                    )
+
                 for c, cid in zip(ded_chunks, ded_ids, strict=True):
                     emb = cache.get(cid) or new_emb[cid]
                     storage.insert_chunk(
@@ -5140,6 +5304,22 @@ def _build_workspace_rows_into(
                 storage.set_meta(conn, 'indexed_at_micro', repr(watermark_micro))
                 storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
                 storage.set_meta(conn, 'config_hash', config.registry_signature or '')
+                storage.set_meta(
+                    conn,
+                    "chunking_contract_version",
+                    str(CHUNKING_CONTRACT_VERSION),
+                )
+                storage.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
+                storage.set_meta(
+                    conn,
+                    "passage_counter_sha256",
+                    geometry.counter.identity,
+                )
+                storage.set_meta(
+                    conn,
+                    "passage_total_tokens",
+                    str(geometry.max_total_tokens),
+                )
                 _record_ingest_perf(
                     conn, _ingest_perf_sig(effective_embedder, ws_classifier),
                     embed_ms=(perf_embed_s * 1000 / len(needs)) if needs else None,

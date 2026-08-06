@@ -1,0 +1,42 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from daecore import storage
+from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION, HybridChunkGeometry
+
+CHARACTER_COUNTER_SHA256 = '9' * 64
+
+
+@dataclass(frozen=True)
+class CharacterCounter:
+    identity: str = CHARACTER_COUNTER_SHA256
+
+    @staticmethod
+    def count_total(text: str) -> int:
+        return len(text)
+
+
+class FakeEmbedder:
+    def embed(self, texts, batch_size=32, parallel=1):  # noqa: ARG002
+        for _ in texts:
+            yield [0.0] * 768
+
+
+def character_geometry(limit: int = 1024) -> HybridChunkGeometry:
+    return HybridChunkGeometry(
+        counter=CharacterCounter(),
+        max_total_tokens=limit,
+    )
+
+
+def stamp_geometry_meta(conn, geometry: HybridChunkGeometry) -> None:
+    values = {
+        "chunking_contract_version": CHUNKING_CONTRACT_VERSION,
+        "geometry_version": GEOMETRY_VERSION,
+        "passage_counter_sha256": geometry.counter.identity,
+        "passage_total_tokens": geometry.max_total_tokens,
+    }
+    for key, value in values.items():
+        storage.set_meta(conn, key, str(value))
+    conn.commit()

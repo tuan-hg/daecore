@@ -81,10 +81,13 @@ class BuildSemanticContract:
     index_schema_version: str
     resolved_config_sha256: str
     parser_contract_version: int
+    chunking_contract_version: int
     facet_contract_version: int
     embedding_contract_version: int
     projection_contract_version: int
     parser_artifacts: tuple[ArtifactDigest, ...]
+    passage_counter_sha256: str
+    passage_total_tokens: int
     embedder_model: str
     embedder_dim: int
     embedder_max_seq: int
@@ -98,30 +101,33 @@ class BuildSemanticContract:
 
     def __post_init__(self) -> None:
         if self.build_state_version != BUILD_STATE_VERSION:
-            raise ValueError(
-                f"unsupported build state version: {self.build_state_version}"
+            raise ValueError(f"unsupported build state version: {self.build_state_version}")
+        if (
+            min(
+                self.parser_contract_version,
+                self.chunking_contract_version,
+                self.facet_contract_version,
+                self.embedding_contract_version,
+                self.projection_contract_version,
             )
-        if min(
-            self.parser_contract_version,
-            self.facet_contract_version,
-            self.embedding_contract_version,
-            self.projection_contract_version,
-        ) < 1:
+            < 1
+        ):
             raise ValueError("semantic contract versions must be positive")
-        if self.embedder_dim < 1 or self.embedder_max_seq < 1:
+        if (
+            min(
+                self.embedder_dim,
+                self.embedder_max_seq,
+                self.passage_total_tokens,
+            )
+            < 1
+        ):
             raise ValueError("embedder geometry must be positive")
         if not _is_sha256(self.resolved_config_sha256):
-            raise ValueError(
-                "resolved config sha256 must be 64 lowercase hexadecimal characters"
-            )
-        if (
-            not self.index_schema_version
-            or not self.embedder_model
-            or not self.precision
-        ):
-            raise ValueError(
-                "schema, embedder model, and precision must not be empty"
-            )
+            raise ValueError("resolved config sha256 must be 64 lowercase hexadecimal characters")
+        if not _is_sha256(self.passage_counter_sha256):
+            raise ValueError("passage counter sha256 must be a SHA-256 digest")
+        if not self.index_schema_version or not self.embedder_model or not self.precision:
+            raise ValueError("schema, embedder model, and precision must not be empty")
 
     @property
     def canonical_json(self) -> str:

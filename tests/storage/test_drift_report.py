@@ -6,14 +6,12 @@ import sqlite3
 import unittest
 
 from daecore import storage
+from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
 
 _DIM = 768
 _MODEL = 'baseline-model'
 
-# Full current-schema chunks columns (typed) — a realistic fixture so the
-# column-completeness check sees a healthy layout. Derived from the live
-# CHUNK_COLUMNS contract so this fixture can never drift from what
-# `init_schema` builds.
+# Typed current-schema columns keep the fixture aligned with `init_schema`.
 _COLUMN_TYPES = {
     'id': 'TEXT PRIMARY KEY',
     'facet_confidence': 'REAL',
@@ -49,6 +47,7 @@ class CheckVersionDriftTests(unittest.TestCase):
             CREATE TABLE chunks ({col_defs});
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
+        self.conn.execute(f'CREATE TABLE chunk_parents ({col_defs})')
         if with_vec:
             self.conn.execute(
                 'CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB)'
@@ -62,6 +61,7 @@ class CheckVersionDriftTests(unittest.TestCase):
             storage.set_meta(self.conn, 'embedder_dim', embedder_dim)
         if embedder_model is not None:
             storage.set_meta(self.conn, 'embedder_model', embedder_model)
+        stamp_geometry_meta(self.conn, character_geometry())
         self.conn.commit()
 
     def _report(self):

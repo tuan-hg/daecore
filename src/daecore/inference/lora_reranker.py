@@ -613,6 +613,22 @@ class RerankBundleSpec:
             pair_template_sha256=str(self.pair_template_sha256),
         )
 
+    def passage_geometry_identity(self) -> dict[str, object] | None:
+        """Return only the reranker fields that can change stored passages."""
+
+        if self.sequence_profile is None:
+            return None
+        if not self.content_tokenizer_sha256:
+            raise ValueError("registered reranker passage geometry is incomplete")
+        return _identity_with_sha256(
+            {
+                "schema": "daecore.rerank-passage-geometry.v1",
+                "content_tokenizer_sha256": self.content_tokenizer_sha256,
+                "passage_total_tokens": self.sequence_profile.passage_total_tokens,
+                "single_template_tokens": self.sequence_profile.single_template_tokens,
+            }
+        )
+
 # Reranker bundles daecore stages on first use (download-on-demand keeps the
 # wheel small). A `daecore/<name>` id NOT listed here must be supplied on disk
 # (e.g. a private LoRA bundle via DAECORE_LORA_RERANKER_DIR). The default
@@ -646,6 +662,10 @@ _RERANK_STAGE_SENTINEL = ".staged-ok"
 _RERANK_STAGE_LOCK = _threading.Lock()
 _RERANK_BUNDLE_VERIFICATION_CACHE: dict[str, tuple[object, ...]] = {}
 _RERANK_BUNDLE_VERIFICATION_CACHE_LOCK = _threading.Lock()
+_RERANK_TOKENIZER_VERIFICATION_CACHE: dict[
+    str,
+    tuple[tuple[object, ...], bool],
+] = {}
 
 
 def _sha256(path: Path) -> str:
@@ -763,6 +783,119 @@ def _drop_stage_scratch_cache(dest: Path) -> None:
     if scratch.exists():
         _shutil.rmtree(scratch, ignore_errors=True)
     _sweep_stale_scratches(dest)
+
+
+def _registered_tokenizer_staged_ok(dest: Path, spec: RerankBundleSpec) -> bool:
+    """Verify registered tokenizer bytes without requiring the ONNX graph."""
+
+    path = dest / "tokenizer.json"
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    stamp = (
+        stat.st_dev,
+        stat.st_ino,
+        stat.st_size,
+        stat.st_mtime_ns,
+        stat.st_ctime_ns,
+        spec.content_tokenizer_sha256,
+        spec.pair_template_sha256,
+    )
+    cache_key = str(path.resolve())
+    with _RERANK_BUNDLE_VERIFICATION_CACHE_LOCK:
+        cached = _RERANK_TOKENIZER_VERIFICATION_CACHE.get(cache_key)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+    try:
+        content_sha256, template_sha256 = tokenizer_identity_fingerprints(path)
+        valid = (
+            content_sha256 == spec.content_tokenizer_sha256
+            and template_sha256 == spec.pair_template_sha256
+        )
+    except (OSError, TypeError, ValueError):
+        valid = False
+    with _RERANK_BUNDLE_VERIFICATION_CACHE_LOCK:
+        if len(_RERANK_TOKENIZER_VERIFICATION_CACHE) >= 16:
+            _RERANK_TOKENIZER_VERIFICATION_CACHE.clear()
+        _RERANK_TOKENIZER_VERIFICATION_CACHE[cache_key] = (stamp, valid)
+    return valid
+
+
+def resolve_staged_reranker_tokenizer(model_id: str) -> Path | None:
+    """Return a verified registered tokenizer already present on this host."""
+
+    spec = RERANK_BUNDLE_SPECS.get(model_id)
+    if spec is None:
+        return None
+    dest = _bundle_dir_for_model_id(model_id)
+    tokenizer = dest / "tokenizer.json"
+    return tokenizer if _registered_tokenizer_staged_ok(dest, spec) else None
+
+
+def stage_reranker_tokenizer(model_id: str) -> Path | None:
+    """Stage only registered tokenizer bytes needed by passage geometry."""
+
+    spec = RERANK_BUNDLE_SPECS.get(model_id)
+    if spec is None:
+        return None
+    existing = resolve_staged_reranker_tokenizer(model_id)
+    if existing is not None:
+        return existing
+    dest = _bundle_dir_for_model_id(model_id)
+    if envconf.get("DAECORE_MODELS_READ_ONLY"):
+        raise RuntimeError(
+            f"reranker tokenizer is missing or invalid in read-only model home: {dest}"
+        )
+    with _RERANK_STAGE_LOCK:
+        existing = resolve_staged_reranker_tokenizer(model_id)
+        if existing is not None:
+            return existing
+        try:
+            from huggingface_hub import hf_hub_download
+        except ImportError as exc:  # pragma: no cover - fastembed dependency
+            raise RuntimeError(
+                "huggingface_hub is required to stage the reranker tokenizer"
+            ) from exc
+        from daecore.inference.model_registry import quiet_hub_progress
+
+        _os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+        dest.mkdir(parents=True, exist_ok=True)
+        scratch = _stage_scratch_cache(dest)
+        scratch.mkdir(parents=True, exist_ok=True)
+        with quiet_hub_progress():
+            source = Path(
+                hf_hub_download(
+                    spec.hf_repo,
+                    "tokenizer.json",
+                    revision=spec.revision,
+                    cache_dir=str(scratch),
+                )
+            )
+        temporary = dest / f".tokenizer.json.{_os.getpid()}.tmp"
+        try:
+            _shutil.copy2(source, temporary)
+            content_sha256, template_sha256 = tokenizer_identity_fingerprints(temporary)
+            if (
+                content_sha256 != spec.content_tokenizer_sha256
+                or template_sha256 != spec.pair_template_sha256
+            ):
+                raise RuntimeError(
+                    f"staging reranker {model_id}: tokenizer identity mismatch"
+                )
+            _os.replace(temporary, dest / "tokenizer.json")
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        _drop_stage_scratch_cache(dest)
+        verified = resolve_staged_reranker_tokenizer(model_id)
+        if verified is None:
+            raise RuntimeError(
+                f"staging reranker {model_id}: tokenizer verification failed"
+            )
+        return verified
 
 
 def _bundle_staged_ok(dest: Path, spec: RerankBundleSpec) -> bool:

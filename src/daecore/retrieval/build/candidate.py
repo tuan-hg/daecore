@@ -9,10 +9,12 @@ from daecore import storage
 from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
 from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
+    corpus_membership,
     read_build_manifest,
     read_completed_stages,
     read_finalized_build_receipt,
     read_source_revision,
+    vector_membership,
     verify_finalized_build_receipt,
     verify_stage_membership,
 )
@@ -41,12 +43,7 @@ def _verify_completed_stages(conn) -> None:
             verify_stage_membership(
                 conn,
                 stage="rows",
-                actual_item_ids=(
-                    str(row[0])
-                    for row in conn.execute(
-                        "SELECT id FROM chunks WHERE memory_id IS NULL ORDER BY id"
-                    )
-                ),
+                actual_item_ids=corpus_membership(conn),
                 ordered_unique=True,
             )
             try:
@@ -64,14 +61,7 @@ def _verify_completed_stages(conn) -> None:
             verify_stage_membership(
                 conn,
                 stage="embed",
-                actual_item_ids=(
-                    str(row[0])
-                    for row in conn.execute(
-                        "SELECT chunks.id FROM chunks "
-                        "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
-                        "WHERE chunks.memory_id IS NULL ORDER BY chunks.id"
-                    )
-                ),
+                actual_item_ids=vector_membership(conn),
                 ordered_unique=True,
             )
         else:

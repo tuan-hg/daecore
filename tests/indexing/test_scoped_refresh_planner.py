@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+from daecore import storage
+from daecore.config import Config, FusionConfig
+from daecore.retrieval import indexer
+from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+from tests._helpers.chunks import make_chunk, project_chunks
+
+
+def _config(root: Path, db: Path) -> Config:
+    return Config(
+        repo_root=root,
+        config_path=None,
+        index_path=db,
+        embedder_model="BAAI/bge-base-en-v1.5",
+        reranker_model="jinaai/jina-reranker-v1-turbo-en",
+        fusion=FusionConfig(),
+        sources=(),
+    )
+
+
+def _seed_populated_index(db: Path) -> None:
+    conn = storage.open_db(db)
+    try:
+        storage.init_schema(conn, embed_dim=768)
+        chunk = make_chunk(
+            "content",
+            source="lessons",
+            source_path="lessons/one.md",
+            section_path="One",
+        )
+        project_chunks([chunk], source_name="lessons")
+        storage.insert_chunk(conn, chunk=chunk, embedding=[0.0] * 768, now_epoch=0)
+        storage.set_meta(conn, "embedder_model", "BAAI/bge-base-en-v1.5")
+        storage.set_meta(conn, "embedder_dim", "768")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_scoped_refresh_planner_never_stages_a_missing_bundle(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    db = tmp_path / "index.db"
+    _seed_populated_index(db)
+    registry = SimpleNamespace(
+        workspaces=(
+            SimpleNamespace(workspace_id="ws-a"),
+            SimpleNamespace(workspace_id="ws-b"),
+        )
+    )
+
+    def _unexpected_stage(_model: str) -> None:
+        raise AssertionError("planner must remain read-only")
+
+    monkeypatch.setattr(
+        "daecore.retrieval.build.identity.embedding_semantic_sha256_for_config",
+        lambda _config: "e" * 64,
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.build.identity.resolve_staged_embedder_bundle",
+        lambda _model: None,
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.build.identity.stage_embedder_bundle",
+        _unexpected_stage,
+    )
+
+    assert indexer._workspace_refresh_requires_global(
+        _config(tmp_path, db),
+        registry,
+        "ws-a",
+    )
+
+
+def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    db = tmp_path / "index.db"
+    _seed_populated_index(db)
+    geometry = character_geometry()
+    conn = storage.open_db(db)
+    try:
+        stamp_geometry_meta(conn, geometry)
+    finally:
+        conn.close()
+    registry = SimpleNamespace(
+        workspaces=(
+            SimpleNamespace(workspace_id="ws-a"),
+            SimpleNamespace(workspace_id="ws-b"),
+        )
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.build.identity.embedding_semantic_sha256_for_config",
+        lambda _config: "e" * 64,
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.build.identity.resolve_staged_embedder_bundle",
+        lambda _model: tmp_path,
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.build.identity.passage_geometry_for_config",
+        lambda _config, **_kwargs: geometry,
+    )
+    monkeypatch.setattr(
+        indexer,
+        "_resolve_rebuild_source",
+        lambda _base: (db, False),
+    )
+
+    config = _config(tmp_path, db)
+    assert indexer._workspace_refresh_requires_global(config, registry, "ws-a")
+    conn = storage.open_db(db)
+    try:
+        storage.set_meta(conn, "embedding_semantic_sha256", "e" * 64)
+        conn.commit()
+    finally:
+        conn.close()
+    assert not indexer._workspace_refresh_requires_global(config, registry, "ws-a")

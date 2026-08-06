@@ -723,8 +723,13 @@ def _runtime_config_for_registry(runtime_config: RuntimeConfigPlan, registry):
     if config is None or not getattr(config, 'is_global', False):
         return config
     from daecore.config.loader import _compute_registry_signature
+    from daecore.storage import DEFAULT_RERANKER_MODEL
 
-    signature = _compute_registry_signature(registry, config.embedder_model)
+    signature = _compute_registry_signature(
+        registry,
+        config.embedder_model,
+        getattr(config, 'reranker_model', DEFAULT_RERANKER_MODEL),
+    )
     if signature == config.registry_signature:
         return config
     return replace(config, registry_signature=signature)

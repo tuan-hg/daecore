@@ -212,7 +212,7 @@ class VerifySchemaFtsCheckTests(unittest.TestCase):
                     [('schema_version', str(storage.SCHEMA_VERSION)),
                      ('embedder_dim', str(storage.EMBED_DIM))],
                 )
-                cur.execute(chunks_ddl())
+                cur.executescript(chunks_ddl() + ';' + chunks_ddl('chunk_parents'))
                 cur.execute('CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB)')
                 conn.commit()
                 with self.assertRaises(storage.SchemaMismatchError) as ctx:

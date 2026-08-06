@@ -30,6 +30,7 @@ from daecore.time_utils import format_time, utc_now
 # Increment when canonical memory records project to materially different
 # retrieval rows under otherwise identical record and model artifacts.
 PROJECTION_CONTRACT_VERSION = 1
+MEMORY_GEOMETRY_VERSION = "memory-record.v1"
 
 def index_content_types(record: MemoryRecord) -> list[str]:
     """Return the record's already-validated current routing facets."""
@@ -63,6 +64,7 @@ def record_to_chunk(
         'atom_identity': identity.atom_identity,
         'passage_content_hash': identity.passage_content_hash,
         'projection_version': PROJECTION_VERSION,
+        'geometry_version': MEMORY_GEOMETRY_VERSION,
         'memory_id': record.id,
         'correction_revision_identity': record.correction_revision_identity,
         'content': record.content,

@@ -7,10 +7,11 @@ from types import SimpleNamespace
 
 from daecore import storage
 from daecore.retrieval.build import source as build_source
-from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
+from daecore.retrieval.build.contract import SourceRevision
 from daecore.retrieval.build.rows import stage_ingestion_entry_batch
 from daecore.retrieval.build.state import initialize_build_state
 from daecore.storage.ingestion_reports import IngestionReportEntry
+from tests._helpers.build_contract import make_build_semantic_contract
 
 
 def _candidate(path: Path):
@@ -18,26 +19,7 @@ def _candidate(path: Path):
     storage.init_schema(conn, embed_dim=3)
     initialize_build_state(
         conn,
-        contract=BuildSemanticContract(
-            build_state_version=2,
-            index_schema_version=str(storage.SCHEMA_VERSION),
-            resolved_config_sha256="0" * 64,
-            parser_contract_version=1,
-            facet_contract_version=1,
-            embedding_contract_version=1,
-            projection_contract_version=1,
-            parser_artifacts=(),
-            embedder_model="model",
-            embedder_dim=3,
-            embedder_max_seq=16,
-            embedder_artifacts=(),
-            tokenizer_artifacts=(),
-            classifier_version=None,
-            classifier_artifacts=(),
-            tau_version=None,
-            precision="float32-le",
-            encrypted_index=False,
-        ),
+        contract=make_build_semantic_contract(),
         source_revision=SourceRevision.from_items([]),
         build_id="build-1",
         started_at="2026-07-18T12:00:00Z",

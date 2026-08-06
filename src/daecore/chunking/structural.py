@@ -1,0 +1,650 @@
+"""Pure structural splitting shared by parsers and token-true geometry."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+# Canonical parser parents retain the context-preserving 6,000-character cap.
+MAX_SECTION_CHARS = 6000
+SECTION_SPLIT_OVERLAP_CHARS = 200
+
+
+def overlap_for_budget(max_chars: int) -> int:
+    """Retain context without letting overlap dominate a small window."""
+
+    if max_chars < 1:
+        raise ValueError("character budget must be positive")
+    return min(SECTION_SPLIT_OVERLAP_CHARS, max_chars // 4)
+
+
+def split_plain_value(value: str, max_chars: int) -> list[str]:
+    """Split an opaque scalar without inventing Markdown atomic semantics."""
+    if max_chars < 1:
+        raise ValueError("scalar split budget must be positive")
+    if not value:
+        return [""]
+    return [value[start : start + max_chars] for start in range(0, len(value), max_chars)]
+
+
+# A fenced code block (``` or ~~~, run length ≥ 3) or a contiguous run of
+# markdown table rows is ATOMIC: chunking must never cut inside one, or a chunk
+# ends mid-code / mid-table and embeds as a corrupt fragment while its partner
+# chunk carries a dangling fence or an orphan row with no header.
+_FENCE_LINE_RE = re.compile(
+    r"^(?P<container>[ \t]*(?:(?:>[ \t]?)+)?)(?P<marker>`{3,}|~{3,})(?P<rest>.*)$"
+)
+_TABLE_LINE_RE = re.compile(r"^[ \t]*\|")
+_TABLE_SEPARATOR_CELL_RE = re.compile(r"^:?-+:?$")
+
+
+@dataclass(frozen=True)
+class AtomicSpan:
+    start: int
+    end: int
+    kind: str
+    marker: str = ""
+    opener: str = ""
+    container: str = ""
+    closed: bool = True
+
+
+def atomic_spans(body: str) -> list[AtomicSpan]:
+    """Char spans `[start, end)` of blocks that must not be split across chunks:
+    fenced code blocks and valid markdown tables. Non-overlapping, ascending by
+    start. EOF closes a table run. An unterminated fence is recovered after one
+    section-width span: that span is emitted as balanced fence content, while
+    later headings and structures remain discoverable instead of being hidden
+    by one stray opener.
+    """
+    spans: list[AtomicSpan] = []
+    fence_start: int | None = None
+    fence_marker = ""
+    fence_opener = ""
+    fence_container = ""
+    fence_container_depth = 0
+    table_start: int | None = None
+    table_rows = 0
+    pos = 0
+
+    def close_table(upto: int) -> None:
+        nonlocal table_start, table_rows
+        if table_start is not None and table_rows >= 2:
+            spans.append(AtomicSpan(table_start, upto, "table"))
+        table_start = None
+        table_rows = 0
+
+    for line in body.splitlines(keepends=True):
+        line_end = pos + len(line)
+        if fence_start is not None:
+            m = _FENCE_LINE_RE.match(line)
+            if (
+                m
+                and m.group("marker")[0] == fence_marker[0]
+                and len(m.group("marker")) >= len(fence_marker)
+                and m.group("container").count(">") == fence_container_depth
+                and not m.group("rest").strip()
+            ):
+                spans.append(
+                    AtomicSpan(
+                        fence_start,
+                        line_end,
+                        "fence",
+                        marker=fence_marker,
+                        opener=fence_opener,
+                        container=fence_container,
+                    )
+                )
+                fence_start = None
+            pos = line_end
+            continue
+        m = _FENCE_LINE_RE.match(line)
+        if m:
+            close_table(pos)
+            fence_start, fence_marker = pos, m.group("marker")
+            fence_opener = line.rstrip("\r\n")
+            fence_container = m.group("container")
+            fence_container_depth = fence_container.count(">")
+        elif _TABLE_LINE_RE.match(line):
+            if table_start is None:
+                table_start = pos
+                table_rows = 0
+            table_rows += 1
+        else:
+            close_table(pos)
+        pos = line_end
+
+    if fence_start is not None:
+        recovery_end = min(len(body), fence_start + MAX_SECTION_CHARS)
+        if recovery_end < len(body):
+            prefix = body[fence_start:recovery_end]
+            newline = max(prefix.rfind("\n"), prefix.rfind("\r"))
+            if newline >= 0:
+                recovery_end = fence_start + newline + 1
+        spans.append(
+            AtomicSpan(
+                fence_start,
+                recovery_end,
+                "fence",
+                marker=fence_marker,
+                opener=fence_opener,
+                container=fence_container,
+                closed=False,
+            )
+        )
+    else:
+        # A valid table does not need a prose line after it to prove closure.
+        close_table(len(body))
+
+    # Leading-pipe tables are handled above for compatibility with existing
+    # Markdown-like inputs. GFM also permits a header and delimiter without
+    # outer pipes; recognize only the delimiter-backed form so prose using an
+    # incidental pipe does not become atomic.
+    records: list[tuple[int, int, str]] = []
+    cursor = 0
+    for line in body.splitlines(keepends=True):
+        end = cursor + len(line)
+        records.append((cursor, end, line.rstrip("\r\n")))
+        cursor = end
+    index = 0
+    existing = sorted(spans, key=lambda span: span.start)
+    while index + 1 < len(records):
+        start, _end, header = records[index]
+        covered = atomic_at(start, existing)
+        if covered is not None:
+            while index < len(records) and records[index][0] < covered.end:
+                index += 1
+            continue
+        separator_start, separator_end, separator = records[index + 1]
+        if (
+            _TABLE_LINE_RE.match(header)
+            or not _has_unescaped_pipe(header)
+            or not _is_table_separator(separator)
+            or atomic_at(separator_start, existing) is not None
+        ):
+            index += 1
+            continue
+        table_end = separator_end
+        cursor_index = index + 2
+        while cursor_index < len(records):
+            row_start, row_end, row = records[cursor_index]
+            if atomic_at(row_start, existing) is not None or not _has_unescaped_pipe(row):
+                break
+            table_end = row_end
+            cursor_index += 1
+        spans.append(AtomicSpan(start, table_end, "table"))
+        existing = sorted(spans, key=lambda span: span.start)
+        index = cursor_index
+    return sorted(spans, key=lambda span: span.start)
+
+
+def atomic_at(idx: int, spans: list[AtomicSpan]) -> AtomicSpan | None:
+    """The atomic span containing `idx` (start ≤ idx < end), or None."""
+    for span in spans:
+        if span.start <= idx < span.end:
+            return span
+        if span.start > idx:
+            break
+    return None
+
+
+def split_labeled_value(value: str, max_chars: int, label: str) -> list[str]:
+    """Hard-segment an indivisible value with local ``segment i/n`` identity."""
+    if max_chars < len(label) + 16:
+        raise ValueError("segment label leaves no content budget")
+    total = max(2, (len(value) + max_chars - 1) // max_chars)
+    for _ in range(12):
+        marker = f"{label} segment {total}/{total}"
+        content_budget = max_chars - len(marker) - 1
+        if content_budget < 1:
+            raise ValueError("segment marker leaves no content budget")
+        raw_parts = split_plain_value(value, content_budget)
+        if len(raw_parts) == total:
+            return [
+                f"{label} segment {index}/{total}\n{part}"
+                for index, part in enumerate(raw_parts, start=1)
+            ]
+        total = len(raw_parts)
+    raise AssertionError("segment count did not converge")
+
+
+_STRUCTURAL_MARKER_RESERVE = 160
+
+
+def _marker_reserve(max_chars: int, *, ceiling: int = _STRUCTURAL_MARKER_RESERVE) -> int:
+    """Keep legacy geometry at normal widths while fitting compact envelopes."""
+
+    return min(ceiling, max(64, max_chars // 3))
+
+
+def _is_escaped(text: str, index: int) -> bool:
+    slashes = 0
+    cursor = index - 1
+    while cursor >= 0 and text[cursor] == "\\":
+        slashes += 1
+        cursor -= 1
+    return bool(slashes % 2)
+
+
+def _has_unescaped_pipe(text: str) -> bool:
+    return any(char == "|" and not _is_escaped(text, index) for index, char in enumerate(text))
+
+
+def _is_table_separator(line: str) -> bool:
+    if not _has_unescaped_pipe(line):
+        return False
+    cells = _markdown_table_cells(line)
+    return len(cells) >= 2 and all(
+        bool(_TABLE_SEPARATOR_CELL_RE.fullmatch(cell.strip())) for cell in cells
+    )
+
+
+def _markdown_table_cells(row: str) -> list[str]:
+    """Split a leading-pipe Markdown row without treating inline-code pipes as cells."""
+    text = row.strip()
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|") and not _is_escaped(text, len(text) - 1):
+        text = text[:-1]
+
+    cells: list[str] = []
+    current: list[str] = []
+    code_run = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "`" and not _is_escaped(text, index):
+            end = index + 1
+            while end < len(text) and text[end] == "`":
+                end += 1
+            run = end - index
+            if code_run == 0:
+                code_run = run
+            elif run == code_run:
+                code_run = 0
+            current.append(text[index:end])
+            index = end
+            continue
+        if char == "|" and code_run == 0 and not _is_escaped(text, index):
+            cells.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+        index += 1
+    cells.append("".join(current).strip())
+    return cells
+
+
+def _escape_table_cell_fragment(value: str) -> str:
+    out: list[str] = []
+    for index, char in enumerate(value):
+        if char == "|" and not _is_escaped(value, index):
+            out.append("\\")
+        out.append(char)
+    return "".join(out)
+
+
+def _split_table_cell_value(value: str, max_rendered_chars: int) -> list[str]:
+    """Split a cell so Markdown escaping cannot push a fragment over budget."""
+    if max_rendered_chars < 1:
+        raise ValueError("table cell split budget must be positive")
+    if not value:
+        return [""]
+    parts: list[str] = []
+    start = 0
+    index = 0
+    rendered_chars = 0
+    while index < len(value):
+        atom_end = index + 1
+        if value[index] == "\\" and atom_end < len(value):
+            atom_end += 1
+        atom = value[index:atom_end]
+        atom_chars = len(_escape_table_cell_fragment(atom))
+        if rendered_chars and rendered_chars + atom_chars > max_rendered_chars:
+            parts.append(value[start:index])
+            start = index
+            rendered_chars = 0
+        rendered_chars += atom_chars
+        index = atom_end
+    parts.append(value[start:])
+    return parts
+
+
+def _render_table_cell_row(cell_count: int, cell_index: int, value: str) -> str:
+    cells = [""] * max(1, cell_count)
+    cells[cell_index] = _escape_table_cell_fragment(value)
+    return "| " + " | ".join(cells) + " |"
+
+
+def _split_giant_table_row(
+    row: str,
+    row_number: int,
+    payload_budget: int,
+    header_cell_count: int,
+) -> list[str]:
+    """Render every giant-row continuation as a complete labelled table row."""
+    cells = _markdown_table_cells(row)
+    cell_count = max(header_cell_count, len(cells), 1)
+    units: list[str] = []
+    for cell_index, value in enumerate(cells):
+        if not value:
+            continue
+        empty_row = _render_table_cell_row(cell_count, cell_index, "")
+        value_budget = payload_budget - len(empty_row) - _marker_reserve(
+            payload_budget,
+            ceiling=112,
+        )
+        if value_budget < 1:
+            # Repeating a row with thousands of cells can consume the entire
+            # envelope before any value is rendered. Preserve the original row
+            # as bounded labelled text rather than aborting the document build.
+            return split_labeled_value(
+                row,
+                payload_budget,
+                f"table row {row_number}",
+            )
+        parts = _split_table_cell_value(value, value_budget)
+        for part_index, part in enumerate(parts, start=1):
+            marker = (
+                f"<!-- table row {row_number} cell {cell_index + 1} "
+                f"segment {part_index}/{len(parts)} -->"
+            )
+            rendered_row = _render_table_cell_row(
+                cell_count,
+                cell_index,
+                part,
+            )
+            unit = f"{marker}\n{rendered_row}"
+            if len(unit) > payload_budget:
+                raise AssertionError("table row continuation exceeds payload budget")
+            units.append(unit)
+    if units:
+        return units
+    # An all-empty giant row is pathological but still gets bounded identity.
+    return split_labeled_value(row, payload_budget, f"table row {row_number}")
+
+
+def _split_table_block(block: str, max_chars: int) -> list[str]:
+    """Split a giant table, repeating its header and separator per part."""
+    lines = [line.rstrip("\r\n") for line in block.splitlines()]
+    if len(lines) < 2:
+        return split_labeled_value(block, max_chars, "table")
+    frame = f"{lines[0]}\n{lines[1]}"
+    payload_budget = max_chars - len(frame) - _marker_reserve(max_chars)
+    largest_row_label = f"table row {max(1, len(lines) - 2)}"
+    if payload_budget < len(largest_row_label) + 16:
+        # A frame that cannot fit cannot be repeated. Keep the output bounded
+        # and locally identified instead of emitting an impossible envelope.
+        return split_labeled_value(block, max_chars, "table")
+
+    units: list[tuple[int, str]] = []
+    header_cell_count = len(_markdown_table_cells(lines[0]))
+    for row_number, row in enumerate(lines[2:], start=1):
+        if len(row) <= payload_budget:
+            units.append((row_number, row))
+            continue
+        units.extend(
+            (row_number, part)
+            for part in _split_giant_table_row(
+                row,
+                row_number,
+                payload_budget,
+                header_cell_count,
+            )
+        )
+    if not units:
+        return [frame]
+
+    groups: list[list[tuple[int, str]]] = []
+    current: list[tuple[int, str]] = []
+    current_chars = 0
+    for unit in units:
+        separator = 1 if current else 0
+        if current and current_chars + separator + len(unit[1]) > payload_budget:
+            groups.append(current)
+            current = []
+            current_chars = 0
+            separator = 0
+        current.append(unit)
+        current_chars += separator + len(unit[1])
+    if current:
+        groups.append(current)
+
+    parts: list[str] = []
+    total = len(groups)
+    for index, group in enumerate(groups, start=1):
+        marker = f"<!-- table segment {index}/{total} rows {group[0][0]}-{group[-1][0]} -->"
+        rendered = f"{frame}\n{marker}\n" + "\n".join(text for _row, text in group)
+        if len(rendered) > max_chars:
+            raise AssertionError("table continuation exceeds final envelope")
+        parts.append(rendered)
+    return parts
+
+
+def _split_fence_block(
+    block: str,
+    max_chars: int,
+    span: AtomicSpan,
+) -> list[str]:
+    """Split a giant fence and re-open/close its original marker per part."""
+    lines = [line.rstrip("\r\n") for line in block.splitlines()]
+    opener = span.opener or (lines[0] if lines else span.marker)
+    closer = f"{span.container}{span.marker}"
+    payload = lines[1:-1] if span.closed and len(lines) > 1 else lines[1:]
+    payload_budget = (
+        max_chars - len(opener) - len(closer) - _marker_reserve(max_chars)
+    )
+    if payload_budget < 1:
+        return split_labeled_value(block, max_chars, "fence frame")
+
+    units: list[tuple[int, str]] = []
+    for line_number, line in enumerate(payload, start=1):
+        if span.container and not line.startswith(span.container):
+            return split_labeled_value(block, max_chars, "fence frame")
+        if len(line) <= payload_budget:
+            units.append((line_number, line))
+            continue
+        container = span.container if line.startswith(span.container) else ""
+        content = line[len(container) :]
+        content_budget = payload_budget - len(container)
+        if content_budget < len(f"fence line {line_number}") + 16:
+            return split_labeled_value(block, max_chars, "fence frame")
+        units.extend(
+            (line_number, f"{container}{part}")
+            for part in split_labeled_value(
+                content,
+                content_budget,
+                f"fence line {line_number}",
+            )
+        )
+    if not units:
+        rendered = f"<!-- fence segment 1/1 lines 0-0 -->\n{opener}\n{closer}"
+        if len(rendered) > max_chars:
+            raise AssertionError("empty fence exceeds final envelope")
+        return [rendered]
+
+    groups: list[list[tuple[int, str]]] = []
+    current: list[tuple[int, str]] = []
+    current_chars = 0
+    for unit in units:
+        separator = 1 if current else 0
+        if current and current_chars + separator + len(unit[1]) > payload_budget:
+            groups.append(current)
+            current = []
+            current_chars = 0
+            separator = 0
+        current.append(unit)
+        current_chars += separator + len(unit[1])
+    if current:
+        groups.append(current)
+
+    parts: list[str] = []
+    total = len(groups)
+    for index, group in enumerate(groups, start=1):
+        marker = f"<!-- fence segment {index}/{total} lines {group[0][0]}-{group[-1][0]} -->"
+        rendered = (
+            f"{marker}\n{opener}\n" + "\n".join(text for _line, text in group) + f"\n{closer}"
+        )
+        if len(rendered) > max_chars:
+            raise AssertionError("fence continuation exceeds final envelope")
+        parts.append(rendered)
+    return parts
+
+
+def _oversized_lines(
+    body: str,
+    max_chars: int,
+    spans: list[AtomicSpan],
+) -> list[tuple[int, int, int, str]]:
+    oversized = []
+    pos = 0
+    for line_number, line in enumerate(body.splitlines(keepends=True), start=1):
+        line_end = pos + len(line)
+        content = line.rstrip("\r\n")
+        if len(content) > max_chars and atomic_at(pos, spans) is None:
+            oversized.append((pos, line_end, line_number, content))
+        pos = line_end
+    return oversized
+
+
+def split_long_body(
+    body: str,
+    *,
+    max_chars: int = MAX_SECTION_CHARS,
+    _line_number_offset: int = 0,
+) -> list[str]:
+    """Split body into ≤MAX_SECTION_CHARS windows with overlap, never cutting
+    inside a fenced code block or a markdown table.
+
+    Prefers a sentence boundary near the cut so the split text stays readable;
+    returns a single-element list when the body fits. Oversized tables and
+    fences are structurally segmented with their frame and local identity
+    repeated in every bounded continuation. An unterminated fence is bounded,
+    synthetically closed, and then ordinary Markdown detection resumes.
+    """
+    if max_chars < 64:
+        raise ValueError("chunk body budget is too small")
+    if len(body) <= max_chars:
+        return [body]
+    spans = atomic_spans(body)
+
+    oversized_spans = [
+        span for span in spans if span.end - span.start > max_chars or not span.closed
+    ]
+    if oversized_spans:
+        parts: list[str] = []
+        cursor = 0
+        line_number_offset = _line_number_offset
+        for oversized in oversized_spans:
+            prefix = body[cursor : oversized.start]
+            if prefix.strip():
+                parts.extend(
+                    split_long_body(
+                        prefix,
+                        max_chars=max_chars,
+                        _line_number_offset=line_number_offset,
+                    )
+                )
+            atom = body[oversized.start : oversized.end]
+            if oversized.kind == "table":
+                parts.extend(_split_table_block(atom, max_chars))
+            else:
+                parts.extend(_split_fence_block(atom, max_chars, oversized))
+            line_number_offset += body[cursor : oversized.end].count("\n")
+            cursor = oversized.end
+        suffix = body[cursor:]
+        if suffix.strip():
+            parts.extend(
+                split_long_body(
+                    suffix,
+                    max_chars=max_chars,
+                    _line_number_offset=line_number_offset,
+                )
+            )
+        return [part for part in parts if part.strip()]
+
+    oversized_lines = _oversized_lines(body, max_chars, spans)
+    if oversized_lines:
+        parts = []
+        cursor = 0
+        line_number_offset = _line_number_offset
+        for start, end, line_number, line in oversized_lines:
+            prefix = body[cursor:start]
+            if prefix.strip():
+                parts.extend(
+                    split_long_body(
+                        prefix,
+                        max_chars=max_chars,
+                        _line_number_offset=line_number_offset,
+                    )
+                )
+            absolute_line_number = _line_number_offset + line_number
+            parts.extend(
+                split_labeled_value(
+                    line,
+                    max_chars,
+                    f"line {absolute_line_number}",
+                )
+            )
+            line_number_offset += body[cursor:end].count("\n")
+            cursor = end
+        suffix = body[cursor:]
+        if suffix.strip():
+            parts.extend(
+                split_long_body(
+                    suffix,
+                    max_chars=max_chars,
+                    _line_number_offset=line_number_offset,
+                )
+            )
+        # Labeled hard segments do not overlap. Preserve their edge
+        # characters exactly; trimming each part can delete whitespace from
+        # the middle of the reconstructed source line.
+        return [part for part in parts if part.strip()]
+
+    parts: list[str] = []
+    pos = 0
+    n = len(body)
+    while pos < n:
+        end = min(pos + max_chars, n)
+        if end < n:
+            in_atomic = atomic_at(end, spans)
+            if in_atomic is not None:
+                # Keep a bounded atomic block whole: cut before it when this
+                # chunk already holds content, otherwise consume the block.
+                end = in_atomic.start if in_atomic.start > pos else in_atomic.end
+            else:
+                # Look back for a sentence → paragraph → line boundary, but never
+                # one that lands inside an atomic block.
+                for needle in (". ", "\n\n", "\n"):
+                    cut = body.rfind(needle, max(pos, end - 500), end)
+                    if cut > pos and atomic_at(cut + len(needle), spans) is None:
+                        end = cut + len(needle)
+                        break
+        parts.append(body[pos:end].strip())
+        if end >= n:
+            break
+        # Advance. If the cut lands exactly at an atomic's start, begin the next chunk
+        # there with no overlap — overlapping back would re-cut before the block
+        # on every iteration. Otherwise apply the normal overlap, clearing it
+        # out of any atomic it lands in.
+        if any(span.start == end for span in spans):
+            pos = end
+        else:
+            nxt = max(end - overlap_for_budget(max_chars), pos + 1)
+            landed = atomic_at(nxt, spans)
+            pos = landed.end if landed is not None and landed.end <= end else nxt
+    return [p for p in parts if p]
+
+
+__all__ = [
+    "AtomicSpan",
+    "MAX_SECTION_CHARS",
+    "SECTION_SPLIT_OVERLAP_CHARS",
+    "atomic_at",
+    "atomic_spans",
+    "overlap_for_budget",
+    "split_labeled_value",
+    "split_long_body",
+    "split_plain_value",
+]

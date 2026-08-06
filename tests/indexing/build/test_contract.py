@@ -10,17 +10,11 @@ from daecore.retrieval.build.contract import (
     SourceSnapshotItem,
     WorkspaceSourcePosture,
 )
+from tests._helpers.build_contract import make_build_semantic_contract
 
 
 def _semantic_contract() -> BuildSemanticContract:
-    return BuildSemanticContract(
-        build_state_version=2,
-        index_schema_version=str(storage.SCHEMA_VERSION),
-        resolved_config_sha256="0" * 64,
-        parser_contract_version=1,
-        facet_contract_version=1,
-        embedding_contract_version=1,
-        projection_contract_version=1,
+    return make_build_semantic_contract(
         parser_artifacts=(ArtifactDigest("induced-rules.json", "1" * 64),),
         embedder_model="Alibaba-NLP/gte-modernbert-base",
         embedder_dim=768,
@@ -30,7 +24,6 @@ def _semantic_contract() -> BuildSemanticContract:
         classifier_version="mb5-v0-interim",
         classifier_artifacts=(ArtifactDigest("classifier.onnx", "4" * 64),),
         tau_version="mb5-tau-v1",
-        precision="float32-le",
         encrypted_index=True,
     )
 

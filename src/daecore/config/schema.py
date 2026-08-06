@@ -456,6 +456,20 @@ def _effective_embedder_max_seq(embedder_model: str) -> int:
     return spec.max_seq_len if spec is not None else DENSE_SEQUENCE_BUDGET
 
 
+def _reranker_passage_geometry_identity(reranker_model: str) -> str | None:
+    """Return the registered contract fields that constrain stored passages."""
+
+    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+
+    spec = RERANK_BUNDLE_SPECS.get(str(reranker_model))
+    if spec is None or spec.sequence_profile is None:
+        return None
+    identity = spec.passage_geometry_identity()
+    if identity is None:
+        raise ConfigError("registered reranker has no passage geometry identity")
+    return str(identity["sha256"])
+
+
 @dataclass(frozen=True)
 class Config:
     repo_root: Path
@@ -541,9 +555,11 @@ class Config:
         will rebuild instead). The per-repo default index path is the
         primary defense; this is the secondary one.
 
-        Excluded: reranker_model (query-time only), fusion (query-time),
-        index_path (location, not contents), cross_workspace (query-time
-        recall scope).
+        Excluded: fusion (query-time), index_path (location, not contents),
+        and cross_workspace (query-time recall scope). A registered reranker's
+        passage-geometry contract is included because it shares persisted
+        passage bytes with dense retrieval; its model and score semantics stay
+        query-time-only. Unregistered rerankers remain query-time-only.
 
         Included (kill-switch promptness): `discovery.cascade` AND a content
         hash of the workspace `.daecoreignore`. The earlier rationale that
@@ -611,8 +627,10 @@ class Config:
                 ignore_fp = None
         from daecore.inference.model_registry import embed_model_fingerprint
 
+        reranker_geometry = _reranker_passage_geometry_identity(self.reranker_model)
         payload = {
-            'embedder_model': self.embedder_model,
+            "embedder_model": self.embedder_model,
+            "reranker_passage_geometry_sha256": reranker_geometry,
             # A registered model can change weights or tokenizer under the
             # same public id. Bind its pinned artifact identity so that change
             # reads the existing index stale instead of mixing vector spaces.

@@ -338,10 +338,10 @@ class ToResultContractTests(unittest.TestCase):
             'origin', 'origin_subtype', 'standing', 'governance',
             'corpus_state', 'attention', 'overload',
             # Identity columns — nullable, projected by the current schema.
-            'memory_id', 'qrel_target_id', 'source_uid',
-            'revision_occurrence_id', 'content_revision_id',
+            'memory_id', 'qrel_target_id', 'source_uid', 'revision_occurrence_id', 'content_revision_id',
             'content_blob_id', 'atom_identity', 'passage_content_hash',
-            'correction_revision_identity',
+            'correction_revision_identity', 'geometry_version', 'parent_id',
+            'parent_qrel_target_id', 'passage_ordinal', 'passage_count', 'parent_excerpt',
             # Memory provenance — nullable additions.
             'zone', 'valid_at', 'invalid_at',
             # Origin workspace for relevance-first scoped recall (nullable).

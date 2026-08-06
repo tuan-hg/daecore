@@ -52,12 +52,57 @@ class EmbedderMismatchError(RuntimeError):
     """
 
 
-def _chunk_column_diff(cur: sqlite3.Cursor) -> tuple[list[str], list[str]]:
-    actual = {row[1] for row in cur.execute('PRAGMA table_info(chunks)')}
+def _table_column_diff(
+    cur: sqlite3.Cursor,
+    table: str,
+) -> tuple[list[str], list[str]]:
+    if table not in {"chunks", "chunk_parents"}:
+        raise ValueError(f"unsupported chunk table: {table!r}")
+    actual = {row[1] for row in cur.execute(f"PRAGMA table_info({table})")}
     return (
         sorted(CURRENT_CHUNK_COLUMNS - actual),
         sorted(actual - CURRENT_CHUNK_COLUMNS),
     )
+
+
+def _chunk_column_diff(cur: sqlite3.Cursor) -> tuple[list[str], list[str]]:
+    return _table_column_diff(cur, "chunks")
+
+
+def _geometry_contract_faults(conn: sqlite3.Connection) -> list[str]:
+    """Return malformed or non-current persistent passage-geometry markers."""
+
+    # Lazy import avoids making the storage package initialize the chunking
+    # package while storage itself is still loading.
+    from daecore.chunking.contract import (
+        CHUNKING_CONTRACT_VERSION,
+        GEOMETRY_VERSION,
+    )
+
+    expected = {
+        "chunking_contract_version": str(CHUNKING_CONTRACT_VERSION),
+        "geometry_version": GEOMETRY_VERSION,
+    }
+    faults = [
+        f"{key}={get_meta(conn, key)!r} (expected {value!r})"
+        for key, value in expected.items()
+        if get_meta(conn, key) != value
+    ]
+    counter_sha = get_meta(conn, "passage_counter_sha256")
+    if (
+        counter_sha is None
+        or len(counter_sha) != 64
+        or any(char not in "0123456789abcdef" for char in counter_sha)
+    ):
+        faults.append(f"passage_counter_sha256={counter_sha!r} (expected SHA-256)")
+    total_tokens = get_meta(conn, "passage_total_tokens")
+    try:
+        valid_total = int(total_tokens or "") > 0
+    except ValueError:
+        valid_total = False
+    if not valid_total:
+        faults.append(f"passage_total_tokens={total_tokens!r} (expected positive integer)")
+    return faults
 
 
 def verify_schema(
@@ -102,9 +147,29 @@ def verify_schema(
             'Run `daecore refresh` to rebuild.'
         )
 
-    vec_exists = bool(cur.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='vec_chunks'"
-    ).fetchone())
+    parents_exists = bool(
+        cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_parents'"
+        ).fetchone()
+    )
+    if not parents_exists:
+        raise SchemaMismatchError(
+            "Index has no chunk_parents table. Run `daecore refresh` to rebuild."
+        )
+    missing_parent_columns, unexpected_parent_columns = _table_column_diff(cur, "chunk_parents")
+    if missing_parent_columns or unexpected_parent_columns:
+        raise SchemaMismatchError(
+            "Index chunk_parents columns do not match the current schema "
+            f"(missing={missing_parent_columns}, "
+            f"unexpected={unexpected_parent_columns}). "
+            "Run `daecore refresh` to rebuild."
+        )
+
+    vec_exists = bool(
+        cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='vec_chunks'"
+        ).fetchone()
+    )
     if not vec_exists:
         raise SchemaMismatchError(
             'Index has chunks but no vec_chunks table. Run `daecore refresh` to rebuild.'
@@ -270,8 +335,44 @@ def check_version_drift(
             f'(missing={missing_columns}, unexpected={unexpected_columns}); '
             'refusing the non-current layout. Run `daecore refresh` to rebuild.',
         )
-    has_vec = _table_present(cur, 'vec_chunks')
-    has_fts = _table_present(cur, 'chunks_fts')
+    if not _table_present(cur, "chunk_parents"):
+        return DriftReport(
+            "schema-parents",
+            "fail",
+            False,
+            False,
+            True,
+            "Index has no chunk_parents table; refusing the incomplete current "
+            "layout. Run `daecore refresh` to rebuild.",
+        )
+    missing_parent_columns, unexpected_parent_columns = _table_column_diff(cur, "chunk_parents")
+    if missing_parent_columns or unexpected_parent_columns:
+        return DriftReport(
+            "schema-parents",
+            "fail",
+            False,
+            False,
+            True,
+            "Index chunk_parents columns do not match the current schema "
+            f"(missing={missing_parent_columns}, "
+            f"unexpected={unexpected_parent_columns}); refusing the incomplete "
+            "layout. Run `daecore refresh` to rebuild.",
+        )
+    geometry_faults = _geometry_contract_faults(conn)
+    if geometry_faults:
+        return DriftReport(
+            "geometry-contract",
+            "fail",
+            False,
+            False,
+            True,
+            "Index passage-geometry metadata is missing or non-current "
+            f"({'; '.join(geometry_faults)}); refusing a generation whose "
+            "stored passage layout cannot be verified. Run `daecore refresh --all` "
+            "to rebuild.",
+        )
+    has_vec = _table_present(cur, "vec_chunks")
+    has_fts = _table_present(cur, "chunks_fts")
 
     dim_ok = True
     dim_message = None

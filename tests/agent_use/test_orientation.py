@@ -362,15 +362,17 @@ def test_exact_corpus_rehydration_uses_one_batched_query(monkeypatch) -> None:
         'CREATE TABLE chunks ('
         'id TEXT, source TEXT, source_path TEXT, content TEXT, '
         'corpus_date TEXT, origin TEXT, origin_subtype TEXT, '
-        'memory_id TEXT, invalid_at TEXT, served_to TEXT)'
+        'memory_id TEXT, invalid_at TEXT, served_to TEXT, parent_id TEXT)'
     )
+    raw.execute('CREATE TABLE chunk_parents (id TEXT, content TEXT)')
     raw.executemany(
-        'INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         (
-            ('chunk-1', 'docs', 'one.md', 'first', '2026-07-20', 'declared', None, None, None, None),
-            ('chunk-2', 'docs', 'two.md', 'second', '2026-07-21', 'declared', None, None, None, None),
+            ('chunk-1', 'docs', 'one.md', 'first', '2026-07-20', 'declared', None, None, None, None, 'chunk-1'),
+            ('chunk-2', 'docs', 'two.md', 'second', '2026-07-21', 'declared', None, None, None, None, 'parent-2'),
         ),
     )
+    raw.execute('INSERT INTO chunk_parents VALUES (?, ?)', ('parent-2', 'complete second'))
     queries: list[str] = []
 
     class CountingConnection:
@@ -395,10 +397,8 @@ def test_exact_corpus_rehydration_uses_one_batched_query(monkeypatch) -> None:
         workspace_ref='workspace-1',
     )
 
-    assert [item['evidence_ref'] for item in items] == [
-        'corpus:chunk-2',
-        'corpus:chunk-1',
-    ]
+    assert [item['evidence_ref'] for item in items] == ['corpus:chunk-2', 'corpus:chunk-1']
+    assert items[0]['text'] == 'complete second'
     assert sum('FROM chunks' in query for query in queries) == 1
 
 

@@ -19,11 +19,20 @@ def test_toml_less_registry_identity_binds_readable_ignore_policy(tmp_path):
             root_path=str(root),
         ),
     ))
-    before = _compute_registry_signature(registry, "embedder")
+    before = _compute_registry_signature(registry, "embedder", "reranker")
 
     (root / ".daecoreignore").write_text("private/**\n", encoding="utf-8")
-    assert _compute_registry_signature(registry, "embedder") != before
+    assert _compute_registry_signature(registry, "embedder", "reranker") != before
 
     (root / ".daecoreignore").write_bytes(b"\xff")
     with pytest.raises(admission.InvalidIgnoreFileError):
-        _compute_registry_signature(registry, "embedder")
+        _compute_registry_signature(registry, "embedder", "reranker")
+
+
+def test_registry_identity_does_not_bind_query_only_rerankers():
+    registry = Registry(())
+
+    first = _compute_registry_signature(registry, "embedder", "reranker-a")
+    second = _compute_registry_signature(registry, "embedder", "reranker-b")
+
+    assert first == second
