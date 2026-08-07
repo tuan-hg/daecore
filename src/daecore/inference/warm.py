@@ -114,10 +114,12 @@ def warm_models(config) -> bool:
             raise
         import sys
 
+        from daecore.term import emit_line
+
         reranker_available = False
-        print(
+        emit_line(
             f'daecore: reranker skipped ({exc}); search will serve fusion-only',
-            file=sys.stderr,
+            stream=sys.stderr,
         )
     warm_classifier(config)
     return reranker_available

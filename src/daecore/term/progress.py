@@ -15,7 +15,7 @@ import sys
 import time
 
 from daecore.term.capabilities import _resolve, glyph, style, use_color, use_unicode
-from daecore.term.lifecycle import _start_state_line
+from daecore.term.lifecycle import _mark_interrupt_receipt, _start_state_line
 from daecore.term.live_region import (
     _acquire_live,
     _active_lifecycle_rail,
@@ -100,6 +100,7 @@ class _Task:
         self._rich = None
         self._rail_token = (None, False)
         self._rail = None
+        self._note = ''
 
     def __enter__(self) -> _Task:
         self._t0 = time.monotonic()
@@ -125,11 +126,12 @@ class _Task:
             return
         self._done = True
         elapsed = _fmt_secs(time.monotonic() - self._t0)
+        interrupted = status in {'cancel', 'cancelled', 'interrupted'}
         if self._rail is not None:
             rail = self._rail
             self._rail = None
             rail._end_activity()
-            if status != 'ok':
+            if status != 'ok' and not interrupted:
                 _step(
                     status,
                     self.label,
@@ -148,15 +150,43 @@ class _Task:
                 _release_live(self._s)
                 self._rich = None
         try:
-            _step(status, self.label, detail=detail,
+            _step('skip' if interrupted else status, self.label, detail=(
+                      detail or 'cancelled' if interrupted else detail
+                  ),
                   elapsed=(elapsed if status != 'skip' else None), stream=self._s)
+            if interrupted:
+                _mark_interrupt_receipt()
         finally:
             _resume_lifecycle_rail(self._rail_token)
             self._rail_token = (None, False)
 
+    def set_note(self, text: str) -> None:
+        """Update transient activity detail without creating another line."""
+        text = (text or '').strip()
+        if text == self._note or self._done:
+            return
+        self._note = text
+        if self._rail is not None:
+            self._rail._update_activity(text or None)
+        elif self._rich is not None:
+            rp, task_id = self._rich
+            try:
+                description = self.label + (
+                    f' {glyph("—", self._s)} {text}' if text else ''
+                )
+                rp.update(task_id, description=description)
+                rp.refresh()
+            except Exception:  # noqa: BLE001 - a note cannot break the work
+                pass
+
     def __exit__(self, exc_type, exc, tb) -> None:
-        self.stop('fail' if exc_type is not None else 'ok',
-                  detail='failed' if exc_type is not None else None)
+        interrupted = (
+            isinstance(exc_type, type) and issubclass(exc_type, KeyboardInterrupt)
+        )
+        self.stop(
+            'interrupted' if interrupted else 'fail' if exc_type else 'ok',
+            detail='failed' if exc_type is not None and not interrupted else None,
+        )
 
 
 def task(label: str, *, stream=None) -> _Task:
@@ -375,14 +405,14 @@ def _bar(done: int, total: int, width: int, *, stream=None) -> str:
 
 
 def _start_rich_bar(stream, label: str, total: int, width: int):
-    """A transient Rich bar row: ``⠹ label ▮▮▮▯▯▯ 62% ~2 min note``.
+    """A transient Rich bar row: ``label ▮▮▮▯▯▯ 62% ~2 min note``.
 
-    The spinner column keeps the line visibly alive at ~10 fps even when the
-    work rate stalls a phase — a frozen line reads as "done". Returns
-    ``(progress, task_id)``; the caller feeds real progress via ``update``.
+    Determinate rows repaint only when durable progress or their note changes;
+    indeterminate work uses :func:`task`. Returns ``(progress, task_id)``; the
+    caller feeds real progress via ``update``.
     """
     from rich.progress import Progress as _RichProgress
-    from rich.progress import ProgressColumn, SpinnerColumn
+    from rich.progress import ProgressColumn
     from rich.text import Text
 
     from ._console import console_for
@@ -398,14 +428,7 @@ def _start_rich_bar(stream, label: str, total: int, width: int):
 
     class _CoarseEta(ProgressColumn):
         def render(self, task):
-            elapsed = task.elapsed or 0.0
-            if elapsed <= 0 or not task.completed or not task.total:
-                return Text('')
-            rate = task.completed / elapsed
-            remaining = task.total - task.completed
-            if rate <= 0 or remaining <= 0:
-                return Text('')
-            return Text(_fmt_eta_coarse(remaining / rate), style='dim')
+            return Text(str(task.fields.get('eta') or ''), style='dim')
 
     class _Note(ProgressColumn):
         def render(self, task):
@@ -425,7 +448,6 @@ def _start_rich_bar(stream, label: str, total: int, width: int):
             return cells
 
     rp = _RichProgress(
-        SpinnerColumn('dots' if use_unicode(stream) else 'line', style='cyan'),
         _Desc(),
         _Cells(),
         _Pct(),
@@ -433,12 +455,12 @@ def _start_rich_bar(stream, label: str, total: int, width: int):
         _Note(),
         console=console_for(stream),
         transient=True,
-        refresh_per_second=10,
+        auto_refresh=False,
         redirect_stdout=False,
         redirect_stderr=False,
     )
     rp.start()
-    task_id = rp.add_task(label, total=total, note='')
+    task_id = rp.add_task(label, total=total, note='', eta='')
     from daecore.term.live_region import _LIVE_CONSOLES
 
     _LIVE_CONSOLES[id(stream)] = rp.console
@@ -448,10 +470,10 @@ def _start_rich_bar(stream, label: str, total: int, width: int):
 class Progress:
     """Render a live progress bar on ``stream``.
 
-    A color-capable UTF-8 TTY gets a continuously-animated single line —
-    ``⠹ label ▮▮▮▯▯▯ 62%  ~2 min`` — a transient Rich region whose spinner
-    keeps the bar visibly alive even when a phase stalls (a frozen line reads
-    as "done"). Bar and ETA reflect real progress fed through ``update``.
+    A color-capable UTF-8 TTY gets one transient line —
+    ``label ▮▮▮▯▯▯ 62%  ~2 min``. It repaints only when durable work advances,
+    avoiding spinner flicker on long batches. Bar and ETA reflect real progress
+    fed through ``update``.
     A plain TTY gets an in-place bar refreshed on change (throttled by
     ``min_interval``, no spinner). Non-TTY streams stay machine-friendly: one
     sparse line per ``milestone_pct`` boundary (``label: 25% (250/1000)``),
@@ -472,22 +494,34 @@ class Progress:
         width: int = 24,
         milestone_pct: int = 10,
         min_interval: float = 0.2,
+        eta_min_elapsed: float = 8.0,
+        eta_min_updates: int = 3,
+        show_eta: bool = True,
     ) -> None:
         self.label = label
         self.total = max(0, int(total))
         self.stream = stream if stream is not None else sys.stderr
-        # Fit the bar to the terminal so the whole line (spinner+label+bar+pct+eta)
+        # Fit the bar to the terminal so the whole line (label+bar+pct+eta)
         # never wraps on a narrow terminal — a wrapped bar reads as broken. Floor
         # at 6 cells so it stays a recognizable bar; never widen past the request.
         self.width = max(6, min(width, _term_width(self.stream) - (len(label) + 20)))
         self.milestone_pct = max(1, int(milestone_pct))
         self.min_interval = min_interval
+        self.eta_min_elapsed = max(0.0, float(eta_min_elapsed))
+        self.eta_min_updates = max(1, int(eta_min_updates))
+        self.show_eta = bool(show_eta)
         self._start = time.monotonic()
         self._last_render = 0.0
         self._next_milestone = self.milestone_pct
         self._last_line_len = 0
         self._last_frame_key: tuple[int, str] | None = None
         self._done = 0
+        self._eta_last_done = 0
+        self._eta_updates = 0
+        self._eta_predictions: list[float] = []
+        self._eta_finish_elapsed: float | None = None
+        self._eta_hidden = False
+        self._eta_seconds: float | None = None
         self._note = ''
         self._closed = False
         try:
@@ -501,12 +535,85 @@ class Progress:
         self._borrowed_live = False
 
     def _eta(self, elapsed: float) -> str:
-        """A coarse ETA string, or empty until a useful sample exists."""
-        if elapsed <= 0 or self._done <= 0:
+        """Return an honest coarse *remaining* ETA, or nothing.
+
+        Lifetime throughput is noisy while models warm and batches settle.  A
+        first-sample ETA therefore tends to be optimistically low and then
+        climbs -- exactly the opposite of a useful countdown.  Wait for several
+        mutually consistent finish projections, lock the conservative end of
+        that window, and only shorten the finish thereafter.  If a later
+        slowdown invalidates that locked finish, hide the ETA instead of either
+        raising it or counting down a deadline known to be wrong.
+        """
+        if not self.show_eta:
+            self._eta_seconds = None
             return ''
-        rate = self._done / elapsed
-        remaining = self.total - self._done
-        return _fmt_eta_coarse(remaining / rate) if (rate > 0 and remaining > 0) else ''
+        advanced = self._done > self._eta_last_done
+        if advanced:
+            self._eta_updates += 1
+            self._eta_last_done = self._done
+        if self._done >= self.total:
+            self._eta_seconds = None
+            return ''
+        if advanced and elapsed > 0 and self._done > 0:
+            projected_finish = elapsed * self.total / self._done
+            self._eta_predictions.append(projected_finish)
+            # Only the recent settling window matters; keep one extra sample so
+            # the first displayed estimate necessarily follows multiple checks.
+            keep = max(4, self.eta_min_updates + 1)
+            del self._eta_predictions[:-keep]
+
+            if (
+                self._eta_finish_elapsed is not None
+                and projected_finish < self._eta_finish_elapsed
+            ):
+                # Promises may shorten, never extend: when the run speeds up
+                # (vector reuse kicking in, models warmed), the locked finish
+                # must follow it down — a stale conservative lock otherwise
+                # shows a large countdown right through actual completion.
+                self._eta_finish_elapsed = projected_finish
+
+            if (
+                self._eta_finish_elapsed is not None
+                and projected_finish > self._eta_finish_elapsed * 1.25
+            ):
+                self._eta_hidden = True
+            elif (
+                self._eta_hidden
+                and projected_finish <= self._eta_finish_elapsed * 1.10
+            ):
+                self._eta_hidden = False
+
+        if self._eta_finish_elapsed is None:
+            window_size = self.eta_min_updates
+            if (
+                elapsed < self.eta_min_elapsed
+                or self._eta_updates < self.eta_min_updates + 1
+                or len(self._eta_predictions) < self.eta_min_updates + 1
+            ):
+                self._eta_seconds = None
+                return ''
+            recent = self._eta_predictions[-window_size:]
+            low = min(recent)
+            high = max(recent)
+            if low <= 0 or high / low > 1.35:
+                self._eta_seconds = None
+                return ''
+            # The slowest stable observation is the least optimistic first
+            # promise. Later observations may shorten but never extend it.
+            self._eta_finish_elapsed = high
+
+        if self._eta_hidden:
+            self._eta_seconds = None
+            return ''
+
+        remaining = self._eta_finish_elapsed - elapsed
+        if remaining <= 0:
+            self._eta_hidden = True
+            self._eta_seconds = None
+            return ''
+        self._eta_seconds = remaining
+        return _fmt_eta_coarse(self._eta_seconds)
 
     def _render_line(self, pct: int, eta: str) -> str:
         """Static (plain-TTY) frame: ``label  ▕bar▏  62%  ~2 min`` (no spinner)."""
@@ -564,15 +671,25 @@ class Progress:
         SAME bar line, updating in place — never a new line that freezes the bar.
         A color TTY repaints via its animation thread; a plain TTY on the next
         ``update``. A non-TTY stream has no live bar to break, so a changed note
-        prints once as a sparse line. ``''`` clears the note."""
+        prints once as a sparse line. ``''`` clears the note.
+
+        Repaints are throttled: a hot loop feeding one note per work item
+        (hundreds per second) must read as a smooth ticker, not a strobing
+        line. The newest text always lands — a skipped repaint is carried by
+        the next one or by the next ``update``."""
         text = (text or '').strip()
         if text == self._note:
             return
         self._note = text
         if self._rich is not None:
+            now = time.monotonic()
+            if now - getattr(self, '_last_note_render', 0.0) < 0.1:
+                return  # newest text is stored; the next repaint carries it
+            self._last_note_render = now
             rp, task_id = self._rich
             try:
                 rp.update(task_id, note=text)
+                rp.refresh()
             except Exception:  # noqa: BLE001 — a note must never break ingest
                 pass
             return
@@ -589,6 +706,8 @@ class Progress:
         if self._closed or self.total <= 0:
             return
         self._done = min(int(done), self.total)
+        now = time.monotonic()
+        eta = self._eta(now - self._start)
         if self._rail is not None and not self._rail._live:
             return
         if self._color_tty:
@@ -596,7 +715,12 @@ class Progress:
             if self._rich is not None:
                 rp, task_id = self._rich
                 try:
-                    rp.update(task_id, completed=self._done, note=self._note)
+                    rp.update(
+                        task_id,
+                        completed=self._done,
+                        note=self._note,
+                        eta=eta,
+                    )
                     rp.refresh()
                 except Exception:  # noqa: BLE001 — rendering must never break the work
                     pass
@@ -609,8 +733,6 @@ class Progress:
             # static tiers below on this and every later update.
         pct = self._done * 100 // self.total
         if self._tty:
-            now = time.monotonic()
-            eta = self._eta(now - self._start)
             frame_key = (pct, eta)
             is_final = self._done == self.total
             if (
@@ -662,6 +784,7 @@ class Progress:
                     _release_live(self.stream)
                 self._rich = None
         elapsed = _fmt_secs(time.monotonic() - self._start)
+        interrupted = status in {'cancel', 'cancelled', 'interrupted'}
         if self._rail is not None:
             rail = self._rail
             self._rail = None
@@ -669,7 +792,7 @@ class Progress:
             if self._borrowed_live:
                 rail._reclaim_live_region()
                 self._borrowed_live = False
-            if status != 'ok':
+            if status != 'ok' and not interrupted:
                 _step(
                     status,
                     self.label.strip(),
@@ -683,11 +806,21 @@ class Progress:
                 if not self._color_tty and self._last_line_len:
                     self.stream.write('\r' + (' ' * self._last_line_len) + '\r')
                     self.stream.flush()
-                _step(status, self.label.strip(),
-                      detail=('failed' if status == 'fail' else None),
+                _step('skip' if interrupted else status, self.label.strip(),
+                      detail=(
+                          'cancelled' if interrupted
+                          else 'failed' if status == 'fail'
+                          else None
+                      ),
                       elapsed=elapsed, stream=self.stream)
+                if interrupted:
+                    _mark_interrupt_receipt()
             else:
-                state = 'failed' if status == 'fail' else f'{self._done}/{self.total}'
+                state = (
+                    'cancelled' if interrupted
+                    else 'failed' if status == 'fail'
+                    else f'{self._done}/{self.total}'
+                )
                 self.stream.write(f'{self.label}: {state} in {elapsed}\n')
                 self.stream.flush()
         finally:
@@ -705,4 +838,7 @@ class Progress:
     def __exit__(self, exc_type, exc, tb) -> None:
         # A non-null exc_type means the wrapped work raised — render failure, not
         # a green success line, so a failed embed/classify can't read as done.
-        self.close('fail' if exc_type is not None else 'ok')
+        interrupted = (
+            isinstance(exc_type, type) and issubclass(exc_type, KeyboardInterrupt)
+        )
+        self.close('interrupted' if interrupted else 'fail' if exc_type else 'ok')

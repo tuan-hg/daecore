@@ -27,7 +27,7 @@ def precondition(missing: str, prereq_verb: str, *, stream=None) -> None:
     fix_hint(f'daecore {prereq_verb}', stream=s)
 
 
-def degraded(notice: str, fix_cmd: str = 'daecore reconcile', *, stream=None) -> None:
+def degraded(notice: str, fix_cmd: str = 'daecore refresh --all', *, stream=None) -> None:
     """Reconcilable drift: ``▲ <notice>`` + the one command that fixes it."""
     s = _err_stream(stream)
     step('warn', notice, stream=s)

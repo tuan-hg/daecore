@@ -41,7 +41,7 @@ class ErrorPrimitiveTests(unittest.TestCase):
         term.degraded('index schema drift detected', stream=s)
         lines = shape(s.getvalue())
         self.assertEqual(lines[0], 'WARN index schema drift detected')
-        self.assertIn('fix: daecore reconcile', lines[1])
+        self.assertIn('fix: daecore refresh --all', lines[1])
         assert_clean(s.getvalue(), tier='piped')
 
     def test_aborted_renders_dash_line_with_optional_note(self):

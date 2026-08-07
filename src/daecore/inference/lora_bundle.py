@@ -368,6 +368,14 @@ def _extract_tar_gz(archive: Path, dest: Path) -> None:
         tf.extractall(dest, filter="data")  # type: ignore[arg-type]
 
 
+def _pull_note(message: str) -> None:
+    """Pull progress on stderr, routed so it never lands on a live rail row
+    (pulls run under the warm/setup rails)."""
+    from daecore.term import emit_line
+
+    emit_line(message, stream=sys.stderr)
+
+
 def pull_bundle(
     ref: str,
     *,
@@ -399,13 +407,13 @@ def pull_bundle(
     if dest.is_dir() and not force:
         try:
             verify_bundle(dest)
-            print(f"daecore pull: {ref} already installed at {dest}", file=sys.stderr)
+            _pull_note(f"daecore pull: {ref} already installed at {dest}")
             return dest
         except (BundleVerificationError, BundleManifestError):
-            print(f"daecore pull: {dest} failed verify; re-pulling", file=sys.stderr)
+            _pull_note(f"daecore pull: {dest} failed verify; re-pulling")
             shutil.rmtree(dest)
 
-    print(f"daecore pull: resolving {namespace}/{repo}@{tag} for bundle {name!r}", file=sys.stderr)
+    _pull_note(f"daecore pull: resolving {namespace}/{repo}@{tag} for bundle {name!r}")
     assets = resolve_release_assets(namespace, repo, tag, name)
     manifest_url = assets[f"{name}.manifest.json"]
     archive_url = assets[f"{name}.tar.gz"]
@@ -415,14 +423,14 @@ def pull_bundle(
         manifest_path = tmp / "manifest.json"
         archive_path = tmp / f"{name}.tar.gz"
 
-        print(f"daecore pull: downloading manifest from {manifest_url}", file=sys.stderr)
+        _pull_note(f"daecore pull: downloading manifest from {manifest_url}")
         _http_download(manifest_url, manifest_path)
         try:
             manifest = BundleManifest.from_json(json.loads(manifest_path.read_text(encoding="utf-8")))
         except (json.JSONDecodeError, BundleManifestError) as e:
             raise BundlePullError(f"manifest fetched from {manifest_url} is invalid: {e}") from e
 
-        print(f"daecore pull: downloading archive from {archive_url}", file=sys.stderr)
+        _pull_note(f"daecore pull: downloading archive from {archive_url}")
         _http_download(archive_url, archive_path)
 
         extract_dir = tmp / "extract"
@@ -457,7 +465,7 @@ def pull_bundle(
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(staging, dest)
 
-    print(f"daecore pull: installed {ref} → {dest}", file=sys.stderr)
+    _pull_note(f"daecore pull: installed {ref} → {dest}")
     return dest
 
 

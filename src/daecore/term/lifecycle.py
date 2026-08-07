@@ -8,6 +8,7 @@ renders through them.
 from __future__ import annotations
 
 import time
+from contextvars import ContextVar
 
 from daecore.term.capabilities import (
     _resolve,
@@ -58,6 +59,24 @@ _LIFECYCLE_VERDICTS = {
     'failed': 'Failed',
     'skip': 'Skipped',
 }
+
+_INTERRUPT_RECEIPT: ContextVar[bool] = ContextVar(
+    'daecore_interrupt_receipt', default=False,
+)
+
+
+def _mark_interrupt_receipt() -> None:
+    _INTERRUPT_RECEIPT.set(True)
+
+
+def _reset_interrupt_receipt() -> None:
+    _INTERRUPT_RECEIPT.set(False)
+
+
+def _consume_interrupt_receipt() -> bool:
+    rendered = _INTERRUPT_RECEIPT.get()
+    _INTERRUPT_RECEIPT.set(False)
+    return rendered
 
 # Columns the live state row spends on everything EXCEPT the description, so a
 # description sized against this always fits one physical row:
@@ -354,6 +373,13 @@ class LifecycleRail:
             self._activities.pop()
         self._set_live_state(reset_clock=True)
 
+    def _update_activity(self, detail: str | None) -> None:
+        if not self._activities:
+            return
+        label, _ = self._activities[-1]
+        self._activities[-1] = (label, detail)
+        self._set_live_state()
+
     def _show_transient(self, label: str, detail: str | None = None) -> None:
         """Show a routine success/info event until the next lifecycle event."""
         self._transient = (str(label), detail)
@@ -426,10 +452,13 @@ class LifecycleRail:
 
     def __exit__(self, exc_type, exc, tb) -> bool:
         if not self._finished:
-            if exc_type is None or (
+            interrupted = (
                 isinstance(exc_type, type) and issubclass(exc_type, KeyboardInterrupt)
-            ):
+            )
+            if exc_type is None or interrupted:
                 self.finish('interrupted')
+                if interrupted:
+                    _mark_interrupt_receipt()
             else:
                 self.finish('failed', detail=str(exc) if exc is not None else exc_type.__name__)
         return False
@@ -573,6 +602,13 @@ class ChildFlow:
         if self._activities:
             self._activities.pop()
         self._set_live_state(reset_clock=True)
+
+    def _update_activity(self, detail: str | None) -> None:
+        if not self._activities:
+            return
+        label, _ = self._activities[-1]
+        self._activities[-1] = (label, detail)
+        self._set_live_state()
 
     def _lend_live_region(self) -> bool:
         if not self._live:

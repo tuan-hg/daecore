@@ -161,26 +161,34 @@ class TtyTests(unittest.TestCase):
         self.assertNotIn('✓ classifying', clean)  # quiet success, no ok-glyph
         self.assertTrue(text.endswith('\n'))
 
-    def test_color_tty_line_keeps_moving_while_percent_is_static(self):
-        # Motion proof: drive a single update() (percent frozen) and let the
-        # animation thread tick for a beat. More than one distinct spinner
-        # glyph must reach the stream — that is what stops a stalled phase from
-        # reading as "done". Loose tolerance (>1 glyph), never an exact count.
+    def test_determinate_bar_does_not_repaint_a_spinner_while_progress_is_static(self):
+        # A determinate surface moves only when durable work advances. Spinner
+        # repaint belongs to indeterminate tasks and caused visible flicker on
+        # long GPU batches.
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
             os.environ.pop('NO_COLOR', None)
             out = _Utf8Tty()
             p = Progress('embedding', 1000, stream=out, min_interval=0.0)
-            p.update(620)          # percent fixed at 62% for the whole window
-            time.sleep(0.35)       # ~3 anim ticks at the 0.1s cadence
+            p.update(620)
+            before = out.getvalue()
+            time.sleep(0.35)
+            during = out.getvalue()
             p.close()
-        text = out.getvalue()
-        seen = {g for g in _SPIN_UNICODE if g in text}
-        self.assertGreater(
-            len(seen), 1,
-            f'expected the spinner to advance through >1 glyph, saw {seen!r}',
-        )
+        self.assertEqual(during, before)
+        self.assertFalse({g for g in _SPIN_UNICODE if g in during})
         # The live region must be fully released after close().
         self.assertIsNone(p._rich)
+
+    def test_keyboard_interrupt_settles_as_cancelled_not_failed(self):
+        out = _Stream(tty=True)
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
+            with self.assertRaises(KeyboardInterrupt):
+                with Progress('embedding', 4, stream=out, min_interval=0.0) as p:
+                    p.update(2)
+                    raise KeyboardInterrupt
+        text = out.getvalue().lower()
+        self.assertIn('cancelled', text)
+        self.assertNotIn('failed', text)
 
     def test_live_row_shape_spin_label_bar_pct(self):
         # The animated row carries label + percent — never a raw count or a
@@ -309,6 +317,84 @@ class LiveLogBridgeTests(unittest.TestCase):
         self.assertIn('shape-detection ABSTAIN for r.md', out.getvalue())
         self.assertIsNone(term._LOG_BRIDGE)  # released with the region
 
+    def _tagged(self, logger_name='daecore.parsers.auto'):
+        """Emit one aggregation-tagged warning (the per-file mirror shape)."""
+        logging.getLogger(logger_name).warning(
+            'shape-detection ABSTAIN for x.md', extra={
+                'live_aggregate': 'shape-detection non-confident files',
+                'live_aggregate_hint': 'per-file detail via `daecore doctor`',
+            })
+
+    def test_tagged_records_collapse_to_one_summary_on_release(self):
+        # A large corpus emits one warning per non-confident file; under a
+        # live region those must NOT flood the transcript — they collapse to
+        # a single count line when the last region releases.
+        captured = _Stream(tty=True)
+        printed: list[str] = []
+
+        class _FakeConsole:
+            def print(self, message):
+                printed.append(message)
+
+        with mock.patch('sys.stderr', captured):
+            term._acquire_live(captured)
+            term._LIVE_CONSOLES[id(captured)] = _FakeConsole()
+            try:
+                for _ in range(3):
+                    self._tagged()
+            finally:
+                term._release_live(captured)
+        self.assertEqual(printed, [])  # no per-file line rode the console
+        self.assertEqual(
+            captured.getvalue(),
+            'shape-detection non-confident files: 3 '
+            '-- per-file detail via `daecore doctor`\n',
+        )
+
+    def test_untagged_records_still_print_immediately(self):
+        # Aggregation is opt-in per record: an unexpected warning must never
+        # be folded into a count.
+        captured = _Stream(tty=True)
+        printed: list[str] = []
+
+        class _FakeConsole:
+            def print(self, message):
+                printed.append(message)
+
+        with mock.patch('sys.stderr', captured):
+            term._acquire_live(captured)
+            term._LIVE_CONSOLES[id(captured)] = _FakeConsole()
+            try:
+                self._tagged()
+                logging.getLogger('daecore.other').warning('plain warning')
+            finally:
+                term._release_live(captured)
+        self.assertEqual(printed, ['plain warning'])
+        self.assertIn('shape-detection non-confident files: 1', captured.getvalue())
+
+    def test_summary_counts_reset_between_live_windows(self):
+        captured = _Stream(tty=True)
+        with mock.patch('sys.stderr', captured):
+            term._acquire_live(captured)
+            self._tagged()
+            self._tagged()
+            term._release_live(captured)
+            term._acquire_live(captured)
+            self._tagged()
+            term._release_live(captured)
+        text = captured.getvalue()
+        self.assertIn('shape-detection non-confident files: 2', text)
+        self.assertIn('shape-detection non-confident files: 1', text)
+        self.assertNotIn(': 3', text)
+
+    def test_tagged_records_without_a_live_region_keep_per_file_lines(self):
+        # No live region -> no bridge -> lastResort semantics: CI/non-TTY
+        # transcripts keep the full per-file detail verbatim.
+        captured = _Stream(tty=True)
+        with mock.patch('sys.stderr', captured):
+            self._tagged()
+        self.assertEqual(captured.getvalue(), 'shape-detection ABSTAIN for x.md\n')
+
 
 class EtaCoarseTests(unittest.TestCase):
     def test_suppresses_tiny_eta(self):
@@ -322,6 +408,103 @@ class EtaCoarseTests(unittest.TestCase):
     def test_formats_minute_and_hour_eta(self):
         self.assertEqual(_fmt_eta_coarse(90), '~2 min')
         self.assertEqual(_fmt_eta_coarse(3900), '~1h 5m')
+
+    def test_eta_waits_for_stable_samples_and_counts_down_once_shown(self):
+        now = [0.0]
+        out = _Stream(tty=True)
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
+                mock.patch('daecore.term.progress.time.monotonic',
+                           side_effect=lambda: now[0]):
+            p = Progress(
+                'embedding', 1000, stream=out, min_interval=0.0,
+                eta_min_elapsed=5.0, eta_min_updates=2,
+            )
+            now[0] = 1.0
+            p.update(100)
+            self.assertIsNone(p._eta_seconds)
+            now[0] = 6.0
+            p.update(200)
+            # The first two lifetime projections disagree sharply, so showing
+            # either one would be false precision.
+            self.assertIsNone(p._eta_seconds)
+            now[0] = 11.0
+            p.update(300)
+            first = p._eta_seconds
+            self.assertIsNotNone(first)
+            now[0] = 16.0
+            p.update(400)
+            self.assertLess(p._eta_seconds, first)
+            p.close()
+
+    def test_eta_hides_when_a_slowdown_invalidates_the_locked_finish(self):
+        now = [0.0]
+        out = _Stream(tty=True)
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
+                mock.patch('daecore.term.progress.time.monotonic',
+                           side_effect=lambda: now[0]):
+            p = Progress(
+                'embedding', 1000, stream=out, min_interval=0.0,
+                eta_min_elapsed=1.0, eta_min_updates=2,
+            )
+            for elapsed, done in ((5.0, 100), (10.0, 200), (15.0, 300)):
+                now[0] = elapsed
+                p.update(done)
+            self.assertIsNotNone(p._eta_seconds)
+
+            # A severe sustained slowdown would require moving the displayed
+            # finish later. Hiding the stale ETA is more honest than raising it
+            # or continuing to count down toward a finish that is no longer
+            # credible.
+            now[0] = 45.0
+            p.update(310)
+            self.assertIsNone(p._eta_seconds)
+            p.close()
+
+    def test_eta_follows_a_speedup_down_instead_of_holding_a_stale_finish(self):
+        # A run that accelerates mid-flight (vector reuse kicking in, models
+        # warmed) must not keep counting down toward the early conservative
+        # lock — that is how a bar reads "~20 min" at the moment the work
+        # actually completes.
+        now = [0.0]
+        out = _Stream(tty=True)
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
+                mock.patch('daecore.term.progress.time.monotonic',
+                           side_effect=lambda: now[0]):
+            p = Progress(
+                'embedding', 1000, stream=out, min_interval=0.0,
+                eta_min_elapsed=1.0, eta_min_updates=2,
+            )
+            # Slow, consistent start locks a distant finish (~50s total).
+            for elapsed, done in ((5.0, 100), (10.0, 200), (15.0, 300)):
+                now[0] = elapsed
+                p.update(done)
+            locked = p._eta_seconds
+            self.assertIsNotNone(locked)
+
+            # A dramatic speedup: most of the remaining work lands at 16s.
+            now[0] = 16.0
+            p.update(980)
+            self.assertIsNotNone(p._eta_seconds)
+            self.assertLess(p._eta_seconds, locked)
+            self.assertLess(p._eta_seconds, 5.0)
+            p.close()
+
+    def test_eta_can_be_disabled_for_non_uniform_work_units(self):
+        now = [0.0]
+        out = _Stream(tty=True)
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
+                mock.patch('daecore.term.progress.time.monotonic',
+                           side_effect=lambda: now[0]):
+            p = Progress(
+                'preparing source files', 100, stream=out, min_interval=0.0,
+                eta_min_elapsed=0.0, eta_min_updates=1, show_eta=False,
+            )
+            for elapsed, done in ((10.0, 10), (20.0, 20), (30.0, 30)):
+                now[0] = elapsed
+                p.update(done)
+            self.assertIsNone(p._eta_seconds)
+            self.assertNotIn('~', out.getvalue())
+            p.close()
 
 
 class UnicodeBarTests(unittest.TestCase):

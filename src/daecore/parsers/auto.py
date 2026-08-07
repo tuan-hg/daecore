@@ -391,11 +391,17 @@ def parse_auto_outcome(
     # Fail-loud: an admitted file chunked under a non-confident verdict is
     # surfaced immediately (operator-reviewable), never silently. The durable
     # surface is doctor's source-quality band arm (reads parser_trace.band);
-    # this log is the index-time mirror.
+    # this log is the index-time mirror. Under an active live region the
+    # term log bridge aggregates these into one count line so a large corpus
+    # cannot flood the interactive transcript; non-TTY runs keep every line.
     if verdict.band != 'CONFIDENT':
         logger.warning(
             'shape-detection %s for %s -> dispatched %r (evidence=%s)',
             verdict.band, filepath, shape, ','.join(verdict.evidence) or '-',
+            extra={
+                'live_aggregate': 'shape-detection non-confident files',
+                'live_aggregate_hint': 'per-file detail via `daecore doctor`',
+            },
         )
 
     # Induced-rule application layer: read `.daecore/induced-rules.json` and enrich

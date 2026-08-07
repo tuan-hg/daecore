@@ -73,10 +73,33 @@ class _LiveLogBridge(logging.Handler):
     which scrolls them cleanly above the row. Semantics mirror lastResort:
     WARNING threshold, bare message, plain-stderr fallback when the region's
     console is not available (e.g. a suspended rail).
+
+    Per-file build mirrors (one warning per admitted file) opt into
+    aggregation with ``extra={'live_aggregate': <label>}`` (plus an optional
+    ``live_aggregate_hint`` naming the durable surface). Tagged records are
+    counted instead of printed and collapse to one ``<label>: <n> -- <hint>``
+    line per label when the last live region releases, so a large corpus
+    cannot flood the interactive transcript. Untagged records still print
+    immediately — an unexpected warning is never folded into a count. Without
+    a live region (non-TTY, CI) the bridge never attaches and the per-file
+    lines land verbatim, keeping machine logs complete.
     """
+
+    def __init__(self, level: int = logging.NOTSET) -> None:
+        super().__init__(level)
+        self._aggregate_counts: dict[str, int] = {}
+        self._aggregate_hints: dict[str, str] = {}
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
+            label = getattr(record, 'live_aggregate', None)
+            if label:
+                label = str(label)
+                self._aggregate_counts[label] = self._aggregate_counts.get(label, 0) + 1
+                hint = getattr(record, 'live_aggregate_hint', None)
+                if hint:
+                    self._aggregate_hints[label] = str(hint)
+                return
             message = self.format(record)
             console = None
             for stream in (sys.stderr, sys.stdout):
@@ -90,6 +113,24 @@ class _LiveLogBridge(logging.Handler):
                 sys.stderr.flush()
         except Exception:  # noqa: BLE001 — logging must never break the work
             pass
+
+    def flush_summaries(self) -> None:
+        """Write one count line per aggregated label, then reset.
+
+        Runs after every live region has released, so a plain stderr write
+        (the lastResort stream) can no longer land on an animated row.
+        """
+        try:
+            for label, count in self._aggregate_counts.items():
+                hint = self._aggregate_hints.get(label)
+                line = f'{label}: {count}' + (f' -- {hint}' if hint else '')
+                sys.stderr.write(line + '\n')
+            if self._aggregate_counts:
+                sys.stderr.flush()
+        except Exception:  # noqa: BLE001 — logging must never break the work
+            pass
+        self._aggregate_counts.clear()
+        self._aggregate_hints.clear()
 
 
 def _attach_log_bridge() -> None:
@@ -115,6 +156,7 @@ def _detach_log_bridge() -> None:
     from daecore import term as _pkg
 
     if _pkg._LOG_BRIDGE is not None:
+        _pkg._LOG_BRIDGE.flush_summaries()
         logging.getLogger().removeHandler(_pkg._LOG_BRIDGE)
         _pkg._LOG_BRIDGE = None
 

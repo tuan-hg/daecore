@@ -88,6 +88,18 @@ def _emit_text(stream, text: str) -> None:
         _resume_lifecycle_rail(rail)
 
 
+def emit_line(text: str, *, stream=None) -> None:
+    """Write one plain diagnostic line without corrupting a live rail row.
+
+    The raw-print escape hatch for modules below the term renderers: a bare
+    ``print`` to a stream hosting an animating rail lands ON the spinner row,
+    and every repaint then drags a stale copy of the row behind it. This
+    suspends the rail, writes exactly one newline-terminated line, and
+    resumes. Behaves like a plain print when no rail is live.
+    """
+    _emit_text(_resolve(stream), str(text).rstrip('\n') + '\n')
+
+
 def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
     """A blank line then a bold ``title`` with ``subtitle`` right-aligned dim.
 
@@ -102,6 +114,16 @@ def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
     else:
         line = left
     _emit_text(s, '\n' + line + '\n')
+
+
+def section(title: str, *, stream=None) -> None:
+    """A group label inside a verb's output: blank line, then an accent
+    ``◆`` and a bold two-space-indented title. The colored glyph is what
+    separates the header from the white row text beneath it — bold weight
+    alone disappears on terminals that render bold as plain white."""
+    s = _resolve(stream)
+    mark = style(glyph('◆', s), 'cyan', stream=s)
+    _emit_text(s, f'\n  {mark} ' + style(str(title), 'bold', stream=s) + '\n')
 
 
 def block(text: str, *, stream=None) -> None:
@@ -169,6 +191,32 @@ def fix_hint(command: str, *, stream=None) -> None:
     )
 
 
+def state_notice(
+    title: str,
+    *,
+    detail: str,
+    action_label: str,
+    action: str,
+    stream=None,
+) -> None:
+    """Render an intentional non-running state without failure semantics.
+
+    Used for lifecycle posture such as a deliberately disabled installation:
+    the command did not fail after starting, so a red ``fail`` row is false.
+    The neutral diamond names the state, followed by one plain explanation and
+    one exact recovery action.
+    """
+    s = _resolve(stream)
+    mark = style(glyph('◇', s), 'cyan', stream=s)
+    _emit_text(
+        s,
+        f'  {mark} {style(str(title), "bold", stream=s)}\n'
+        f'    {style(str(detail), "dim", stream=s)}\n'
+        f'    {style(str(action_label) + ":", "cyan", stream=s)} '
+        f'{style(str(action), "dim", stream=s)}\n',
+    )
+
+
 def _wrap_text(text: str, width: int) -> list[str]:
     """Greedy word-wrap ``text`` to ``width`` visible columns.
 
@@ -197,7 +245,7 @@ def _wrap_text(text: str, width: int) -> list[str]:
     return lines
 
 
-def report(rows, *, stream=None) -> None:
+def report(rows, *, stream=None, indent: int = 2) -> None:
     """Aligned status rows — ``  ✓ label   detail`` — the checklist shape.
 
     Unlike step lines, every row keeps its status glyph: in a checklist the
@@ -210,6 +258,8 @@ def report(rows, *, stream=None) -> None:
 
     ``rows`` is a sequence of ``(status, label, detail)``; ``status`` keys
     into the shared glyph/color map (ok | fail | warn | skip | info).
+    ``indent`` widens the left margin (default 2) — rows rendered beneath a
+    :func:`section` header pass 4 so the hierarchy reads in the indentation.
     """
     s = _resolve(stream)
     norm = [
@@ -218,13 +268,14 @@ def report(rows, *, stream=None) -> None:
     ]
     if not norm:
         return
+    margin = ' ' * max(0, int(indent))
     label_w = max(len(label) for _, label, _ in norm)
     try:
         is_tty = bool(s.isatty())
     except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
         is_tty = False
-    # Geometry: '  ' + mark + ' ' + padded label + '  ' before the detail.
-    value_col = label_w + 6
+    # Geometry: margin + mark + ' ' + padded label + '  ' before the detail.
+    value_col = label_w + len(margin) + 4
     cont_indent = ' ' * value_col
     tw = _term_width(s)
     # Below this much room for the detail, the aligned two-column layout would
@@ -238,19 +289,23 @@ def report(rows, *, stream=None) -> None:
         mark = style(glyph(mark_ch, s), *codes, stream=s)
         # A label that alone overflows a narrow terminal is clipped so the
         # status line never soft-wraps under the glyph.
-        lbl = _truncate(label, tw - 4) if (is_tty and 4 + len(label) > tw) else label
+        overflow = is_tty and len(margin) + 2 + len(label) > tw
+        lbl = _truncate(label, tw - len(margin) - 2) if overflow else label
         if not detail:
-            out.append(f'  {mark} {lbl}')
+            out.append(f'{margin}{mark} {lbl}')
             continue
         if stacked:
             # Status + label on one line; the detail wraps onto indented
             # continuation lines below — no crushed right column.
-            out.append(f'  {mark} {lbl}')
-            indent = '      '
-            vw = max(8, tw - len(indent))
-            out.extend(indent + style(c, 'dim', stream=s) for c in _wrap_text(detail, vw))
+            out.append(f'{margin}{mark} {lbl}')
+            stack_indent = margin + '    '
+            vw = max(8, tw - len(stack_indent))
+            out.extend(
+                stack_indent + style(c, 'dim', stream=s)
+                for c in _wrap_text(detail, vw)
+            )
             continue
-        head = f'  {mark} {label.ljust(label_w)}  '
+        head = f'{margin}{mark} {label.ljust(label_w)}  '
         value_w = max(16, tw - value_col) if is_tty else 0
         chunks = _wrap_text(detail, value_w) if value_w else [detail]
         out.append(head + style(chunks[0], 'dim', stream=s))
@@ -340,7 +395,11 @@ def _fmt_eta_coarse(seconds: float) -> str:
 
 
 def format_duration_ms_with_seconds(raw: Any, *, placeholder: str = '?') -> str:
-    """Render milliseconds with a seconds equivalent for non-technical readers."""
+    """Render a millisecond duration in the largest human unit that fits.
+
+    A raw millisecond count reads as noise past a few seconds ("2262000 ms"),
+    so durations break down into ms / seconds / minutes / hours tiers.
+    """
     if raw is None:
         return placeholder
     try:
@@ -349,4 +408,13 @@ def format_duration_ms_with_seconds(raw: Any, *, placeholder: str = '?') -> str:
         return placeholder
     if not math.isfinite(value) or value < 0:
         return placeholder
-    return f'{value:.0f} ms ({value / 1000.0:.2f}s)'
+    seconds = value / 1000.0
+    if seconds < 1.0:
+        return f'{value:.0f} ms'
+    if seconds < 60.0:
+        return f'{seconds:.1f}s'
+    minutes, secs = divmod(int(round(seconds)), 60)
+    if minutes < 60:
+        return f'{minutes}m {secs:02d}s'
+    hours, minutes = divmod(minutes, 60)
+    return f'{hours}h {minutes:02d}m'
