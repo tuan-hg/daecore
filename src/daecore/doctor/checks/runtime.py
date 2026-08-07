@@ -143,22 +143,44 @@ def _check_gpu() -> DoctorFinding:
     status = _pkg.detect_accelerator_status()
     if status.import_error:
         return DoctorFinding('gpu', 'WARN', f'onnxruntime not importable ({status.import_error})')
+    if 'CUDAExecutionProvider' in status.accelerated_providers:
+        return DoctorFinding('gpu', 'OK', f'available: {list(status.accelerated_providers)}')
+    if status.accelerated_providers:
+        labels = {
+            'DmlExecutionProvider': 'DirectML',
+            'ROCMExecutionProvider': 'ROCm',
+            'CoreMLExecutionProvider': 'CoreML',
+        }
+        provider_text = ', '.join(
+            labels.get(provider, provider)
+            for provider in status.accelerated_providers
+        )
+        return DoctorFinding(
+            'gpu',
+            'INFO',
+            f'indexing uses {provider_text}; '
+            'CUDA is optional and only enables the default reranker — '
+            '`daecore doctor --fix` offers the switch on NVIDIA hardware',
+        )
+    shadowed = status.shadowed_provider_package
+    if shadowed is not None:
+        return DoctorFinding(
+            'gpu',
+            'WARN',
+            f'{shadowed} is installed but its provider did not load — a '
+            'plain `onnxruntime` package installed after it owns the shared '
+            'import namespace, silently dropping indexing to CPU. '
+            'Run `daecore doctor --fix` to reinstall the accelerated '
+            'runtime in the correct order.',
+        )
     plan = _pkg.choose_runtime_install(status)
     if plan is not None:
         return DoctorFinding(
             'gpu',
             'WARN',
-            'GPU hardware detected but the default reranker requires CUDA; '
+            'GPU hardware detected, but indexing is currently CPU-only and '
+            'the default reranker is unavailable; '
             f'{_pkg.format_runtime_install_hint(plan)}',
-        )
-    if 'CUDAExecutionProvider' in status.accelerated_providers:
-        return DoctorFinding('gpu', 'OK', f'available: {list(status.accelerated_providers)}')
-    if status.accelerated_providers:
-        return DoctorFinding(
-            'gpu',
-            'WARN',
-            f'available: {list(status.accelerated_providers)}; the default '
-            'reranker requires CUDA and will be skipped',
         )
     notice = _pkg.accelerator_notice(status)
     if notice:

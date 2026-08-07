@@ -434,7 +434,11 @@ class GpuRuntimeRemediationTests:
         assert outcome.status == 'fixed'  # NOT 'skipped'
         assert 'onnxruntime-gpu[cuda,cudnn]==1.24.4' in outcome.detail
 
-    def test_gpu_runtime_keeps_working_directml_on_nvidia(self, monkeypatch, tmp_path):
+    def test_gpu_runtime_offers_cuda_over_directml_on_nvidia(self, monkeypatch, tmp_path):
+        # Reversal of the "keeps working DirectML" pin (operator decision
+        # 2026-08-06): the registered reranker serves only on CUDA, so a
+        # legacy DML flavor on NVIDIA hardware must be offered the switch —
+        # the PROMPT tier still makes the actual replacement operator-approved.
         from daecore.inference.accelerator import AcceleratorStatus
 
         monkeypatch.setattr(
@@ -443,6 +447,90 @@ class GpuRuntimeRemediationTests:
                 providers=('DmlExecutionProvider', 'CPUExecutionProvider'),
                 gpu_hardware_detected=True,
                 gpu_hardware_detail='NVIDIA GeForce RTX 3060 Ti',
+                platform='win32',
+            ),
+        )
+
+        outcome = _remediate_gpu_runtime(
+            RemediationContext(project_root=tmp_path, dry_run=True),
+        )
+
+        assert outcome.status == 'fixed'
+        assert 'onnxruntime-gpu[cuda,cudnn]==1.24.4' in outcome.detail
+
+    def test_resolved_gpu_plan_applies_over_working_directml(self, monkeypatch, tmp_path):
+        # The `doctor --fix` engine goes resolve_remediation →
+        # apply_resolved_remediation, NOT through _remediate_gpu_runtime.
+        # A providers gate at the apply boundary once re-masked the CUDA
+        # offer that resolve had just computed on NVIDIA-with-DirectML;
+        # only a None plan may noop.
+        from daecore.doctor.remediation import (
+            RemediationContext,
+            apply_resolved_remediation,
+            resolve_remediation,
+        )
+        from daecore.inference.accelerator import AcceleratorStatus
+
+        monkeypatch.setattr(
+            'daecore.doctor.remediation.detect_accelerator_status',
+            lambda: AcceleratorStatus(
+                providers=('DmlExecutionProvider', 'CPUExecutionProvider'),
+                gpu_hardware_detected=True,
+                gpu_hardware_detail='NVIDIA GeForce RTX 3060 Ti',
+                platform='win32',
+            ),
+        )
+
+        ctx = RemediationContext(project_root=tmp_path, dry_run=True, yes=True)
+        plan = resolve_remediation('gpu', 'INFO', ctx=ctx)
+        assert plan.kind == 'gpu'
+        assert plan.payload[1] is not None, 'resolve must offer CUDA on NVIDIA+DML'
+
+        outcome = apply_resolved_remediation(plan, ctx=ctx)
+
+        assert outcome.status == 'fixed'  # NOT 'noop'
+        assert 'onnxruntime-gpu[cuda,cudnn]==1.24.4' in outcome.detail
+
+    def test_resolved_gpu_noop_still_names_the_working_provider(self, monkeypatch, tmp_path):
+        # The None-plan branch keeps the friendly noop for machines already
+        # on their best runtime (non-NVIDIA accelerated hardware).
+        from daecore.doctor.remediation import (
+            RemediationContext,
+            apply_resolved_remediation,
+            resolve_remediation,
+        )
+        from daecore.inference.accelerator import AcceleratorStatus
+
+        monkeypatch.setattr(
+            'daecore.doctor.remediation.detect_accelerator_status',
+            lambda: AcceleratorStatus(
+                providers=('DmlExecutionProvider', 'CPUExecutionProvider'),
+                gpu_hardware_detected=True,
+                gpu_hardware_detail='AMD Radeon RX 7800 XT',
+                platform='win32',
+            ),
+        )
+
+        ctx = RemediationContext(project_root=tmp_path, dry_run=True, yes=True)
+        plan = resolve_remediation('gpu', 'INFO', ctx=ctx)
+        assert plan.kind == 'gpu'
+        assert plan.payload[1] is None
+
+        outcome = apply_resolved_remediation(plan, ctx=ctx)
+
+        assert outcome.status == 'noop'
+        assert 'DmlExecutionProvider' in outcome.detail
+
+    def test_gpu_runtime_keeps_working_directml_on_non_nvidia(self, monkeypatch, tmp_path):
+        # A non-NVIDIA accelerated machine is already on its best runtime.
+        from daecore.inference.accelerator import AcceleratorStatus
+
+        monkeypatch.setattr(
+            'daecore.doctor.remediation.detect_accelerator_status',
+            lambda: AcceleratorStatus(
+                providers=('DmlExecutionProvider', 'CPUExecutionProvider'),
+                gpu_hardware_detected=True,
+                gpu_hardware_detail='AMD Radeon RX 7800 XT',
                 platform='win32',
             ),
         )

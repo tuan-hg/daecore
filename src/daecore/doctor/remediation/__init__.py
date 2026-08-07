@@ -231,8 +231,9 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.PROMPT,
         fn=_remediate_gpu_runtime,
         description=(
-            'Replace CPU-only ONNX Runtime with the recommended GPU runtime '
-            'for this machine.'
+            'Install the recommended GPU ONNX Runtime for this machine, '
+            'replacing the current runtime package (CPU, or DirectML on '
+            'NVIDIA hardware where the reranker needs CUDA).'
         ),
     ),
     'index': RemediationEntry(
@@ -322,20 +323,21 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     'the pipx-installed version; doctor never self-updates as '
                     'part of --fix.',
     ),
-    'reconcile-drift': RemediationEntry(
+    'pending-migrations': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Run `daecore reconcile` to converge the stored fingerprints '
-                    'with the installed package; doctor never reconciles as part '
-                    'of --fix.',
+        description='Run the exact migration command reported by the finding: '
+                    '`daecore refresh --all` for index semantics or `daecore '
+                    'memory reclassify --all` for stored facets. Doctor never '
+                    'runs either expensive operation as part of --fix.',
     ),
     'corpus-classifier-stamps': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Run `daecore refresh --all` to re-stamp a corpus indexed '
-                    'before the classifier was staged; a full rebuild is an '
-                    'operator decision, so doctor never runs it as part of '
-                    '--fix.',
+        description='Run `daecore memory reclassify --all` to re-stamp corpus '
+                    'facets and generated memory without re-embedding. This '
+                    'offline operation remains operator-owned, so doctor never '
+                    'runs it as part of --fix.',
     ),
     'ingest-perf': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -565,6 +567,10 @@ def dispatch(
     """
     if status == 'OK':
         return RemediationOutcome(status='noop', detail='check passed; no action')
+    if status == 'SKIP':
+        return RemediationOutcome(
+            status='noop', detail='check not applicable; no action',
+        )
     entry = classify(check_name)
     if entry.tier == SafetyTier.UNFIXABLE:
         return RemediationOutcome(
@@ -622,11 +628,9 @@ def resolve_remediation(
     if check_name == 'gpu':
         try:
             accelerator_status = detect_accelerator_status()
-            runtime_plan = (
-                None
-                if accelerator_status.accelerated_providers
-                else choose_runtime_install(accelerator_status)
-            )
+            # The chooser owns the whole policy, including the NVIDIA-with-DML
+            # case — a second providers gate here would re-mask the CUDA offer.
+            runtime_plan = choose_runtime_install(accelerator_status)
         except Exception as exc:  # noqa: BLE001 - planning fails closed
             return ResolvedRemediation(
                 check_name,
@@ -739,6 +743,10 @@ def apply_resolved_remediation(
     """Apply one resolved doctor action without reclassification or reselection."""
     if plan.finding_status == 'OK':
         return RemediationOutcome(status='noop', detail='check passed; no action')
+    if plan.finding_status == 'SKIP':
+        return RemediationOutcome(
+            status='noop', detail='check not applicable; no action',
+        )
     if plan.planning_error:
         return RemediationOutcome(status='error', detail=plan.planning_error)
     if plan.entry.tier == SafetyTier.UNFIXABLE:
@@ -769,15 +777,19 @@ def apply_resolved_remediation(
         )
     if plan.kind == 'gpu':
         accelerator_status, runtime_plan = plan.payload
-        if accelerator_status.accelerated_providers:
-            return RemediationOutcome(
-                status='noop',
-                detail=(
-                    'accelerated provider already available: '
-                    f'{list(accelerator_status.accelerated_providers)}'
-                ),
-            )
+        # A non-None plan applies even when an accelerated provider is already
+        # loaded: the chooser owns the whole policy, and on NVIDIA hardware it
+        # deliberately offers CUDA over a working DirectML runtime. Gating on
+        # providers here would re-mask that offer at the apply boundary.
         if runtime_plan is None:
+            if accelerator_status.accelerated_providers:
+                return RemediationOutcome(
+                    status='noop',
+                    detail=(
+                        'accelerated provider already available: '
+                        f'{list(accelerator_status.accelerated_providers)}'
+                    ),
+                )
             return RemediationOutcome(
                 status='skipped',
                 detail='no compatible GPU runtime plan detected for this machine',

@@ -357,10 +357,12 @@ class DoctorSignalReconcilerTests(unittest.TestCase):
     def _findings(self, *snapshots):
         return list(snapshots)
 
-    def test_no_supplier_emits_in_sync(self) -> None:
+    def test_no_supplier_is_not_observing(self) -> None:
         from daecore.archon.reconcilers import DoctorSignalReconciler, ReconcilerState
         r = DoctorSignalReconciler()
-        self.assertEqual(r.evaluate().state, ReconcilerState.IN_SYNC)
+        evaluation = r.evaluate()
+        self.assertEqual(evaluation.state, ReconcilerState.NOT_OBSERVING)
+        self.assertIn('finding lifecycle supplier', evaluation.detail or '')
 
     def test_no_findings_emits_in_sync(self) -> None:
         from daecore.archon.reconcilers import DoctorSignalReconciler, ReconcilerState

@@ -86,8 +86,8 @@ class DoctorSignalReconciler(ReconcilerBase):
     def evaluate(self) -> ReconcilerEvaluation:
         if self._findings_supplier is None:
             return self._evaluation(
-                ReconcilerState.IN_SYNC,
-                detail='no doctor-findings supplier wired',
+                ReconcilerState.NOT_OBSERVING,
+                detail='no trustworthy doctor finding lifecycle supplier is available',
             )
         findings: Iterable[DoctorFindingSnapshot] = self._findings_supplier()
         findings_list = list(findings)

@@ -72,7 +72,7 @@ class EncryptionReconciler(ReconcilerBase):
                 external.append(entry)
                 continue
             # Non-breach, non-external failure → drift candidate. Doctor
-            # findings carry the three-state vocabulary (ACTIVATION loud,
+            # findings carry the severity vocabulary (ACTIVATION loud,
             # WARN advisory); bare 'FAIL' stays accepted for raw suppliers.
             if status and str(status).upper() in {'FAIL', 'ACTIVATION', 'WARN'}:
                 drift.append(entry)

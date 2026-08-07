@@ -36,6 +36,12 @@ class AcceleratorStatus:
     gpu_hardware_detail: str | None
     platform: str
     import_error: str | None = None
+    # An installed accelerated distribution whose provider did not load —
+    # populated by `detect_accelerator_status` (see
+    # `_detect_shadowed_provider_package`); None when nothing is shadowed.
+    # A plain field, not a live probe, so synthetic statuses in tests stay
+    # independent of the host environment's installed packages.
+    shadowed_provider_package: str | None = None
 
     @property
     def accelerated_providers(self) -> tuple[str, ...]:
@@ -85,6 +91,15 @@ class MemorySnapshot:
     ram_source: str
 
 
+# Subprocess-probe memo: a doctor pass asks for the provider list from
+# several checks, and each cold probe spawns an interpreter that imports
+# onnxruntime (seconds on Windows). Providers reflect on-disk install state,
+# which only a pip runtime switch changes — and that takes far longer than
+# this TTL, so a within-pass memo cannot mask a completed switch.
+_PROVIDERS_MEMO_TTL_SEC = 30.0
+_providers_memo: tuple[float, tuple[tuple[str, ...], str | None]] | None = None
+
+
 def _onnx_providers() -> tuple[tuple[str, ...], str | None]:
     """Provider list of the INSTALLED onnxruntime, probed in a subprocess.
 
@@ -95,6 +110,16 @@ def _onnx_providers() -> tuple[tuple[str, ...], str | None]:
     detection actually answers. Falls back to an in-process read only when
     the module is already loaded anyway or the probe itself fails.
     """
+    global _providers_memo
+    memo = _providers_memo
+    if memo is not None and (time.monotonic() - memo[0]) < _PROVIDERS_MEMO_TTL_SEC:
+        return memo[1]
+    result = _onnx_providers_uncached()
+    _providers_memo = (time.monotonic(), result)
+    return result
+
+
+def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
     if "onnxruntime" not in sys.modules:
         try:
             probe = subprocess.run(
@@ -442,6 +467,40 @@ def probe_memory_snapshot(*, refresh: bool = False) -> MemorySnapshot:
     return snapshot
 
 
+def _detect_shadowed_provider_package(
+    providers: tuple[str, ...],
+    import_error: str | None,
+) -> str | None:
+    """An installed accelerated distribution whose provider did not load.
+
+    `onnxruntime`, `onnxruntime-directml`, and `onnxruntime-gpu` all own the
+    same `onnxruntime` import namespace — whichever distribution was
+    installed LAST wins, so a plain `onnxruntime` pulled in by a later
+    dependency bump silently shadows an installed DirectML/CUDA build and
+    drops the runtime to CPU. Naming the shadowed package turns doctor's
+    generic "CPU-only" warning into the exact broken state and repair.
+    """
+    if import_error:
+        return None
+    if any(p in _ACCEL_PROVIDER_LABELS for p in providers):
+        return None
+    from importlib import metadata
+
+    for package, provider in (
+        ('onnxruntime-directml', 'DmlExecutionProvider'),
+        ('onnxruntime-gpu', 'CUDAExecutionProvider'),
+    ):
+        try:
+            metadata.distribution(package)
+        except metadata.PackageNotFoundError:
+            continue
+        except Exception:  # noqa: BLE001 - metadata probe is advisory
+            continue
+        if provider not in providers:
+            return package
+    return None
+
+
 def detect_accelerator_status() -> AcceleratorStatus:
     """Return the current ONNX provider + hardware state."""
 
@@ -453,17 +512,26 @@ def detect_accelerator_status() -> AcceleratorStatus:
         gpu_hardware_detail=detail,
         platform=sys.platform,
         import_error=import_error,
+        shadowed_provider_package=_detect_shadowed_provider_package(
+            providers, import_error,
+        ),
     )
 
 
 def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | None:
-    """Return the recommended runtime install for this hardware/provider state."""
+    """Return the recommended runtime install for this hardware/provider state.
+
+    NVIDIA hardware is offered the CUDA plan even when another accelerated
+    provider (DirectML) is already installed: the registered reranker serves
+    only on CUDA, so a legacy DML flavor on an NVIDIA box would otherwise
+    strand the operator with no offered path — doctor and install still gate
+    the actual switch behind their approval flows. A non-NVIDIA machine with
+    an accelerated provider is already on its best runtime and plans nothing.
+    """
 
     if "CUDAExecutionProvider" in status.accelerated_providers:
         return None
     if not status.gpu_hardware_detected:
-        return None
-    if status.accelerated_providers:
         return None
     detail = (status.gpu_hardware_detail or "").lower()
     if "nvidia" in detail or "geforce" in detail or "tesla" in detail or "quadro" in detail:
@@ -473,6 +541,8 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
             label="CUDA",
             requirement=CUDA_RUNTIME_REQUIREMENT,
         )
+    if status.accelerated_providers:
+        return None
     if status.platform == "win32":
         return RuntimeInstallPlan(
             package="onnxruntime-directml",
@@ -516,6 +586,20 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
     status = status or detect_accelerator_status()
     plan = choose_runtime_install(status)
     if plan is not None:
+        if (
+            plan.provider_mode == "cuda"
+            and "DmlExecutionProvider" in status.accelerated_providers
+        ):
+            # On Windows/NVIDIA, DirectML is already the preferred bulk-index
+            # provider. A CUDA plan here exists only for the CUDA-only default
+            # reranker; presenting it as a missing indexing runtime falsely
+            # blames slow refreshes on CUDA.
+            return (
+                "Indexing acceleration ready (DirectML); CUDA is not installed, "
+                "but that only keeps the default reranker disabled and does not "
+                "slow refresh. Run `daecore doctor --fix` to switch to CUDA "
+                "only if you want the optional default reranker."
+            )
         detail = f" ({status.gpu_hardware_detail})" if status.gpu_hardware_detail else ""
         current = (
             f" Current providers: {list(status.accelerated_providers)}."

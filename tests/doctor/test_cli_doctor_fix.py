@@ -276,7 +276,12 @@ class DoctorFixOrchestratorTests:
         )
         assert rc == 1
         out = capsys.readouterr().out
-        assert 'skipped' in out
+        # Unfixable rows collapse into the compact manual-actions section:
+        # one section line with the count, one line per finding naming the
+        # converging action without the repeated "--fix cannot resolve" prose.
+        assert '1 manual action(s)' in out
+        assert 'live-reindex' in out
+        assert '--fix cannot resolve automatically' not in out
 
     def test_mixed_auto_and_prompt_dry_run_reports_plan_without_approval(
         self, capsys, tmp_path,

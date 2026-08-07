@@ -175,7 +175,8 @@ def _remediate_repair_runtime_current(ctx: RemediationContext) -> RemediationOut
 
 
 def _remediate_gpu_runtime(ctx: RemediationContext) -> RemediationOutcome:
-    """Replace CPU-only ONNX Runtime with the recommended GPU runtime.
+    """Install the recommended GPU ONNX Runtime, replacing the current one
+    (CPU, or DirectML on NVIDIA hardware where the reranker needs CUDA).
 
     This is PROMPT-tier because it mutates the active Python environment
     and may require network access. The command deliberately installs the
