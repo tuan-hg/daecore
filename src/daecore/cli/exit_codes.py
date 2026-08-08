@@ -2,7 +2,7 @@
 
 One shared vocabulary so agents and CI can branch on outcome class:
 ``0`` success · ``1`` operation failed · ``2`` usage error · ``3`` drift
-detected but not fixed (distinguishes "broken" from "needs reconcile") ·
+detected but not fixed (distinguishes "broken" from "migration owed") ·
 ``4`` deliberate partial completion · ``5`` refused because Daecore is
 disabled, so the command never ran (distinguishes a kill switch from a
 failure) · ``130`` interrupted (Ctrl-C). Pinned by

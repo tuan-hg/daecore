@@ -6,6 +6,55 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: per-workspace disable and enable (2026-08-07).** `daecore disable
+  <workspace>` marks one registered workspace unavailable in the registry:
+  recall selection, watcher routing, `refresh --all`, the install/update
+  refresh, `memory reclassify --all`, Doctor's workspace
+  targets, and active-workspace selection all treat it as though it were not
+  registered, and hooks stay silent in its repository through the
+  registry-owned `.daecore/disabled` mirror the verbs maintain. `daecore
+  enable <workspace>` reverses it; a running daemon then schedules the
+  workspace's watch and applies one authoritative rescan to catch up file
+  changes made while it was off — and work already buffered in the daemon's
+  queue when a workspace is disabled is dropped at drain time rather than
+  applied. The standalone `--scope project` surface is
+  retired. Explicitly naming a disabled workspace in a recall selector fails
+  loudly; `workspaces='all'` and the configured merged posture transparently
+  narrow to the enabled set. A failed mirror write exits with partial-success
+  status, and Doctor flags a mirror that disagrees with the registry.
+
+- **Changed: the full-rebuild pipeline classifies after staging, under one
+  honest progress surface (2026-08-07).** `refresh --all`'s first stage now
+  covers walk + admission + parse + staging only; classification and embedding
+  run afterwards as sequential segments of a single "ingesting sources" bar
+  whose total covers both models, so the remaining-time estimate finally spans
+  the expensive work. Warm facet stamps are matched set-wise against the
+  serving generation next to vector reuse, the receipt names how many sections
+  actually need the classifier, and an interrupted build resumes the
+  classification pass from its durable batches instead of re-running it —
+  including across a source-rebase adoption, where re-staging now preserves
+  every already-classified row's stamp instead of erasing it.
+
+- **Fixed: `doctor --fix` now really offers the CUDA switch on NVIDIA
+  machines running DirectML (2026-08-07).** The repair planner decided to
+  offer it, but the apply step second-guessed the plan and reported "already
+  accelerated"; only a machine with no better runtime available reports that
+  now. Doctor also detects a shadowed accelerated runtime — a plain
+  `onnxruntime` installed after `onnxruntime-directml`/`-gpu` silently drops
+  indexing to CPU — and names the package and the fix.
+
+- **Removed: the three-state doctor rendering and its handoff-prompt templates
+  (2026-08-07).** Doctor now has one humanized surface for every home; the
+  Archon-gated three-state presentation, `doctor/three_state.py`, and the
+  shipped `handoff_templates.yaml` package data are retired with it. Severity
+  now carries escalation on every surface: findings that mean content access
+  is broken (`keychain-unreachable-at-startup`, `project-key-decrypt-fail`)
+  report FAIL — failing doctor and install's terminating doctor gate — where
+  the retired renderer had escalated them by name on Archon homes only.
+  Degraded-but-serving conditions (`tpm-unavailable-after-opt-in`,
+  acknowledged filesystem-virtualization states) stay advisory WARNs.
+  Remediation routing stays keyed by check name.
+
 - **Changed: the registered ModernBERT reranker now uses a verified CUDA FP16
   serving profile (2026-08-04).** Passage input retains the dense model's full
   1,024-token envelope while query content is bounded separately at 128 tokens;
@@ -17,7 +66,9 @@ Notable changes to Daecore are recorded here. The format follows
   order and emit a warning instead of silently running an unqualified CPU or
   DirectML fallback. The prior dynamic-int8 graph is no longer selected for the
   registered model because its scores depended on padding and batch composition.
-  Doctor leaves any already-working accelerated provider in place. If an
+  On NVIDIA hardware Doctor offers the switch to CUDA even over a working
+  DirectML runtime (the replacement remains operator-approved); non-NVIDIA
+  accelerated machines keep their runtime. If an
   explicitly approved provider switch fails installation or provider
   verification, the exact prior CPU or accelerated runtime is restored.
   Rollback removes the failed distribution and verifies the restored provider

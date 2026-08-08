@@ -44,6 +44,8 @@ class BuildMetrics:
     stage_seconds: dict[str, float] = field(default_factory=dict)
     vectors_reused_candidate: int = 0
     vectors_reused_serving: int = 0
+    vectors_reused_serving_by_id: int = 0
+    vectors_reused_serving_by_content: int = 0
     vectors_embedded: int = 0
     facets_reused: int = 0
     classifications: int = 0
@@ -103,6 +105,10 @@ class BuildMetrics:
             },
             "vectors_reused_candidate": self.vectors_reused_candidate,
             "vectors_reused_serving": self.vectors_reused_serving,
+            "vectors_reused_serving_by_id": self.vectors_reused_serving_by_id,
+            "vectors_reused_serving_by_content": (
+                self.vectors_reused_serving_by_content
+            ),
             "vectors_reused": (
                 self.vectors_reused_candidate + self.vectors_reused_serving
             ),

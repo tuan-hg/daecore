@@ -391,21 +391,25 @@ def status(
     memory_present = memory_store_present(home)
 
     if user_off and project_off:
-        notes.append('Daecore is disabled in BOTH user and project scope.')
+        notes.append(
+            'Daecore is disabled installation-wide AND this workspace is '
+            'individually disabled.'
+        )
     elif user_off:
         notes.append(
-            'Daecore is disabled user-wide. Hooks + MCP server stay quiet '
-            'in every project, and CLI verbs other than enable/disable/status/'
-            'version/report/doctor refuse unless run with --while-disabled '
-            '(mutating modes like `doctor --fix` and `report observability '
-            'reset` refuse too). Run `daecore enable --scope user` to restore.'
+            'Daecore is disabled installation-wide. Hooks + MCP server stay '
+            'quiet in every workspace, and CLI verbs other than enable/'
+            'disable/status/version/report/doctor refuse unless run with '
+            '--while-disabled (mutating modes like `doctor --fix` and '
+            '`report observability reset` refuse too). Run `daecore enable` '
+            'to restore.'
         )
     elif project_off:
         notes.append(
-            'Daecore is disabled in this project only. Hooks + MCP server '
-            'stay quiet here and CLI verbs refuse here (--while-disabled '
-            'overrides); other projects unaffected. Run '
-            '`daecore enable --scope project` to restore.'
+            'This workspace is disabled. Hooks + MCP server stay quiet here '
+            'and CLI verbs refuse here (--while-disabled overrides); other '
+            'workspaces are unaffected. Run `daecore enable <workspace>` to '
+            'restore.'
         )
     if not memory_present:
         notes.append(

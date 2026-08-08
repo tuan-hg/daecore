@@ -153,7 +153,7 @@ def test_prune_apply_executes_the_planned_artifacts(monkeypatch, tmp_path, capsy
     assert prune_commands.cmd_prune(SimpleNamespace(apply=True)) == exit_codes.OK
     output = capsys.readouterr().out
     assert "pruned 1" in output
-    assert output.count("lifecycle: daecore store prune") == 1
+    assert output.count("lifecycle: Storage cleanup") == 1
     assert output.count("  Success! —") == 1
 
 

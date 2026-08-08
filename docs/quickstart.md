@@ -35,9 +35,11 @@ Bare managed updates do not cross a major-version boundary. If pipx discovers
 a newer major, the current runtime remains active and `daecore update` prints
 the explicit pinned command to run after the changelog is reviewed.
 
-If you have a compatible GPU, `daecore install` detects CPU-only ONNX
-Runtime before refresh starts and offers to install the matching DirectML
-or CUDA runtime. For non-interactive installs, `--yes` gives the same
+If you have a compatible GPU, `daecore install` checks the installed ONNX
+Runtime before refresh starts and offers the matching provider runtime:
+CUDA on NVIDIA hardware — including machines currently carrying DirectML,
+which cannot serve the default reranker — and DirectML on supported Windows
+AMD/Intel hosts. For non-interactive installs, `--yes` gives the same
 affirmative answer to that resolved binary repair plan:
 
 ```bash
@@ -121,7 +123,7 @@ daecore runtime warm    # 1. Stage and execute the configured model bundles.
 daecore setup           # 2. Wire .claude/ .codex/ .cursor/ AGENTS.md hosts.
 daecore absorb          # 3. Register this workspace in the shared index.
 daecore refresh         # 4. Index your markdown corpus.
-daecore doctor          # 5. Health checks; exits 1 on any [FAIL].
+daecore doctor          # 5. Findings-first health check; exits 1 on an issue.
 
 daecore search "how to handle webhook signatures"
 ```
@@ -132,6 +134,9 @@ Use `daecore refresh --all --cold` when a clean-room rebuild is needed:
 it starts a fresh candidate and recomputes classifier facets plus every
 corpus and generated-memory vector. The serving generation stays available
 until the replacement passes verification and is published atomically.
+An interrupted ordinary build keeps exact-contract completed batches for the
+next run. Refresh inventories reuse before loading models, reports reusable
+versus new-vector work, and shows remaining-time ETA only after it is stable.
 
 Skip a step in the orchestrator with `--skip`:
 
@@ -289,8 +294,10 @@ Pick one based on where you are:
 
 ### "Install succeeded; retrieval looks reasonable."
 
-You're done. Run `daecore refresh` periodically (or on a cron) to keep the
-index up to date as the corpus grows.
+You're done. While the daemon and its default-on watcher are healthy, observed
+source edits are applied automatically. Use `daecore refresh` as the explicit
+workspace synchronization/recovery path; Doctor names it when the watcher is
+disabled, paused, or degraded.
 
 ### "Install succeeded; retrieval misses obvious matches."
 
@@ -303,7 +310,7 @@ daecore report stats
 
 Common fixes:
 
-- `daecore doctor` reports `[FAIL] schema` → run `daecore refresh` to rebuild against the current schema.
+- `daecore doctor` reports a schema issue → run `daecore refresh --all` to build one current-schema global generation.
 - `daecore report stats` shows `chunks: 0` → your `[[sources]]` paths in `daecore.toml` don't match anything. The CLI prints the resolved paths + globs; review them.
 - `daecore search` returns "(no matches above threshold)" → try `--threshold 0.20` (the default 0.30 is conservative) or `--pipeline dense` to skip BM25 fusion.
 

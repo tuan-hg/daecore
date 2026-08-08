@@ -1,14 +1,9 @@
-"""Unit tests for the shared watch-spec derivation.
+"""Build-capture derivation and daemon watcher resource contracts.
 
-``daecore.retrieval.watch_specs.derive_watch_specs`` is the single source of
-truth both the daemon file-watcher and the index build derive watch targets
-from, so the two can never disagree about which directories back a source.
-
-These tests pin the pure derivation directly (file / dir / path_glob rules,
-prefix extraction, ``**``/recursive semantics, recursive-wins fold, and
-multi-workspace spanning) and prove the daemon watcher's ``_resolve_watch_specs``
-agrees with a direct ``derive_watch_specs`` call on a mixed fixture -- i.e. the
-impure shell composes the pure core without re-deriving a divergent copy.
+``derive_watch_specs`` owns the build's precise source and policy capture
+targets. The daemon uses one recursive workspace root instead, then applies
+the same admission policy at the event boundary; this keeps watchdog resource
+use proportional to workspaces rather than sources.
 """
 from __future__ import annotations
 
@@ -52,7 +47,12 @@ def test_derive_path_glob_prefix_and_recursion(
     cfg = _cfg(tmp_path, [_src(path_glob=glob, recursive=src_recursive)])
     specs = derive_watch_specs([cfg])
     expected_base = (tmp_path / rel_base).resolve() if rel_base else tmp_path.resolve()
-    assert specs == [(expected_base, recursive)]
+    expected = [(tmp_path.resolve(), False)]
+    if expected_base == tmp_path.resolve():
+        expected = [(expected_base, recursive)]
+    else:
+        expected.append((expected_base, recursive))
+    assert specs == expected
 
 
 def test_derive_file_source_watches_parent_non_recursive(tmp_path):
@@ -60,7 +60,10 @@ def test_derive_file_source_watches_parent_non_recursive(tmp_path):
     docs.mkdir()
     (docs / "x.md").write_text("x", encoding="utf-8")
     cfg = _cfg(tmp_path, [_src(path="docs/x.md")])
-    assert derive_watch_specs([cfg]) == [(docs.resolve(), False)]
+    assert derive_watch_specs([cfg]) == [
+        (tmp_path.resolve(), False),
+        (docs.resolve(), False),
+    ]
 
 
 def test_derive_dir_source_honors_recursive_flag_and_folds_duplicates(tmp_path):
@@ -72,7 +75,10 @@ def test_derive_dir_source_honors_recursive_flag_and_folds_duplicates(tmp_path):
         tmp_path,
         [_src(path="docs", recursive=False), _src(path="docs", recursive=True)],
     )
-    assert derive_watch_specs([cfg]) == [(docs.resolve(), True)]
+    assert derive_watch_specs([cfg]) == [
+        (tmp_path.resolve(), False),
+        (docs.resolve(), True),
+    ]
 
 
 def test_derive_spans_every_config_repo_root(tmp_path):
@@ -83,7 +89,9 @@ def test_derive_spans_every_config_repo_root(tmp_path):
     specs = derive_watch_specs([cfg_a, cfg_b])
     assert sorted(specs) == sorted(
         [
+            ((tmp_path / "a").resolve(), False),
             ((tmp_path / "a" / "docs").resolve(), True),
+            ((tmp_path / "b").resolve(), False),
             ((tmp_path / "b" / "docs").resolve(), True),
         ]
     )
@@ -93,7 +101,10 @@ def test_derive_does_not_filter_absent_path_glob_base(tmp_path):
     # A path_glob base that does not exist on disk is still returned -- the
     # existence filter is the watcher's job, not the pure derivation's.
     cfg = _cfg(tmp_path, [_src(path_glob="ghost/*.md")])
-    assert derive_watch_specs([cfg]) == [((tmp_path / "ghost").resolve(), False)]
+    assert derive_watch_specs([cfg]) == [
+        (tmp_path.resolve(), False),
+        ((tmp_path / "ghost").resolve(), False),
+    ]
 
 
 def test_derive_emits_both_path_and_path_glob_for_one_source(tmp_path):
@@ -105,23 +116,20 @@ def test_derive_emits_both_path_and_path_glob_for_one_source(tmp_path):
     # recursive via its own ``**``).
     cfg = _cfg(tmp_path, [_src(path="docs", recursive=False, path_glob="logs/**/*.md")])
     assert sorted(derive_watch_specs([cfg])) == sorted(
-        [(docs.resolve(), False), ((tmp_path / "logs").resolve(), True)]
+        [
+            (tmp_path.resolve(), False),
+            (docs.resolve(), False),
+            ((tmp_path / "logs").resolve(), True),
+        ]
     )
 
 
 # ---------------------------------------------------------------------------
-# Agreement: the daemon watcher composes the shared derivation
+# Daemon watcher resource plan
 # ---------------------------------------------------------------------------
 
-def test_watcher_resolve_agrees_with_direct_derivation(tmp_path, monkeypatch):
-    """``_resolve_watch_specs`` == existence-filtered ``derive_watch_specs``.
-
-    With no registered workspaces and no consented native-memory sources, the
-    daemon watcher's impure shell must produce exactly the derivation's output
-    after dropping paths that do not exist. A revert of ``_resolve_watch_specs``
-    to an inlined copy that diverges (e.g. loses the path_glob arm or the
-    repo-root base) breaks this differential check.
-    """
+def test_watcher_resolve_uses_one_recursive_workspace_root(tmp_path, monkeypatch):
+    """Source count and shape cannot multiply watchdog observers."""
     import daecore.server.watcher as watcher
 
     # Neutralise the impure inputs: no registry, no native-memory sources, and
@@ -145,15 +153,7 @@ def test_watcher_resolve_agrees_with_direct_derivation(tmp_path, monkeypatch):
         live_reindex=SimpleNamespace(enabled=True),
     )
 
-    resolved = watcher._resolve_watch_specs(cfg)
-    expected = [(d, r) for d, r in derive_watch_specs([cfg]) if d.exists()]
-
-    assert sorted(resolved) == sorted(expected)
-    # The absent path_glob base must not survive the existence filter, and the
-    # existing docs dir must (recursive, folded with the file-source parent).
-    resolved_dirs = {d for d, _r in resolved}
-    assert (tmp_path / "ghost").resolve() not in resolved_dirs
-    assert docs.resolve() in resolved_dirs
+    assert watcher._resolve_watch_specs(cfg) == [(tmp_path.resolve(), True)]
 
 
 def test_native_event_matching_uses_ledger_routes_not_full_discovery(
@@ -185,7 +185,7 @@ def test_native_event_matching_uses_ledger_routes_not_full_discovery(
     assert matched is source
 
 
-def test_debounced_native_event_refreshes_only_the_matched_route(
+def test_native_event_enqueues_only_the_matched_route(
     tmp_path,
     monkeypatch,
 ):
@@ -197,12 +197,13 @@ def test_debounced_native_event_refreshes_only_the_matched_route(
     path.write_text('new memory', encoding='utf-8')
     route = SimpleNamespace(path=path.parent, kind='codex', files=())
     refreshed = SimpleNamespace(path=path.parent, kind='codex', files=(path,))
-    applied = []
+    enqueued = []
 
-    monkeypatch.setattr(
-        'daecore.daemon.maintenance.quiescence.background_mutation_unit',
-        lambda *_args, **_kwargs: nullcontext(True),
-    )
+    class _QueueStub:
+        def enqueue(self, key, *, scope, payload):
+            enqueued.append((key, scope, payload))
+            return True
+
     monkeypatch.setattr(watcher, '_get_config', lambda: SimpleNamespace())
     monkeypatch.setattr(
         watcher,
@@ -214,20 +215,16 @@ def test_debounced_native_event_refreshes_only_the_matched_route(
         'refresh_native_memory_source',
         lambda source: refreshed if source is route else pytest.fail('wrong route'),
     )
+    monkeypatch.setattr(watcher, '_native_change_queue', lambda _config: _QueueStub())
     monkeypatch.setattr(
         watcher,
-        '_apply_native_memory_event',
-        lambda event_path, source: applied.append((event_path, source)),
-    )
-    monkeypatch.setattr(
-        watcher,
-        '_apply_delta_event',
-        lambda _path: pytest.fail('native event must not enter corpus routing'),
+        '_corpus_change_queue',
+        lambda _config: pytest.fail('native event must not enter corpus routing'),
     )
 
-    watcher._apply_watched_event(path)
+    watcher._enqueue_event(str(path))
 
-    assert applied == [(path, refreshed)]
+    assert enqueued == [(str(path), str(path.parent), refreshed)]
 
 
 def test_startup_mtime_sweep_covers_every_watched_workspace(

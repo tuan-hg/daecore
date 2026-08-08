@@ -117,7 +117,7 @@ def test_archon_acknowledge_success_uses_exact_requested_channel(
         assert json.loads(captured.out)["ok"] is True
         assert "lifecycle:" not in captured.out
     else:
-        assert captured.out.count("lifecycle: daecore archon acknowledge") == 1
+        assert captured.out.count("lifecycle: Breach acknowledgment") == 1
         assert captured.out.count("  Success! —") == 1
 
 
@@ -310,7 +310,7 @@ def test_memory_bootstrap_golden_success_uses_exact_requested_channel(
         assert json.loads(captured.out)["case_count"] == 1
         assert "lifecycle:" not in captured.out
     else:
-        assert "daecore memory bootstrap-golden" in captured.out
+        assert "Golden-set bootstrap" in captured.out
         assert "wrote 1 case(s)" in captured.out
         assert "lifecycle:" not in captured.out
 
@@ -414,7 +414,7 @@ def test_memory_sync_native_success_uses_exact_requested_channel(
         assert json.loads(captured.out)["records_imported"] == 1
         assert "lifecycle:" not in captured.out
     else:
-        assert captured.out.count("lifecycle: daecore memory sync-native") == 1
+        assert captured.out.count("lifecycle: Native memory sync") == 1
         assert captured.out.count("  Success! —") == 1
 
 
@@ -608,7 +608,7 @@ def test_remember_success_uses_exact_requested_channel(
         assert json.loads(captured.out)["content"].startswith("Keep approval")
         assert "lifecycle:" not in captured.out
     else:
-        assert "daecore remember" in captured.out
+        assert "Saved memory" in captured.out
         assert "remembered mem_" in captured.out
         assert "0.0s" in captured.out
 
@@ -639,7 +639,7 @@ def test_status_human_snapshot_is_flat_and_closes_with_timed_verdict(
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.OK
-    assert "daecore status" in rendered
+    assert "System status" in rendered
     assert "lifecycle:" not in rendered
     assert "status ready" in rendered
     assert "0.0s" in rendered
@@ -652,7 +652,6 @@ def _doctor_args(**overrides):
         "yes": False,
         "dry_run": False,
         "project_root": None,
-        "three_state": False,
         "all": False,
         "verbose": False,
     }
@@ -676,7 +675,7 @@ def test_doctor_human_report_is_flat_and_closes_with_timed_verdict(
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.OK
-    assert "daecore doctor" in rendered
+    assert "Health check" in rendered
     assert "lifecycle:" not in rendered
     assert "all 1 checks passed" in rendered
     assert "0.0s" in rendered
@@ -706,7 +705,7 @@ def test_doctor_fix_uses_one_connected_lifecycle_verdict(
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.OK
-    assert rendered.count("lifecycle: daecore doctor --fix") == 1
+    assert rendered.count("lifecycle: Health repair") == 1
     assert rendered.count("  Success! —") == 1
 
 
@@ -727,15 +726,14 @@ def test_connected_doctor_keeps_required_next_action_in_parent_lifecycle(
 
     with term.lifecycle("daecore install") as flow:
         code = daemon_commands.cmd_doctor(
-            _doctor_args(project_root=tmp_path, three_state=True),
-            connected=True,
+            _doctor_args(project_root=tmp_path), connected=True,
         )
         flow.finish("failed", detail="doctor requires operator action")
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED
     assert "next action" in rendered
-    assert "complete the surfaced handoff before rerunning checks" in rendered
+    assert "resolve the actions named above, then rerun daecore doctor" in rendered
 
 
 @pytest.mark.parametrize("verb", ["enable", "disable"])
@@ -902,5 +900,5 @@ def test_memory_reclassify_apply_uses_one_connected_lifecycle_verdict(
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.OK
-    assert rendered.count("lifecycle: daecore memory reclassify") == 1
+    assert rendered.count("lifecycle: Memory reclassification") == 1
     assert rendered.count("  Success! —") == 1

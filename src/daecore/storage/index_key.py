@@ -63,15 +63,12 @@ def orphaned_plaintext_index_sidecars(
 ) -> list[Path]:
     """Superseded ``-wal``/``-shm`` sidecars, independent of their parent database.
 
-    A sidecar carries no SQLite header, so ``is_plaintext_sqlite`` cannot
-    confirm it and :func:`superseded_plaintext_index_artifacts` never reports
-    it once its parent database is gone -- exactly the state left behind when
-    a database is unlinked before its sidecars. The fixed-name candidates
-    (bare base, ``.bak``, ``.rebuild``) are checked for a sidecar directly;
-    ``.gen-*`` sidecars are found by globbing the sidecar suffix itself
-    rather than by first locating a surviving generation database, so a
-    vanished ``.gen-NNNN`` file cannot hide its still-present sidecar from
-    the next probe. Excludes the actively-served generation's own sidecars.
+    A sidecar carries no SQLite header, so its parent supplies the only format
+    evidence. Sidecars beside a non-empty, non-plaintext (encrypted) parent
+    are not plaintext residue; SQLCipher protects WAL pages and ``-shm`` is
+    WAL-index metadata. A missing, empty, unreadable, or positively plaintext
+    parent cannot clear the sidecar, so the inventory remains fail-closed for
+    crash-orphaned files. Excludes the active generation's own sidecars.
     """
     base = Path(base)
     active = Path(active).resolve(strict=False)
@@ -81,8 +78,21 @@ def orphaned_plaintext_index_sidecars(
         base.with_name(base.name + '.rebuild'),
     ]
     out: list[Path] = []
+
+    def _verified_non_plaintext_parent(stem: Path) -> bool:
+        try:
+            return (
+                stem.is_file()
+                and stem.stat().st_size > 0
+                and not is_plaintext_sqlite(stem)
+            )
+        except OSError:
+            return False
+
     for stem in fixed_stems:
         if stem.resolve(strict=False) == active:
+            continue
+        if _verified_non_plaintext_parent(stem):
             continue
         for suffix in ('-wal', '-shm'):
             sidecar = Path(str(stem) + suffix)
@@ -92,6 +102,8 @@ def orphaned_plaintext_index_sidecars(
         for sidecar in base.parent.glob(base.name + '.gen-*' + suffix):
             stem = Path(str(sidecar)[:-len(suffix)])
             if stem.resolve(strict=False) == active:
+                continue
+            if _verified_non_plaintext_parent(stem):
                 continue
             out.append(sidecar)
     return out

@@ -44,7 +44,7 @@ def cmd_restart(args, *, flow=None) -> int:
     """Render the connected lifecycle register around a daemon replacement."""
     if flow is not None:
         return _cmd_restart(args, flow=flow, finish=False)
-    with term.lifecycle('daecore restart', stream=sys.stdout) as owned_flow:
+    with term.lifecycle('Daemon restart', stream=sys.stdout) as owned_flow:
         rc = _cmd_restart(args, flow=owned_flow, finish=True)
         if not owned_flow.finished:
             owned_flow.finish(
@@ -95,7 +95,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         'Resolved daemon replacement',
         detail=f'{host}:{port}; current={_fingerprint_tag(old_health)}',
     )
-    flow.stage('preflight', 'Daemon ownership', detail='verify before termination')
+    flow.stage('preflight', 'Verifying daemon ownership', detail='before termination')
     term.step('info', 'running', detail=_fingerprint_tag(old_health), stream=sys.stdout)
 
     t_start = time.monotonic()
@@ -122,7 +122,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 stream=sys.stderr,
             )
             return exit_codes.FAILED
-        flow.stage('apply', 'Drain and stop daemon', detail=f'{host}:{port}')
+        flow.stage('apply', 'Draining and stopping daemon', detail=f'{host}:{port}')
         with term.task('drain and stop daemon', stream=sys.stdout) as step:
             stop_detail = None
             if claims_daecore:
@@ -189,7 +189,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         term.step('skip', 'drain and stop daemon', detail='not running',
                   stream=sys.stdout)
 
-    flow.stage('apply', 'Spawn replacement daemon', detail=f'{host}:{port}')
+    flow.stage('apply', 'Spawning replacement daemon', detail=f'{host}:{port}')
     with term.task('spawn daemon', stream=sys.stdout) as step:
         if not _spawn_and_wait_with_backoff(host, port, explicit_url):
             step.stop('fail', detail='never became healthy')
@@ -207,7 +207,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     new_health = _read_daemon_health(host, port)
     flow.stage(
         'verify',
-        'Verify runtime fingerprint',
+        'Verifying runtime fingerprint',
         detail=f'{_fingerprint_tag(old_health)} -> {_fingerprint_tag(new_health)}',
     )
     elapsed = time.monotonic() - t_start

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from daecore import term
-from daecore.cli import exit_codes
+from daecore.cli import data, exit_codes
 
 
 def _diagnostic_payload(args) -> dict[str, object]:
@@ -125,7 +125,10 @@ def cmd_reranker_diagnostics(args) -> int:
     if args.export:
         _write_export(Path(args.export).resolve(), payload)
     if args.format == "json":
-        print(json.dumps(payload, allow_nan=False, indent=2, sort_keys=True))
+        # Validate the diagnostic payload with the stricter JSON contract
+        # before handing it to the CLI's classified, pipe-safe data emitter.
+        json.dumps(payload, allow_nan=False)
+        data.emit_json(payload)
     else:
         _render_text(payload)
     qualification = payload.get("qualification")

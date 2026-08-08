@@ -413,6 +413,49 @@ _REINDEX_EVENTS = {
         # `watch_count` is partial coverage, not a healthy start.
         'requested_watch_count': INT,
     }),
+    'watcher_overflow': _schema({
+        'scope': STR,
+        'dropped_paths': INT,
+        'recovery': STR,
+    }),
+    'watcher_recovered': _schema({
+        'scope': STR,
+        'recovery': STR,
+        'path_count': INT,
+    }),
+    # A blocked scope re-armed after evidence its cause was repaired
+    # (a new index generation published since the block).
+    'watcher_unblocked': _schema({
+        'scope': STR,
+        'recovery': STR,
+    }),
+    'watcher_paused': _schema({
+        # Pauses are per-workspace (watcher-state schema 2); without the
+        # scope the audit log cannot tell two workspaces' pauses apart.
+        'scope': STR,
+        'reason': STR,
+        'detail': STR,
+        'required_action': STR,
+        'pid': INT,
+    }),
+    'native_watcher_overflow': _schema({
+        'scope': STR,
+        'dropped_paths': INT,
+        'recovery': STR,
+    }),
+    'native_watcher_recovered': _schema({
+        'scope': STR,
+        'recovery': STR,
+    }),
+    'native_watcher_started': _schema({
+        'pid': INT,
+        'watch_count': INT,
+        'requested_watch_count': INT,
+    }),
+    'native_watcher_failed': _schema({
+        'pid': INT,
+        'error': STR,
+    }),
 }
 
 _ARCHON_EVENTS = {

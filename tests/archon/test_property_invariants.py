@@ -17,7 +17,6 @@ import os
 import shutil
 import sys
 import tempfile
-import typing
 import unittest
 from pathlib import Path
 
@@ -216,42 +215,6 @@ class SentinelRoundTripPropertyTests(unittest.TestCase):
         self.assertEqual(read_back.acknowledged_reason, acknowledged_reason)
         # Cleanup for the next hypothesis example.
         watcher._persist_state(BreachState.healthy())
-
-
-@pytest.mark.property
-class PartitionRoutingPropertyTests(unittest.TestCase):
-    """Kebab and snake forms of the same signal route to the same bucket."""
-
-    @_PROFILE
-    @given(name=st.sampled_from(list(typing.get_args(
-        __import__('daecore.doctor.signals', fromlist=['SignalName']).SignalName
-    ))))
-    def test_canonical_form_is_invariant_under_delimiter_swap(
-        self,
-        name: str,
-    ) -> None:
-        from daecore.doctor.signals import DoctorFinding
-        from daecore.doctor.three_state import partition_findings
-
-        kebab_finding = DoctorFinding(name=name, status='FAIL', message='test')
-        snake_finding = DoctorFinding(
-            name=name.replace('-', '_'), status='FAIL', message='test',
-        )
-        kebab_view = partition_findings([kebab_finding])
-        snake_view = partition_findings([snake_finding])
-        # The four buckets, in stable order. Any name routes to the
-        # SAME bucket under both delimiter conventions.
-        for attr in (
-            'breach_signals',
-            'operator_hardware_action',
-            'internal_handling',
-            'upstream_patch_required',
-        ):
-            self.assertEqual(
-                len(getattr(kebab_view, attr)),
-                len(getattr(snake_view, attr)),
-                f'{name!r}: bucket {attr} routing diverged under delimiter swap',
-            )
 
 
 @pytest.mark.property

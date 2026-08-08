@@ -35,6 +35,10 @@ def reindex_log(tmp_path, monkeypatch):
         'daecore.doctor.checks.live_reindex._serving_daemon_pid',
         lambda: DAEMON_PID,
     )
+    monkeypatch.setattr(
+        'daecore.sentinel.lifecycle.sentinel_state',
+        lambda **_kwargs: 'enabled',
+    )
     return path
 
 
@@ -66,6 +70,49 @@ def test_disabled_is_ok_not_a_warning(reindex_log):
     finding = _check_live_reindex_watcher(_config(False))
     assert finding.status == 'OK'
     assert 'disabled' in finding.message
+
+
+def test_lifecycle_disabled_reports_deliberate_pause_not_missing_daemon(
+    reindex_log, monkeypatch,
+):
+    """A lifecycle fence owns daemon absence even when watcher config is on."""
+    monkeypatch.setattr(
+        'daecore.sentinel.lifecycle.sentinel_state',
+        lambda **_kwargs: 'disabled',
+    )
+    monkeypatch.setattr(
+        'daecore.doctor.checks.live_reindex._serving_daemon_pid', lambda: None,
+    )
+
+    finding = _check_live_reindex_watcher(_config(True))
+
+    assert finding.status == 'INFO'
+    assert 'deliberately disabled' in finding.message
+    assert 'no daemon is running' not in finding.message
+    assert finding.payload['lifecycle_state'] == 'disabled'
+
+
+def test_durable_geometry_pause_is_reported_with_the_exact_owner_command(
+    reindex_log, monkeypatch, tmp_path,
+):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.server.watcher_state import latch_corpus_pause
+
+    latch_corpus_pause(
+        scope='ws-a',
+        reason='passage_geometry_drift',
+        detail='active tokenizer contract changed',
+        required_action='daecore refresh --all',
+    )
+    _write(reindex_log, [
+        {'kind': 'watcher_started', 'pid': DAEMON_PID, 'watch_count': 2},
+    ])
+
+    finding = _check_live_reindex_watcher(_config(True))
+
+    assert finding.status == 'WARN'
+    assert 'passage geometry' in finding.message
+    assert 'daecore refresh --all' in finding.message
 
 
 def test_started_by_the_serving_daemon_is_ok(reindex_log):

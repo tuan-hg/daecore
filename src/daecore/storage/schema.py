@@ -92,6 +92,22 @@ CHUNK_COLUMNS = (
     "updated_at",
 )
 
+# The classifier-owned facet stamp columns. Deferred (candidate-build) staging
+# leaves these NULL on insert and PRESERVES existing values on upsert: a
+# resumed re-walk over an already-classified candidate must not erase durable
+# inference work when a row's identity (content/path/section/workspace) is
+# unchanged. The facet pass and passage inheritance write exactly this set.
+FACET_STAMP_COLUMNS = (
+    "content_type",
+    "content_types",
+    "facet_confidence",
+    "corpus_date",
+    "facet_posteriors",
+    "classifier_version",
+    "tau_version",
+    "zone",
+)
+
 
 INGESTION_REPORTS_DDL = """
 CREATE TABLE IF NOT EXISTS ingestion_reports (
@@ -262,10 +278,14 @@ CREATE TABLE {existence}{table} (
     type                         TEXT,
     title                        TEXT,
     metadata                     TEXT,
-    content_type                 TEXT NOT NULL CHECK (
-        content_type IN ('trap', 'decision', 'constraint', 'mechanism', 'procedure', 'observation')
+    -- NULL content_type/content_types exist only inside an unserved candidate
+    -- between row staging and the facet pass; finalize_build_state refuses to
+    -- seal (and therefore to publish) any corpus row still NULL.
+    content_type                 TEXT CHECK (
+        content_type IS NULL
+        OR content_type IN ('trap', 'decision', 'constraint', 'mechanism', 'procedure', 'observation')
     ),
-    content_types                TEXT NOT NULL,
+    content_types                TEXT,
     facet_confidence             REAL CHECK (
         facet_confidence IS NULL
         OR (facet_confidence >= 0.0 AND facet_confidence <= 1.0)
@@ -545,6 +565,7 @@ def stable_qrel_target_id(
 __all__ = [
     "CHUNK_COLUMNS",
     "CorpusRevisionIdentity",
+    "FACET_STAMP_COLUMNS",
     "INGESTION_REPORT_ENTRIES_DDL",
     "INGESTION_REPORT_PATH_INDEX_DDL",
     "INGESTION_REPORT_SCHEMA",

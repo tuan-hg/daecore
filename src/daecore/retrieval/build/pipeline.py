@@ -8,12 +8,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from daecore import storage
+from daecore import storage, term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.inference.accelerator import probe_memory_snapshot
+from daecore.retrieval.build.cancellation import defer_first_sigint
 from daecore.retrieval.build.candidate import CandidateCompatibility
 from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
+from daecore.retrieval.build.facets import (
+    classify_missing_facets,
+    prepare_missing_facets,
+)
 from daecore.retrieval.build.memory import (
     MemoryProjectionCleanupError,
     MemoryProjectionMetrics,
@@ -31,7 +36,9 @@ from daecore.retrieval.build.rows import (
     stage_ingestion_entry_batch,
 )
 from daecore.retrieval.build.source import (
+    count_planned_source_files,
     iter_workspace_chunk_windows,
+    plan_workspace_source_files,
 )
 from daecore.retrieval.build.state import (
     WalCheckpointCadence,
@@ -41,6 +48,7 @@ from daecore.retrieval.build.state import (
     restore_finalized_build_state,
 )
 from daecore.retrieval.build.vectors import (
+    BuildCancelled,
     embed_missing_vectors,
     reuse_serving_vectors,
 )
@@ -49,7 +57,7 @@ from daecore.retrieval.projection import (
     read_previous_source_revisions,
 )
 from daecore.storage.schema import PROJECTION_VERSION
-from daecore.term import Progress
+from daecore.term import Progress, task
 
 FACET_WINDOW_GROUPS = 480
 _INGESTION_ENTRY_BATCH = 512
@@ -72,106 +80,6 @@ def _open_serving_cache(path: Path):
     WAL-aware connection and keep this module's use strictly read-only.
     """
     return storage.open_db(path)
-
-
-def _facet_cache_for_window(
-    candidate,
-    serving,
-    chunks: list[dict],
-    workspace_id: str,
-    contract: BuildSemanticContract,
-    *,
-    reuse_inference_artifacts: bool,
-) -> dict:
-    if not reuse_inference_artifacts or not chunks:
-        return {}
-    from daecore.inference.comprehension_classifier import FacetStamps
-    from daecore.retrieval import indexer as ix
-
-    ids = [
-        storage.chunk_id(
-            group[0].get("content") or "",
-            group[0].get("source_path") or "",
-            group[0].get("section_path"),
-            workspace_id=workspace_id,
-        )
-        for group in ix.group_logical_sections(chunks)
-    ]
-    if not ids:
-        return {}
-    placeholders = ",".join("?" for _ in ids)
-    parent_hashes = [
-        str(group[0].get("passage_content_hash") or "")
-        for group in ix.group_logical_sections(chunks)
-    ]
-    parent_hashes = [value for value in parent_hashes if value]
-    parent_placeholders = ",".join("?" for _ in parent_hashes)
-    out = {}
-    # The serving generation supplies ordinary warm-cache hits. Candidate
-    # rows are read second and win: they are the newest durable inference work
-    # after an interrupted build.
-    for source in (serving, candidate):
-        if source is None:
-            continue
-        if source is serving and (
-            storage.get_meta(source, "facet_semantic_sha256")
-            != contract.facet_sha256
-        ):
-            continue
-        try:
-            rows = source.execute(
-                "SELECT id, content_types, facet_posteriors, classifier_version, "
-                "tau_version FROM chunks WHERE classifier_version IS NOT NULL "
-                f"AND id IN ({placeholders})",
-                ids,
-            ).fetchall()
-        except Exception:
-            continue
-        fitting_rows = ()
-        parent_rows = ()
-        if parent_hashes:
-            try:
-                fitting_rows = source.execute(
-                    "SELECT id, content_types, facet_posteriors, classifier_version, "
-                    "tau_version, content, source_path, section_path, workspace_id "
-                    "FROM chunks WHERE classifier_version IS NOT NULL "
-                    "AND workspace_id = ? AND passage_count = 1 "
-                    f"AND parent_content_hash IN ({parent_placeholders})",
-                    (workspace_id, *parent_hashes),
-                ).fetchall()
-                parent_rows = source.execute(
-                    "SELECT id, content_types, facet_posteriors, classifier_version, "
-                    "tau_version, content, source_path, section_path, workspace_id "
-                    "FROM chunk_parents WHERE classifier_version IS NOT NULL "
-                    "AND workspace_id = ? "
-                    f"AND parent_content_hash IN ({parent_placeholders})",
-                    (workspace_id, *parent_hashes),
-                ).fetchall()
-            except Exception:
-                # Pre-parent generations can still supply ordinary chunk hits.
-                fitting_rows = ()
-                parent_rows = ()
-        for row in rows:
-            out[str(row[0])] = FacetStamps(
-                content_types=tuple(storage.decode_content_types(row[1])),
-                posteriors=storage.decode_posteriors(row[2]),
-                classifier_version=row[3],
-                tau_version=row[4],
-            )
-        for row in (*fitting_rows, *parent_rows):
-            key = storage.chunk_id(
-                row[5],
-                row[6] or "",
-                row[7],
-                workspace_id=row[8],
-            )
-            out[key] = FacetStamps(
-                content_types=tuple(storage.decode_content_types(row[1])),
-                posteriors=storage.decode_posteriors(row[2]),
-                classifier_version=row[3],
-                tau_version=row[4],
-            )
-    return out
 
 
 def _boundary_pressure(snapshot) -> dict:
@@ -293,10 +201,13 @@ def _project_memories(
         raise
     except Exception as exc:  # noqa: BLE001 - fail-soft only after stale rows clear
         clear_projected_memory_rows(conn)
-        print(
-            f"  memory-record projection skipped ({exc}); memory recall "
-            f"degrades to the lexical fallback until the next refresh",
-            file=sys.stderr,
+        term.step(
+            "warn",
+            "memory projection skipped",
+            detail=(
+                f"{exc}; memory recall uses lexical fallback until the next refresh"
+            ),
+            stream=sys.stderr,
         )
         return MemoryProjectionMetrics(
             projected=0,
@@ -375,13 +286,20 @@ def run_candidate_pipeline(
     started_epoch = int(time.time())
     started_micro = time.time()
     conn = storage.open_db(candidate_path, encryption_key=target_encryption_key)
-    build_progress = Progress("  building candidate", len(workspaces) + 3)
-    build_progress.__enter__()
+    candidate_activity = task("opening candidate", stream=sys.stderr)
+    candidate_activity_open = False
+    source_progress = None
+    source_cancel_guard = None
+    reuse_activity = None
+    reuse_activity_open = False
+    note_sink = {"write": candidate_activity.set_note}
+    candidate_activity.__enter__()
+    candidate_activity_open = True
     try:
         checkpoint_cadence = WalCheckpointCadence()
         governor = ix._IngestRamGovernor(
             ix.EMBED_BATCH_SIZE,
-            note_fn=build_progress.set_note,
+            note_fn=lambda text: note_sink["write"](text),
         )
         with metrics.measure("write"):
             storage.init_schema(conn, embed_dim=contract.embedder_dim)
@@ -410,8 +328,6 @@ def run_candidate_pipeline(
                 conn.commit()
 
         per_workspace: list[tuple[str, int]] = []
-        embedded_classifications = 0
-        classify_seconds = 0.0
         # SEQUENTIAL defensively drops any live dense session before classify.
         # The build caller already released the distinct CPU admission session.
         if sequential:
@@ -420,8 +336,59 @@ def run_candidate_pipeline(
                 _release_embedder()
         with metrics.measure("write"):
             rows_need_staging = begin_row_staging(conn)
+        source_plans = {}
+        source_done = 0
+
+        def cancel_requested() -> bool:
+            return False
+
         if rows_need_staging:
             from datetime import UTC, datetime
+
+            source_plans = {
+                str(prepared.entry.workspace_id): plan_workspace_source_files(
+                    prepared.config
+                )
+                for prepared in workspaces
+            }
+            source_total = sum(
+                count_planned_source_files(
+                    prepared.config,
+                    source_plan=source_plans[str(prepared.entry.workspace_id)],
+                )
+                for prepared in workspaces
+            )
+            candidate_activity.stop(detail=f"{source_total:,} source files planned")
+            candidate_activity_open = False
+            source_progress = Progress(
+                "preparing source files",
+                source_total,
+                stream=sys.stderr,
+            )
+            source_progress.__enter__()
+            # One note line, two writers: the per-file path and the RAM
+            # governor's throttle notice share it. Compose instead of letting
+            # them clobber each other — a governor clear ('') must restore
+            # the current file path, never blank the note (the blank frame
+            # between two paths is what reads as flicker).
+            _note_state = {"file": "", "governor": ""}
+
+            def _compose_note() -> None:
+                source_progress.set_note(
+                    _note_state["governor"] or _note_state["file"]
+                )
+
+            def _set_file_note(text: str) -> None:
+                _note_state["file"] = text or ""
+                _compose_note()
+
+            def _set_governor_note(text: str) -> None:
+                _note_state["governor"] = (text or "").strip()
+                _compose_note()
+
+            note_sink["write"] = _set_governor_note
+            source_cancel_guard = defer_first_sigint()
+            cancel_requested = source_cancel_guard.__enter__()
 
             projection_time = datetime.fromtimestamp(
                 started_micro,
@@ -437,9 +404,10 @@ def run_candidate_pipeline(
                     else None
                 ),
             )
-            for workspace_index, prepared in enumerate(workspaces):
+            for prepared in workspaces:
                 entry = prepared.entry
                 pcfg = prepared.config
+                workspace_source_plan = source_plans[str(entry.workspace_id)]
                 workspace_count = 0
                 storage.begin_ingestion_report(
                     conn,
@@ -451,6 +419,19 @@ def run_candidate_pipeline(
                 )
                 conn.commit()
                 pending_ingestion_entries = []
+
+                def _record_started(
+                    _source,
+                    path,
+                    _config=pcfg,
+                ):
+                    try:
+                        display_path = Path(path).relative_to(
+                            Path(_config.repo_root)
+                        ).as_posix()
+                    except (TypeError, ValueError):
+                        display_path = str(path).replace("\\", "/")
+                    _set_file_note(display_path)
 
                 def _record_parse(
                     source,
@@ -469,7 +450,7 @@ def run_candidate_pipeline(
                             chunks,
                         )
                     )
-                    if len(_pending) >= _INGESTION_ENTRY_BATCH:
+                    if len(_pending) >= _INGESTION_ENTRY_BATCH or cancel_requested():
                         # A long run of zero-chunk outcomes does not yield a
                         # chunk window, so bound its evidence buffer here. The
                         # candidate remains unserved until final verification.
@@ -479,6 +460,21 @@ def run_candidate_pipeline(
                             checkpoint_cadence=checkpoint_cadence,
                         )
                         _pending.clear()
+                    if cancel_requested():
+                        raise BuildCancelled(
+                            "build cancelled after a durable source batch; "
+                            "candidate remains resumable"
+                        )
+
+                def _record_completed(_source, _path, _outcome, _chunks):
+                    nonlocal source_done
+                    source_done += 1
+                    source_progress.update(source_done)
+                    if cancel_requested():
+                        raise BuildCancelled(
+                            "build cancelled after a durable source batch; "
+                            "candidate remains resumable"
+                        )
 
                 windows = iter(
                     iter_workspace_chunk_windows(
@@ -488,7 +484,10 @@ def run_candidate_pipeline(
                         max_groups=FACET_WINDOW_GROUPS,
                         projector=projector,
                         geometry=geometry,
+                        source_plan=workspace_source_plan,
+                        on_started=_record_started,
                         on_parsed=_record_parse,
+                        on_completed=_record_completed,
                     )
                 )
                 while True:
@@ -499,39 +498,11 @@ def run_candidate_pipeline(
                             break
                     for chunk in window:
                         chunk["workspace_id"] = entry.workspace_id
-                    with metrics.measure("classify"):
-                        facet_cache = _facet_cache_for_window(
-                            conn,
-                            serving,
-                            window,
-                            str(entry.workspace_id),
-                            contract,
-                            reuse_inference_artifacts=reuse_inference_artifacts,
-                        )
-                        plan = ix._plan_facets(
-                            pcfg,
-                            window,
-                            classifier=prepared.classifier,
-                            facet_cache=facet_cache,
-                            workspace_id=entry.workspace_id,
-                        )
-                        if plan is not None:
-                            reused_facets = len(plan["clf_stamps"])
-                            classification_count = len(plan["clf_idx"])
-                            classify_started = time.perf_counter()
-                            ix._run_classify(
-                                prepared.classifier,
-                                [plan],
-                                progress=build_progress,
-                                progress_base=workspace_index,
-                                progress_span=1,
-                                governor=governor,
-                            )
-                            classify_seconds += time.perf_counter() - classify_started
-                            embedded_classifications += classification_count
-                            metrics.facets_reused += reused_facets
-                            metrics.classifications += classification_count
-                            ix._stamp_chunks_from_plan(plan)
+                    # Classification deliberately does NOT run here: the walk
+                    # stage stages rows with every facet column NULL, and the
+                    # facet pass after row-staging finalization stamps them
+                    # (warm/deterministic first, then one batched model pass
+                    # under the "ingesting sources" bar).
                     projection = geometry.project(window)
                     workspace_count += len(projection.passages)
                     with metrics.measure("write"):
@@ -544,6 +515,11 @@ def run_candidate_pipeline(
                             overflow_parents=projection.overflow_parents,
                         )
                         pending_ingestion_entries.clear()
+                    if cancel_requested():
+                        raise BuildCancelled(
+                            "build cancelled after a durable source batch; "
+                            "candidate remains resumable"
+                        )
                 if pending_ingestion_entries:
                     with metrics.measure("write"):
                         stage_ingestion_entry_batch(
@@ -552,12 +528,18 @@ def run_candidate_pipeline(
                             checkpoint_cadence=checkpoint_cadence,
                         )
                     pending_ingestion_entries.clear()
+                if cancel_requested():
+                    raise BuildCancelled(
+                        "build cancelled after a durable source batch; "
+                        "candidate remains resumable"
+                    )
                 with metrics.measure("write"):
                     storage.finalize_ingestion_report(conn, entry.workspace_id)
                     conn.commit()
                 per_workspace.append((entry.workspace_id, workspace_count))
-                build_progress.update(workspace_index + 1)
         else:
+            candidate_activity.stop(detail="durable source rows already prepared")
+            candidate_activity_open = False
             for prepared in workspaces:
                 storage.verify_ingestion_report(
                     conn,
@@ -576,7 +558,48 @@ def run_candidate_pipeline(
                 )
                 for prepared in workspaces
             ]
-            build_progress.update(len(workspaces))
+
+        if source_cancel_guard is not None:
+            source_cancel_guard.__exit__(None, None, None)
+            source_cancel_guard = None
+        if source_progress is not None:
+            source_progress.__exit__(None, None, None)
+            source_progress = None
+            # Leave a durable receipt for the whole intake stage (walk +
+            # admission + parse + staging) before the next bar replaces the
+            # line — the operator needs the totals to outlive the animation.
+            staged_rows = sum(count for _ws, count in per_workspace)
+            flagged_total = sum(
+                len(
+                    getattr(
+                        getattr(prepared.config, "admission_report", None),
+                        "unsure",
+                        (),
+                    )
+                    or ()
+                )
+                for prepared in workspaces
+            )
+            term.step(
+                "ok",
+                "sources detected",
+                detail=(
+                    f"{source_total:,} file(s) across {len(workspaces)} "
+                    f"workspace(s); {staged_rows:,} chunk row(s) staged"
+                    + (
+                        f"; {flagged_total} admission-flagged for review"
+                        if flagged_total
+                        else ""
+                    )
+                ),
+                stream=sys.stderr,
+            )
+
+        reuse_activity = task(
+            "matching reusable vectors and facet stamps", stream=sys.stderr,
+        )
+        reuse_activity.__enter__()
+        reuse_activity_open = True
 
         workspace_counts = dict(per_workspace)
         for prepared in workspaces:
@@ -611,6 +634,10 @@ def run_candidate_pipeline(
                     checkpoint_cadence=checkpoint_cadence,
                 )
             metrics.vectors_reused_serving += serving_reuse.reused
+            metrics.vectors_reused_serving_by_id += serving_reuse.reused_by_id
+            metrics.vectors_reused_serving_by_content += (
+                serving_reuse.reused_by_content
+            )
             metrics.bytes_copied += serving_reuse.bytes_copied
         missing = int(
             conn.execute(
@@ -619,36 +646,144 @@ def run_candidate_pipeline(
                 "WHERE chunks.memory_id IS NULL AND vec_chunks.rowid IS NULL"
             ).fetchone()[0]
         )
-        # Classify->embed boundary. SEQUENTIAL: the last classify window has run,
-        # so release every workspace's classifier session (each workspace holds
-        # its own instance) BEFORE the embedder session is created, and re-probe
-        # between so the embedder loads against a fresh reading. Mid-build never
-        # escalates — the admission decision was the arbiter and there is no safe
-        # place to abort here — so a tight refreshed snapshot is recorded as
-        # pressure and the build proceeds.
-        if sequential:
-            for prepared in workspaces:
-                _release_clf = getattr(prepared.classifier, "release", None)
-                if _release_clf is not None:
-                    _release_clf()
-            refreshed = probe_memory_snapshot(refresh=True)
-            residency_pressure = _boundary_pressure(refreshed)
+        # Facet sweep 1: stamp everything that needs no model forward
+        # (deterministic facets, serving warm-cache hits, ineligible defaults)
+        # so the classify segment's total below counts only real model work.
+        with defer_first_sigint() as cancel_requested:
+            with metrics.measure("classify"):
+                facet_prepare = prepare_missing_facets(
+                    conn,
+                    serving,
+                    root_config=root_config,
+                    workspaces=workspaces,
+                    contract=contract,
+                    classifier=classifier,
+                    reuse_inference_artifacts=reuse_inference_artifacts,
+                    checkpoint_cadence=checkpoint_cadence,
+                    cancel_requested=cancel_requested,
+                )
+        metrics.facets_reused += facet_prepare.reused
+        classify_units = ix._estimate_classify_progress_units(
+            facet_prepare.model_sections
+        )
+        embed_units = 0
+        if missing:
+            for (length,) in conn.execute(
+                "SELECT LENGTH(chunks.content) FROM chunks "
+                "LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+                "WHERE chunks.memory_id IS NULL AND vec_chunks.rowid IS NULL"
+            ):
+                embed_units += ix._estimate_embed_progress_units_from_len(
+                    int(length or 0), contract.embedder_model,
+                )
+        reuse_activity.stop(
+            detail=(
+                f"{sum(workspace_counts.values())} corpus chunks · "
+                f"{metrics.vectors_reused_candidate + metrics.vectors_reused_serving} "
+                f"vectors reused · {facet_prepare.reused} facet stamps reused · "
+                f"{facet_prepare.model_sections} sections to classify · "
+                f"{missing} to embed"
+            )
+        )
+        reuse_activity_open = False
         embed_seconds = 0.0
-        if missing and embedder is None:
-            embedder = ix.make_embedder(
-                providers=ix._embedder_providers(),
-                model_id=contract.embedder_model,
-            )
-        metrics.mark_embed_started()
-        embed_started = time.perf_counter()
-        with metrics.measure("embed"):
-            vector_metrics = embed_missing_vectors(
-                conn,
-                embedder,
-                batch_size=ix.EMBED_BATCH_SIZE,
-                checkpoint_cadence=checkpoint_cadence,
-                governor=governor,
-            )
+        classify_seconds = 0.0
+        embedded_classifications = 0
+        ingest_total = classify_units + embed_units
+        with Progress(
+            "ingesting sources",
+            ingest_total,
+            stream=sys.stderr,
+        ) as ingest_progress:
+            note_sink["write"] = ingest_progress.set_note
+
+            def _run_batch_classify(plan: dict) -> None:
+                nonlocal classify_seconds, embedded_classifications
+                batch_sections = len(plan["clf_idx"])
+                if not batch_sections:
+                    return
+                base = ix._estimate_classify_progress_units(
+                    embedded_classifications
+                )
+                span = ix._estimate_classify_progress_units(
+                    embedded_classifications + batch_sections
+                ) - base
+                classify_started = time.perf_counter()
+                ix._run_classify(
+                    classifier,
+                    [plan],
+                    progress=ingest_progress,
+                    progress_base=base,
+                    progress_span=span,
+                    governor=governor,
+                )
+                classify_seconds += time.perf_counter() - classify_started
+                embedded_classifications += batch_sections
+                metrics.classifications += batch_sections
+
+            with defer_first_sigint() as cancel_requested:
+                with metrics.measure("classify"):
+                    classify_missing_facets(
+                        conn,
+                        root_config=root_config,
+                        workspaces=workspaces,
+                        contract=contract,
+                        classifier=classifier,
+                        checkpoint_cadence=checkpoint_cadence,
+                        run_classify=_run_batch_classify,
+                        cancel_requested=cancel_requested,
+                    )
+            ingest_progress.update(classify_units)
+            # Classify->embed boundary. SEQUENTIAL: the classify pass has run,
+            # so release the classifier session BEFORE the embedder session is
+            # created, and re-probe between so the embedder loads against a
+            # fresh reading. Mid-build never escalates — the admission decision
+            # was the arbiter and there is no safe place to abort here — so a
+            # tight refreshed snapshot is recorded as pressure and the build
+            # proceeds.
+            if sequential:
+                released: set[int] = set()
+                for candidate_clf in (
+                    classifier,
+                    *(prepared.classifier for prepared in workspaces),
+                ):
+                    if candidate_clf is None or id(candidate_clf) in released:
+                        continue
+                    released.add(id(candidate_clf))
+                    _release_clf = getattr(candidate_clf, "release", None)
+                    if _release_clf is not None:
+                        _release_clf()
+                refreshed = probe_memory_snapshot(refresh=True)
+                residency_pressure = _boundary_pressure(refreshed)
+            if missing and embedder is None:
+                embedder = ix.make_embedder(
+                    providers=ix._embedder_providers(),
+                    model_id=contract.embedder_model,
+                )
+            metrics.mark_embed_started()
+            embed_started = time.perf_counter()
+
+            def _embed_progress(done: int, total: int) -> None:
+                if not total:
+                    ingest_progress.update(classify_units + embed_units)
+                    return
+                ingest_progress.update(
+                    classify_units
+                    + min(embed_units, round(done * embed_units / total))
+                )
+
+            with defer_first_sigint() as cancel_requested:
+                with metrics.measure("embed"):
+                    vector_metrics = embed_missing_vectors(
+                        conn,
+                        embedder,
+                        batch_size=ix.EMBED_BATCH_SIZE,
+                        checkpoint_cadence=checkpoint_cadence,
+                        governor=governor,
+                        on_progress=_embed_progress,
+                        cancel_requested=cancel_requested,
+                    )
+            ingest_progress.update(ingest_total)
         embed_seconds = time.perf_counter() - embed_started
         metrics.vectors_embedded += vector_metrics.embedded
         if (
@@ -660,27 +795,25 @@ def run_candidate_pipeline(
                 ix.EMBED_BATCH_SIZE,
                 metrics.vectors_reused_candidate + vector_metrics.embedded,
             )
-        build_progress.update(len(workspaces) + 1)
 
         from daecore.testing.crashpoints import crashpoint
 
         crashpoint("build-corpus-complete")
-        build_progress.update(len(workspaces) + 2)
-        with metrics.measure("memory"):
-            memory_metrics = _project_memories(
-                conn,
-                serving=serving,
-                root_config=root_config,
-                contract=contract,
-                embedder=embedder,
-                now_epoch=started_epoch,
-                reuse_inference_artifacts=reuse_inference_artifacts,
-            )
+        with task("projecting memory", stream=sys.stderr):
+            with metrics.measure("memory"):
+                memory_metrics = _project_memories(
+                    conn,
+                    serving=serving,
+                    root_config=root_config,
+                    contract=contract,
+                    embedder=embedder,
+                    now_epoch=started_epoch,
+                    reuse_inference_artifacts=reuse_inference_artifacts,
+                )
         crashpoint("build-memory-projection-committed")
         metrics.memory_vectors_reused += memory_metrics.reused
         metrics.memory_vectors_embedded += memory_metrics.embedded
         memory_rows = memory_metrics.projected
-        build_progress.update(len(workspaces) + 3)
 
         from daecore.config.schema import _effective_embedder_max_seq
         from daecore.inference.model_registry import embed_model_fingerprint
@@ -829,11 +962,17 @@ def run_candidate_pipeline(
                 "classify_n": embedded_classifications,
             },
         }
-        if embedder is not None:
-            del embedder
         return result
     finally:
-        build_progress.__exit__(*sys.exc_info())
+        exc_info = sys.exc_info()
+        if source_cancel_guard is not None:
+            source_cancel_guard.__exit__(*exc_info)
+        if source_progress is not None:
+            source_progress.__exit__(*exc_info)
+        if reuse_activity_open:
+            reuse_activity.__exit__(*exc_info)
+        if candidate_activity_open:
+            candidate_activity.__exit__(*exc_info)
         if serving is not None:
             serving.close()
         conn.close()

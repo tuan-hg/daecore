@@ -11,6 +11,8 @@ def test_metrics_accumulate_stages_and_reuse_sources(monkeypatch) -> None:
     metrics = BuildMetrics(
         vectors_reused_candidate=3,
         vectors_reused_serving=4,
+        vectors_reused_serving_by_id=1,
+        vectors_reused_serving_by_content=3,
         repeated_work_upper_bound_items=2,
     )
 
@@ -20,6 +22,8 @@ def test_metrics_accumulate_stages_and_reuse_sources(monkeypatch) -> None:
     result = metrics.as_dict()
     assert result["stage_ms"] == {"parse": 25.0}
     assert result["vectors_reused"] == 7
+    assert result["vectors_reused_serving_by_id"] == 1
+    assert result["vectors_reused_serving_by_content"] == 3
     assert result["repeated_work_upper_bound_items"] == 2
     assert metrics.persistent_dict()["schema_version"] == (
         "daecore.candidate-build-metrics.v1"

@@ -248,7 +248,7 @@ def cmd_memory_bootstrap_golden(args):
     if args.format == 'json':
         data.emit_json({'output': str(output), 'case_count': len(cases), 'cases': cases})
     else:
-        term.header('daecore memory bootstrap-golden', stream=sys.stdout)
+        term.header('Golden-set bootstrap', stream=sys.stdout)
         term.summary(f'wrote {len(cases)} case(s) to {output}', stream=sys.stdout)
     return exit_codes.OK
 

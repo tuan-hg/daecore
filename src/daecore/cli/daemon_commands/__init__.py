@@ -13,7 +13,8 @@ call time: ``bootstrap_master_key``, ``read_virtualization_ack``,
 ``_cmd_serve_with_lifecycle_lease``, ``_check_singleton``,
 ``_ensure_daemon_store_filesystems``, ``_preflight_warmup``,
 ``_preflight_embed_warmup``, ``_resolve_idle_timeout``,
-``_default_pidfile_path``, ``_start_idle_watcher``, ``_start_heartbeat``,
+``_default_pidfile_path``, ``_start_idle_watcher``, ``_start_lifecycle_watcher``,
+``_start_heartbeat``,
 ``_start_scheduler``, ``_start_reconciler_loop``,
 ``_start_convergence_executor``, ``_attach_chain_storage``, and
 ``_doctor_global_config``. Any other name binds submodule-locally at
@@ -70,8 +71,10 @@ from daecore.cli.daemon_commands.serve import (  # noqa: F401
     _preflight_embed_warmup,
     _preflight_warmup,
     _resolve_idle_timeout,
+    _shutdown_daemon_if_lifecycle_fenced,
     _start_heartbeat,
     _start_idle_watcher,
+    _start_lifecycle_watcher,
     cmd_serve,
 )
 from daecore.cli.daemon_commands.services import (  # noqa: F401

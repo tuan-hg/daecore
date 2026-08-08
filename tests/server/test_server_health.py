@@ -34,6 +34,26 @@ class TestHealthSnapshot:
             'last_request_at', 'drain', 'last_update',
         }
 
+    def test_snapshot_exposes_live_update_coverage_queue_and_pause(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        from daecore.server import transport as server_daemon
+        expected = {
+            'corpus': {
+                'state': 'paused', 'watch_count': 2,
+                'requested_watch_count': 2, 'queue_depth': 3,
+                'pause': {'reason': 'passage_geometry_drift'},
+            },
+            'native_memory': {'state': 'active', 'queue_depth': 0},
+        }
+        monkeypatch.setattr(
+            'daecore.server.watcher.watcher_health_snapshot',
+            lambda: expected,
+        )
+
+        assert server_daemon._build_health_snapshot()['live_updates'] == expected
+
     def test_snapshot_exposes_relay_protocol_version(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore.daemon.identity import RELAY_PROTOCOL_VERSION

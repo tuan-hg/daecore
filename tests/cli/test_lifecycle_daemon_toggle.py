@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -114,7 +115,8 @@ def test_disable_user_noop_daemon_reconciliation_failure_fails_command(
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED
     assert "lifecycle:" not in rendered
-    assert "daemon reconciliation failed" in rendered
+    assert "daemon shutdown failed" in rendered
+    assert "reconciliation" not in rendered
     assert "daemon remained reachable" in rendered
 
 
@@ -204,8 +206,8 @@ def test_enable_user_transition_starts_daemon(tmp_path, monkeypatch, capsys):
             "enable",
             "removed",
             True,
-            "Remove disabled state",
-            "Start daemon",
+            "Removing disabled state",
+            "Starting daemon",
             "started",
             "enabled; daemon healthy",
         ),
@@ -213,8 +215,8 @@ def test_enable_user_transition_starts_daemon(tmp_path, monkeypatch, capsys):
             "disable",
             "created",
             False,
-            "Create disabled state",
-            "Stop daemon",
+            "Creating disabled state",
+            "Stopping daemon",
             "stopped",
             "disabled; daemon stopped",
         ),
@@ -267,7 +269,7 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
 
     visible = terminal_screen(stream.getvalue())
     assert len(visible) == 2
-    assert f"daecore {verb}" in visible[0]
+    assert f"{verb.title()} Daecore" in visible[0]
     assert final_detail in visible[1]
     assert str(tmp_path) not in "\n".join(visible)
     assert sentinel_stage not in "\n".join(visible)
@@ -494,6 +496,97 @@ def test_stop_helper_keeps_pidfile_and_errors_when_the_process_never_exits(
     assert calls.get("released") is True
 
 
+def test_stop_helper_captures_pid_before_drain_can_remove_pidfile(
+    tmp_path, monkeypatch,
+):
+    """A graceful drain may return from ``run_http`` before worker threads exit.
+
+    The daemon's main-thread cleanup removes ``daemon.pid`` in that window.  A
+    lifecycle stop must therefore capture the owned process identity *before*
+    requesting drain, then require that captured process to exit.  Treating a
+    now-missing pidfile as proof of shutdown is the production race that left a
+    headless watcher process alive after ``daecore disable``.
+    """
+    from daecore.scripts import mcp_launcher
+
+    pidfile = tmp_path / "daemon.pid"
+    pidfile.write_text(
+        '{"pid": 4242, "host": "127.0.0.1", "port": 7424}',
+        encoding="utf-8",
+    )
+    calls = _stop_helper_seams(
+        monkeypatch,
+        tmp_path,
+        terminate_ok=False,
+        process_exit_ok=False,
+    )
+    drained = False
+
+    def _pid_before_drain(_host, _port):
+        return 4242 if not drained else None
+
+    def _drain(_host, _port):
+        nonlocal drained
+        drained = True
+        pidfile.unlink()
+        return True
+
+    monkeypatch.setattr(mcp_launcher, "_pidfile_daemon_pid", _pid_before_drain)
+    monkeypatch.setattr(mcp_launcher, "_request_daemon_replace", _drain)
+
+    result = daemon_commands._stop_daemon_for_lifecycle()
+
+    assert result.status == "error"
+    assert "4242" in result.detail and "did not exit" in result.detail
+    assert calls["process_down"] == [
+        (4242, daemon_commands._DEGRADED_PROCESS_EXIT_TIMEOUT_SEC)
+    ]
+    # The drain removed the ordinary pidfile, so the controller must restore a
+    # durable recovery identity instead of losing its only handle on the live
+    # process.
+    recovered = json.loads(pidfile.read_text(encoding="utf-8"))
+    assert recovered == {
+        "host": "127.0.0.1",
+        "pid": 4242,
+        "port": 7424,
+        "state": "shutdown-incomplete",
+    }
+
+
+def test_running_daemon_observes_user_disable_and_exits_after_drain(
+    tmp_path, monkeypatch,
+):
+    """The sentinel is a live kill switch, not only a future spawn guard."""
+    from daecore.daemon import drain
+
+    pidfile = tmp_path / "daemon.pid"
+    pidfile.write_text('{"pid": 4242}', encoding="utf-8")
+    calls: list[object] = []
+
+    controller = SimpleNamespace(
+        request_drain=lambda: calls.append("request") or True,
+        wait_for_drain=lambda: calls.append("wait") or drain.DrainState.DRAINED,
+    )
+    monkeypatch.setattr(drain, "get_controller", lambda: controller)
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.sentinel_state",
+        lambda **_kwargs: "disabled",
+    )
+
+    def _exit(code):
+        calls.append(("exit", code))
+        raise RuntimeError("test exit")
+
+    with pytest.raises(RuntimeError, match="test exit"):
+        daemon_commands._shutdown_daemon_if_lifecycle_fenced(
+            pidfile,
+            exit_process=_exit,
+        )
+
+    assert calls == ["request", "wait", ("exit", 0)]
+    assert not pidfile.exists()
+
+
 def test_stop_helper_confirmed_terminate_skips_the_process_exit_poll(
     tmp_path, monkeypatch,
 ):
@@ -628,7 +721,8 @@ def test_disable_retry_partial_failure_also_states_the_sentinel_holds(
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED
-    assert "daemon reconciliation failed" in rendered
+    assert "daemon shutdown failed" in rendered
+    assert "reconciliation" not in rendered
     assert "the disabled sentinel is in place" in rendered
 
 

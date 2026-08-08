@@ -154,12 +154,35 @@ def background_mutation_unit(name: str) -> Iterator[bool]:
     if operation_type is None:
         raise RuntimeError(f"unregistered background mutation unit: {name}")
 
+    # A user-wide lifecycle sentinel can appear while the singleton daemon is
+    # already running.  Spawn/CLI gates are too late for its resident watcher,
+    # scheduler, and convergence threads: every new background mutation must
+    # re-check the durable kill switch at its own admission boundary.  An
+    # unreadable sentinel fails closed for the same reason as CLI dispatch.
+    try:
+        from daecore.sentinel.lifecycle import sentinel_state
+
+        lifecycle_state = sentinel_state(scope='user')
+    except Exception:  # noqa: BLE001 - an unreadable kill switch reads as indeterminate
+        lifecycle_state = 'indeterminate'
+
     # The MCP execution unit is quiescence accounting around an already
     # admitted tool operation. Replacing that tool context with a generic
     # wrapper would erase its store/index authority at low-level checks.
+    # Its kill-switch posture also differs from the resident background
+    # units: only a positively observed disable refuses an interactive tool
+    # call (the daemon is exiting anyway), while an indeterminate sentinel
+    # read must not turn every recall into a false maintenance error.
     if name == "mcp-tool-execution" and current_operation_context() is not None:
+        if lifecycle_state == 'disabled':
+            yield False
+            return
         with get_quiescence_controller().mutation_unit(name) as admitted:
             yield admitted
+        return
+
+    if lifecycle_state != 'enabled':
+        yield False
         return
 
     descriptor = descriptor_for(operation_type)

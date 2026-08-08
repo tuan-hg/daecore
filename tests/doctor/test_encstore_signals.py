@@ -168,7 +168,12 @@ class _EncstoreSignalsBase(unittest.TestCase):
 
 class KeychainUnreachableTests(_EncstoreSignalsBase):
     def test_keychain_unreachable_check_fires(self) -> None:
-        """UNAVAILABLE verdict from resolve_key → WARN signal."""
+        """UNAVAILABLE verdict from resolve_key → FAIL signal.
+
+        FAIL by contract: a locked keystore means every content-bearing tool
+        refuses, so doctor (and install's terminating doctor gate) must exit
+        non-zero rather than pass the run with an advisory.
+        """
         # An encrypted store must exist for the probe to run at all: on a
         # store-less home the check skips (resolving the chain there would
         # mint and seal a master key — a health check must not provision).
@@ -187,7 +192,7 @@ class KeychainUnreachableTests(_EncstoreSignalsBase):
         from daecore.doctor.signals import EncStoreFailure
         finding = _check_keychain_unreachable_at_startup()
         self.assertEqual(finding.name, 'keychain-unreachable-at-startup')
-        self.assertEqual(finding.status, 'WARN')
+        self.assertEqual(finding.status, 'FAIL')
         self.assertIn('UNAVAILABLE', finding.message)
         self.assertIn('daecore doctor', finding.message)
         # Structured failure-mode signal, readable without regex-parsing the
@@ -230,12 +235,12 @@ class KeychainUnreachableTests(_EncstoreSignalsBase):
             (self._home / '.keystore').exists(),
             'a read-only diagnostic must never mint/seal key material as a side effect',
         )
-        self.assertIn(finding.status, ('SKIP', 'WARN'))
+        self.assertIn(finding.status, ('SKIP', 'FAIL'))
 
 
 class ProjectKeyDecryptFailTests(_EncstoreSignalsBase):
     def test_project_key_decrypt_fail_check_fires(self) -> None:
-        """Random-byte project_key.enc file → WARN with project_id listed."""
+        """Random-byte project_key.enc file → FAIL with project_id listed."""
         project_id = 'proj-corrupt-key'
         project_dir = self._home / 'projects' / project_id
         project_dir.mkdir(parents=True, exist_ok=True)
@@ -247,7 +252,7 @@ class ProjectKeyDecryptFailTests(_EncstoreSignalsBase):
         from daecore.doctor.signals import EncStoreFailure
         finding = _check_project_key_decrypt_fail()
         self.assertEqual(finding.name, 'project-key-decrypt-fail')
-        self.assertEqual(finding.status, 'WARN')
+        self.assertEqual(finding.status, 'FAIL')
         self.assertIn(project_id, finding.message)
         # Structured payload names the affected project id directly.
         self.assertIsInstance(finding.payload, EncStoreFailure)
@@ -692,7 +697,7 @@ class ProjectKeyDecryptFailConfigTests(_EncstoreSignalsBase):
             from daecore.doctor.signals import EncStoreFailure
             finding = _check_project_key_decrypt_fail(config)
             self.assertEqual(finding.name, 'project-key-decrypt-fail')
-            self.assertEqual(finding.status, 'WARN')
+            self.assertEqual(finding.status, 'FAIL')
             self.assertIn(project_id, finding.message)
             self.assertIsInstance(finding.payload, EncStoreFailure)
             self.assertEqual(finding.payload.project_id, project_id)

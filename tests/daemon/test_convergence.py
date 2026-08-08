@@ -15,7 +15,7 @@ import json
 
 import pytest
 
-from daecore.cli.update_reconcile import RECONCILE_RULES, ReconcileRule
+from daecore.cli.drift_planner import RECONCILE_RULES, ReconcileRule
 from daecore.daemon import convergence as cv
 from daecore.daemon.drift_state import (
     RULE_FAILURE_ATTEMPTS_CAP,
@@ -116,9 +116,9 @@ def test_missing_snapshot_with_eligible_artifacts_replans_not_clean(home, monkey
     # convergence disabled for the daemon lifetime. With artifacts present
     # (eligible rules), the pass falls through to the authoritative live re-plan
     # and converges. NO snapshot file is written here (the failed-persist case).
-    from daecore.cli import reconcile_commands
+    from daecore.cli import drift_commands
     monkeypatch.setattr(
-        reconcile_commands, '_eligible_rules',
+        drift_commands, '_eligible_rules',
         lambda _config: (_RULES_BY_NAME['classifier'],),  # artifacts present
     )
     calls = []
@@ -136,8 +136,8 @@ def test_missing_snapshot_no_artifacts_stays_clean(home, monkeypatch):
     # The complement: a MISSING snapshot with nothing installed to have drifted
     # (no eligible rules) still short-circuits to clean — no needless live
     # re-plan / store unseal on a genuinely uninstalled home.
-    from daecore.cli import reconcile_commands
-    monkeypatch.setattr(reconcile_commands, '_eligible_rules', lambda _config: ())
+    from daecore.cli import drift_commands
+    monkeypatch.setattr(drift_commands, '_eligible_rules', lambda _config: ())
     res = cv.run_convergence_pass(
         _ARGS, config=argparse.Namespace(update=None), plan_drift=_plan('classifier'),
         run_rule=_ok, update_in_flight=lambda: False, drain_active=lambda: True,
@@ -153,7 +153,7 @@ def test_capture_emits_write_failed_event_when_drift_persist_fails(home, monkeyp
     # failed` alongside `reconcile.drift_detected`, so the lost on-disk record is
     # observable (the executor above independently re-plans, so drift still
     # converges).
-    from daecore.cli import reconcile_commands, update_reconcile
+    from daecore.cli import drift_commands, drift_planner
     from daecore.daemon import auto_update
     from daecore.daemon import drift_state as ds
 
@@ -162,13 +162,13 @@ def test_capture_emits_write_failed_event_when_drift_persist_fails(home, monkeyp
         package_fp=lambda config=None: 'pkg', command=['reconcile'],
         cost='cheap', order=0, subject='index',
     )
-    monkeypatch.setattr(reconcile_commands, '_eligible_rules', lambda _c: (fake,))
+    monkeypatch.setattr(drift_commands, '_eligible_rules', lambda _c: (fake,))
     monkeypatch.setattr(
-        reconcile_commands, '_index_fingerprints',
+        drift_commands, '_index_fingerprints',
         lambda _c: ({'schema_version': None, 'embedder_model': None}, None, False),
     )
-    monkeypatch.setattr(reconcile_commands, '_package_fingerprints', lambda _r, _c=None: {})
-    monkeypatch.setattr(update_reconcile, 'plan_reconciliations', lambda a, p, *, rules: rules)
+    monkeypatch.setattr(drift_commands, '_package_fingerprints', lambda _r, _c=None: {})
+    monkeypatch.setattr(drift_planner, 'plan_reconciliations', lambda a, p, *, rules: rules)
     monkeypatch.setattr(auto_update, 'detect_seed_drift', lambda environ=None: None)
     # The persist fails — the exact fault the finding is about.
     monkeypatch.setattr(ds, 'write_snapshot', lambda snapshot, path=None: False)

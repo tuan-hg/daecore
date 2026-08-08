@@ -1,13 +1,331 @@
 """The refresh command: index lifecycle, offline rebuild, and recovery."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import envconf, term
 from daecore.cli import exit_codes
+
+
+@dataclass(frozen=True)
+class RefreshPreflightState:
+    """Read-only evidence available before a refresh starts expensive work."""
+
+    served_chunks: int | None = None
+    served_embedder_model: str | None = None
+    served_embedder_dim: str | None = None
+    served_embedder_max_seq: str | None = None
+    served_embedding_semantic_sha256: str | None = None
+    served_geometry_version: str | None = None
+    served_chunking_contract_version: str | None = None
+    candidate_name: str | None = None
+    candidate_chunks: int | None = None
+    candidate_vectors: int | None = None
+    candidate_top_sources: tuple[tuple[str, int], ...] = ()
+    historical_embed_ms: float | None = None
+    historical_perf_sig: str | None = None
+    inspection_error: str | None = None
+
+
+def _inspect_refresh_state(config) -> RefreshPreflightState:
+    """Inspect served/candidate generations without opening a writer."""
+    from daecore import storage
+    from daecore.storage import index_generations as gens
+
+    values: dict[str, object] = {}
+    errors: list[str] = []
+    base = Path(config.index_path)
+    try:
+        served = gens.resolve_index_path(base)
+        if served.exists():
+            conn = storage.open_db_readonly(served, allow_wal=True)
+            try:
+                values.update(
+                    served_chunks=int(conn.execute(
+                        "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
+                    ).fetchone()[0]),
+                    served_embedder_model=storage.get_meta(conn, "embedder_model"),
+                    served_embedder_dim=storage.get_meta(conn, "embedder_dim"),
+                    served_embedder_max_seq=storage.get_meta(
+                        conn, "embedder_max_seq"
+                    ),
+                    served_embedding_semantic_sha256=storage.get_meta(
+                        conn, "embedding_semantic_sha256"
+                    ),
+                    served_geometry_version=storage.get_meta(
+                        conn, "geometry_version"
+                    ),
+                    served_chunking_contract_version=storage.get_meta(
+                        conn, "chunking_contract_version"
+                    ),
+                )
+                try:
+                    perf = json.loads(
+                        storage.get_meta(conn, "ingest_perf") or "{}"
+                    )
+                    last = perf.get("last") if isinstance(perf, dict) else None
+                    if isinstance(last, dict) and last.get("embed_ms") is not None:
+                        values["historical_embed_ms"] = float(last["embed_ms"])
+                        values["historical_perf_sig"] = str(perf.get("sig") or "")
+                except (TypeError, ValueError):
+                    pass
+            finally:
+                conn.close()
+    except Exception as exc:  # noqa: BLE001 - preflight evidence is advisory
+        errors.append(f"served index: {type(exc).__name__}")
+
+    try:
+        candidate = gens.next_generation_candidate(base)
+        if candidate is not None:
+            values["candidate_name"] = candidate.name
+            conn = storage.open_db_readonly(candidate, allow_wal=True)
+            try:
+                try:
+                    values["candidate_chunks"] = int(conn.execute(
+                        "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
+                    ).fetchone()[0])
+                    values["candidate_vectors"] = int(conn.execute(
+                        "SELECT COUNT(*) FROM chunks "
+                        "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+                        "WHERE chunks.memory_id IS NULL"
+                    ).fetchone()[0])
+                    values["candidate_top_sources"] = tuple(
+                        (str(row[0] or "<unknown>"), int(row[1]))
+                        for row in conn.execute(
+                            "SELECT COALESCE(NULLIF(source_path, ''), source, '<unknown>'), "
+                            "COUNT(*) AS chunk_count FROM chunks "
+                            "WHERE memory_id IS NULL GROUP BY 1 "
+                            "ORDER BY chunk_count DESC, 1 LIMIT 3"
+                        ).fetchall()
+                    )
+                except Exception:  # noqa: BLE001 - a pre-schema candidate is valid
+                    pass
+            finally:
+                conn.close()
+    except Exception as exc:  # noqa: BLE001 - build performs authoritative validation
+        errors.append(f"candidate: {type(exc).__name__}")
+
+    if errors:
+        values["inspection_error"] = "; ".join(errors)
+    return RefreshPreflightState(**values)
+
+
+def _render_refresh_preflight(
+    config,
+    *,
+    cold: bool,
+    reembed_only: bool,
+    refresh_all: bool,
+    registry,
+    state: RefreshPreflightState | None = None,
+) -> RefreshPreflightState:
+    """Explain what is known, unknown, reusable, and potentially expensive."""
+    from daecore import storage
+    from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+    from daecore.config.schema import _effective_embedder_max_seq
+    from daecore.inference.accelerator import accelerator_notice
+    from daecore.retrieval import indexer
+
+    state = state or _inspect_refresh_state(config)
+    if reembed_only:
+        scope = "existing served corpus"
+    elif refresh_all:
+        entries = registry.workspaces if registry is not None else ()
+        count = len(registry.enabled_workspaces()) if registry is not None else 0
+        scope = f"{count} registered workspace{'s' if count != 1 else ''}"
+        if len(entries) != count:
+            scope += f" ({len(entries) - count} disabled, excluded)"
+    else:
+        scope = "current registered workspace"
+    term.step("info", "scope", detail=scope, stream=sys.stdout)
+
+    try:
+        providers = tuple(indexer._embedder_providers())
+    except Exception:  # noqa: BLE001 - the build owns authoritative provider setup
+        providers = ()
+    # Name the actual device, not just the provider family: "GPU selected"
+    # without the hardware identity cannot be checked against reality, and a
+    # silent CPU fallback is exactly the state an operator needs to notice.
+    device = ""
+    try:
+        from daecore.inference.accelerator import detect_accelerator_status
+
+        detail_text = detect_accelerator_status().gpu_hardware_detail or ""
+        device = detail_text.split(" (UUID")[0].strip()
+    except Exception:  # noqa: BLE001 - hardware naming is display-only
+        device = ""
+    # Terse by contract: name the device, nothing else. Explanations belong
+    # to warnings — the only prose here is the one genuinely wrong state
+    # (GPU present, no accelerated provider loaded).
+    selected = providers[0] if providers else ""
+    if selected == "DmlExecutionProvider":
+        compute = f"DirectML — {device}" if device else "DirectML"
+    elif selected == "CUDAExecutionProvider":
+        compute = f"CUDA — {device}" if device else "CUDA"
+    elif device:
+        compute = (
+            f"CPU — {device} detected but no accelerated provider loaded; "
+            "run `daecore doctor`"
+        )
+    else:
+        compute = "CPU"
+    term.step(
+        "warn" if (device and not selected.startswith(("Dml", "CUDA"))) else "info",
+        "indexing compute",
+        detail=compute,
+        stream=sys.stdout,
+    )
+    notice = accelerator_notice()
+    if notice:
+        term.step("info", "accelerator", detail=notice, stream=sys.stdout)
+
+    if state.served_chunks is None:
+        served_detail = "no readable served corpus"
+    else:
+        served_detail = f"{state.served_chunks} corpus chunks currently served"
+    term.step("info", "served corpus", detail=served_detail, stream=sys.stdout)
+
+    if state.served_chunks:
+        geometry_current = (
+            state.served_geometry_version == str(GEOMETRY_VERSION)
+            and state.served_chunking_contract_version
+            == str(CHUNKING_CONTRACT_VERSION)
+        )
+        term.step(
+            "info",
+            "chunk geometry",
+            detail=(
+                "current; source files are still checked for content changes"
+                if geometry_current
+                else (
+                    "geometry migration required; source files must be reparsed; "
+                    "exact new chunk count follows parsing"
+                )
+            ),
+            stream=sys.stdout,
+        )
+
+    if cold:
+        reuse_detail = "disabled by --cold; every candidate vector will be recomputed"
+    elif reembed_only:
+        reuse_detail = (
+            "disabled by --reembed-only; every existing corpus vector will be recomputed"
+        )
+    elif not state.served_chunks:
+        reuse_detail = "unavailable because no served corpus vectors were found"
+    else:
+        try:
+            shape_matches = (
+                state.served_embedder_model == str(config.embedder_model)
+                and state.served_embedder_dim
+                == str(storage.infer_embed_dim(config.embedder_model))
+                and state.served_embedder_max_seq
+                == str(_effective_embedder_max_seq(config.embedder_model))
+            )
+        except Exception:  # noqa: BLE001 - build validates the complete contract
+            shape_matches = False
+        if shape_matches and state.served_embedding_semantic_sha256:
+            reuse_detail = (
+                "eligible for byte-identical text after full embedding-contract "
+                "validation; exact reuse count follows preparation"
+            )
+        else:
+            reuse_detail = (
+                "not eligible from the served generation because the embedding "
+                "contract or vector shape changed"
+            )
+    term.step("info", "vector reuse", detail=reuse_detail, stream=sys.stdout)
+
+    if state.candidate_name:
+        durable = "durable work present"
+        if state.candidate_chunks is not None and state.candidate_vectors is not None:
+            durable = (
+                f"{state.candidate_chunks} chunks and "
+                f"{state.candidate_vectors} vectors already durable"
+            )
+        candidate_detail = (
+            f"{state.candidate_name}: {durable}; "
+            + (
+                "--cold will retire it without reuse"
+                if cold
+                else "resume requires semantic contract validation"
+            )
+        )
+        term.step("info", "unserved candidate", detail=candidate_detail, stream=sys.stdout)
+        if state.candidate_chunks is not None and state.served_chunks is not None:
+            delta = state.candidate_chunks - state.served_chunks
+            # Growth is the ordinary direction for a corpus (new files, new
+            # workspaces). Only a LARGE relative jump warrants attention —
+            # it can mean the admission cascade started indexing content the
+            # operator did not intend — and the row must name the actual
+            # review command, not a bare instruction to "review admission".
+            large_growth = (
+                delta > 0
+                and (
+                    state.served_chunks == 0
+                    or delta > state.served_chunks // 4
+                )
+            )
+            if delta > 0:
+                size_detail = (
+                    f"{delta:,} more chunks than the served corpus — expected "
+                    "when files or workspaces were added"
+                    + (
+                        "; if this growth is a surprise, preview what "
+                        "admission indexes with `daecore discover <workspace>` "
+                        "before serving"
+                        if large_growth
+                        else ""
+                    )
+                )
+            elif delta < 0:
+                size_detail = f"{abs(delta):,} fewer chunks than the served corpus"
+            else:
+                size_detail = "same chunk count as the served corpus"
+            term.step(
+                "warn" if large_growth else "info",
+                "candidate corpus size",
+                detail=size_detail,
+                stream=sys.stdout,
+            )
+        if state.candidate_top_sources:
+            largest = ", ".join(
+                f"{path} ({count:,})"
+                for path, count in state.candidate_top_sources
+            )
+            term.step(
+                "info",
+                "largest prepared sources",
+                detail=largest,
+                stream=sys.stdout,
+            )
+
+    if state.historical_embed_ms is not None:
+        term.step(
+            "info",
+            "measured vector rate",
+            detail=(
+                f"{state.historical_embed_ms:.1f} ms/vector on the last comparable "
+                "run; an ETA starts only after exact misses are known"
+            ),
+            stream=sys.stdout,
+        )
+    if state.inspection_error:
+        term.step(
+            "warn",
+            "preflight evidence incomplete",
+            detail=(
+                f"{state.inspection_error}; the build still validates every reuse "
+                "decision before publishing"
+            ),
+            stream=sys.stdout,
+        )
+    return state
 
 
 def _approved_install_config_matches(config) -> bool:
@@ -61,6 +379,51 @@ def _render_refresh_partial_warnings(
         term.fix_hint('daecore refresh --all', stream=sys.stderr)
 
 
+def _render_refresh_build_receipt(result: dict) -> int:
+    """Render a plain-language receipt for corpus and vector work."""
+    chunk_count = int(result.get('chunk_count', 0) or 0)
+    mode = str(result.get('mode') or 'full')
+    mode_label = {
+        'full': 'full source refresh',
+        'cold': 'cold source refresh',
+        'reembed': 'vector-only refresh',
+        'scoped': 'workspace source refresh',
+    }.get(mode, mode.replace('-', ' ') + ' refresh')
+    term.step(
+        'ok',
+        'corpus',
+        detail=f'{chunk_count} chunks indexed · {mode_label}',
+        stream=sys.stdout,
+    )
+
+    reused = int(result.get('cached', 0) or 0)
+    embedded = int(result.get('embedded', 0) or 0)
+    metrics = result.get('metrics')
+    metrics = metrics if isinstance(metrics, dict) else {}
+    reused_candidate = int(metrics.get('vectors_reused_candidate', 0) or 0)
+    reused_by_id = int(metrics.get('vectors_reused_serving_by_id', 0) or 0)
+    reused_by_content = int(
+        metrics.get('vectors_reused_serving_by_content', 0) or 0
+    )
+    reuse_breakdown = []
+    if reused_by_id:
+        reuse_breakdown.append(f'{reused_by_id} by stable identity')
+    if reused_by_content:
+        reuse_breakdown.append(f'{reused_by_content} by byte-identical text')
+    if reused_candidate:
+        reuse_breakdown.append(f'{reused_candidate} resumed from the candidate')
+    reused_text = f'{reused} reused'
+    if reuse_breakdown:
+        reused_text += f" ({', '.join(reuse_breakdown)})"
+    term.step(
+        'ok',
+        'vectors',
+        detail=f'{reused_text}; {embedded} newly generated',
+        stream=sys.stdout,
+    )
+    return chunk_count
+
+
 def _refresh_workspace_root(args) -> Path:
     """Resolve the workspace root `refresh` acts on, mirroring `load_config`'s
     repo-root resolution exactly: the `--config` file's parent if given, else
@@ -83,15 +446,15 @@ def _print_no_workspace_registered(*, stream) -> None:
     term.fix_hint('daecore absorb <path>', stream=stream)
 
 
-def _require_registered_workspace(args) -> bool:
-    """Intake gate for `refresh`: refuse an unregistered workspace and point the
-    operator at `absorb`.
+def _require_registered_workspace(args) -> int | None:
+    """Intake gate for `refresh`: refuse an unregistered or disabled workspace.
 
     A workspace daecore has never absorbed is not silently intaken into the
     shared global memory — nor built into a throwaway per-repo index — just
     because `refresh` ran in it. `absorb` is the deliberate, trust-gated intake
     verb (its confirm panel is the trust gate); `refresh` only re-indexes what
-    has already been intaken. Returns False (after printing guidance) to abort.
+    has already been intaken. Returns None to proceed, or the exit code to
+    abort with (guidance already printed).
     """
     from daecore.workspace.identity import identify_workspace
     from daecore.workspace.registry import load_registry
@@ -106,7 +469,7 @@ def _require_registered_workspace(args) -> bool:
             detail=f'expected={expected_workspace_id}; current={ident.workspace_id}',
             stream=sys.stderr,
         )
-        return False
+        return exit_codes.FAILED
     reg = load_registry()
     if reg is None or not reg.workspaces:
         # No registered workspace at all. `refresh` re-indexes what `absorb` (or
@@ -114,9 +477,19 @@ def _require_registered_workspace(args) -> bool:
         # silently absorb the current directory. Refuse and point the operator
         # at the intake verb rather than building a throwaway per-repo index.
         _print_no_workspace_registered(stream=sys.stderr)
-        return False
-    if reg.get(ident.workspace_id) is not None:
-        return True
+        return exit_codes.FAILED
+    registered = reg.get(ident.workspace_id)
+    if registered is not None:
+        if registered.disabled:
+            term.state_notice(
+                'Workspace is disabled',
+                detail=f'{registered.display_name} is excluded from indexing',
+                action_label='enable',
+                action=f'daecore enable {registered.display_name}',
+                stream=sys.stderr,
+            )
+            return exit_codes.DISABLED
+        return None
 
     term.panel(
         'workspace',
@@ -129,7 +502,7 @@ def _require_registered_workspace(args) -> bool:
     )
     term.step('fail', 'workspace is not registered', stream=sys.stderr)
     term.fix_hint('daecore absorb <path>', stream=sys.stderr)
-    return False
+    return exit_codes.FAILED
 
 
 def cmd_refresh(
@@ -160,11 +533,11 @@ def cmd_refresh(
             workspace_config_overrides=workspace_config_overrides,
             registry_override=registry_override,
         )
-    with term.lifecycle('daecore refresh', stream=sys.stdout) as flow:
+    with term.lifecycle('Index refresh', stream=sys.stdout) as flow:
         cold = bool(getattr(args, 'cold', False))
         flow.stage(
             'resolved',
-            'Resolve refresh request',
+            'Resolving refresh request',
             detail=(
                 'reembed existing chunks'
                 if bool(getattr(args, 'reembed_only', False))
@@ -204,7 +577,6 @@ def _cmd_refresh(
 ):
     import daecore.cli.retrieval_commands as _pkg
     from daecore import term
-    from daecore.inference.accelerator import accelerator_notice
     cold = bool(getattr(args, 'cold', False))
     if cold and not bool(getattr(args, 'rebuild_global', False)):
         term.step(
@@ -229,9 +601,19 @@ def _cmd_refresh(
         if reg is None or not reg.workspaces:
             _print_no_workspace_registered(stream=sys.stderr)
             return exit_codes.FAILED
+        if not reg.enabled_workspaces():
+            term.state_notice(
+                'Every registered workspace is disabled',
+                detail='nothing to rebuild',
+                action_label='enable',
+                action='daecore enable <workspace>',
+                stream=sys.stderr,
+            )
+            return exit_codes.DISABLED
     else:
-        if not _pkg._require_registered_workspace(args):
-            return exit_codes.FAILED
+        gate_rc = _pkg._require_registered_workspace(args)
+        if gate_rc is not None:
+            return gate_rc
     # `config_override` (the daemon convergence pass) pins this rebuild to the
     # exact config the pass planned against; the operator path passes None and
     # resolves from `args` as before.
@@ -264,25 +646,6 @@ def _cmd_refresh(
         registry_override = frozen_inputs.registry
     reembed_only = bool(getattr(args, 'reembed_only', False))
     refresh_all = bool(getattr(args, 'rebuild_global', False))
-    # Automatic offline escalation: when the dispatch seam admitted this refresh
-    # under the offline maintenance type (a resource-heavy build the live lane
-    # cannot host), run the entire rebuild inside the exclusive fence, binding
-    # the SAME residency decision it was admitted under.
-    from daecore.inference.residency import ResidencyMode
-    _residency = getattr(args, '_daecore_residency_decision', None)
-    if _residency is not None and _residency.mode is ResidencyMode.OFFLINE_REQUIRED:
-        return _cmd_refresh_offline(
-            args,
-            config,
-            _residency,
-            reembed_only=reembed_only,
-            cold=cold,
-            registry_override=registry_override,
-            workspace_config_overrides=workspace_config_overrides,
-            connected=connected,
-            flow=flow,
-            finish_flow=finish_flow,
-        )
     # Default `refresh` re-indexes ONLY the current (cwd-resolved) workspace;
     # `--all` / `--global` rebuilds every registered workspace. Resolve the cwd
     # workspace up front so the header can name it and the dispatch can target it.
@@ -297,24 +660,14 @@ def _cmd_refresh(
         else scoped_ident.display_name
     )
     if not connected:
-        term.header('daecore refresh', sub, stream=sys.stdout)
+        term.header('Index refresh', sub, stream=sys.stdout)
     if flow is not None:
         flow.stage(
             'preflight',
-            'Validate refresh target',
+            'Validating refresh target',
             detail=f'{sub} · {config.index_path}',
         )
     term.step('info', 'index', detail=str(config.index_path), stream=sys.stdout)
-    notice = accelerator_notice()
-    if notice:
-        term.step('info', 'accelerator', detail=notice, stream=sys.stdout)
-    t0 = time.perf_counter()
-    if flow is not None:
-        flow.stage(
-            'apply',
-            'Build and publish index generation',
-            detail=sub,
-        )
     # Resolve the live registry once for the non-reembed paths and refuse a
     # registry that drifted since a refresh was approved. Hoisted out of the
     # build dispatch so the try below wraps only the build core, where a
@@ -331,6 +684,27 @@ def _cmd_refresh(
                 stream=sys.stderr,
             )
             return exit_codes.FAILED
+    # Bind the residency decision before any crash-recovery work. Publication
+    # completion can rerun admission/classification/vector stages; allowing it
+    # to execute here would put model-heavy mutation in the live lane even when
+    # dispatch admitted this command only under exclusive maintenance.
+    from daecore.inference.residency import ResidencyMode
+    _residency = getattr(args, '_daecore_residency_decision', None)
+    if _residency is not None and _residency.mode is ResidencyMode.OFFLINE_REQUIRED:
+        return _cmd_refresh_offline(
+            args,
+            config,
+            _residency,
+            reembed_only=reembed_only,
+            cold=cold,
+            registry_override=registry_override or live_registry,
+            workspace_config_overrides=workspace_config_overrides,
+            attempt_publication_recovery=refresh_all and not cold,
+            connected=connected,
+            flow=flow,
+            finish_flow=finish_flow,
+        )
+
     # Crash-after-flip recovery. A generation whose publication never completed
     # is ALREADY SERVED and strictly fresher than the one it replaced, so the
     # repair is to finish it rather than to build over it. Probing costs one
@@ -346,7 +720,7 @@ def _cmd_refresh(
             recovery_rc, note = recovery
             if flow is not None:
                 flow.stage(
-                    'verify', 'Complete interrupted publication', detail=note,
+                    'verify', 'Completing interrupted publication', detail=note,
                 )
                 if finish_flow:
                     flow.finish(
@@ -354,6 +728,22 @@ def _cmd_refresh(
                         detail=note,
                     )
             return recovery_rc
+
+    _render_refresh_preflight(
+        config,
+        cold=cold,
+        reembed_only=reembed_only,
+        refresh_all=refresh_all,
+        registry=registry_override or live_registry,
+    )
+    if flow is not None:
+        flow.stage(
+            'apply',
+            'Building and publishing index generation',
+            detail=sub,
+        )
+
+    t0 = time.perf_counter()
     from daecore.inference.residency import ResidencyEscalationRequired
     try:
         if reembed_only:
@@ -420,7 +810,7 @@ def _cmd_refresh(
         from daecore.operations.resource_posture import clear_daemon_residency_skip
         clear_daemon_residency_skip(config)
     elapsed = time.perf_counter() - t0
-    chunk_count = result.get('chunk_count', 0)
+    chunk_count = int(result.get('chunk_count', 0) or 0)
     # Publication continues past the pointer flip; a withheld completion leaves
     # the fresher generation SERVED and only withholds the success claim, so it
     # reports as a partial refresh rather than a failure.
@@ -431,16 +821,7 @@ def _cmd_refresh(
         memory_projection_error_type=result.get('memory_projection_error_type'),
         publication_incomplete=publication_incomplete,
     )
-    mode = result.get('mode', 'full')
-    detail = f"mode={mode}"
-    term.step(
-        'ok', 'chunks',
-        detail=(
-            f"{chunk_count} (cached={result.get('cached', 0)}, "
-            f"embedded={result.get('embedded', 0)}) [{detail}]"
-        ),
-        stream=sys.stdout,
-    )
+    _render_refresh_build_receipt(result)
     # Posterior-less memory records are NOT fixed by refresh: it re-projects
     # memory records but never re-classifies them (only corpus is classified
     # here). Surface the count so the operator runs the classify-only backfill.
@@ -463,7 +844,7 @@ def _cmd_refresh(
                 'warn', f'{stale_memory} memory record(s) need reclassification',
                 detail='refresh does not reclassify memory', stream=sys.stdout,
             )
-            term.fix_hint('daecore memory reclassify', stream=sys.stdout)
+            term.fix_hint('daecore memory reclassify --all', stream=sys.stdout)
     except Exception:  # noqa: BLE001 — the reclassify hint is advisory
         pass
     # Indexed zero chunks usually means a stale path or wrong glob.
@@ -501,7 +882,7 @@ def _cmd_refresh(
             if flow is not None:
                 flow.stage(
                     'apply',
-                    'Prune superseded artifacts',
+                    'Pruning superseded artifacts',
                     detail='best-effort hygiene sweep',
                 )
             _report = execute_prune(plan_prune(_home()))
@@ -535,8 +916,8 @@ def _cmd_refresh(
             if flow is not None:
                 flow.stage(
                     'apply',
-                    'Restart daemon',
-                    detail='serve the published generation immediately',
+                    'Restarting daemon',
+                    detail='published generation serves immediately',
                 )
             try:
                 from daecore.cli.restart_commands import cmd_restart
@@ -567,7 +948,7 @@ def _cmd_refresh(
     if flow is not None:
         flow.stage(
             'verify',
-            'Verify refresh receipt',
+            'Verifying refresh receipt',
             detail=f'indexed {chunk_count} chunk(s)',
         )
         if finish_flow:
@@ -722,6 +1103,7 @@ def _cmd_refresh_offline(
     cold: bool = False,
     registry_override=None,
     workspace_config_overrides=None,
+    attempt_publication_recovery: bool = False,
     connected: bool = False,
     flow=None,
     finish_flow: bool = False,
@@ -750,6 +1132,9 @@ def _cmd_refresh_offline(
 
     operation_type = REFRESH_OFFLINE_OPERATION_TYPE
     journal_id = uuid.uuid4().hex
+    publication_recovery = None
+    recovery_was_entered = False
+    result = None
     term.step(
         'info',
         'maintenance',
@@ -769,14 +1154,22 @@ def _cmd_refresh_offline(
             )
             with fence:
                 try:
-                    result = _pkg._run_offline_rebuild(
-                        config,
-                        fence,
-                        reembed_only=reembed_only,
-                        cold=cold,
-                        registry_override=registry_override,
-                        workspace_config_overrides=workspace_config_overrides,
-                    )
+                    if attempt_publication_recovery:
+                        recovery_was_entered = True
+                        publication_recovery = _pkg._complete_interrupted_publication(
+                            config, registry_override,
+                        )
+                        if publication_recovery is None:
+                            recovery_was_entered = False
+                    if publication_recovery is None:
+                        result = _pkg._run_offline_rebuild(
+                            config,
+                            fence,
+                            reembed_only=reembed_only,
+                            cold=cold,
+                            registry_override=registry_override,
+                            workspace_config_overrides=workspace_config_overrides,
+                        )
                 except BaseException as exc:
                     # A failure before cutover (or during rollback) reopens on
                     # the frozen identity: the build kernel never tore the
@@ -784,7 +1177,22 @@ def _cmd_refresh_offline(
                     # failure AFTER cutover defers to adjudicated recovery
                     # (fence __exit__), which the recovery adapter converges by
                     # attesting the current durable index.
-                    if fence.manifest.phase in {
+                    if (
+                        recovery_was_entered
+                        and fence.manifest.phase is MaintenancePhase.FENCED
+                    ):
+                        # Publication recovery can mutate the already-served
+                        # generation without a pointer cutover. Verify the
+                        # selected current identity; claiming the frozen entry
+                        # identity here would be false after a partial apply.
+                        fence.verify_current_and_reopen(evidence={
+                            'schema_version': 1,
+                            'operation_type': operation_type,
+                            'journal_id': journal_id,
+                            'outcome': 'publication-recovery-failed',
+                            'error_type': type(exc).__name__,
+                        })
+                    elif fence.manifest.phase in {
                         MaintenancePhase.FENCED,
                         MaintenancePhase.ROLLBACK,
                     }:
@@ -800,29 +1208,51 @@ def _cmd_refresh_offline(
                             'error_type': type(exc).__name__,
                         })
                     raise
-                chunk_count = int(result.get('chunk_count', 0))
-                memory_projection_degraded = bool(
-                    result.get('memory_projection_degraded')
-                )
-                publication_incomplete = result.get('publication_incomplete')
-                try:
-                    pointer = read_pointer(config.index_path)
-                    generation = pointer.generation if pointer is not None else None
-                except Exception:  # noqa: BLE001 - generation is advisory evidence only
-                    generation = None
-                fence.verify_current_and_reopen(evidence={
-                    'schema_version': 1,
-                    'operation_type': operation_type,
-                    'journal_id': journal_id,
-                    'outcome': 'index-rebuilt',
-                    'mode': 'cold' if cold else (
-                        'reembed' if reembed_only else 'full'
-                    ),
-                    'residency': decision.to_payload(),
-                    'generation': generation,
-                    'chunk_count': chunk_count,
-                    'publication_incomplete': publication_incomplete,
-                })
+                if publication_recovery is not None:
+                    recovery_rc, recovery_note = publication_recovery
+                    try:
+                        pointer = read_pointer(config.index_path)
+                        generation = pointer.generation if pointer is not None else None
+                    except Exception:  # noqa: BLE001 - advisory evidence only
+                        generation = None
+                    fence.verify_current_and_reopen(evidence={
+                        'schema_version': 1,
+                        'operation_type': operation_type,
+                        'journal_id': journal_id,
+                        'outcome': (
+                            'publication-recovered'
+                            if recovery_rc == exit_codes.OK
+                            else 'publication-recovery-incomplete'
+                        ),
+                        'residency': decision.to_payload(),
+                        'generation': generation,
+                        'note': recovery_note,
+                    })
+                else:
+                    assert result is not None
+                    chunk_count = int(result.get('chunk_count', 0))
+                    memory_projection_degraded = bool(
+                        result.get('memory_projection_degraded')
+                    )
+                    publication_incomplete = result.get('publication_incomplete')
+                    try:
+                        pointer = read_pointer(config.index_path)
+                        generation = pointer.generation if pointer is not None else None
+                    except Exception:  # noqa: BLE001 - generation is advisory evidence only
+                        generation = None
+                    fence.verify_current_and_reopen(evidence={
+                        'schema_version': 1,
+                        'operation_type': operation_type,
+                        'journal_id': journal_id,
+                        'outcome': 'index-rebuilt',
+                        'mode': 'cold' if cold else (
+                            'reembed' if reembed_only else 'full'
+                        ),
+                        'residency': decision.to_payload(),
+                        'generation': generation,
+                        'chunk_count': chunk_count,
+                        'publication_incomplete': publication_incomplete,
+                    })
     except Exception as exc:  # noqa: BLE001 - the offline surface renders neutrally
         # Any offline failure renders a neutral refusal, mirroring the offline
         # migration surface: a fence that could not be entered/held (a
@@ -838,6 +1268,23 @@ def _cmd_refresh_offline(
         )
         term.fix_hint('daecore refresh', stream=sys.stderr)
         return exit_codes.FAILED
+    if publication_recovery is not None:
+        recovery_rc, recovery_note = publication_recovery
+        if recovery_rc == exit_codes.OK and not reembed_only:
+            from daecore.operations.resource_posture import clear_daemon_residency_skip
+
+            clear_daemon_residency_skip(config)
+        if flow is not None:
+            flow.stage(
+                'verify', 'Completed interrupted publication', detail=recovery_note,
+            )
+            if finish_flow and not flow.finished:
+                flow.finish(
+                    'ready' if recovery_rc == exit_codes.OK else 'partial',
+                    detail=recovery_note,
+                )
+        return recovery_rc
+    assert result is not None
     # The fence reopened cleanly, so the resource-heavy whole-index rebuild the
     # daemon deferred has now run under the exclusive path; clear the durable
     # residency-skip marker so doctor/status stop nagging. A reembed does not
@@ -852,6 +1299,7 @@ def _cmd_refresh_offline(
         memory_projection_error_type=result.get('memory_projection_error_type'),
         publication_incomplete=publication_incomplete,
     )
+    _render_refresh_build_receipt(result)
     if flow is not None:
         if finish_flow and not flow.finished:
             flow.finish(

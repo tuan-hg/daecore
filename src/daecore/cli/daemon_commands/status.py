@@ -20,7 +20,7 @@ def cmd_version(args):
     from daecore.daemon.auto_update import read_update_history
 
     version = _pkg._daecore_version()
-    term.header('daecore version', stream=sys.stdout)
+    term.header('Version', stream=sys.stdout)
     # The version string stays bare in `detail` so a human (or a scrape that
     # reads this surface) gets `daecore X.Y.Z` without ANSI in the way.
     term.step('info', 'installed', detail=f'daecore {version}', stream=sys.stdout)
@@ -128,6 +128,7 @@ def cmd_status(args):
         )
         _d_countdown = _snap.get('idle_countdown_sec')
         _d_locked = _snap.get('locked') or {}
+        _d_live_updates = _snap.get('live_updates')
         _maintenance = _snap.get('maintenance')
         if not _maintenance:
             from daecore.daemon.maintenance.status import read_maintenance_status
@@ -156,6 +157,7 @@ def cmd_status(args):
             _d_models_str,
             _d_countdown,
             _d_locked,
+            _d_live_updates,
             _maintenance,
             _d_model_residency,
             _residency_skip,
@@ -182,6 +184,7 @@ def cmd_status(args):
         _d_models_str,
         _d_countdown,
         _d_locked,
+        _d_live_updates,
         _maintenance,
         _d_model_residency,
         _residency_skip,
@@ -228,6 +231,7 @@ def cmd_status(args):
                 'number': _generation,
                 'last_flip': _last_flip,
             },
+            'live_updates': _d_live_updates if _daemon_alive else None,
             'maintenance': _maintenance,
             'user': {
                 'disabled': report.user_disabled,
@@ -247,7 +251,7 @@ def cmd_status(args):
         machine.emit_success(payload, schema_version=_STATUS_JSON_SCHEMA)
         return exit_codes.OK
 
-    term.header('daecore status', stream=sys.stdout)
+    term.header('System status', str(report.daecore_home), stream=sys.stdout)
 
     if _daemon_alive:
         from daecore.doctor.live_status import _fmt_duration as _dfmt
@@ -268,6 +272,55 @@ def cmd_status(args):
                 if _d_locked.get('active') else 'available',
             ),
         ], stream=sys.stdout)
+        if isinstance(_d_live_updates, dict):
+            corpus = _d_live_updates.get('corpus') or {}
+            native = _d_live_updates.get('native_memory') or {}
+
+            def _coverage(block):
+                watched = block.get('watch_count')
+                requested = block.get('requested_watch_count')
+                if isinstance(watched, int) and isinstance(requested, int):
+                    return f'{watched}/{requested} roots'
+                return '-'
+
+            def _backlog(block):
+                pending = int(block.get('queue_depth') or 0)
+                dirty = int(block.get('dirty_scopes') or 0)
+                blocked = int(block.get('blocked_scopes') or 0)
+                parts = [f'{pending} pending']
+                if dirty:
+                    parts.append(f'{dirty} rescan')
+                if blocked:
+                    parts.append(f'{blocked} blocked')
+                return ', '.join(parts)
+
+            corpus_state = str(corpus.get('state') or 'unknown')
+            paused_scopes = int(corpus.get('paused_scopes') or 0)
+            if corpus_state == 'active' and paused_scopes:
+                corpus_state = f'active ({paused_scopes} workspace(s) paused)'
+            live_rows = [
+                ('corpus', corpus_state),
+                ('corpus coverage', _coverage(corpus)),
+                ('corpus queue', _backlog(corpus)),
+                ('native memory', str(native.get('state') or 'unknown')),
+                ('native coverage', _coverage(native)),
+                ('native queue', _backlog(native)),
+            ]
+            pauses = corpus.get('pauses')
+            if not isinstance(pauses, list):
+                pauses = []
+            for entry in pauses[:3]:
+                if not isinstance(entry, dict):
+                    continue
+                scope = str(entry.get('scope') or '?')
+                action = str(entry.get('required_action') or 'daecore doctor')
+                label = 'action' if scope == '*' else f'action ({scope})'
+                live_rows.append((label, f'run `{action}`'))
+            if len(pauses) > 3:
+                live_rows.append(
+                    ('paused', f'{len(pauses) - 3} more — `daecore doctor`'),
+                )
+            term.panel('live updates', live_rows, stream=sys.stdout)
     else:
         term.step('skip', 'daemon', detail='not running', stream=sys.stdout)
 

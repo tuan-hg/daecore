@@ -451,15 +451,12 @@ def _start_reconciler_loop(
 
     subscribe_reconciler_audit(bus, _record_recent)
 
-    # Wire the DoctorSignalReconciler so it stops reporting the dead
-    # "no doctor-findings supplier wired" IN_SYNC. Two halves:
-    #   1. An EPHEMERAL findings-supplier. There is no persisted doctor-finding
-    #      lifecycle store at this stage (the stuck>24h / aging>7d signals that
-    #      need persisted opened_at/last_transition_at are deferred), so the
-    #      supplier yields an empty snapshot list. That is enough to take the
-    #      reconciler off the "no supplier" dead path; its live signal here is
-    #      reconciler-state-drift, driven by the peer-state feed below.
-    #   2. A peer-state feed: forward every RECONCILER_STATE event into
+    # Persisted Doctor-finding lifecycle has not shipped, so do not attach an
+    # empty supplier: that would turn absence of evidence into false-green
+    # IN_SYNC. The reconciler honestly remains NOT_OBSERVING until the durable
+    # supplier exists. Its peer-state feed is still populated so that evidence
+    # is ready when the lifecycle side is implemented: forward every
+    # RECONCILER_STATE event into
     #      record_reconciler_state, EXCEPT the DoctorSignalReconciler's own
     #      events — feeding its own state back would let the state-drift loop
     #      diverge against itself.
@@ -470,8 +467,6 @@ def _start_reconciler_loop(
             doctor_signal_reconciler = _reconciler
             break
     if doctor_signal_reconciler is not None:
-        doctor_signal_reconciler.attach_findings_supplier(lambda: [])
-
         def _feed_peer_state(evaluation):
             rid = getattr(evaluation, 'reconciler_id', None)
             if not rid or rid == DoctorSignalReconciler.reconciler_id:
@@ -528,7 +523,11 @@ def _start_reconciler_loop(
                 finding = probe()
             except Exception:  # noqa: BLE001 — one broken probe must not blind the rest
                 continue
-            if getattr(finding, 'status', None) in ('ACTIVATION', 'WARN'):
+            # FAIL included: page-checksum breaches, the machine-derived-tier
+            # refusal, and the broken-content keystore findings all emit FAIL,
+            # and EncryptionReconciler routes them (breach / external / drift)
+            # — a WARN-only feed would blind it to exactly the loud cases.
+            if getattr(finding, 'status', None) in ('ACTIVATION', 'WARN', 'FAIL'):
                 findings.append(finding)
         return findings
 

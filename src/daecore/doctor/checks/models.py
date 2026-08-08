@@ -63,6 +63,23 @@ def _check_reranker_cache(config) -> DoctorFinding:
                 f'{name} (bundle path unresolvable: {type(exc).__name__}; '
                 'set DAECORE_LORA_RERANKER_DIR)',
             )
+        if spec is not None and spec.required_provider is not None:
+            # A provider-gated bundle on hardware without that provider can
+            # never stage or serve: `warm` refuses before download, so a
+            # "run `daecore runtime warm`" hint would loop forever. The gpu
+            # check owns the hardware story; this check steps aside.
+            try:
+                from daecore.doctor import checks as _pkg
+                available = list(_pkg.detect_accelerator_status().providers)
+            except Exception:  # noqa: BLE001 — probe failure keeps the staging report
+                available = None
+            if available is not None and spec.required_provider not in available:
+                return DoctorFinding(
+                    'reranker', 'SKIP',
+                    f'{name} requires {spec.required_provider}, which this '
+                    'machine does not offer — search serves fusion-only '
+                    '(see the gpu check)',
+                )
         if spec is not None and _bundle_staged_ok(staged_dir, spec):
             return DoctorFinding('reranker', 'OK', f'{name} staged at {staged_dir}')
         if spec is None:
@@ -167,15 +184,12 @@ def _check_admission_prototypes(config) -> DoctorFinding:
         Stage 3 would be broken for every workspace until the package data
         is repaired.
       - WARN -- a thin-but-nonzero class (fewer than the ``mean_top3`` mode's
-        own nearest-neighbor count, degrading that mode to mean-of-all), the
-        vector cache has not been created yet (normal on a fresh install, or
-        a workspace that has never run a real Stage-3 embed pass -- the
-        cache is built lazily on first use), or the cache file is present but
-        corrupt/unparseable (``ProtoScorer`` treats the same failure shapes
-        as a cache miss and silently re-embeds + overwrites on the next
-        Stage-3 pass, so this self-heals rather than staying broken).
+        own nearest-neighbor count, degrading that mode to mean-of-all), or a
+        present cache file is corrupt/unparseable (``ProtoScorer`` treats this
+        as a cache miss and replaces it on the next Stage-3 pass).
       - OK -- the prototype set loads with both classes populated, and the
-        vector cache (when present) parses with non-empty vectors.
+        vector cache either has not been needed yet (the designed lazy state)
+        or parses with non-empty vectors.
     """
     from daecore.admission.prototypes import _MEAN_TOP_K, ProtoScorer, load_prototypes
 
@@ -230,10 +244,9 @@ def _check_admission_prototypes(config) -> DoctorFinding:
     cache_detail = f'vector cache warm at {cache_path}'
 
     if not cache_path.exists():
-        warnings.append(
-            f'vector cache not yet created at {cache_path} — built lazily on the '
-            'first Stage-3 embed pass for a workspace using the discovery cascade; '
-            'run `daecore refresh` there to warm it'
+        cache_detail = (
+            f'vector cache not yet created at {cache_path}; it will be built '
+            'automatically if Stage-3 admission needs it'
         )
     else:
         try:

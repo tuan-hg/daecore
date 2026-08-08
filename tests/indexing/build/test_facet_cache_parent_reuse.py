@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from daecore import storage
-from daecore.retrieval.build import pipeline
+from daecore.retrieval.build import facets
 from tests._helpers.chunk_geometry import character_geometry
 from tests._helpers.chunks import make_chunk, project_chunks
 
@@ -30,8 +30,7 @@ def test_facet_cache_reuses_retained_overflow_parent(tmp_path) -> None:
     storage.set_meta(serving, "facet_semantic_sha256", "f" * 64)
     serving.commit()
 
-    cache = pipeline._facet_cache_for_window(
-        None,
+    cache = facets.facet_cache_for_window(
         serving,
         [chunk],
         "workspace-a",
@@ -72,8 +71,7 @@ def test_facet_cache_keeps_chunk_hits_when_legacy_index_has_no_parent_table(
     serving.execute("DROP TABLE chunk_parents")
     serving.commit()
 
-    cache = pipeline._facet_cache_for_window(
-        None,
+    cache = facets.facet_cache_for_window(
         serving,
         [chunk],
         "workspace-a",
@@ -85,6 +83,61 @@ def test_facet_cache_keeps_chunk_hits_when_legacy_index_has_no_parent_table(
         chunk["content"],
         chunk["source_path"],
         chunk["section_path"],
+        workspace_id="workspace-a",
+    )
+    assert cache[legacy_id].classifier_version == "classifier-v1"
+
+
+def test_facet_cache_reuses_pre_geometry_row_by_exact_passage_hash(tmp_path) -> None:
+    serving = storage.open_db(tmp_path / "pre-geometry-serving.db")
+    serving.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+    serving.execute(
+        "CREATE TABLE chunks ("
+        "id TEXT PRIMARY KEY, passage_content_hash TEXT, content TEXT, "
+        "source_path TEXT, section_path TEXT, workspace_id TEXT, "
+        "content_types TEXT, facet_posteriors TEXT, classifier_version TEXT, "
+        "tau_version TEXT, memory_id TEXT)"
+    )
+    content = "canonical body retained across geometry migration"
+    incoming = make_chunk(
+        content,
+        source="lessons",
+        source_path="docs/legacy.md",
+        section_path="Legacy",
+        workspace_id="workspace-a",
+    )
+    project_chunks([incoming], source_name="lessons")
+    passage_hash = incoming["passage_content_hash"]
+    serving.execute(
+        "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        (
+            "pre-geometry-id",
+            passage_hash,
+            content,
+            "docs/legacy.md",
+            "Legacy",
+            "workspace-a",
+            '["mechanism"]',
+            '{"mechanism":0.9}',
+            "classifier-v1",
+            "tau-v1",
+        ),
+    )
+    storage.set_meta(serving, "facet_semantic_sha256", "f" * 64)
+    serving.commit()
+
+    cache = facets.facet_cache_for_window(
+        serving,
+        [incoming],
+        "workspace-a",
+        SimpleNamespace(facet_sha256="f" * 64),
+        reuse_inference_artifacts=True,
+    )
+
+    legacy_id = storage.chunk_id(
+        content,
+        "docs/legacy.md",
+        "Legacy",
         workspace_id="workspace-a",
     )
     assert cache[legacy_id].classifier_version == "classifier-v1"

@@ -32,7 +32,7 @@ def test_cmd_backup_creates_full_backup(monkeypatch, tmp_path, capsys):
     assert calls['create'] == (config, backup_dir, True)
     out = capsys.readouterr().out
     assert f'backup written to {backup_dir}' in out
-    assert out.count('lifecycle: daecore store backup') == 1
+    assert out.count('lifecycle: Backup') == 1
     assert out.count('  Success! —') == 1
 
 
@@ -185,7 +185,7 @@ def test_cmd_restore_passes_force_and_key_migration_confirmation(
     out = capsys.readouterr().out
     assert f'restored from {backup_dir}' in out
     assert 'key migration confirmation recorded' in out
-    assert out.count('lifecycle: daecore store restore') == 1
+    assert out.count('lifecycle: Restore') == 1
     assert out.count('  Success! —') == 1
 
 

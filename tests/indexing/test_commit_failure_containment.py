@@ -85,10 +85,19 @@ def _reembed_harness(tmp_path, monkeypatch):
 
     from daecore.retrieval.build import identity
 
+    from tests._helpers.chunk_geometry import character_geometry
+
     monkeypatch.setattr(indexer, '_existing_index_is_populated', lambda _p: True)
+    monkeypatch.setattr(indexer, '_reembed_layout_drift', lambda _p: None)
+    monkeypatch.setattr(indexer, '_reembed_geometry_drift', lambda _p, _g: None)
     monkeypatch.setattr(indexer, '_reembed_content_drift', lambda _c: None)
     monkeypatch.setattr(storage, 'infer_embed_dim', lambda _m: 768)
     monkeypatch.setattr(identity, 'stage_embedder_bundle', lambda _m: tmp_path / 'bundle')
+    monkeypatch.setattr(
+        identity,
+        'passage_geometry_for_config',
+        lambda _config, embedder_bundle_path=None: character_geometry(),
+    )
     monkeypatch.setattr(
         identity,
         'embedding_semantic_sha256_for_config',
@@ -155,8 +164,8 @@ def _workspace_harness(tmp_path, monkeypatch):
         conn.close()
 
     registry = SimpleNamespace(workspaces=[
-        SimpleNamespace(workspace_id='ws-a', root_path=str(ws_root)),
-        SimpleNamespace(workspace_id='ws-b', root_path=str(other_root)),
+        SimpleNamespace(workspace_id='ws-a', root_path=str(ws_root), disabled=False),
+        SimpleNamespace(workspace_id='ws-b', root_path=str(other_root), disabled=False),
     ])
 
     monkeypatch.setattr(

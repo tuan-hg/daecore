@@ -331,6 +331,15 @@ def _resolve_accelerator_install_plan(opts: InstallOptions) -> AcceleratorInstal
             refusal=f'{type(exc).__name__}: {exc}',
         )
 
+    if runtime_plan is not None and getattr(status, 'accelerated_providers', ()):
+        # An accelerated runtime is already serving. The remaining plan is an
+        # optional upgrade (CUDA for the default reranker on NVIDIA+DirectML),
+        # and install applies its nodes unattended (`yes=True`) — auto-swapping
+        # would uninstall a working provider and fail the whole install when
+        # CUDA libraries are absent. The switch stays a `daecore doctor --fix`
+        # opt-in; the notice above still names it.
+        runtime_plan = None
+
     return _install.AcceleratorInstallPlan(
         runtime_plan=runtime_plan,
         notice=notice,

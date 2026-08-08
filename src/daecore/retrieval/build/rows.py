@@ -78,10 +78,14 @@ def stage_chunk_batch(
                 (parent_id,),
             )
             if desired_insert.rowcount:
+                # The candidate pipeline's facet pass stamps rows after this
+                # staging window; finalize_build_state proves nothing reaches
+                # publication unstamped.
                 storage.stage_chunk_parent(
                     conn,
                     chunk=parent,
                     now_epoch=now_epoch,
+                    deferred_facets=True,
                 )
         for chunk_id, chunk in unique.items():
             desired_insert = conn.execute(
@@ -104,7 +108,9 @@ def stage_chunk_batch(
                     "DELETE FROM chunks_fts WHERE rowid = ?",
                     (int(exists[0]),),
                 )
-            storage.stage_chunk(conn, chunk=chunk, now_epoch=now_epoch)
+            storage.stage_chunk(
+                conn, chunk=chunk, now_epoch=now_epoch, deferred_facets=True,
+            )
             if exists is None:
                 staged += 1
         conn.commit()

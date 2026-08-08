@@ -184,38 +184,6 @@ class BusDrainDeliversDecisionToAuditTests(unittest.TestCase):
             self.assertEqual(after, before + 1, 'drain must persist the DECISION row')
 
 
-@pytest.mark.e2e
-class DoctorFindingRoutesCorrectlyTests(unittest.TestCase):
-    """Real check-emitted DoctorFinding names route to the right partition."""
-
-    def test_production_check_name_routes_to_breach_bucket(self) -> None:
-        from daecore.doctor.checks import CHECK_REGISTRY
-        from daecore.doctor.signals import DoctorFinding
-        from daecore.doctor.three_state import partition_findings
-
-        # page-checksum-mismatch is the canonical breach signal. Pull
-        # its name from the live registry — any future rename to a form
-        # the partition doesn't recognize would surface here, not
-        # later in manual review.
-        page_checksum_name = next(
-            (name for name, _fn, _arg in CHECK_REGISTRY if 'page-checksum' in name),
-            None,
-        )
-        self.assertIsNotNone(page_checksum_name, 'page-checksum check missing from registry')
-
-        finding = DoctorFinding(
-            name=page_checksum_name,
-            status='FAIL',
-            message='synthetic breach for partition routing test',
-        )
-        view = partition_findings([finding])
-        self.assertEqual(
-            len(view.breach_signals), 1,
-            f'{page_checksum_name!r} must route to BREACH bucket, '
-            f'not upstream-patch; view={view!r}',
-        )
-
-
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()
 

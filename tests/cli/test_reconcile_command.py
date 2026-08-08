@@ -1,5 +1,4 @@
-"""`daecore reconcile` executor tests (cost-tag visibility and per-rule
-failure-isolation verification hooks)."""
+"""Internal drift evidence/action tests and retired public-verb contract."""
 from __future__ import annotations
 
 from argparse import Namespace
@@ -7,21 +6,13 @@ from unittest import mock
 
 import pytest
 
-from daecore.cli import reconcile_commands as rc
-from daecore.cli.update_reconcile import ReconcileRule, plan_reconciliations
-
-pytestmark = pytest.mark.usefixtures("reconcile_authority")
+from daecore.cli import drift_commands as rc
+from daecore.cli.drift_planner import ReconcileRule, plan_reconciliations
 
 
 @pytest.fixture(autouse=True)
 def _isolate_home(tmp_path, monkeypatch):
-    """Keep the shared `reconcile.lock` out of the operator's real ~/.daecore.
-
-    The executing path now acquires that lock, and `acquire_held_lock` would
-    otherwise `mkdir` + touch the real home during unit runs. Index/store I/O
-    tests below set DAECORE_INDEX / DAECORE_MEMORY_HOME explicitly, so a
-    home override never collides with them.
-    """
+    """Keep read-only drift probes away from the operator's real home."""
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
 
 
@@ -36,106 +27,6 @@ def _rule(name, command, order=0, cost='cheap'):
         name=name, meta_key=f'{name}_key', package_fp=lambda config=None: 'pkg',
         command=command, cost=cost, order=order,
     )
-
-
-def test_no_diff_runs_nothing():
-    with mock.patch.object(rc, 'plan_reconciliations', return_value=[]), \
-         mock.patch.object(rc, '_run_rule') as run_rule:
-        assert rc.cmd_reconcile(_args()) == 0
-    run_rule.assert_not_called()
-
-
-def test_check_prints_plan_without_running_and_exits_drift(capsys):
-    # Exit-code contract: --check with work planned reports the drift as
-    # exit 3 (DRIFT) — detected but deliberately not fixed — so callers can
-    # key on the code without parsing output.
-    from daecore.cli import exit_codes
-    plan = [_rule('schema', ['refresh', '--all'])]
-    with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
-         mock.patch.object(rc, '_run_rule') as run_rule:
-        assert rc.cmd_reconcile(_args(check=True)) == exit_codes.DRIFT
-    run_rule.assert_not_called()
-    rendered = capsys.readouterr().out
-    assert '▲ schema' in rendered
-    assert '✔ 1 reconcile(s) planned' in rendered
-
-
-def test_check_with_empty_plan_exits_zero():
-    # The no-drift half of the --check contract: nothing planned is exit 0,
-    # distinct from DRIFT — `update` skips its nested reconcile on this code.
-    with mock.patch.object(rc, 'plan_reconciliations', return_value=[]), \
-         mock.patch.object(rc, '_run_rule') as run_rule:
-        assert rc.cmd_reconcile(_args(check=True)) == 0
-    run_rule.assert_not_called()
-
-
-def test_classifier_restamp_is_reported_but_not_run_by_generic_reconcile(capsys):
-    from daecore.cli import exit_codes
-
-    plan = [_rule('schema', ['refresh', '--all'], order=0), _rule('classifier', ['reclassify', '--all'], order=1)]
-    calls = []
-    with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
-         mock.patch.object(
-             rc, '_run_rule',
-             side_effect=lambda rule, args, **_kw: calls.append(rule.name) or 0,
-         ):
-        assert rc.cmd_reconcile(_args()) == exit_codes.DRIFT
-    assert calls == ['schema']
-    rendered = capsys.readouterr().out
-    assert 'memory reclassify --all' in rendered
-    assert 'offline maintenance' in rendered
-
-
-def test_execution_defers_when_reconcile_lock_is_held():
-    # The shared `reconcile.lock` serializes the operator verb
-    # against the daemon's auto-reconcile (and `update`'s post-install
-    # subprocess). A second entrant defers and never runs a rule -- it never
-    # queues, and never double-builds a generational index. It reports DRIFT
-    # (drift still pending, converging elsewhere), NOT a false OK, so automation
-    # never records a convergence this invocation did not perform.
-    from daecore.cli import exit_codes
-    from daecore.daemon.convergence import reconcile_lock_path
-    from daecore.daemon.filelock import acquire_held_lock
-
-    plan = [_rule('schema', ['refresh', '--all'])]
-    held = acquire_held_lock(reconcile_lock_path())  # a peer holds it
-    assert held is not None
-    try:
-        with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
-             mock.patch.object(rc, '_run_rule') as run_rule:
-            rc_code = rc.cmd_reconcile(_args())
-    finally:
-        held.release()
-    assert rc_code == exit_codes.DRIFT
-    run_rule.assert_not_called()
-
-
-def test_a_failing_rule_still_reports_manual_classifier_work():
-    """A reconcile failure does not hide separately-owned offline work."""
-    plan = [_rule('schema', ['refresh', '--all'], order=0), _rule('classifier', ['reclassify', '--all'], order=1)]
-    calls = []
-
-    def _side_effect(rule, args, **_kw):
-        calls.append(rule.name)
-        if rule.name == 'schema':
-            raise RuntimeError('boom')
-        return 0
-
-    with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
-         mock.patch.object(rc, '_run_rule', side_effect=_side_effect):
-        result = rc.cmd_reconcile(_args())
-    assert calls == ['schema']
-    assert result == 1
-
-
-def test_a_nonzero_exit_from_a_live_rule_marks_overall_failure():
-    plan = [_rule('schema', ['refresh', '--all'])]
-    with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
-         mock.patch.object(rc, '_run_rule', return_value=1):
-        assert rc.cmd_reconcile(_args()) == 1
-
-
-# --- `_run_rule` dispatch: maps each planned rule to the actual in-process verb ---
 
 def test_run_rule_schema_runs_refresh_all_directly():
     with mock.patch('daecore.cli.retrieval_commands.cmd_refresh', return_value=0) as refresh:
@@ -162,61 +53,6 @@ def test_run_rule_classifier_refuses_implicit_restamp():
 def test_run_rule_unknown_name_raises():
     with pytest.raises(ValueError):
         rc._run_rule(_rule('mystery', ['nope']), _args())
-
-
-def test_reconcile_composes_real_refresh_under_one_ordered_terminal_verdict(
-    tmp_path, monkeypatch, capsys,
-):
-    """A real refresh child contributes detail without a nested command rail."""
-    from types import SimpleNamespace
-
-    from daecore.cli import retrieval_commands as retrieval
-    from daecore.retrieval import indexer
-
-    config = SimpleNamespace(index_path=tmp_path / 'index.db', sources=())
-    plan = [_rule('embedder', ['refresh', '--all'])]
-    monkeypatch.setattr(rc, '_load_config', lambda _args: config)
-    monkeypatch.setattr(rc, '_eligible_rules', lambda _config: ())
-    monkeypatch.setattr(rc, '_stored_fingerprints_for', lambda _config: {})
-    monkeypatch.setattr(rc, '_package_fingerprints', lambda *_a, **_kw: {})
-    monkeypatch.setattr(rc, 'plan_reconciliations', lambda *_a, **_kw: plan)
-    monkeypatch.setattr(retrieval, '_load_config', lambda _args: config)
-    monkeypatch.setattr(retrieval, '_require_registered_workspace', lambda _args: True)
-    monkeypatch.setattr('daecore.inference.accelerator.accelerator_notice', lambda: None)
-    monkeypatch.setattr(
-        'daecore.workspace.registry.load_registry',
-        lambda: SimpleNamespace(workspaces=[object()]),
-    )
-    monkeypatch.setattr(
-        indexer,
-        'build_global_index',
-        lambda _config, _registry: {
-            'chunk_count': 1,
-            'cached': 0,
-            'embedded': 1,
-            'workspaces': 1,
-        },
-    )
-    monkeypatch.setattr(
-        'daecore.doctor.live_status.build_snapshot',
-        lambda **_kw: {'alive': False},
-    )
-    monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
-
-    assert rc.cmd_reconcile(_args()) == 0
-
-    out = capsys.readouterr().out
-    assert out.count('lifecycle: daecore reconcile') == 1
-    assert 'lifecycle: daecore refresh' not in out
-    assert out.count('  Success! — all fingerprints match expected state') == 1
-    kinds = [
-        line.strip().split(':', 1)[0]
-        for line in out.splitlines()
-        if line.startswith(('  resolved:', '  preflight:', '  apply:', '  verify:'))
-    ]
-    rank = {'resolved': 0, 'preflight': 1, 'apply': 2, 'verify': 3}
-    assert [rank[kind] for kind in kinds] == sorted(rank[kind] for kind in kinds)
-
 
 def test_args_for_threads_through_operator_config_and_overrides():
     ns = rc._args_for(_args(config='/tmp/daecore.toml'), rebuild_global=True)
@@ -437,88 +273,19 @@ def test_eligible_rules_split_brain_failsafe_still_fires(tmp_path, monkeypatch):
     # embedder anchor is absent — the None-mismatch fail-safe still plans it.
     assert [r.name for r in plan] == ['embedder']
 
-
-def test_cmd_reconcile_empty_home_plans_nothing_and_creates_nothing(
-    tmp_path, monkeypatch, capsys,
-):
-    """The end-to-end zero-state contract: `daecore reconcile` on a
-    never-installed home plans nothing, exits 0, and writes NOTHING —
-    planning is a read-only probe, never a provisioning event."""
-    args = _fp_args(tmp_path, monkeypatch)
-    before = {str(p) for p in tmp_path.rglob('*')}
-    rc_code = rc.cmd_reconcile(Namespace(config=args.config, check=False))
-    after = {str(p) for p in tmp_path.rglob('*')}
-    assert rc_code == 0
-    assert after == before
-    out = capsys.readouterr().out
-    assert 'nothing to reconcile' in out
-
-
-def test_cli_wiring_reconcile_check_dispatches_through_parser():
-    """End-to-end wiring smoke test: `daecore reconcile --check` parses and
-    dispatches to `cmd_reconcile` through the real argparse + handler table."""
+def test_public_reconcile_verb_is_removed_and_internal_drift_bridge_is_hidden():
     from daecore.cli.parser import _build_command_handlers, build_parser
 
     parser = build_parser()
-    args = parser.parse_args(['reconcile', '--check'])
-    assert args.cmd == 'reconcile'
-    assert args.check is True
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(['reconcile'])
+    assert exc.value.code == 2
+
+    args = parser.parse_args(['_drift-plan'])
+    assert args.cmd == '_drift-plan'
     handlers = _build_command_handlers()
-    assert handlers['reconcile'] is rc.cmd_reconcile
-
-
-# --- operator reconcile clears the daemon's retry/backoff state on success ---
-
-
-def test_manual_reconcile_clears_recorded_backoff_on_success():
-    """Doctor's reconcile-drift FAIL tells the operator to run `daecore
-    reconcile` because "it clears the backoff and retries". A successful
-    operator reconcile must therefore erase the rule's daemon-recorded
-    retry/cap state so auto-convergence can act on the rule's next drift."""
-    from daecore.daemon.drift_state import (
-        RULE_FAILURE_ATTEMPTS_CAP,
-        read_rule_failures,
-        rule_failures_path,
-        write_rule_failures,
-    )
-
-    rule_failures_path().parent.mkdir(parents=True, exist_ok=True)
-    write_rule_failures({'schema': {
-        'attempts': RULE_FAILURE_ATTEMPTS_CAP, 'last_error': 'boom',
-        'next_eligible_at': '2000-01-01T00:00:00+00:00',
-    }})
-    plan = [_rule('schema', ['refresh', '--all'])]
-    with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
-         mock.patch.object(rc, '_run_rule', return_value=0):
-        assert rc.cmd_reconcile(_args()) == 0
-    assert read_rule_failures() == {}  # cap cleared — the doctor promise honored
-
-
-def test_manual_reconcile_keeps_backoff_when_the_rule_still_fails():
-    """A reconcile that does NOT fix the rule must not clear its backoff — the
-    retry cap still protects auto-convergence from re-firing a broken rebuild."""
-    from daecore.daemon.drift_state import (
-        RULE_FAILURE_ATTEMPTS_CAP,
-        read_rule_failures,
-        rule_failures_path,
-        write_rule_failures,
-    )
-
-    rule_failures_path().parent.mkdir(parents=True, exist_ok=True)
-    write_rule_failures({'schema': {
-        'attempts': RULE_FAILURE_ATTEMPTS_CAP, 'last_error': 'boom',
-        'next_eligible_at': '2000-01-01T00:00:00+00:00',
-    }})
-    plan = [_rule('schema', ['refresh', '--all'])]
-    with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
-         mock.patch.object(rc, '_run_rule', return_value=1):  # still failing
-        assert rc.cmd_reconcile(_args()) == 1
-    assert read_rule_failures().get('schema', {}).get('attempts') == RULE_FAILURE_ATTEMPTS_CAP
-
-
-# --- config-identity: package fingerprints resolve from the PASSED config -----
-
-
+    assert 'reconcile' not in handlers
+    assert handlers['_drift-plan'] is rc.cmd_drift_plan
 def test_package_fingerprints_threads_config_to_embedder():
     """The daemon convergence pass passes its resolved config to
     `_package_fingerprints`; the embedder rule's package fingerprint must then
@@ -526,7 +293,7 @@ def test_package_fingerprints_threads_config_to_embedder():
     otherwise a workspace-launched daemon loops a false embedder-rebuild."""
     from types import SimpleNamespace
 
-    from daecore.cli.update_reconcile import RECONCILE_RULES
+    from daecore.cli.drift_planner import RECONCILE_RULES
     from daecore.inference.model_registry import embed_model_fingerprint
 
     embedder_rule = next(r for r in RECONCILE_RULES if r.name == 'embedder')

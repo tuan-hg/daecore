@@ -54,6 +54,20 @@ def _planned_paths(config, source):
     )
 
 
+def plan_workspace_source_files(config):
+    """Freeze source/path occurrences once for progress and parsing parity."""
+    return tuple(
+        (source, tuple(_planned_paths(config, source)))
+        for source in config.sources
+    )
+
+
+def count_planned_source_files(config, *, source_plan=None) -> int:
+    """Count the exact source occurrences the iterator will consume."""
+    plan = source_plan or plan_workspace_source_files(config)
+    return sum(len(paths) for _source, paths in plan)
+
+
 def iter_workspace_chunk_windows(
     config,
     *,
@@ -62,7 +76,10 @@ def iter_workspace_chunk_windows(
     max_groups: int,
     projector=None,
     geometry=None,
+    source_plan=None,
+    on_started=None,
     on_parsed=None,
+    on_completed=None,
 ):
     """Parse the frozen source plan one file at a time."""
     from daecore.parsers import source_text_overrides
@@ -74,15 +91,23 @@ def iter_workspace_chunk_windows(
         if snapshot_store is not None
         else {}
     )
+    plan = source_plan or plan_workspace_source_files(config)
     with source_text_overrides(source_overrides):
-        for source in config.sources:
+        for source, planned_paths in plan:
             is_auto = getattr(source, "parser", None) == "auto"
             if is_auto and not include_auto:
-                if on_parsed is not None:
-                    for path in _planned_paths(config, source):
-                        on_parsed(source, path, None, [])
+                if any((on_started, on_parsed, on_completed)):
+                    for path in planned_paths:
+                        if on_started is not None:
+                            on_started(source, path)
+                        if on_parsed is not None:
+                            on_parsed(source, path, None, [])
+                        if on_completed is not None:
+                            on_completed(source, path, None, [])
                 continue
-            for path in _planned_paths(config, source):
+            for path in planned_paths:
+                if on_started is not None:
+                    on_started(source, path)
                 chunks, outcome = ix._parse_source_path(
                     source, path, config.repo_root,
                 )
@@ -102,6 +127,8 @@ def iter_workspace_chunk_windows(
                         chunk["workspace_id"] = workspace_id
                     projector.project_source(chunks, source)
                 yield from logical_windows(chunks, max_groups=max_groups)
+                if on_completed is not None:
+                    on_completed(source, path, outcome, chunks)
 
 
 def run_incremental_induction(
@@ -178,7 +205,9 @@ def run_incremental_induction(
 
 __all__ = [
     "auto_sources_enabled",
+    "count_planned_source_files",
     "iter_workspace_chunk_windows",
     "logical_windows",
+    "plan_workspace_source_files",
     "run_incremental_induction",
 ]

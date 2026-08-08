@@ -58,11 +58,16 @@ class TruncateAtSentenceBoundaryTests(unittest.TestCase):
 
 
 class DurationMsFormatterTests(unittest.TestCase):
-    def test_includes_milliseconds_and_two_decimal_seconds(self):
-        self.assertEqual(_format_cli_duration_ms('1234.500'), '1234 ms (1.23s)')
+    def test_seconds_tier_renders_one_decimal(self):
+        self.assertEqual(_format_cli_duration_ms('1234.500'), '1.2s')
 
-    def test_under_one_second_still_includes_seconds(self):
-        self.assertEqual(_format_cli_duration_ms(42.0), '42 ms (0.04s)')
+    def test_sub_second_stays_in_milliseconds(self):
+        self.assertEqual(_format_cli_duration_ms(42.0), '42 ms')
+
+    def test_minutes_and_hours_break_down(self):
+        # A long index build must never render as a raw second count.
+        self.assertEqual(_format_cli_duration_ms(2262000.0), '37m 42s')
+        self.assertEqual(_format_cli_duration_ms(3_930_000.0), '1h 05m')
 
     def test_invalid_duration_returns_placeholder(self):
         self.assertEqual(_format_cli_duration_ms('not a number'), '?')

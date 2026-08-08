@@ -43,12 +43,13 @@ _CLI_PATHS = (
     "store relocate", "report stats", "report ingestion", "report oci", "report routing",
     "report observability reset", "report inspect", "report info", "report explain",
     "report near-dup-shadow",
-    "runtime rollback", "runtime versions", "runtime warm", "runtime hosts",
+    "runtime rollback", "runtime versions", "runtime warm",
+    "runtime reranker-diagnostics", "runtime hosts",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
     "verify anchor", "archon log", "archon breach", "archon acknowledge",
     "refresh", "absorb", "discover",
     "use", "setup", "install", "uninstall", "disable", "version", "update",
-    "reconcile", "restart", "enable", "status", "doctor", "serve",
+    "restart", "enable", "status", "doctor", "serve", "_drift-plan",
     "maintenance status", "maintenance recover", "_context-bind",
     "console", "search", "remember", "brief", "memory search", "memory activate",
     "memory decay", "memory synthesize", "memory budget", "memory graph",
@@ -303,6 +304,13 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.RUNTIME, Effect.MUTATE),
         ),
     },
+    "runtime reranker-diagnostics": {
+        "claims": _claims(
+            (Authority.CONFIGURATION, Effect.OBSERVE),
+            (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
+        ),
+        "resource": "model-heavy",
+    },
     "verify events": _READ,
     "verify chain": _READ,
     "verify inclusion": _READ,
@@ -384,14 +392,12 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         ),
         "resource": "model-heavy",
     },
-    "reconcile": {
+    "_drift-plan": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.CANONICAL_STORE, Effect.OBSERVE),
-            (Authority.INDEX_GENERATION, Effect.REPLACE),
-            (Authority.CONTROL_PLANE, Effect.MUTATE),
+            (Authority.INDEX_GENERATION, Effect.OBSERVE),
         ),
-        "resource": "heavy-io",
     },
     # Host and configuration writers. `install --confirm-detected` imports
     # detected native memories into the canonical store as part of first-run

@@ -103,9 +103,11 @@ from daecore.storage.model_policy import (  # noqa: F401
 from daecore.storage.profiles import (  # noqa: F401
     _OK_REPORT,
     CURRENT_CHUNK_COLUMNS,
+    PARENT_GEOMETRY_COLUMNS,
     DriftReport,
     EmbedderMismatchError,
     IndexProfile,
+    PassageGeometryMismatchError,
     SchemaMismatchError,
     _chunk_column_diff,
     _count_rows,
@@ -135,4 +137,5 @@ from daecore.storage.schema import (  # noqa: F401
 # back to `cls.__module__ == 'daecore.storage'` string identity when
 # `isinstance` fails after a module reload.
 EmbedderMismatchError.__module__ = __name__
+PassageGeometryMismatchError.__module__ = __name__
 SchemaMismatchError.__module__ = __name__

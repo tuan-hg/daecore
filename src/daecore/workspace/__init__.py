@@ -24,6 +24,7 @@ from daecore.workspace.registry import (
     registry_exists,
     registry_path,
     save_registry,
+    set_workspace_disabled,
     write_active_workspace,
 )
 
@@ -39,6 +40,7 @@ __all__ = [
     "registry_exists",
     "registry_path",
     "save_registry",
+    "set_workspace_disabled",
     "active_workspace_path",
     "read_active_workspace",
     "write_active_workspace",

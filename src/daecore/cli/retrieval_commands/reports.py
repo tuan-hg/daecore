@@ -43,6 +43,17 @@ def cmd_stats(args):
     indexed_at = profile.indexed_at
     last_index_duration_ms = profile.last_index_duration_ms
 
+    # The stored schema is annotated against what THIS code expects — a bare
+    # stored value forced the reader to cross-reference doctor to learn the
+    # index predates the installed release.
+    required_schema = str(storage.SCHEMA_VERSION)
+    schema_row = str(schema_version) if schema_version is not None else '(unstamped)'
+    schema_stale = (
+        schema_version is not None and str(schema_version) != required_schema
+    )
+    if schema_stale:
+        schema_row = f'{schema_version} (expected {required_schema})'
+
     # Show the resolved (config-or-env) reranker, not just the env
     # default — otherwise a daecore.toml override won't be visible here.
     meta_rows = [
@@ -51,7 +62,7 @@ def cmd_stats(args):
         ('embedder', f"{model} (dim={dim})"),
         ('index config hash', config_hash or '(unstamped)'),
         ('reranker', config.reranker_model),
-        ('schema', schema_version),
+        ('schema', schema_row),
     ]
     if indexed_at:
         ago = time.time() - float(indexed_at)
@@ -62,17 +73,40 @@ def cmd_stats(args):
             f"{int(ago/86400)}d ago"
         )
         meta_rows.append(('indexed', human))
-    meta_rows.append(('last index', _format_duration_ms(last_index_duration_ms)))
+    # The duration row names its unit ("build time") and is omitted when the
+    # meta was never stamped — a bare `last index ?` next to `indexed 1d ago`
+    # read as an unknown date.
+    if last_index_duration_ms is not None:
+        meta_rows.append(('build time', _format_duration_ms(last_index_duration_ms)))
 
-    term.header("daecore report stats", str(db_path), stream=sys.stdout)
+    term.header("Index statistics", str(db_path), stream=sys.stdout)
     term.panel("index", meta_rows, stream=sys.stdout)
+    if schema_stale:
+        term.step(
+            'warn',
+            'index migration required',
+            detail='run `daecore refresh --all`',
+            stream=sys.stdout,
+        )
 
     if profile.source_counts:
         term.header("by source", stream=sys.stdout)
-        for source, count in sorted(
+        ranked = sorted(
             profile.source_counts.items(), key=lambda item: (-item[1], item[0])
-        ):
+        )
+        # Cap the interactive listing: discovery-cascade workspaces carry
+        # hundreds of sources and the full wall drowns the panel above it.
+        shown = ranked if getattr(args, 'verbose', False) else ranked[:20]
+        for source, count in shown:
             term.step('info', source, detail=f"{count}", stream=sys.stdout)
+        omitted = len(ranked) - len(shown)
+        if omitted > 0:
+            term.step(
+                'info',
+                f'… +{omitted} more source(s)',
+                detail='`daecore report stats --verbose` lists all',
+                stream=sys.stdout,
+            )
 
         # Zero chunks but the index file exists — the user ran refresh
         # but every source resolved to an empty set. Same hint as
@@ -209,7 +243,7 @@ def cmd_ingestion_report(args) -> int:
         if payload["generation"] is not None
         else "legacy index"
     )
-    term.header("daecore report ingestion", subtitle, stream=sys.stdout)
+    term.header("Ingestion report", subtitle, stream=sys.stdout)
     for summary in payload["summaries"]:
         term.panel(
             summary["workspace_id"],

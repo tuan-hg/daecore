@@ -103,34 +103,39 @@ def _check_update_available(config) -> DoctorFinding:
     )
 
 
-def _check_reconcile_drift(config) -> DoctorFinding:
-    """WARN on unconverged fingerprint drift; FAIL when auto-reconcile gave up.
+def _check_pending_migrations(config) -> DoctorFinding:
+    """WARN on pending data migrations; FAIL when eligible background retries gave up.
 
-    Computes the same reconcile plan ``daecore reconcile --check`` would (schema
-    / embedder / classifier anchors vs what the installed package expects), so
+    Computes schema/embedder/classifier anchors against what the installed
+    package expects, so
     an update that landed new code but has not reconciled the index/store
     surfaces here with a converge action. Escalates to FAIL when the daemon's
-    auto-reconcile has failed a drifted rule ``RULE_FAILURE_ATTEMPTS_CAP`` times
-    and stopped retrying it (recorded in ``reconcile-failures.json``): drift
-    that auto-convergence can no longer clear needs an operator ``reconcile``,
-    which also clears the backoff. SKIP on a fresh home — no eligible rule
+    auto-convergence has failed a *cheap* drifted rule
+    ``RULE_FAILURE_ATTEMPTS_CAP`` times and stopped retrying it (recorded in
+    ``reconcile-failures.json``): drift that background convergence can no
+    longer clear needs its owning migration command. Every rule registered
+    today is ``expensive``, so background auto-execution never fires and the
+    FAIL branch is reserved for a future cheap rule — expensive drift always
+    renders the WARN with its exact owner command. Operator-only expensive
+    rules never claim a background failure merely because a stale historical
+    failure row exists. SKIP on a fresh home — no eligible rule
     means nothing is installed to converge; the readers are get-only and never
     provision a store.
     """
-    from daecore.cli.reconcile_commands import (
+    from daecore.cli.drift_commands import (
         _eligible_rules,
         _index_fingerprints,
         _package_fingerprints,
         _resolve_classifier_fingerprint,
         _store_classifier_version,
     )
-    from daecore.cli.update_reconcile import plan_reconciliations
+    from daecore.cli.drift_planner import plan_reconciliations
     from daecore.daemon.drift_state import RULE_FAILURE_ATTEMPTS_CAP, read_rule_failures
 
     eligible = _eligible_rules(config)
     if not eligible:
         return DoctorFinding(
-            'reconcile-drift', 'SKIP', 'nothing installed to converge',
+            'pending-migrations', 'SKIP', 'nothing installed to migrate',
         )
     index_axes, index_classifier, has_index = _index_fingerprints(config)
     stored = dict(index_axes)
@@ -142,25 +147,45 @@ def _check_reconcile_drift(config) -> DoctorFinding:
     )
     if not drifted:
         return DoctorFinding(
-            'reconcile-drift', 'OK', 'stored fingerprints match the installed package',
+            'pending-migrations', 'OK', 'stored fingerprints match the installed package',
         )
     names = ', '.join(rule.name for rule in drifted)
+    commands = ', then '.join(
+        f'`daecore {" ".join(rule.command)}`' for rule in drifted
+    )
     failures = read_rule_failures()
     capped = [
         rule.name for rule in drifted
-        if failures.get(rule.name, {}).get('attempts', 0) >= RULE_FAILURE_ATTEMPTS_CAP
+        if (
+            rule.cost == 'cheap'
+            and failures.get(rule.name, {}).get('attempts', 0)
+            >= RULE_FAILURE_ATTEMPTS_CAP
+        )
     ]
     if capped:
+        capped_commands = ', then '.join(
+            f'`daecore {" ".join(rule.command)}`'
+            for rule in drifted
+            if rule.name in capped
+        )
         return DoctorFinding(
-            'reconcile-drift', 'FAIL',
-            f'auto-reconcile gave up on {", ".join(capped)} after '
-            f'{RULE_FAILURE_ATTEMPTS_CAP} failed attempts — run `daecore reconcile` '
-            '(it clears the backoff and retries)',
+            'pending-migrations', 'FAIL',
+            f'earlier background attempts failed for {", ".join(capped)} '
+            f'{RULE_FAILURE_ATTEMPTS_CAP} times — run {capped_commands}',
+            payload={
+                'rules': [rule.name for rule in drifted],
+                'commands': ['daecore ' + ' '.join(rule.command) for rule in drifted],
+                'retry_capped': capped,
+            },
         )
     return DoctorFinding(
-        'reconcile-drift', 'WARN',
-        f'stored fingerprints drifted from the installed package ({names}) '
-        '— run `daecore reconcile` to converge',
+        'pending-migrations', 'WARN',
+        f'data migration required for {names} — run {commands}',
+        payload={
+            'rules': [rule.name for rule in drifted],
+            'commands': ['daecore ' + ' '.join(rule.command) for rule in drifted],
+            'retry_capped': [],
+        },
     )
 
 
@@ -168,18 +193,17 @@ def _check_corpus_classifier_stamps(config) -> DoctorFinding:
     """WARN when the corpus predates the classifier and could be re-stamped.
 
     A corpus indexed before the classifier bundle was staged keeps the
-    deterministic facet stamps it was built with, and nothing else reports it:
-    the reconcile registry's classifier rule converges the STORE, so the index
-    anchor stays absent indefinitely. Advisory only — this suggests `refresh
-    --all`, never runs it, and never changes an exit code, because a corpus
-    re-stamp is a full rebuild and therefore an operator decision.
+    deterministic facet stamps it was built with. Advisory only — this names
+    `memory reclassify --all`, which re-stamps corpus facets and generated
+    memory without re-embedding. Doctor never runs that explicit offline
+    operation and the advisory does not change the exit code.
 
     SKIP whenever the suggestion does not apply: an already-stamped index, no
     index to stamp, or no staged bundle to stamp with (deterministic stamps
     are the correct state for that install). Pure reads — no network, and no
     staging triggered by asking.
     """
-    from daecore.cli.reconcile_commands import corpus_restamp_advisory
+    from daecore.cli.drift_commands import corpus_restamp_advisory
 
     advisory = corpus_restamp_advisory(config)
     if advisory is None:

@@ -161,7 +161,7 @@ def test_delta_refuses_index_without_geometry_version_metadata(
     source.write_text("## Changed\n\nchanged body\n", encoding="utf-8")
 
     with _stub_embedder(), pytest.raises(
-        storage.SchemaMismatchError,
+        storage.PassageGeometryMismatchError,
         match="geometry_version",
     ):
         indexer.delta_update_for_file(config, source)
@@ -185,7 +185,7 @@ def test_deletion_delta_refuses_index_without_geometry_version_metadata(
     source.unlink()
 
     with _stub_embedder(), pytest.raises(
-        storage.SchemaMismatchError,
+        storage.PassageGeometryMismatchError,
         match="geometry_version",
     ):
         indexer.delta_update_for_file(config, source)

@@ -41,11 +41,11 @@ def cmd_backup(args) -> int:
     # slow copy from looking like a hang; the work is one indeterminate blocking op,
     # so term.task (not a counted Progress bar) is the right indicator.
     from daecore.storage.fs_safety import StoreFsUnsafeError
-    with term.lifecycle('daecore store backup', stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Resolve backup target', detail=str(Path(args.path)))
+    with term.lifecycle('Backup', stream=sys.stdout) as flow:
+        flow.stage('resolved', 'Resolving backup target', detail=str(Path(args.path)))
         flow.stage(
             'apply',
-            'Validate and snapshot store',
+            'Validating and snapshotting store',
             detail='online database snapshots + index + canonical memory',
         )
         try:
@@ -71,7 +71,7 @@ def cmd_backup(args) -> int:
             _render_failure('backup failed', exc, fix='daecore doctor')
             flow.finish('failed', detail='backup did not produce a receipt')
             return exit_codes.FAILED
-        flow.stage('verify', 'Verify backup receipt', detail=str(result.path))
+        flow.stage('verify', 'Verifying backup receipt', detail=str(result.path))
         _component_step('index', result.index_included)
         _component_step('memory', result.memory_included)
         flow.finish('complete', detail=f'backup written to {result.path}')
@@ -85,11 +85,11 @@ def cmd_restore(args) -> int:
     # It has the same seconds-to-minutes profile as backup. One indeterminate
     # operation uses one term.task spinner.
     from daecore.storage.fs_safety import StoreFsUnsafeError
-    with term.lifecycle('daecore store restore', stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Resolve restore source', detail=str(Path(args.path)))
+    with term.lifecycle('Restore', stream=sys.stdout) as flow:
+        flow.stage('resolved', 'Resolving restore source', detail=str(Path(args.path)))
         flow.stage(
             'apply',
-            'Validate and restore snapshot',
+            'Validating and restoring snapshot',
             detail='rollback-protected destination replacement',
         )
         try:
@@ -116,7 +116,7 @@ def cmd_restore(args) -> int:
             _render_failure('restore failed', exc, fix='daecore doctor')
             flow.finish('failed', detail='restore rolled back or was refused')
             return exit_codes.FAILED
-        flow.stage('verify', 'Verify restore receipt', detail=str(result.path))
+        flow.stage('verify', 'Verifying restore receipt', detail=str(result.path))
         _component_step('index', result.index_restored)
         _component_step('memory', result.memory_restored)
         if result.key_migration_required:

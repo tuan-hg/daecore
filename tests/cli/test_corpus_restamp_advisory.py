@@ -1,23 +1,12 @@
-"""Corpus indexed before the classifier: suggest a re-stamp, never run one.
-
-The reconcile registry's classifier rule converges the STORE (`memory
-reclassify --all`), which never touches a corpus chunk. So an index built
-before the classifier bundle arrived keeps its deterministic facet stamps and
-nothing reports it. This advisory closes that gap — as a suggestion only: a
-corpus re-stamp is a full rebuild, which stays an operator decision.
-"""
+"""Corpus indexed before the classifier: route to the facet-restamp owner."""
 from __future__ import annotations
 
-import contextlib
-import io
-from argparse import Namespace
 from unittest import mock
 
 import pytest
 
-from daecore.cli import exit_codes
-from daecore.cli import reconcile_commands as rc
-from daecore.cli.update_reconcile import corpus_restamp_advised
+from daecore.cli import drift_commands as rc
+from daecore.cli.drift_planner import corpus_restamp_advised
 
 
 @pytest.fixture(autouse=True)
@@ -70,14 +59,12 @@ def _advisory(*, anchor, has_index, staged):
         return rc.corpus_restamp_advisory(object())
 
 
-def test_advisory_names_refresh_all_and_marks_itself_advisory():
+def test_advisory_names_reclassify_all_without_suggesting_a_rebuild():
     message = _advisory(anchor=None, has_index=True, staged=True)
     assert message is not None
-    assert 'refresh --all' in message
+    assert 'memory reclassify --all' in message
+    assert 'refresh --all' not in message
     assert 'Advisory only' in message
-    # Must not read as contradicting the store-side reclassify rule, which can
-    # legitimately fire in the same run.
-    assert 'reclassify --all' in message
 
 
 def test_advisory_is_none_when_the_index_is_already_stamped():
@@ -137,58 +124,11 @@ def test_bundle_probe_honors_the_env_override_dir(tmp_path, monkeypatch):
 
 # --- the reconcile surface -------------------------------------------------
 
-def _run_reconcile(*, advisory, plan=None):
-    args = Namespace(config=None, check=True, json=False)
-    with mock.patch.object(rc, '_load_config', return_value=object()), \
-         mock.patch.object(rc, '_eligible_rules', return_value=()), \
-         mock.patch.object(rc, '_stored_fingerprints_for', return_value={}), \
-         mock.patch.object(rc, '_package_fingerprints', return_value={}), \
-         mock.patch.object(rc, 'plan_reconciliations', return_value=plan or []), \
-         mock.patch.object(rc, 'corpus_restamp_advisory', return_value=advisory):
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            code = rc.cmd_reconcile(args)
-    return code, buf.getvalue()
-
-
-def test_reconcile_prints_the_advisory_when_nothing_else_drifts():
-    code, out = _run_reconcile(advisory='RESTAMP-ADVICE')
-    assert 'RESTAMP-ADVICE' in out
-    assert 'nothing to reconcile' in out
-    # Advisory only: it must not turn a clean run into detected drift.
-    assert code == exit_codes.OK
-
-
-def test_reconcile_stays_silent_when_the_advisory_does_not_apply():
-    code, out = _run_reconcile(advisory=None)
-    assert 'corpus classifier stamps' not in out
-    assert code == exit_codes.OK
-
-
-def test_advisory_failure_never_fails_the_command():
-    args = Namespace(config=None, check=True, json=False)
-    with mock.patch.object(rc, '_load_config', return_value=object()), \
-         mock.patch.object(rc, '_eligible_rules', return_value=()), \
-         mock.patch.object(rc, '_stored_fingerprints_for', return_value={}), \
-         mock.patch.object(rc, '_package_fingerprints', return_value={}), \
-         mock.patch.object(rc, 'plan_reconciliations', return_value=[]), \
-         mock.patch.object(
-             rc, 'corpus_restamp_advisory',
-             side_effect=RuntimeError('index unreadable'),
-         ):
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            code = rc.cmd_reconcile(args)
-    assert code == exit_codes.OK
-
-
-# --- the doctor surface ----------------------------------------------------
-
 def test_doctor_warns_only_when_the_advisory_applies():
     from daecore.doctor.checks import _check_corpus_classifier_stamps
 
     with mock.patch(
-        'daecore.cli.reconcile_commands.corpus_restamp_advisory',
+        'daecore.cli.drift_commands.corpus_restamp_advisory',
         return_value='RESTAMP-ADVICE',
     ):
         finding = _check_corpus_classifier_stamps(object())
@@ -196,7 +136,7 @@ def test_doctor_warns_only_when_the_advisory_applies():
     assert finding.message == 'RESTAMP-ADVICE'
 
     with mock.patch(
-        'daecore.cli.reconcile_commands.corpus_restamp_advisory',
+        'daecore.cli.drift_commands.corpus_restamp_advisory',
         return_value=None,
     ):
         finding = _check_corpus_classifier_stamps(object())
@@ -204,9 +144,10 @@ def test_doctor_warns_only_when_the_advisory_applies():
 
 
 def test_doctor_never_offers_to_fix_it():
-    """A corpus re-stamp is a full rebuild — doctor --fix must not run one."""
+    """The offline restamp stays operator-owned; doctor --fix must not run it."""
     from daecore.doctor.remediation import REMEDIATION_REGISTRY, SafetyTier
 
     entry = REMEDIATION_REGISTRY['corpus-classifier-stamps']
     assert entry.tier is SafetyTier.UNFIXABLE
-    assert 'refresh --all' in entry.description
+    assert 'memory reclassify --all' in entry.description
+    assert 'refresh --all' not in entry.description

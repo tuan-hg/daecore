@@ -85,8 +85,9 @@ def test_blocked_command_refuses_without_running_its_handler(
     assert code == exit_codes.DISABLED
     assert captured.out == ''
     assert 'Daecore is disabled' in captured.err
-    assert 'daecore enable' in captured.err
-    assert '--while-disabled' in captured.err
+    assert 'enable: daecore enable' in captured.err
+    assert '--while-disabled' not in captured.err
+    assert '✗' not in captured.err
     assert command in captured.err
 
 
@@ -156,7 +157,6 @@ def test_the_token_after_an_end_of_options_marker_is_data_not_an_override(
     """`daecore memory search -- --while-disabled` passes the literal string
     as the query. The pre-parse strip must neither consume it (mutating an
     argument the operator meant as data) nor read it as the gate override."""
-    seen_argv: list[str] = []
     handlers = _parser._build_command_handlers()
 
     def _capture(_args):  # pragma: no cover — must NOT run while disabled
@@ -220,6 +220,9 @@ def test_delegated_setup_path_honors_the_override(disabled_home, monkeypatch):
 def test_project_scope_sentinel_gates_commands_inside_that_project(
     tmp_path, monkeypatch, capsys,
 ):
+    # The workspace-root sentinel is the registry-owned mirror of a
+    # per-workspace disable; the refusal names the workspace's enable verb
+    # (generic when the cwd is not a registered root, as here).
     home = tmp_path / 'home'
     home.mkdir(parents=True)
     monkeypatch.setenv('DAECORE_HOME', str(home))
@@ -233,7 +236,10 @@ def test_project_scope_sentinel_gates_commands_inside_that_project(
     )
 
     assert code == exit_codes.DISABLED
-    assert 'Daecore is disabled' in capsys.readouterr().err
+    rendered = capsys.readouterr().err
+    assert 'Daecore is disabled' in rendered
+    assert 'this workspace' in rendered
+    assert 'enable: daecore enable <workspace>' in rendered
 
 
 def test_project_sentinel_does_not_refuse_the_cross_workspace_daemon(
@@ -376,7 +382,7 @@ def test_gate_fails_closed_when_the_sentinel_probe_raises(
     captured = capsys.readouterr()
     assert code == exit_codes.DISABLED
     assert 'could not be read' in captured.err
-    assert '--while-disabled' in captured.err
+    assert '--while-disabled' not in captured.err
 
 
 def test_indeterminate_state_also_fails_closed(disabled_home, monkeypatch, capsys):
@@ -410,7 +416,10 @@ def test_recovery_verbs_stay_reachable_on_an_unreadable_sentinel(
     ):
         reached = []
         handlers = _parser._build_command_handlers()
-        handlers[argv[1]] = lambda _args, _c=argv[1]: reached.append(_c) or exit_codes.OK
+        handlers[argv[1]] = (
+            lambda _args, _c=argv[1], _reached=reached:
+            _reached.append(_c) or exit_codes.OK
+        )
 
         code = _run(argv, monkeypatch, handlers=handlers)
 
@@ -468,7 +477,7 @@ def test_doctor_fix_refuses_while_disabled(disabled_home, monkeypatch, capsys):
     captured = capsys.readouterr()
     assert code == exit_codes.DISABLED
     assert 'doctor --fix' in captured.err
-    assert '--while-disabled' in captured.err
+    assert '--while-disabled' not in captured.err
 
 
 def test_doctor_fix_dry_run_still_dispatches_while_disabled(
@@ -516,7 +525,10 @@ def test_mutating_leaves_run_when_enabled(tmp_path, monkeypatch):
     ):
         reached = []
         handlers = _parser._build_command_handlers()
-        handlers[argv[1]] = lambda _args, _c=argv[1]: reached.append(_c) or exit_codes.OK
+        handlers[argv[1]] = (
+            lambda _args, _c=argv[1], _reached=reached:
+            _reached.append(_c) or exit_codes.OK
+        )
 
         code = _run(argv, monkeypatch, handlers=handlers)
 

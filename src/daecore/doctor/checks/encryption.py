@@ -47,7 +47,7 @@ def _encrypted_store_presence(config=None) -> tuple[str, str | None]:
 
 
 def _check_keychain_unreachable_at_startup(config=None) -> DoctorFinding:
-    """WARN when the keystore chain cannot deliver a master key.
+    """FAIL when the keystore chain cannot deliver a master key.
 
     Probes :func:`daecore.security.sqlcipher_keystore.resolve_key` with
     ``encryption_required=False`` and ``create=False`` so the chain returns
@@ -82,8 +82,12 @@ def _check_keychain_unreachable_at_startup(config=None) -> DoctorFinding:
             config=None, encryption_required=False, create=False,
         )
     except Exception as exc:  # noqa: BLE001 — keystore probe never crashes doctor
+        # FAIL, not WARN: an unreachable keystore chain means the daemon
+        # cannot decrypt content — every content-bearing tool refuses. A
+        # doctor run (and install's terminating doctor gate) must exit
+        # non-zero on a locked store, not report it as an advisory.
         return DoctorFinding(
-            'keychain-unreachable-at-startup', 'WARN',
+            'keychain-unreachable-at-startup', 'FAIL',
             f'keystore probe raised {type(exc).__name__}: {exc}. '
             f'Daemon content access would remain locked. Run '
             f'`daecore doctor` for keystore backend diagnosis.',
@@ -95,7 +99,7 @@ def _check_keychain_unreachable_at_startup(config=None) -> DoctorFinding:
     if verdict.backend is _keystore.KeystoreBackend.UNAVAILABLE or verdict.key is None:
         warning = verdict.warning or 'no backend in the chain returned a key'
         return DoctorFinding(
-            'keychain-unreachable-at-startup', 'WARN',
+            'keychain-unreachable-at-startup', 'FAIL',
             f'keystore verdict: UNAVAILABLE ({warning}). Daemon content '
             f'access would remain locked. Run `daecore '
             f'doctor` for keystore backend diagnosis.',
@@ -111,7 +115,7 @@ def _check_keychain_unreachable_at_startup(config=None) -> DoctorFinding:
 
 
 def _check_project_key_decrypt_fail(config=None) -> DoctorFinding:
-    """WARN if any ``<home>/projects/*/project_key.enc`` cannot be decrypted.
+    """FAIL if any ``<home>/projects/*/project_key.enc`` cannot be decrypted.
 
     Check name ``project-key-decrypt-fail`` matches the catalog entry
     ``F-encstore-project-key-decrypt-fail``. The current
@@ -169,8 +173,9 @@ def _check_project_key_decrypt_fail(config=None) -> DoctorFinding:
             failing.append(project_dir.name)
             affected_ids.append(project_dir.name)
     if failing:
+        # FAIL: a corrupt project key blocks that project's store outright.
         return DoctorFinding(
-            'project-key-decrypt-fail', 'WARN',
+            'project-key-decrypt-fail', 'FAIL',
             f'{len(failing)} project_key.enc file(s) failed integrity probe: '
             f'{", ".join(failing[:10])}. Inspect the affected projects; key '
             f'corruption blocks per-project store access.',
@@ -671,13 +676,28 @@ def _check_projection_outbox_lag(config=None) -> DoctorFinding:
         or backlog.oldest_seconds >= 300
     ):
         suffix = f'; last_error={backlog.last_error}' if backlog.last_error else ''
+        error_text = str(backlog.last_error or '').lower()
+        schema_blocked = (
+            'no column named' in error_text
+            or 'schema' in error_text
+            or 'geometry_version' in error_text
+        )
+        recovery = (
+            'Run `daecore refresh --all` to migrate the index, then '
+            '`daecore restart` to retry the blocked memory update.'
+            if schema_blocked
+            else (
+                'Resolve the reported last_error, then restart Daecore with '
+                '`daecore restart`; restarting alone does not repair a repeated '
+                'content or storage error.'
+            )
+        )
         return DoctorFinding(
             'projection-outbox-lag', 'ACTIVATION',
             f'{backlog.count} projection obligation(s) are not converging; '
             f'oldest={backlog.oldest_seconds:.0f}s '
             f'attempts={backlog.max_attempts}{suffix}. '
-            'Run `daecore doctor`, then restart the daemon after repairing the '
-            'reported index/key condition.',
+            f'{recovery}',
         )
     return DoctorFinding(
         'projection-outbox-lag', 'OK',

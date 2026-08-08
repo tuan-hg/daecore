@@ -841,7 +841,9 @@ class InstallReadinessTests:
         monkeypatch.setattr(
             install,
             '_pending_install_reconciliations',
-            lambda _config: (SimpleNamespace(name='embedder', cost='expensive'),),
+            lambda _config: (SimpleNamespace(
+                name='embedder', cost='expensive', command=('refresh', '--all'),
+            ),),
         )
         monkeypatch.setattr(
             install.time,
@@ -852,7 +854,8 @@ class InstallReadinessTests:
         converged, detail = install._wait_for_install_convergence(object())
 
         assert converged is False
-        assert 'operator reconciliation required: embedder' in detail
+        assert 'operator data migration required: embedder' in detail
+        assert '`daecore refresh --all`' in detail
 
     def test_applicable_corpus_without_ready_index_cannot_claim_memory_ready(
         self, tmp_path, monkeypatch,

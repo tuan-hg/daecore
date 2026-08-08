@@ -54,7 +54,7 @@ def test_classifier_stages_when_embedder_reranker_already_cached(capsys):
     # lifecycle rail; the final receipt is the whole-bundle verdict.
     assert 'Warm classifier bundle' not in out
     assert 'models cached' in out
-    assert out.count('lifecycle: daecore runtime warm') == 1
+    assert out.count('lifecycle: Model preparation') == 1
     assert out.count('  Success! —') == 1
     # Must NOT take the skip-all fast path when the classifier wasn't staged.
     assert 'already warm -- nothing to download' not in out

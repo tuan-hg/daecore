@@ -169,6 +169,42 @@ def test_unregistered_cwd_adds_note_without_changing_status(tmp_path, _isolate_h
     assert 'absorb' in result.message
 
 
+def test_warn_when_enabled_workspace_has_stale_disable_mirror(tmp_path, _isolate_home):
+    # A leftover `<root>/.daecore/disabled` (e.g. from the retired
+    # `--scope project` verb) silences hooks and fences CLI verbs in that
+    # root while the registry says enabled — doctor must flag the drift and
+    # name the repairing verb.
+    cfg = _make_config(tmp_path)
+    wsid = _register(Path(cfg.repo_root), 'test-repo')
+    _seed_index(_isolate_home, wsid, 2)
+    sentinel = Path(cfg.repo_root) / '.daecore' / 'disabled'
+    sentinel.parent.mkdir(parents=True, exist_ok=True)
+    sentinel.write_text('{}', encoding='utf-8')
+
+    result = _get_check()(cfg)
+
+    assert result.status == 'WARN', f'{result.status}: {result.message}'
+    assert 'availability mirror disagrees' in result.message
+    assert 'daecore enable test-repo' in result.message
+
+
+def test_warn_when_disabled_workspace_lacks_its_mirror(tmp_path, _isolate_home):
+    # Registry disabled but no mirror file: hooks keep firing in a workspace
+    # the operator turned off. Re-running the disable verb repairs it.
+    from daecore.workspace.registry import set_workspace_disabled
+
+    cfg = _make_config(tmp_path)
+    wsid = _register(Path(cfg.repo_root), 'test-repo')
+    _seed_index(_isolate_home, wsid, 2)
+    set_workspace_disabled(wsid, True)
+
+    result = _get_check()(cfg)
+
+    assert result.status == 'WARN', f'{result.status}: {result.message}'
+    assert 'availability mirror disagrees' in result.message
+    assert 'daecore disable test-repo' in result.message
+
+
 import pytest  # noqa: E402
 
 

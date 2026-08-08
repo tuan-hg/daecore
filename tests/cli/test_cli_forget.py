@@ -79,7 +79,7 @@ def test_cmd_forget_workspace_requires_exact_confirmation(monkeypatch, capsys):
     assert 'Forget scheduled' in out
     assert 'fg_123' in out
     assert 'daecore store forget --cancel fg_123' in out
-    assert out.count('lifecycle: daecore store forget') == 1
+    assert out.count('lifecycle: Forget request') == 1
     assert out.count('  Success! —') == 1
 
 
@@ -114,7 +114,8 @@ def test_full_reset_disclosure_survives_the_connected_lifecycle(monkeypatch, cap
 
     assert forget_commands.cmd_forget(args) == 0
     rendered = capsys.readouterr().out
-    assert 'OS keychain re-auth is not wired yet' in rendered
+    assert 'OS keychain re-authentication is not available yet' in rendered
+    assert 'Pre-Archon' not in rendered
     assert 'typed confirmation matched' in rendered
 
 
@@ -208,7 +209,7 @@ def test_cmd_forget_status_cancel_execute_due_and_recover(monkeypatch, capsys, t
     assert forget_commands.cmd_recover(SimpleNamespace(snapshot=str(tmp_path / 'snapshot'))) == 0
     out = capsys.readouterr().out
     assert 'forget snapshot recovered · 4 records' in out
-    assert out.count('lifecycle: daecore store recover') == 1
+    assert out.count('lifecycle: Memory recovery') == 1
     assert out.count('  Success! —') == 1
 
 

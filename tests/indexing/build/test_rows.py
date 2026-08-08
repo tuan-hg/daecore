@@ -45,6 +45,47 @@ def _chunk(content: str) -> dict:
     return project_chunks([chunk], source_name="docs")[0]
 
 
+def test_deferred_restage_preserves_an_existing_facet_stamp(tmp_path: Path) -> None:
+    """A resumed re-walk upserts every row with NULL facet columns; the upsert
+    must keep the identical-identity row's durable stamp instead of erasing
+    the classification work (a stamped incoming row still replaces it — see
+    `test_source_rebase_refreshes_metadata_without_reembedding`)."""
+    conn = _candidate(tmp_path / "candidate.db")
+    try:
+        stamped = _chunk("keep") | {
+            "content_type": "mechanism",
+            "content_types": ["mechanism"],
+            "facet_posteriors": {"mechanism": 0.9},
+            "classifier_version": "clf-v1",
+            "tau_version": "tau-v1",
+        }
+        begin_row_staging(conn)
+        stage_chunk_batch(conn, [stamped], now_epoch=1)
+        finalize_row_staging(conn)
+        conn.execute("DELETE FROM build_stages WHERE stage = 'rows'")
+        conn.commit()
+
+        begin_row_staging(conn)
+        bare = _chunk("keep")
+        for field in (
+            "content_type", "content_types", "facet_posteriors",
+            "classifier_version", "tau_version",
+        ):
+            bare.pop(field, None)
+        stage_chunk_batch(conn, [bare], now_epoch=2)
+        finalize_row_staging(conn)
+
+        chunk_id = storage.chunk_id("keep", "keep.md", None, workspace_id="ws")
+        row = conn.execute(
+            "SELECT content_type, content_types, classifier_version "
+            "FROM chunks WHERE id = ?",
+            (chunk_id,),
+        ).fetchone()
+        assert tuple(row) == ("mechanism", '["mechanism"]', "clf-v1")
+    finally:
+        conn.close()
+
+
 def test_row_stage_reconciles_source_rebase_without_rewriting_unchanged_rows(
     tmp_path: Path,
 ) -> None:

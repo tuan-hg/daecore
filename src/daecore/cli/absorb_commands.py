@@ -105,7 +105,7 @@ def cmd_absorb(args) -> int:
     """Render the connected lifecycle register around workspace intake."""
     from daecore import term
 
-    with term.lifecycle('daecore absorb', stream=sys.stderr) as flow:
+    with term.lifecycle('Workspace intake', stream=sys.stderr) as flow:
         rc = _cmd_absorb(args, flow=flow)
         if not flow.finished:
             flow.finish(
@@ -397,7 +397,7 @@ def _cmd_absorb(args, *, flow) -> int:
         return exit_codes.FAILED
 
     entry = plan.entry
-    flow.stage('apply', 'Register workspace', detail=entry.display_name)
+    flow.stage('apply', 'Registering workspace', detail=entry.display_name)
     try:
         registry = register_workspace(entry, expected_registry=plan.registry)
     except (OSError, ValueError) as exc:
@@ -442,7 +442,7 @@ def _cmd_absorb(args, *, flow) -> int:
 
     from daecore.inference.residency import ResidencyEscalationRequired
     from daecore.retrieval.indexer import build_workspace_index
-    flow.stage('verify', 'Build and verify index', detail=entry.display_name)
+    flow.stage('verify', 'Building and verifying index', detail=entry.display_name)
     term.step(
         'info',
         'indexing workspace',

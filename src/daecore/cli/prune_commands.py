@@ -24,7 +24,7 @@ def cmd_prune(args) -> int:
         return exit_codes.OK
     total = sum(a.bytes for a in actions)
     if not apply:
-        term.header('daecore store prune', 'dry-run', stream=sys.stdout)
+        term.header('Storage cleanup', 'dry-run', stream=sys.stdout)
     for a in actions:
         term.step(
             'info', a.kind,
@@ -38,17 +38,17 @@ def cmd_prune(args) -> int:
             ok=True, stream=sys.stdout,
         )
         return exit_codes.OK
-    with term.lifecycle('daecore store prune', stream=sys.stdout) as flow:
+    with term.lifecycle('Storage cleanup', stream=sys.stdout) as flow:
         flow.stage(
             'resolved',
-            'Resolve prune plan',
+            'Resolving prune plan',
             detail=f'{len(actions)} artifact(s) · {total:,} B',
         )
-        flow.stage('apply', 'Delete superseded artifacts', detail='append audit receipt')
+        flow.stage('apply', 'Deleting superseded artifacts', detail='appending audit receipt')
         report = execute_prune(actions)
         flow.stage(
             'verify',
-            'Verify prune receipt',
+            'Verifying prune receipt',
             detail=(
                 f"deleted={report['deleted']}; skipped={report['skipped']}; "
                 f"reclaimed={report['bytes_reclaimed']:,} B"

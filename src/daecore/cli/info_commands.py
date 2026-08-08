@@ -128,7 +128,7 @@ def cmd_info(args) -> int:
         return exit_codes.OK
 
     info = _gather(args)
-    term.header('daecore report info', info['version'], stream=sys.stdout)
+    term.header('Capability report', info['version'], stream=sys.stdout)
 
     dim = info['index'].get('embedder_dim') if info['index'] else None
     embedder = info['embedder'] or 'unknown (config error)'

@@ -95,7 +95,6 @@ def guard_json_call(
 CONTRACTED: frozenset[str] = frozenset({
     'status',
     'doctor',
-    'reconcile',          # reconcile --check --json
     'update',             # update --check --json
     'runtime versions',
     'discover',
@@ -107,7 +106,7 @@ CONTRACTED: frozenset[str] = frozenset({
 UNSTABLE: frozenset[str] = frozenset({
     'store relocate',
     'report inspect', 'report explain',
-    'runtime hosts',
+    'runtime hosts', 'runtime reranker-diagnostics',
     'verify events', 'verify chain', 'verify inclusion',
     'verify checkpoint', 'verify anchor',
     'archon log', 'archon breach', 'archon acknowledge',

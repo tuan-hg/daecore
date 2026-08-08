@@ -331,6 +331,25 @@ def test_keyboard_interrupt_exits_130_with_aborted_line(
     assert 'Traceback' not in err
 
 
+def test_lifecycle_interrupt_renders_one_cancelled_receipt_without_aborted_echo(
+    crash_home, monkeypatch, capsys,
+):
+    from daecore import term
+
+    def _interrupt(_args):
+        with term.lifecycle('daecore refresh') as flow:
+            flow.stage('apply', 'Building candidate')
+            raise KeyboardInterrupt
+
+    code = _run_main_with(_interrupt, ['daecore', 'version'], monkeypatch)
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+    assert code == 130
+    assert text.count('Cancelled') == 1
+    assert 'aborted' not in text
+    assert 'failed' not in text.lower()
+
+
 @pytest.mark.parametrize("command", _live_leaf_names(), ids=_leaf_id)
 def test_each_parser_leaf_keyboard_interrupt_exits_130(
     command,

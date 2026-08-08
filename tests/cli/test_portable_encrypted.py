@@ -638,7 +638,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
             rc = self._run_export(args)
         self.assertEqual(rc, 0)
         rendered = output.getvalue()
-        self.assertEqual(rendered.count('lifecycle: daecore store export'), 1)
+        self.assertEqual(rendered.count('lifecycle: Archive export'), 1)
         self.assertEqual(rendered.count('  Success! --'), 1)
         with tarfile.open(self._archive_path(), 'r:gz') as tar:
             names = tar.getnames()

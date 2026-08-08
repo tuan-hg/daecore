@@ -457,13 +457,18 @@ def _companion_paths_probe(start: Path | None = None) -> dict | None:
     try:
         data = json.loads(settings.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        print(f"daecore: ignoring malformed .companion/settings.json: {exc}", file=sys.stderr)
+        from daecore.term import emit_line
+        emit_line(
+            f"daecore: ignoring malformed .companion/settings.json: {exc}",
+            stream=sys.stderr,
+        )
         return None
     if data.get("version") != _COMPANION_SCHEMA_VERSION:
-        print(
+        from daecore.term import emit_line
+        emit_line(
             "daecore: ignoring .companion/settings.json with unsupported version "
             f"{data.get('version')!r} (expected {_COMPANION_SCHEMA_VERSION})",
-            file=sys.stderr,
+            stream=sys.stderr,
         )
         return None
     paths = data.get("paths") or {}

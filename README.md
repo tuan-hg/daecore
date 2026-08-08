@@ -33,7 +33,7 @@ search box.
 
 ## What's in the box
 
-- **Hybrid retrieval pipeline** — BM25 (FTS5) + dense + RRF / TM2C2 fusion, with local cross-encoder rerank on by default when CUDA is available (disable with `DAECORE_RERANK_MODE=off`; unavailable CUDA preserves fusion order with a warning). The shared SQLCipher + sqlite-vec index is published as verified immutable generations behind an atomic pointer. With `[live_reindex].enabled = true` (the default), the daemon watches configured corpus sources and applies observed file deltas. A bare `daecore refresh` explicitly reconciles the current workspace and `--all`/`--global` rebuilds every registered workspace; both normally reuse unchanged inference artifacts through content-addressed caches. `daecore refresh --all --cold` instead starts a fresh candidate and recomputes classifier facets plus corpus and memory vectors. No cloud, no API keys, no recurring cost at query time.
+- **Hybrid retrieval pipeline** — BM25 (FTS5) + dense + RRF / TM2C2 fusion, with local cross-encoder rerank on by default when CUDA is available (disable with `DAECORE_RERANK_MODE=off`; unavailable CUDA preserves fusion order with a warning). The shared SQLCipher + sqlite-vec index is published as verified immutable generations behind an atomic pointer. With `[live_reindex].enabled = true` (the default), the daemon watches configured corpus sources and applies observed file deltas through bounded, scoped recovery queues; the watcher is a latency optimization, not a long-build watchdog. A bare `daecore refresh` explicitly synchronizes the current workspace and `--all`/`--global` rebuilds every registered workspace; both normally reuse byte-identical inference artifacts under exact model contracts and preserve resumable candidate work when interrupted. `daecore refresh --all --cold` instead starts a fresh candidate and recomputes classifier facets plus corpus and memory vectors. No cloud, no API keys, no recurring cost at query time.
 - **Fixed, hand-built MCP recall surface** — `recall_risks`, `recall_decisions`, `recall_constraints`, `recall_mechanism`, `recall_procedure` (facet-routed over stamped content), `recall_timeline` (date-ordered topic evolution: corpus + generated memory), `recall_history` (zero-query recency: most-recently-modified across corpus and written + imported memory, derived excluded), and `recall_memory` (semantic search over generated adaptive memory). Memory-bearing recalls include relevance-ranked, visibly labeled candidates by default; pass `include_candidates=false` for an established-only view. The recall surface is deliberately fixed; adding a `[[sources]]` entry feeds ingestion, not the tool list. The agent calls the tool whose intent matches the question's shape, not a generic `search()`.
 - **Daecore Console** — localhost FastAPI + React UI. 3D graph visualization of the corpus, recent activations as the agent retrieves, drag-to-pin layout, UMAP-3D embedding-space toggle, and read-only operational stats. Launch with `daecore console`.
 - **Latency layer** — vocabulary preflight short-circuits short queries with no corpus-term overlap (saves the full ~100-250ms pipeline); reranker early-exit skips the cross-encoder when no candidate has reasonable dense affinity. Both fail open.
@@ -57,7 +57,7 @@ Long-running coding sessions accumulate hard-won knowledge: bug post-mortems, ar
 Daecore indexes that markdown corpus, exposes it to your agent through MCP
 tool calls, and applies observed source-file changes while the default-on live
 watcher is healthy. The explicit `daecore refresh` command remains the
-reconciliation and rebuild escape hatch, and `daecore doctor` reports watcher
+synchronization and rebuild escape hatch, and `daecore doctor` reports watcher
 health. Drop-in via `.mcp.json`; no cloud, no API keys, no recurring cost at
 query time.
 
@@ -264,7 +264,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore report stats` | Index health snapshot |
 | `daecore report ingestion [--workspace ID] [--path PATH] [--json]` | Verify the current generation's stored ingestion report and inspect filtered discovery, admission, and parser evidence |
 | `daecore report near-dup-shadow [--events N]` | Content-free report over the near-duplicate shadow capture sink: gate decision counts, cosine distribution, producer stratification |
-| `daecore doctor` | Run health checks, including install/runtime, filesystem, MCP, index, and memory-store state; exits 1 on any FAIL |
+| `daecore doctor` | Run a findings-first health check over install/runtime, filesystem, MCP, index, and memory-store state; exits 1 on a blocking issue or required activation |
 | `daecore uninstall [--yes] [--purge --confirm-purge PURGE]` | Remove host wiring and the system while preserving the encrypted memory bundle; purge requires typed intent |
 | `daecore console` | Launch Daecore Console (localhost FastAPI + React UI) |
 | `daecore report explain QUERY` | Show retrieval provenance and the evidence contract for each hit |

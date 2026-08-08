@@ -90,6 +90,7 @@ def test_process_spawn_site_census_is_exact() -> None:
         'src/daecore/cli/relocate_commands/move.py::restart_daemon',
         'src/daecore/cli/ui_commands.py::_spawn_vite_dev_server',
         'src/daecore/eval/shadow_replay/fixture_store.py::RealDaemonFixtureStore.ensure_initialized',
+        'src/daecore/inference/rerank_worker_protocol.py::RerankWorkerClient.__init__',
         'src/daecore/operations/host_align.py::_probe_daemon_restart',
         'src/daecore/scripts/mcp_launcher.py::_spawn_daemon_detached',
         'src/daecore/scripts/mcp_relay.py::_maybe_spawn_daemon',
@@ -223,3 +224,14 @@ def test_real_daemon_harnesses_route_through_authoritative_serve_gate() -> None:
 def test_non_daemon_process_spawn_is_explicitly_classified() -> None:
     ui = _function_source('src/daecore/cli/ui_commands.py', '_spawn_vite_dev_server')
     assert "[pnpm, 'dev']" in ui
+
+    # The reranker worker is an inference child, not a daemon spawn: it talks
+    # only over its own piped stdio, its argv is validated as a plain list,
+    # and it receives no ports or lifecycle authority.
+    worker = _function_source(
+        'src/daecore/inference/rerank_worker_protocol.py',
+        'RerankWorkerClient.__init__',
+    )
+    assert 'stdin=subprocess.PIPE' in worker
+    assert 'stdout=subprocess.PIPE' in worker
+    assert 'list(argv)' in worker

@@ -32,7 +32,7 @@ def cmd_maintenance_status(args) -> int:
         })
         return exit_codes.DRIFT if status.recovery_required else exit_codes.OK
 
-    term.header("daecore maintenance status", stream=sys.stdout)
+    term.header("Maintenance status", stream=sys.stdout)
     rows = [
         ("state", "active" if status.active else "open"),
         ("integrity", status.integrity),
@@ -154,7 +154,7 @@ def cmd_maintenance_recover(args) -> int:
     if as_json:
         data.emit_json(payload)
     else:
-        term.header("daecore maintenance recover", stream=sys.stdout)
+        term.header("Maintenance recovery", stream=sys.stdout)
         term.panel("recovery decision", [
             ("operation", decision.operation_type),
             ("disposition", payload["disposition"] or payload["kind"]),

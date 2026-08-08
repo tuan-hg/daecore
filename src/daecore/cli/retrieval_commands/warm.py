@@ -66,19 +66,19 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
     lifecycle = (
         nullcontext(None)
         if connected
-        else term.lifecycle('daecore runtime warm', stream=sys.stdout)
+        else term.lifecycle('Model preparation', stream=sys.stdout)
     )
     with lifecycle as flow:
         if flow is not None:
             flow.stage(
                 'resolved',
-                'Resolve model bundles',
-                detail='embedder + reranker + comprehension classifier',
+                'Resolving model bundles',
+                detail=f'{embedder} · {reranker} · comprehension classifier',
             )
             flow.stage(
                 'preflight',
-                'Validate model allowlist and cache',
-                detail='download only missing approved bundles',
+                'Validating model allowlist and cache',
+                detail='downloading only missing approved bundles',
             )
         t0 = time.perf_counter()
         reranker_available = True
@@ -90,7 +90,7 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
             term.step('skip', 'reranker', detail=f'{reranker} (cached)', stream=sys.stdout)
         else:
             if flow is not None:
-                flow.stage('apply', 'Warm embedder bundle', detail=str(embedder))
+                flow.stage('apply', 'Warming embedder bundle', detail=str(embedder))
             with term.task('embedder', stream=sys.stdout) as t:
                 try:
                     warm_embedder(embedder)
@@ -105,7 +105,7 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
                         )
                     return exit_codes.FAILED
             if flow is not None:
-                flow.stage('apply', 'Warm reranker bundle', detail=str(reranker))
+                flow.stage('apply', 'Warming reranker bundle', detail=str(reranker))
             with term.task('reranker', stream=sys.stdout) as t:
                 try:
                     warm_reranker(reranker)
@@ -147,7 +147,7 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
             if flow is not None:
                 flow.stage(
                     'apply',
-                    'Warm classifier bundle',
+                    'Warming classifier bundle',
                     detail='comprehension-classifier',
                 )
             with term.task('classifier', stream=sys.stdout) as t:
@@ -159,7 +159,7 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
                     term.fix_hint('daecore runtime warm', stream=sys.stdout)
         elapsed = term._fmt_secs(time.perf_counter() - t0)
         if flow is not None:
-            flow.stage('verify', 'Verify warmed bundles', detail='cache receipts current')
+            flow.stage('verify', 'Verifying warmed bundles', detail='cache receipts current')
             detail = (
                 f'models cached in {elapsed}'
                 if emb_rer_warm or reranker_available

@@ -13,6 +13,7 @@ must work without `tomlkit`).
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import tempfile
@@ -30,6 +31,8 @@ REGISTRY_VERSION = 1
 _ACTIVE_WORKSPACE_WRITE_LOCK = threading.Lock()
 _REGISTRY_LOCK_TIMEOUT_SECONDS = 10.0
 _REGISTRY_LOCK_POLL_SECONDS = 0.01
+_LOAD_MEMO_LOCK = threading.Lock()
+_LOAD_MEMO: dict = {"identity": None, "registry": None}
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,13 @@ class WorkspaceEntry:
     # 'toml' = the repo ships a daecore.toml; 'autodetect' = inferred.
     sources_origin: str = "autodetect"
     added_at: str = ""
+    # Registry-authoritative availability toggle. A disabled workspace behaves
+    # as though it is not registered: no recall evidence, no watcher delivery,
+    # no `refresh --all` membership, hooks stay silent (via the mirror file the
+    # lifecycle verbs maintain in the workspace root). Deliberately EXCLUDED
+    # from signature(): toggling availability is not a membership change and
+    # must not invalidate index or config identity.
+    disabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,6 +112,14 @@ class Registry:
     def roots(self) -> tuple[Path, ...]:
         """Resolved registered root paths (containment checks consult these)."""
         return tuple(Path(p.root_path) for p in self.workspaces)
+
+    def enabled_workspaces(self) -> tuple[WorkspaceEntry, ...]:
+        """Registered workspaces that are not disabled — the membership every
+        indexing, watching, and recall surface operates over."""
+        return tuple(p for p in self.workspaces if not p.disabled)
+
+    def disabled_workspaces(self) -> tuple[WorkspaceEntry, ...]:
+        return tuple(p for p in self.workspaces if p.disabled)
 
     def signature(self) -> str:
         """Stable hash of registry membership (workspace ids + roots + origins).
@@ -210,12 +228,45 @@ def load_registry() -> Registry:
                 git_remote=(str(raw["git_remote"]) if raw.get("git_remote") else None),
                 sources_origin=str(raw.get("sources_origin") or "autodetect"),
                 added_at=str(raw.get("added_at") or ""),
+                disabled=bool(raw.get("disabled", False)),
             )
         )
     return Registry(
         workspaces=tuple(workspaces),
         registry_version=int(data.get("registry_version", REGISTRY_VERSION)),
     )
+
+
+def load_registry_cached() -> Registry:
+    """Stat-guarded `load_registry` for per-request hot paths.
+
+    Recall's workspace selection consults the registry on every request; a
+    fresh file read plus TOML parse per recall is avoidable I/O on the
+    server's hottest path. The memo re-reads only when the file's
+    (mtime_ns, size) identity changes — writers publish atomically through
+    `_save_registry_unlocked`, so a flipped identity is exactly a new
+    registry. A missing or unstattable file bypasses the memo entirely so
+    absence and corruption keep `load_registry`'s exact semantics.
+    """
+    path = registry_path()
+    try:
+        st = path.stat()
+        identity: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        identity = None
+    if identity is not None:
+        with _LOAD_MEMO_LOCK:
+            if (
+                identity == _LOAD_MEMO["identity"]
+                and _LOAD_MEMO["registry"] is not None
+            ):
+                return _LOAD_MEMO["registry"]
+    registry = load_registry()
+    if identity is not None:
+        with _LOAD_MEMO_LOCK:
+            _LOAD_MEMO["identity"] = identity
+            _LOAD_MEMO["registry"] = registry
+    return registry
 
 
 def _save_registry_unlocked(registry: Registry) -> Path:
@@ -273,6 +324,11 @@ def register_workspace(
                     'workspace registry changed after action-plan resolution; '
                     'refusing to overwrite concurrent operator state'
                 )
+            existing = current.get(entry.workspace_id)
+            if existing is not None and existing.disabled and not entry.disabled:
+                # Re-absorbing a disabled workspace must not silently re-enable
+                # it: `daecore enable <workspace>` is the only way back.
+                entry = dataclasses.replace(entry, disabled=True)
             kept = tuple(
                 p for p in current.workspaces
                 if p.workspace_id != entry.workspace_id
@@ -283,6 +339,41 @@ def register_workspace(
             )
             _save_registry_unlocked(updated)
     return updated
+
+
+def set_workspace_disabled(workspace_id: str, disabled: bool) -> WorkspaceEntry:
+    """Flip one registered workspace's availability and persist the registry.
+
+    Returns the updated entry. Raises ValueError for an unknown workspace id.
+    The flag is outside `Registry.signature()`, so the toggle never reads as a
+    membership change to index or config identity.
+    """
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        with _registry_writer_lock():
+            current = load_registry()
+            existing = current.get(workspace_id)
+            if existing is None:
+                raise ValueError(
+                    f'workspace {workspace_id!r} is not registered'
+                )
+            updated_entry = dataclasses.replace(existing, disabled=disabled)
+            updated = Registry(
+                workspaces=tuple(
+                    updated_entry if p.workspace_id == workspace_id else p
+                    for p in current.workspaces
+                ),
+                registry_version=current.registry_version,
+            )
+            _save_registry_unlocked(updated)
+    return updated_entry
 
 
 def active_workspace_path() -> Path:
@@ -451,6 +542,8 @@ def _emit_registry(registry: Registry) -> str:
         lines.append(f"sources_origin = {_toml_str(p.sources_origin)}")
         if p.added_at:
             lines.append(f"added_at = {_toml_str(p.added_at)}")
+        if p.disabled:
+            lines.append("disabled = true")
         lines.append("")
     return "\n".join(lines)
 
@@ -459,7 +552,9 @@ __all__ = [
     "WorkspaceEntry",
     "Registry",
     "REGISTRY_VERSION",
+    "set_workspace_disabled",
     "load_registry",
+    "load_registry_cached",
     "register_workspace",
     "registry_exists",
     "registry_path",

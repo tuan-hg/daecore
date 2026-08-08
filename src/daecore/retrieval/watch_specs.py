@@ -1,16 +1,13 @@
-"""Shared derivation of file-system watch targets from source configuration.
+"""Build-capture derivation of file-system change targets.
 
-The daemon file-watcher and the index build must never disagree about which
-directories back the configured ``[[sources]]``. This module is the single
-source of truth for that mapping: given resolved workspace configs, it returns
-the ``(directory, recursive)`` watch targets implied by each source's ``path``
-and ``path_glob``.
+The full-index build uses precise source targets to detect edits during a
+candidate build. The long-running daemon deliberately watches one recursive
+root per workspace and filters events through current admission policy; sharing
+this fine-grained list there would create one watchdog emitter per source.
 
 Scope boundary: this derivation is deliberately narrow. It does NOT consult the
 workspace registry, discover consented native-memory sources, or filter targets
-by on-disk existence. Those impure concerns belong to the daemon watcher, which
-composes this pure core with its own resolution. Keeping them out here is what
-lets the build reuse the exact same derivation.
+by on-disk existence.
 """
 from __future__ import annotations
 

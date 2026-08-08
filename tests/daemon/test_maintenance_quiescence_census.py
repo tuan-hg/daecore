@@ -7,6 +7,7 @@ census covers autonomous work that can outlive a request or start without one.
 from __future__ import annotations
 
 import inspect
+import re
 from pathlib import Path
 
 from daecore.server import lifecycle
@@ -15,42 +16,52 @@ ROOT = Path(__file__).resolve().parents[2]
 
 _MUTATION_UNITS = {
     # A directory key spans every module in the package: the loops live in
-    # services.py, but the exactly-one contract must also catch a duplicate
+    # services.py, but the name-set contract must also catch a stray
     # registration added in a sibling module.
     "src/daecore/cli/daemon_commands": {
-        'background_mutation_unit("daemon-scheduler")',
-        'background_mutation_unit("package-convergence")',
-        'background_mutation_unit("archon-reconcilers")',
-        'background_mutation_unit("archon-bus-drain")',
+        "daemon-scheduler",
+        "package-convergence",
+        "archon-reconcilers",
+        "archon-bus-drain",
     },
     "src/daecore/server/lifecycle.py": {
-        'background_mutation_unit("automatic-index-build")',
+        "automatic-index-build",
     },
     "src/daecore/server/tool_runtime.py": {
-        'background_mutation_unit("due-forget-sweep")',
-        'background_mutation_unit("mcp-tool-execution")',
+        "due-forget-sweep",
+        "mcp-tool-execution",
     },
     "src/daecore/server/transport.py": {
-        'background_mutation_unit("due-forget-sweep")',
+        "due-forget-sweep",
+        "memory-store-initialize",
     },
     "src/daecore/server/watcher.py": {
-        'background_mutation_unit("live-reindex-watcher")',
-        'background_mutation_unit("native-memory-sync")',
+        "live-reindex-watcher",
+        "native-memory-sync",
     },
     "src/daecore/store/outbox.py": {
-        'background_mutation_unit("projection-outbox")',
+        "projection-outbox",
     },
 }
 
+_UNIT_CALL = re.compile(r"background_mutation_unit\(\s*['\"]([a-z\-]+)['\"]")
+
 
 def test_every_autonomous_mutation_lane_has_one_named_quiescence_unit():
-    for relative_path, required_calls in _MUTATION_UNITS.items():
+    # One NAMED unit per lane, entered from however many admission sites the
+    # lane's architecture needs (the bounded change queues enter the same unit
+    # from the per-path apply and the scope recovery). The set contract still
+    # catches an unregistered lane name and a lane losing its unit entirely.
+    for relative_path, required_names in _MUTATION_UNITS.items():
         target = ROOT / relative_path
         files = sorted(target.rglob("*.py")) if target.is_dir() else [target]
         assert files, f"{relative_path} matched no source files"
         source = "".join(path.read_text(encoding="utf-8") for path in files)
-        for call in required_calls:
-            assert source.count(call) == 1, f"{relative_path} must contain exactly one {call}"
+        found = set(_UNIT_CALL.findall(source))
+        assert found == required_names, (
+            f"{relative_path} quiescence-unit names drifted: "
+            f"found {sorted(found)}, expected {sorted(required_names)}"
+        )
 
 
 def test_both_automatic_index_build_workers_use_the_guarded_runner():

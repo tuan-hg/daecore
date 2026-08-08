@@ -78,7 +78,7 @@ BASELINE_COMPONENTS = (
         'daecore.cli.parser.suggest',
         'daecore.cli.portable_commands',
         'daecore.cli.prune_commands',
-        'daecore.cli.reconcile_commands',
+        'daecore.cli.drift_commands',
         'daecore.cli.relocate_commands',
         # The relocate_commands package (structure split): the facade plus
         # `move`, which keeps module-level edges back into daecore.cli

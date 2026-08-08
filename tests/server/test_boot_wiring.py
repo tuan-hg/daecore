@@ -17,6 +17,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import pytest
+
 from tests._server_test_helpers import _stub_deps
 
 _stub_deps()
@@ -130,6 +132,24 @@ class BackgroundBootWiring(unittest.TestCase):
             port=8123,
         )
 
+    def test_http_always_stops_watcher_services_when_transport_unwinds(self):
+        """A clean return or transport failure cannot leave watchdog threads alive."""
+        from daecore.server import transport
+
+        mcp = SimpleNamespace(run=Mock(side_effect=RuntimeError('transport stopped')))
+        module = SimpleNamespace(mcp=mcp)
+        with (
+            patch.object(transport, '_server_mod', return_value=module),
+            patch.object(transport, '_register_idle_tracking_once'),
+            patch.object(transport, '_register_admin_routes_once'),
+            patch.object(transport, '_common_boot'),
+            patch('daecore.server.watcher._stop_file_watchers') as stop_watchers,
+            pytest.raises(RuntimeError, match='transport stopped'),
+        ):
+            transport.run_http()
+
+        stop_watchers.assert_called_once_with()
+
 
 class NativeSyncIsNotNestedInTheWatcher(unittest.TestCase):
     def test_start_file_watcher_does_not_boot_native_memory_sync(self):
@@ -145,6 +165,38 @@ class NativeSyncIsNotNestedInTheWatcher(unittest.TestCase):
         own = inspect.getsource(watcher._start_native_memory_sync)
         self.assertIn('_sync_native_memory_on_startup', own)
         self.assertIn('_start_periodic_native_memory_sync', own)
+        self.assertIn('_start_native_memory_watcher', own)
+
+    def test_native_sync_boots_its_own_observer(self):
+        from daecore.server import watcher
+
+        config = SimpleNamespace()
+        with (
+            patch.object(watcher, '_get_config', return_value=config),
+            patch.object(watcher, '_sync_native_memory_on_startup') as startup,
+            patch.object(watcher, '_start_periodic_native_memory_sync') as periodic,
+            patch.object(watcher, '_start_native_memory_watcher') as native_watcher,
+            patch.object(watcher._state._lifecycle_stopping, 'is_set', return_value=False),
+        ):
+            watcher._start_native_memory_sync()
+
+        startup.assert_called_once_with(config)
+        periodic.assert_called_once_with(config)
+        native_watcher.assert_called_once_with(config)
+
+    def test_native_observer_respects_live_reindex_disabled(self):
+        from daecore.server import watcher
+
+        config = SimpleNamespace(
+            live_reindex=SimpleNamespace(enabled=False),
+        )
+        with (
+            patch.object(watcher, '_resolve_native_watch_specs') as resolve,
+            patch.object(watcher._state._lifecycle_stopping, 'is_set', return_value=False),
+        ):
+            watcher._start_native_memory_watcher(config)
+
+        resolve.assert_not_called()
 
 
 def test_observer_start_oserror_records_lifecycle_failure(
@@ -179,6 +231,7 @@ def test_observer_start_oserror_records_lifecycle_failure(
     monkeypatch.setattr(watcher, '_make_watcher_handler', lambda: object())
     monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
     monkeypatch.setattr(watcher._state, '_watcher_started', False)
+    watcher._state._lifecycle_stopping.clear()
 
     watcher._start_file_watcher()
 
@@ -237,6 +290,7 @@ def test_partial_watch_scheduling_records_requested_coverage(
     monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
     monkeypatch.setattr(watcher.threading, 'Thread', _Thread)
     monkeypatch.setattr(watcher._state, '_watcher_started', False)
+    watcher._state._lifecycle_stopping.clear()
 
     watcher._start_file_watcher()
 
@@ -256,6 +310,7 @@ def test_watcher_supervisor_failure_is_bound_to_this_daemon(monkeypatch):
     events: list[dict] = []
     monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
     monkeypatch.setattr(watcher._state, '_watcher_started', True)
+    watcher._state._lifecycle_stopping.clear()
 
     watcher._watcher_supervisor(_DeadObserver())
 

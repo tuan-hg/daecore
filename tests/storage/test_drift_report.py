@@ -23,6 +23,14 @@ _ALL_COLUMNS = tuple(
     (name, _COLUMN_TYPES.get(name, 'TEXT'))
     for name in storage.CHUNK_COLUMNS
 )
+_PARENT_GEOMETRY_COLUMNS = frozenset({
+    'geometry_version',
+    'parent_id',
+    'parent_qrel_target_id',
+    'parent_content_hash',
+    'passage_ordinal',
+    'passage_count',
+})
 
 
 class CheckVersionDriftTests(unittest.TestCase):
@@ -37,6 +45,7 @@ class CheckVersionDriftTests(unittest.TestCase):
     # to simulate a partial current-token layout.
 
     def _build(self, *, version=None, with_vec=True, with_fts=True,
+               with_parents=True, with_geometry_meta=True,
                embedder_dim=str(_DIM), embedder_model=_MODEL, omit_columns=(),
                extra_columns=()):
         version = str(storage.SCHEMA_VERSION) if version is None else version
@@ -47,7 +56,8 @@ class CheckVersionDriftTests(unittest.TestCase):
             CREATE TABLE chunks ({col_defs});
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
-        self.conn.execute(f'CREATE TABLE chunk_parents ({col_defs})')
+        if with_parents:
+            self.conn.execute(f'CREATE TABLE chunk_parents ({col_defs})')
         if with_vec:
             self.conn.execute(
                 'CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB)'
@@ -61,7 +71,8 @@ class CheckVersionDriftTests(unittest.TestCase):
             storage.set_meta(self.conn, 'embedder_dim', embedder_dim)
         if embedder_model is not None:
             storage.set_meta(self.conn, 'embedder_model', embedder_model)
-        stamp_geometry_meta(self.conn, character_geometry())
+        if with_geometry_meta:
+            stamp_geometry_meta(self.conn, character_geometry())
         self.conn.commit()
 
     def _report(self):
@@ -90,6 +101,23 @@ class CheckVersionDriftTests(unittest.TestCase):
         self.assertFalse(r.dense_usable or r.bm25_usable)
         self.assertTrue(r.refuse)
         self.assertFalse(r.degraded)
+
+    def test_pre_geometry_schema_version_refuses_both_lanes(self):
+        # Schemas predating parent/passage geometry (14-16) get no read lane:
+        # only the current layout serves; `refresh --all` is the sole recovery.
+        self._build(
+            version='14',
+            omit_columns=_PARENT_GEOMETRY_COLUMNS,
+            with_parents=False,
+            with_geometry_meta=False,
+        )
+
+        r = self._report()
+
+        self.assertEqual((r.kind, r.severity), ('schema-version', 'fail'))
+        self.assertTrue(r.refuse)
+        self.assertFalse(r.dense_usable or r.bm25_usable)
+        self.assertIn('refresh --all', r.message)
 
     def test_partial_schema_current_version_refuses(self):
         self._build(omit_columns=('source_path',))

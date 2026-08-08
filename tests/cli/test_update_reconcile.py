@@ -2,7 +2,7 @@
 the self-reconciling reconciliation behavior)."""
 from __future__ import annotations
 
-from daecore.cli.update_reconcile import RECONCILE_RULES, plan_reconciliations
+from daecore.cli.drift_planner import RECONCILE_RULES, plan_reconciliations
 from daecore.storage.schema import SCHEMA_VERSION
 
 CURRENT_SCHEMA = str(SCHEMA_VERSION)

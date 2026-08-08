@@ -16,7 +16,7 @@ _OWNED_MODULES = (
     "runtime_commands.py",
     "setup_commands.py",
     "update_commands.py",
-    "reconcile_commands.py",
+    "drift_commands.py",
     "ui_commands.py",
 )
 

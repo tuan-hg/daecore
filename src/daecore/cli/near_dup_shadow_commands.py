@@ -84,7 +84,7 @@ def cmd_report_near_dup_shadow(args) -> int:
     rows, unreadable = near_dup_shadow.read_content_free_events()
     stats = _aggregate(rows)
 
-    term.header('daecore report near-dup-shadow', str(path), stream=sys.stdout)
+    term.header('Near-duplicate shadow report', str(path), stream=sys.stdout)
     term.panel(
         'capture',
         _capture_rows(

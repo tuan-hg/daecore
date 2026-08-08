@@ -87,7 +87,7 @@ def _write_explicit_output(path: Path, text: str, *, verb: str) -> int:
         )
         term.fix_hint(f'daecore memory {verb} --help', stream=sys.stderr)
         return exit_codes.FAILED
-    term.header(f'daecore memory {verb}', stream=sys.stdout)
+    term.header(f'Memory {verb.replace("-", " ")}', stream=sys.stdout)
     term.summary(f'wrote {path}', stream=sys.stdout)
     return exit_codes.OK
 

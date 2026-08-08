@@ -1,6 +1,7 @@
 """Bounded, transactional vector stages for an unserved index candidate."""
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -19,6 +20,30 @@ class VectorStageMetrics:
     embedded: int = 0
     reused: int = 0
     bytes_copied: int = 0
+    reused_by_id: int = 0
+    reused_by_content: int = 0
+
+
+class BuildCancelled(KeyboardInterrupt):
+    """A cooperative build cancellation observed at a durable boundary."""
+
+
+# Below this many unresolved chunks, embedding them directly beats building
+# the content-digest reuse index, which reads and hashes every serving chunk.
+# The digest pass exists for bulk geometry migrations and renames, where the
+# unresolved count is large and the scan amortizes.
+_CONTENT_REUSE_MIN_REMAINING = 32
+# The scan's cost is O(serving), so the absolute floor alone is not enough:
+# 33 unresolved chunks against a million-row serving index must not trigger a
+# full corpus read+hash. Require the unresolved count to also be a meaningful
+# fraction of the serving corpus — the bulk-migration signature — before
+# paying the scan.
+_CONTENT_REUSE_SERVING_DIVISOR = 100
+
+
+def _content_digest(content: str) -> bytes:
+    """Compact lookup key only; callers must still compare the full text."""
+    return hashlib.sha256(content.encode("utf-8")).digest()
 
 
 def _now() -> str:
@@ -32,15 +57,43 @@ def reuse_serving_vectors(
     batch_size: int = 512,
     checkpoint_cadence=None,
 ) -> VectorStageMetrics:
-    """Copy compatible serving vectors into the candidate as packed bytes."""
+    """Copy vectors for exact IDs or byte-identical text without decoding.
+
+    The caller has already proved the full embedding semantic fingerprint is
+    identical.  IDs are the fast path.  A content-digest index handles safe
+    reuse across chunk-geometry migrations; every digest match is protected by
+    a full text comparison so a collision cannot copy the wrong vector.
+    """
     if batch_size < 1:
         raise ValueError("vector-copy batch size must be positive")
     copied = 0
     bytes_copied = 0
+    reused_by_id = 0
+    reused_by_content = 0
+
+    def _commit(inserts) -> int:
+        nonlocal copied, bytes_copied
+        if not inserts:
+            return 0
+        candidate.execute("BEGIN")
+        try:
+            storage.insert_vector_batch(candidate, inserts)
+            candidate.commit()
+        except BaseException:
+            candidate.rollback()
+            raise
+        if checkpoint_cadence is not None:
+            checkpoint_cadence.after_batch(candidate)
+        copied += len(inserts)
+        bytes_copied += sum(len(packed) for _, packed in inserts)
+        return len(inserts)
+
+    # Fast path for ordinary warm rebuilds.  Content is compared even when the
+    # stable identifier matches: an identifier is an index, not proof of bytes.
     last_rowid = 0
     while True:
         pending = candidate.execute(
-            "SELECT chunks.rowid, chunks.id FROM chunks "
+            "SELECT chunks.rowid, chunks.id, chunks.content FROM chunks "
             "LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
             "WHERE chunks.rowid > ? AND vec_chunks.rowid IS NULL "
             "AND chunks.memory_id IS NULL "
@@ -53,31 +106,164 @@ def reuse_serving_vectors(
         ids = [str(row[1]) for row in pending]
         placeholders = ",".join("?" for _ in ids)
         serving_rows = serving.execute(
-            "SELECT chunks.id, vec_chunks.embedding FROM chunks "
+            "SELECT chunks.id, chunks.content, vec_chunks.embedding FROM chunks "
             "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
-            f"WHERE chunks.id IN ({placeholders})",
+            f"WHERE chunks.memory_id IS NULL AND chunks.id IN ({placeholders})",
             ids,
         ).fetchall()
-        packed_by_id = {str(row[0]): bytes(row[1]) for row in serving_rows}
+        packed_by_id = {
+            str(row[0]): (str(row[1]), bytes(row[2])) for row in serving_rows
+        }
         inserts = [
-            (int(row[0]), packed_by_id[str(row[1])])
+            (int(row[0]), packed_by_id[str(row[1])][1])
             for row in pending
             if str(row[1]) in packed_by_id
+            and str(row[2]) == packed_by_id[str(row[1])][0]
         ]
-        if not inserts:
-            continue
-        candidate.execute("BEGIN")
-        try:
-            storage.insert_vector_batch(candidate, inserts)
-            candidate.commit()
-        except BaseException:
-            candidate.rollback()
-            raise
-        if checkpoint_cadence is not None:
-            checkpoint_cadence.after_batch(candidate)
-        copied += len(inserts)
-        bytes_copied += sum(len(packed) for _, packed in inserts)
-    return VectorStageMetrics(reused=copied, bytes_copied=bytes_copied)
+        reused_by_id += _commit(inserts)
+
+    remaining = int(
+        candidate.execute(
+            "SELECT COUNT(*) FROM chunks "
+            "LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+            "WHERE chunks.memory_id IS NULL AND vec_chunks.rowid IS NULL"
+        ).fetchone()[0]
+    )
+    # The content-digest pass below reads and SHA-256-hashes the ENTIRE
+    # serving corpus to find reuse for chunks the by-id pass missed. That
+    # pays off for bulk renames/moves (many unchanged contents under new
+    # identities) but not for an ordinary incremental edit, where the
+    # handful of genuinely new chunks are cheaper to embed than a full
+    # O(serving) rescan — so gate on BOTH an absolute floor and a fraction
+    # of the serving corpus the scan would have to pay for.
+    serving_count = int(
+        serving.execute(
+            "SELECT COUNT(*) FROM chunks "
+            "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+            "WHERE chunks.memory_id IS NULL"
+        ).fetchone()[0]
+    )
+    reuse_threshold = max(
+        _CONTENT_REUSE_MIN_REMAINING,
+        serving_count // _CONTENT_REUSE_SERVING_DIVISOR,
+    )
+    if remaining < reuse_threshold:
+        return VectorStageMetrics(
+            reused=copied,
+            bytes_copied=bytes_copied,
+            reused_by_id=reused_by_id,
+        )
+
+    lookup = "build_serving_vector_content"
+    candidate.execute(f"DROP TABLE IF EXISTS temp.{lookup}")
+    candidate.execute(
+        f"CREATE TEMP TABLE {lookup} ("
+        "content_sha256 BLOB NOT NULL, "
+        "chunk_rowid INTEGER PRIMARY KEY)"
+    )
+    candidate.execute(
+        f"CREATE INDEX temp.{lookup}_digest ON {lookup}(content_sha256)"
+    )
+    try:
+        # Keep only digest + rowid in the temporary index.  Full text and the
+        # packed vector are hydrated one candidate window at a time.
+        last_serving_rowid = 0
+        while True:
+            rows = serving.execute(
+                "SELECT chunks.rowid, chunks.content FROM chunks "
+                "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+                "WHERE chunks.rowid > ? AND chunks.memory_id IS NULL "
+                "ORDER BY chunks.rowid LIMIT ?",
+                (last_serving_rowid, batch_size),
+            ).fetchall()
+            if not rows:
+                break
+            last_serving_rowid = int(rows[-1][0])
+            candidate.executemany(
+                f"INSERT INTO temp.{lookup} (content_sha256, chunk_rowid) "
+                "VALUES (?, ?)",
+                [(_content_digest(str(row[1])), int(row[0])) for row in rows],
+            )
+        # The digest lookup is build-private state.  Commit it before vector
+        # windows begin so their explicit transactions never inherit an
+        # implicit TEMP-table transaction.
+        candidate.commit()
+
+        last_candidate_rowid = 0
+        while True:
+            pending = candidate.execute(
+                "SELECT chunks.rowid, chunks.content FROM chunks "
+                "LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+                "WHERE chunks.rowid > ? AND chunks.memory_id IS NULL "
+                "AND vec_chunks.rowid IS NULL "
+                "ORDER BY chunks.rowid LIMIT ?",
+                (last_candidate_rowid, batch_size),
+            ).fetchall()
+            if not pending:
+                break
+            last_candidate_rowid = int(pending[-1][0])
+            digests = list({_content_digest(str(row[1])) for row in pending})
+            placeholders = ",".join("?" for _ in digests)
+            # One representative serving row per digest: the row count (and
+            # the placeholder splice below) would otherwise scale with the
+            # serving corpus's content-duplication factor, not the window —
+            # enough duplicates of one digest and the rowid IN(...) exceeds
+            # SQLite's bound-variable limit and aborts the build. Safe
+            # because SHA-256 makes digest collisions unreachable and every
+            # insert is still guarded by the full-text comparison.
+            lookup_rows = candidate.execute(
+                f"SELECT content_sha256, MIN(chunk_rowid) FROM temp.{lookup} "
+                f"WHERE content_sha256 IN ({placeholders}) "
+                f"GROUP BY content_sha256",
+                digests,
+            ).fetchall()
+            serving_rowids = [int(row[1]) for row in lookup_rows]
+            if not serving_rowids:
+                continue
+            rowid_placeholders = ",".join("?" for _ in serving_rowids)
+            serving_rows = serving.execute(
+                "SELECT chunks.rowid, chunks.content, vec_chunks.embedding "
+                "FROM chunks JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+                f"WHERE chunks.rowid IN ({rowid_placeholders})",
+                serving_rowids,
+            ).fetchall()
+            digest_by_rowid = {
+                int(row[1]): bytes(row[0]) for row in lookup_rows
+            }
+            by_digest: dict[bytes, list[tuple[str, bytes]]] = {}
+            for row in serving_rows:
+                digest = digest_by_rowid.get(int(row[0]))
+                if digest is None:
+                    continue
+                by_digest.setdefault(digest, []).append(
+                    (str(row[1]), bytes(row[2]))
+                )
+            inserts = []
+            for rowid, content in pending:
+                text = str(content)
+                exact = next(
+                    (
+                        packed
+                        for serving_text, packed in by_digest.get(
+                            _content_digest(text), []
+                        )
+                        if serving_text == text
+                    ),
+                    None,
+                )
+                if exact is not None:
+                    inserts.append((int(rowid), exact))
+            reused_by_content += _commit(inserts)
+    finally:
+        candidate.execute(f"DROP TABLE IF EXISTS temp.{lookup}")
+        candidate.commit()
+
+    return VectorStageMetrics(
+        reused=copied,
+        bytes_copied=bytes_copied,
+        reused_by_id=reused_by_id,
+        reused_by_content=reused_by_content,
+    )
 
 
 _MISSING_VECTOR_ORDER_TABLE = "build_missing_vector_order"
@@ -160,6 +346,8 @@ def embed_missing_vectors(
     batch_size: int,
     checkpoint_cadence=None,
     governor=None,
+    on_progress=None,
+    cancel_requested=None,
 ) -> VectorStageMetrics:
     """Embed candidate misses in bounded, independently durable windows."""
     if batch_size < 1:
@@ -175,9 +363,13 @@ def embed_missing_vectors(
 
     embedded = 0
     pending_count = _prepare_missing_vector_order(candidate)
+    if on_progress is not None:
+        on_progress(0, pending_count)
     try:
         sequence = 0
         while sequence < pending_count:
+            if cancel_requested is not None and cancel_requested():
+                raise BuildCancelled("build cancelled; candidate remains resumable")
             effective_batch = batch_size
             if governor is not None:
                 effective_batch = max(
@@ -222,6 +414,10 @@ def embed_missing_vectors(
             if checkpoint_cadence is not None:
                 checkpoint_cadence.after_batch(candidate)
             embedded += len(window)
+            if on_progress is not None:
+                on_progress(embedded, pending_count)
+            if cancel_requested is not None and cancel_requested():
+                raise BuildCancelled("build cancelled; candidate remains resumable")
     finally:
         _drop_missing_vector_order(candidate)
 
@@ -258,6 +454,7 @@ def embed_missing_vectors(
 
 
 __all__ = [
+    "BuildCancelled",
     "VectorStageMetrics",
     "_hydrate_vector_window",
     "_ordered_missing_vectors",

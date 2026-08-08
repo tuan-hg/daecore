@@ -354,3 +354,34 @@ def test_orphaned_plaintext_index_sidecars_covers_bak_and_rebuild(tmp_path) -> N
     residues = orphaned_plaintext_index_sidecars(base, active=active)
 
     assert set(residues) == {bak_wal, rebuild_shm}
+
+
+def test_sidecars_with_a_verified_encrypted_parent_are_not_plaintext_residue(
+    tmp_path, monkeypatch,
+) -> None:
+    from daecore import storage
+    from daecore.storage.index_key import orphaned_plaintext_index_sidecars
+
+    home = tmp_path / 'home'
+    _install_key(monkeypatch, home, b'e' * 32)
+    base = home / 'index.db'
+    encrypted = home / 'index.db.gen-0001'
+    conn = storage.open_db(encrypted)
+    try:
+        conn.execute('CREATE TABLE proof(value TEXT)')
+        conn.execute("INSERT INTO proof VALUES ('ciphertext')")
+        conn.commit()
+    finally:
+        conn.close()
+    wal = Path(f'{encrypted}-wal')
+    shm = Path(f'{encrypted}-shm')
+    wal.write_bytes(b'encrypted runtime residue')
+    shm.write_bytes(b'wal-index metadata')
+
+    residues = orphaned_plaintext_index_sidecars(
+        base,
+        active=home / 'index.db.gen-0002',
+    )
+
+    assert wal not in residues
+    assert shm not in residues

@@ -265,7 +265,7 @@ def test_host_alignment_apply_has_one_connected_lifecycle_verdict(
 
     rendered = capsys.readouterr().out
     assert code == 0
-    assert rendered.count("lifecycle: daecore runtime hosts") == 1
+    assert rendered.count("lifecycle: Host configuration") == 1
     assert rendered.count("  Success! —") == 1
 
 

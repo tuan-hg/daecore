@@ -63,6 +63,21 @@ def test_background_unit_is_counted_until_it_exits() -> None:
     assert controller.wait_for_quiescence(timeout_sec=0.01) is True
 
 
+def test_user_disable_sentinel_refuses_new_background_mutation(
+    tmp_path, monkeypatch,
+) -> None:
+    """The durable kill switch must fence workers already inside the daemon."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "disabled").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+
+    with background_mutation_unit("live-reindex-watcher") as admitted:
+        assert admitted is False
+
+    assert get_quiescence_controller().snapshot().active_units == ()
+
+
 def test_durable_intent_blocks_new_background_units() -> None:
     _intent()
 

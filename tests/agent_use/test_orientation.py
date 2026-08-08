@@ -402,6 +402,44 @@ def test_exact_corpus_rehydration_uses_one_batched_query(monkeypatch) -> None:
     assert sum('FROM chunks' in query for query in queries) == 1
 
 
+def test_exact_corpus_rehydration_reads_known_legacy_geometry(monkeypatch) -> None:
+    import daecore.server as server
+    from daecore.server import search
+
+    raw = sqlite3.connect(':memory:')
+    raw.row_factory = sqlite3.Row
+    raw.execute(
+        'CREATE TABLE chunks ('
+        'id TEXT, source TEXT, source_path TEXT, content TEXT, '
+        'corpus_date TEXT, origin TEXT, origin_subtype TEXT, '
+        'memory_id TEXT, invalid_at TEXT, served_to TEXT)'
+    )
+    raw.execute(
+        'INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ('chunk-1', 'docs', 'one.md', 'legacy text', '2026-07-20',
+         'declared', None, None, None, None),
+    )
+    monkeypatch.setattr(
+        server,
+        '_get_searcher',
+        lambda: SimpleNamespace(
+            conn=raw,
+            parent_geometry_available=False,
+        ),
+    )
+    monkeypatch.setattr(server, '_get_config', lambda: object())
+    monkeypatch.setattr(search, '_workspace_rowids_for', lambda *_args: None)
+
+    items = search._orientation_items_for_refs(
+        (('corpus:chunk-1', 'chunk-1'),),
+        request_cwd='C:/projects/daecore',
+        workspace_ref='workspace-1',
+    )
+
+    assert len(items) == 1
+    assert items[0]['text'] == 'legacy text'
+
+
 def test_rehydrate_rejects_generation_flip_after_exact_reads(monkeypatch) -> None:
     from daecore.agent_use import orientation
     from daecore.server import search

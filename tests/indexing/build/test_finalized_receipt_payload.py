@@ -83,6 +83,13 @@ def _finalized_candidate(path: Path) -> tuple[str, int]:
         )
         complete_stage(
             conn,
+            stage="facets",
+            item_ids=corpus_membership(conn),
+            completed_at="2026-08-05T00:01:30Z",
+            ordered_unique=True,
+        )
+        complete_stage(
+            conn,
             stage="embed",
             item_ids=vector_membership(conn),
             completed_at="2026-08-05T00:02:00Z",

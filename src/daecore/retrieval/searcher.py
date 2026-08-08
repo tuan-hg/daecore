@@ -98,7 +98,8 @@ def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
     _profile_io.profile_write(line)
     if not envconf.get('DAECORE_PROFILE_RECALL'):
         return
-    print(line, file=sys.stderr)
+    from daecore.term import emit_line
+    emit_line(line, stream=sys.stderr)
 
 RRF_K_DEFAULT = 60  # Cormack 2009 — do not tune down without evidence.
 
@@ -460,6 +461,7 @@ class SemanticSearcher:
         self._reranker_init_attempted = False
         self._reranker_failed_at: float | None = None
         self._drift: storage.DriftReport | None = None
+        self._parent_geometry_available = False
         self._announce_drift = announce_drift
         self._dense_degradation: DenseDegradation | None = None
         self._dense_truncation_noted = False
@@ -483,6 +485,11 @@ class SemanticSearcher:
         return self._drift
 
     @property
+    def parent_geometry_available(self) -> bool:
+        """Whether this generation has the schema-17 parent passage contract."""
+        return bool(getattr(self, '_parent_geometry_available', True))
+
+    @property
     def dense_degradation(self) -> DenseDegradation | None:
         """The LAST query's dense-pool shortfall (None if it was complete).
 
@@ -501,6 +508,7 @@ class SemanticSearcher:
 
     def _load(self):
         self._drift = None
+        self._parent_geometry_available = False
         # Resolve a logical index path to its installed generation before the
         # existence gate: the bare path may not exist under a pointer layout,
         # and bailing here would leave conn=None silently for a valid index.
@@ -526,10 +534,18 @@ class SemanticSearcher:
             self.conn.close()
             self.conn = None
             raise storage.SchemaMismatchError(report.message)
+        chunk_columns = {
+            str(row[1]) for row in self.conn.execute("PRAGMA table_info(chunks)")
+        }
+        self._parent_geometry_available = (
+            storage.PARENT_GEOMETRY_COLUMNS.issubset(chunk_columns)
+            and storage._table_present(self.conn.cursor(), "chunk_parents")
+        )
         self._drift = report
         if report.degraded and self._announce_drift:
             # Loud like the reranker fallback — a degrade must never be silent.
-            print(f"daecore: index degraded — {report.message}", file=sys.stderr)
+            from daecore.term import emit_line
+            emit_line(f"daecore: index degraded — {report.message}", stream=sys.stderr)
 
     def reload(self):
         """Re-open after an out-of-process reindex."""
@@ -574,6 +590,7 @@ class SemanticSearcher:
             except Exception:
                 pass
             self.conn = None
+        self._parent_geometry_available = False
         self._vocab_cache = None
         self._rowids_cache: dict[str, set[int]] = {}
         self._facet_rowids_cache: dict[tuple, set[int]] = {}
@@ -1540,6 +1557,12 @@ class SemanticSearcher:
 
         if limit < 1 or not rowids:
             return []
+        # getattr, not direct access: search-path helpers must stay usable on
+        # partially constructed searchers (fixtures build them via __new__),
+        # and an unset flag means "assume geometry" — the parent lookup below
+        # already tolerates a schema without geometry columns.
+        if not getattr(self, '_parent_geometry_available', True):
+            return list(rowids[:limit])
         conn = getattr(self, "conn", None)
         if conn is None or not callable(getattr(conn, "execute", None)):
             return list(rowids[:limit])

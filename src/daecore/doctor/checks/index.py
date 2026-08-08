@@ -123,6 +123,17 @@ def _check_ingestion_report(config) -> DoctorFinding:
             f'open_db failed: {exc}',
         )
     try:
+        # A non-current schema is already a FAIL with its own remediation (the
+        # schema check); reading generation tables under it would only leak a
+        # raw OperationalError as a second FAIL for the same root cause.
+        stored_schema = storage.get_meta(conn, 'schema_version')
+        if stored_schema is not None and str(stored_schema) != str(storage.SCHEMA_VERSION):
+            return DoctorFinding(
+                'ingestion-report',
+                'SKIP',
+                f'blocked by non-current schema v{stored_schema} (see the '
+                'schema check); `daecore refresh` rebuilds report evidence',
+            )
         summaries = storage.read_ingestion_report_summaries(conn)
         if not summaries:
             return DoctorFinding(
@@ -243,11 +254,19 @@ def _check_embed_geometry(config) -> DoctorFinding:
     except Exception as e:  # noqa: BLE001 — doctor reports, never crashes
         return DoctorFinding('embed-geometry', 'SKIP', f'open_db failed: {e}')
     try:
+        stored_schema = storage.get_meta(conn, 'schema_version')
         stored_hash = storage.get_meta(conn, 'config_hash')
     except Exception as e:  # noqa: BLE001 — doctor reports, never crashes
         return DoctorFinding('embed-geometry', 'SKIP', f'config_hash read failed: {e}')
     finally:
         conn.close()
+    if stored_schema != str(storage.SCHEMA_VERSION):
+        return DoctorFinding(
+            'embed-geometry', 'SKIP',
+            f'blocked by schema migration ({stored_schema or "missing"} → '
+            f'{storage.SCHEMA_VERSION}); `daecore refresh --all` owns the '
+            'rebuild',
+        )
     # A falsy stored hash is a legacy/degenerate index (pre-config_hash, or a
     # global build with no registered workspace). Not this check's job — the
     # `schema`/`index` checks own that surface, so stay quiet here.
@@ -277,12 +296,10 @@ def _check_embed_geometry(config) -> DoctorFinding:
     return DoctorFinding(
         'embed-geometry', 'WARN',
         f'index config signature is stale (built under {stored_hash}, current is '
-        f'{expected}); if the dense sequence budget changed, `daecore refresh '
-        f'--reembed-only` is the fastest fix — it re-embeds every chunk at '
-        f'{budget} tokens without re-walking the corpus. A plain `daecore refresh` '
-        f'also re-embeds on geometry drift, but re-walks/parses/classifies first, '
-        f'so it is heavier. For a non-geometry source/config change, a plain '
-        f'`daecore refresh` is sufficient.',
+        f'{expected}). For a dense-budget-only change, run `daecore refresh '
+        f'--reembed-only` ({budget} tokens). For source or other index-config '
+        f'changes, run `daecore refresh'
+        f'{" --all" if getattr(config, "is_global", False) else ""}`.',
     )
 
 
@@ -351,7 +368,7 @@ def _declared_workspace_configs() -> list[tuple[str | None, str | None, object]]
         reg = load_registry()
     except Exception:  # noqa: BLE001 — the workspace-registry check owns this
         return out
-    for entry in reg.workspaces:
+    for entry in reg.enabled_workspaces():
         toml_path = Path(entry.root_path) / 'daecore.toml'
         if not toml_path.is_file():
             continue
@@ -739,6 +756,12 @@ def _check_discovery_cascade_notice(config) -> DoctorFinding:
     by the ``index`` / ``schema`` / ``source-quality`` checks, so this one
     degrades to SKIP rather than duplicate that signal as a second FAIL.
     """
+    if getattr(config, 'config_path', None) is None:
+        return DoctorFinding(
+            'discovery-cascade-notice', 'SKIP',
+            'workspace uses convention discovery; there is no operator-declared '
+            '[[sources]] boundary to compare',
+        )
     if not config.sources:
         return DoctorFinding('discovery-cascade-notice', 'SKIP', 'no [[sources]] declared')
     if getattr(config.discovery, 'cascade_explicit', False):

@@ -129,10 +129,19 @@ class _Harness:
         # `_reconcile_pending` walks `_package_fingerprints(RECONCILE_RULES)`,
         # which can reach a classifier/embedder probe. Mocked False so this
         # suite never risks a model load (matches conftest's anti-model-load
-        # stance); `_run` is separately mocked so the reconcile subprocess
-        # itself never fires regardless.
+        # stance). The post-install detection probe is likewise mocked (the
+        # fake new exe cannot answer `reconcile --json`); its invocations are
+        # recorded so ordering/exe assertions still hold.
         self._stack.enter_context(mock.patch.object(
             up, '_reconcile_pending', return_value=False))
+        self.reconcile_probes: list[tuple] = []
+
+        def _record_probe(new_exe, config, cwd):
+            self.reconcile_probes.append((new_exe, config, cwd))
+            return []
+
+        self._stack.enter_context(mock.patch.object(
+            up, '_remaining_reconcile_rules', side_effect=_record_probe))
         self._stack.enter_context(mock.patch.object(
             up.Path, 'cwd', return_value=self.workspace))
         return self
@@ -143,7 +152,7 @@ class _Harness:
 
     def update(self, **kw) -> int:
         base = dict(
-            source=str(self.source), check=False, no_reconcile=False,
+            source=str(self.source), check=False,
             no_restart=True, full=False, skip_warm=False,
             config=None, project_root=None, enable=False, disable=False,
         )
@@ -161,18 +170,18 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             self.assertIsNotNone(target)
             self.assertEqual(target.name, 'daecore-9.9.9+srcabcd1234')
 
-            warm_idx = next(i for i, c in enumerate(h.calls) if c[-1] == 'warm')
-            reconcile_idx = next(i for i, c in enumerate(h.calls) if c[-1] == 'reconcile')
-            self.assertLess(warm_idx, reconcile_idx, h.calls)
-
+            self.assertTrue(any(c[-1] == 'warm' for c in h.calls), h.calls)
+            # Decoupled: no reconcile subprocess ever spawns; only the
+            # plan-only detection probe runs, and through the NEW exe so the
+            # hint reflects the installed code's fingerprints.
+            self.assertFalse(any(c[-1] == 'reconcile' for c in h.calls), h.calls)
             new_exe = str(up._exe(target, 'daecore'))
             setup_call = next(
                 c for c in h.calls
                 if c[-4:] == ['setup', '--refresh-templates', '--yes', '--force']
             )
-            reconcile_call = next(c for c in h.calls if c[-1] == 'reconcile')
             self.assertEqual(setup_call[0], new_exe)
-            self.assertEqual(reconcile_call[0], new_exe)
+            self.assertEqual([p[0] for p in h.reconcile_probes], [new_exe])
 
     def test_second_update_records_rollback_and_leaves_first_runtime_untouched(self):
         with _Harness() as h:

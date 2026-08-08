@@ -53,11 +53,12 @@ def _make_index(tmp_path, rows, *, with_memory_row=False):
     return db
 
 
-def _cfg(db, *names, cascade_explicit=False):
+def _cfg(db, *names, cascade_explicit=False, convention_only=False):
     src = lambda n: type("Src", (), {"name": n})()  # noqa: E731
     discovery = type("Discovery", (), {"cascade_explicit": cascade_explicit})()
     return type("Cfg", (), {
         "index_path": str(db),
+        "config_path": None if convention_only else db.parent / "daecore.toml",
         "sources": [src(n) for n in names],
         "discovery": discovery,
     })()
@@ -72,6 +73,28 @@ def test_no_sources_declared_skips(tmp_path):
     f = checks._check_discovery_cascade_notice(_cfg(db))
     assert f.status == "SKIP"
     assert "no [[sources]] declared" in f.message
+
+
+def test_convention_only_workspace_has_no_declared_boundary_to_broaden(tmp_path):
+    """Packaged defaults are not operator-declared ``[[sources]]``.
+
+    A toml-less workspace uses convention discovery as its source plan, so a
+    comparison against the packaged fallback source would falsely tell the
+    operator that Daecore broadened a boundary they never declared.
+    """
+    from daecore.doctor import checks
+
+    db = _make_index(tmp_path, [
+        ("top_level_md", "README.md"),
+        ("docs", "docs/guide.md"),
+    ])
+    f = checks._check_discovery_cascade_notice(
+        _cfg(db, "top_level_md", convention_only=True)
+    )
+
+    assert f.status == "SKIP"
+    assert "convention discovery" in f.message
+    assert "beyond your declared" not in f.message
 
 
 def test_no_index_skips(tmp_path):

@@ -180,10 +180,17 @@ def test_lifecycle_toggle_descriptors_declare_control_plane_mutation() -> None:
 
 def test_drift_state_writer_descriptors_declare_control_plane_mutation() -> None:
     operation_types = (
-        CLI_ENTRYPOINT_OPERATION_TYPES["reconcile"][0],
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES["package-convergence"],
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES["cli-activation-drift-capture"],
     )
     for operation_type in operation_types:
         descriptor = OPERATION_REGISTRY[operation_type]
         assert descriptor.permits(Authority.CONTROL_PLANE, Effect.MUTATE)
+
+
+def test_internal_drift_plan_is_read_only() -> None:
+    descriptor = OPERATION_REGISTRY[
+        CLI_ENTRYPOINT_OPERATION_TYPES["_drift-plan"][0]
+    ]
+    assert descriptor.permits(Authority.INDEX_GENERATION, Effect.OBSERVE)
+    assert not descriptor.permits(Authority.INDEX_GENERATION, Effect.REPLACE)

@@ -79,6 +79,14 @@ class RerankerNoFalseWarnTests:
     """The fix: a correctly auto-staged default reranker reports OK instead of
     a spurious 'set DAECORE_LORA_RERANKER_DIR' WARN."""
 
+    @staticmethod
+    def _providers(monkeypatch, *providers):
+        monkeypatch.setattr(
+            checks,
+            'detect_accelerator_status',
+            lambda: SimpleNamespace(providers=tuple(providers)),
+        )
+
     def test_ok_when_auto_staged_bundle_present(self, monkeypatch, tmp_path):
         monkeypatch.delenv('DAECORE_LORA_RERANKER_DIR', raising=False)
         from daecore.inference import lora_reranker as lr
@@ -87,6 +95,7 @@ class RerankerNoFalseWarnTests:
         staged_dir = tmp_path / 'gte-reranker-modernbert'
         monkeypatch.setattr(lr, '_bundle_dir_for_model_id', lambda m: staged_dir)
         monkeypatch.setattr(lr, '_bundle_staged_ok', lambda d, spec: True)
+        self._providers(monkeypatch, 'CUDAExecutionProvider', 'CPUExecutionProvider')
 
         cfg = SimpleNamespace(reranker_model=name)
         finding = _check_reranker_cache(cfg)
@@ -101,6 +110,45 @@ class RerankerNoFalseWarnTests:
         staged_dir = tmp_path / 'gte-reranker-modernbert'
         monkeypatch.setattr(lr, '_bundle_dir_for_model_id', lambda m: staged_dir)
         monkeypatch.setattr(lr, '_bundle_staged_ok', lambda d, spec: False)
+        self._providers(monkeypatch, 'CUDAExecutionProvider', 'CPUExecutionProvider')
+
+        cfg = SimpleNamespace(reranker_model=name)
+        finding = _check_reranker_cache(cfg)
+        assert finding.status == 'WARN'
+        assert 'daecore runtime warm' in finding.message
+
+    def test_skip_when_required_provider_unavailable(self, monkeypatch, tmp_path):
+        # A CUDA-gated bundle on a DirectML/CPU machine can never stage or
+        # serve: warm refuses before download, so a `runtime warm` hint would
+        # loop forever. The check steps aside and defers to the gpu check.
+        monkeypatch.delenv('DAECORE_LORA_RERANKER_DIR', raising=False)
+        from daecore.inference import lora_reranker as lr
+
+        name = 'daecore/gte-reranker-modernbert'
+        staged_dir = tmp_path / 'gte-reranker-modernbert'
+        monkeypatch.setattr(lr, '_bundle_dir_for_model_id', lambda m: staged_dir)
+        monkeypatch.setattr(lr, '_bundle_staged_ok', lambda d, spec: False)
+        self._providers(monkeypatch, 'DmlExecutionProvider', 'CPUExecutionProvider')
+
+        cfg = SimpleNamespace(reranker_model=name)
+        finding = _check_reranker_cache(cfg)
+        assert finding.status == 'SKIP'
+        assert 'fusion-only' in finding.message
+        assert 'daecore runtime warm' not in finding.message
+
+    def test_probe_failure_keeps_the_staging_report(self, monkeypatch, tmp_path):
+        monkeypatch.delenv('DAECORE_LORA_RERANKER_DIR', raising=False)
+        from daecore.inference import lora_reranker as lr
+
+        name = 'daecore/gte-reranker-modernbert'
+        staged_dir = tmp_path / 'gte-reranker-modernbert'
+        monkeypatch.setattr(lr, '_bundle_dir_for_model_id', lambda m: staged_dir)
+        monkeypatch.setattr(lr, '_bundle_staged_ok', lambda d, spec: False)
+
+        def _boom():
+            raise RuntimeError('probe unavailable')
+
+        monkeypatch.setattr(checks, 'detect_accelerator_status', _boom)
 
         cfg = SimpleNamespace(reranker_model=name)
         finding = _check_reranker_cache(cfg)

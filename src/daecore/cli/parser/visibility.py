@@ -73,7 +73,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Versioning, update & daemon
     'version': VisibilityClass.OPERATOR,
     'update': VisibilityClass.OPERATOR,
-    'reconcile': VisibilityClass.OPERATOR,
     'restart': VisibilityClass.OPERATOR,
     # Diagnostics
     'status': VisibilityClass.OPERATOR,
@@ -95,6 +94,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Host adapters invoke this exact-runtime bridge. It is machinery, not an
     # operator or developer command, and never appears in help.
     '_context-bind': VisibilityClass.INTERNAL,
+    '_drift-plan': VisibilityClass.INTERNAL,
 }
 
 _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -216,3 +216,35 @@ def _finalize_help_surface(
     for parser in sub.choices.values():
         parser._dc_subcommand_visibility = visibility  # noqa: SLF001
         parser._dc_show_dev = show_dev  # noqa: SLF001
+
+
+def _inherit_subcommand_descriptions(parser: argparse.ArgumentParser) -> None:
+    """Use each live command's inventory help as its default help preface.
+
+    Argparse consumes ``add_parser(..., help=...)`` for the parent command
+    list but does not reuse it on ``command --help``. That left most leaf help
+    screens as a bare usage line plus flags. Explicit descriptions still win;
+    this only supplies the already-canonical one-line explanation when a leaf
+    has none.
+    """
+    sub = next(
+        (
+            action
+            for action in parser._actions  # noqa: SLF001
+            if isinstance(action, argparse._SubParsersAction)
+        ),
+        None,
+    )
+    if sub is None:
+        return
+    help_by_name = {
+        action.dest: action.help
+        for action in sub._choices_actions  # noqa: SLF001
+        if action.help is not argparse.SUPPRESS
+    }
+    for name, child in sub.choices.items():
+        if not (child.description or '').strip():
+            help_text = help_by_name.get(name)
+            if help_text:
+                child.description = help_text
+        _inherit_subcommand_descriptions(child)

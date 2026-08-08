@@ -704,7 +704,7 @@ def cmd_relocate_home(args) -> int:
             )
         return 0 if result.moved or result.dry_run else 1
 
-    with term.lifecycle("daecore store relocate", stream=sys.stdout) as flow:
+    with term.lifecycle("Storage relocation", stream=sys.stdout) as flow:
         plan = _pkg.plan_relocate_home(source, target)
         flow.stage(
             "resolved",
@@ -728,8 +728,8 @@ def cmd_relocate_home(args) -> int:
 
         flow.stage(
             "apply",
-            "Apply relocation plan",
-            detail="dry-run" if dry_run else "fence, back up, move, verify, restart",
+            "Applying relocation plan",
+            detail="dry-run" if dry_run else "fencing, backing up, moving, verifying, restarting",
         )
         try:
             if dry_run:
@@ -792,7 +792,7 @@ def cmd_relocate_home(args) -> int:
             )
         flow.stage(
             "verify",
-            "Verify relocated home",
+            "Verifying relocated home",
             detail=(
                 "dry-run remained write-free"
                 if dry_run

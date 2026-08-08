@@ -289,10 +289,18 @@ def run_http(host: str = '127.0.0.1', port: int = 7424) -> None:
     CLI's watcher thread reading the module globals updated here.
     """
     mod = _server_mod()
+    from daecore.server import _state as _server_state
+
+    _server_state._lifecycle_stopping.clear()
     _register_idle_tracking_once()
     _register_admin_routes_once()
     _common_boot(start_lifecycle_services=True)
-    mod.mcp.run(transport='streamable-http', host=host, port=port)
+    try:
+        mod.mcp.run(transport='streamable-http', host=host, port=port)
+    finally:
+        from daecore.server.watcher import _stop_file_watchers
+
+        _stop_file_watchers()
 
 
 # ---------------------------------------------------------------------------
@@ -1139,6 +1147,13 @@ def _build_health_snapshot() -> dict:
     # memoization (see _read_generation_state).
     generation, last_flip = _read_generation_state()
 
+    try:
+        from daecore.server.watcher import watcher_health_snapshot
+
+        live_updates = watcher_health_snapshot()
+    except Exception:  # noqa: BLE001 - health remains available if watcher state is broken
+        live_updates = None
+
     idle_timeout_sec: int | None
     try:
         import json as _json_idle
@@ -1152,6 +1167,7 @@ def _build_health_snapshot() -> dict:
         idle_timeout_sec = None
 
     return {
+        'pid': os.getpid(),
         'version': _daecore_version_inline(),
         'runtime_fingerprint': runtime_fingerprint(),
         # Relay <-> daemon wire-protocol version. The launcher relay adopts a
@@ -1175,6 +1191,7 @@ def _build_health_snapshot() -> dict:
         'generation': generation,
         'last_flip': last_flip,
         'idle_timeout_sec': idle_timeout_sec,
+        'live_updates': live_updates,
         'locked': {
             'active': _locked.locked,
             'reason': _locked.reason,

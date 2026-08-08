@@ -294,13 +294,6 @@ def _load_server_with_config(toml_text: str):
     except AttributeError:
         pass
 
-    # Clear pending-events buffer.
-    try:
-        with server._pending_events_lock:
-            server._pending_events.clear()
-    except AttributeError:
-        pass
-
     # Clear the result cache (module-level dict that survives reload).
     try:
         server._cache_clear()
@@ -336,25 +329,12 @@ def _load_server_with_config(toml_text: str):
 
 
 def _cancel_debounce(server_mod) -> None:
-    """Cancel every live per-file quiet-window timer and clear the timer map.
-
-    Per-file debounce keeps one timer per pending path in
-    ``_state._pending_timers``; cancel them all so none fires during a later
-    test.
-    """
-    _st = getattr(server_mod, '_state', None)
-    if _st is None:
+    """Close bounded watcher queues so no callback leaks into another test."""
+    if getattr(server_mod, '_state', None) is None:
         return
-    try:
-        with _st._pending_events_lock:
-            for timer in list(_st._pending_timers.values()):
-                try:
-                    timer.cancel()
-                except Exception:  # noqa: BLE001
-                    pass
-            _st._pending_timers.clear()
-    except AttributeError:
-        pass
+    close = getattr(server_mod, '_close_change_queues', None)
+    if close is not None:
+        close()
 
 
 # ---------------------------------------------------------------------------

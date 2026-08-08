@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from daecore.daemon.maintenance.status import MaintenanceStatus
 from daecore.doctor.checks import maintenance as maintenance_checks
-from daecore.doctor.three_state import partition_findings
 
 
 def _status(**overrides) -> MaintenanceStatus:
@@ -66,5 +65,3 @@ def test_invalid_fence_is_fail_closed(monkeypatch) -> None:
     assert finding.status == "ACTIVATION"
     assert "identities do not match" in finding.message
     assert "clear" not in finding.message.lower()
-    view = partition_findings([finding])
-    assert view.activation == (finding,)

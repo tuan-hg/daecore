@@ -2,12 +2,9 @@
 
 Covers:
   - _is_excluded_by_globs: glob-exclusion edge cases
-  - _resolve_watch_specs: file / dir / path_glob source shapes
-  - _enqueue_event: per-file trailing debounce (rapid same-path events -> one
-    entry + one timer; distinct paths -> independent entries + timers;
-    max-wait cap clamps the delay)
-  - _drain_one_path: applies one path and clears only that path's pending state
-  - _drain_pending_events: force-flush — applies every pending path, clears all
+  - _resolve_watch_specs: one recursive root per registered workspace
+  - _enqueue_event: bounded path coalescing and domain routing
+  - _drain_pending_events: force-flush of bounded queues
   - _apply_delta_event: cache-invalidation on insert/delete; outside-repo skip;
     exclude_globs pre-filter; error path
 """
@@ -15,10 +12,13 @@ from __future__ import annotations
 
 import os
 import tempfile
-import time
 import unittest
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from tests._server_test_helpers import (  # noqa: E402
     _cancel_debounce,
@@ -134,7 +134,7 @@ class GlobExclusionTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class ResolveWatchSpecsTests(unittest.TestCase):
-    """Tests for _resolve_watch_specs."""
+    """Corpus and native observers have separate, bounded watch roots."""
 
     def setUp(self):
         self.tmpdir = Path(tempfile.mkdtemp())
@@ -154,94 +154,23 @@ class ResolveWatchSpecsTests(unittest.TestCase):
         import shutil
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
-    def test_file_source_watches_parent_non_recursive(self):
-        """A source pointing at a file -> parent dir, non-recursive."""
-        docs_dir = self.tmpdir / 'docs'
-        docs_dir.mkdir()
-        file_path = docs_dir / 'lessons.md'
-        file_path.write_text('# test')
-
-        cfg = _make_config(self.tmpdir, [{'name': 's', 'path': 'docs/lessons.md'}])
-        specs = self.server._resolve_watch_specs(cfg)
-
-        dirs = [p for p, _r in specs]
-        self.assertIn(docs_dir.resolve(), dirs)
-        idx = dirs.index(docs_dir.resolve())
-        self.assertFalse(specs[idx][1])
-
-    def test_dir_source_watches_dir_with_recursive_flag(self):
-        """A source pointing at a dir -> that dir, recursive=True."""
-        docs_dir = self.tmpdir / 'docs'
-        docs_dir.mkdir()
-
-        cfg = _make_config(self.tmpdir, [{'name': 's', 'path': 'docs', 'recursive': True}])
-        specs = self.server._resolve_watch_specs(cfg)
-
-        dirs = [p for p, _r in specs]
-        self.assertIn(docs_dir.resolve(), dirs)
-        idx = dirs.index(docs_dir.resolve())
-        self.assertTrue(specs[idx][1])
-
-    def test_dir_source_non_recursive(self):
-        """A dir source with recursive=False -> non-recursive watch."""
-        docs_dir = self.tmpdir / 'docs'
-        docs_dir.mkdir()
-
-        cfg = _make_config(self.tmpdir, [{'name': 's', 'path': 'docs', 'recursive': False}])
-        specs = self.server._resolve_watch_specs(cfg)
-
-        dirs = [p for p, _r in specs]
-        self.assertIn(docs_dir.resolve(), dirs)
-        idx = dirs.index(docs_dir.resolve())
-        self.assertFalse(specs[idx][1])
-
-    def test_path_glob_with_doublestar_is_recursive(self):
-        """path_glob containing ** -> recursive watch at inferred prefix."""
-        docs_dir = self.tmpdir / 'docs'
-        docs_dir.mkdir()
-
-        cfg = _make_config(self.tmpdir, [{'name': 's', 'path_glob': 'docs/**/*.md'}])
-        specs = self.server._resolve_watch_specs(cfg)
-
-        dirs = [p for p, _r in specs]
-        self.assertIn(docs_dir.resolve(), dirs)
-        idx = dirs.index(docs_dir.resolve())
-        self.assertTrue(specs[idx][1])
-
-    def test_path_glob_single_star_non_recursive(self):
-        """path_glob with single * (no **) -> non-recursive watch."""
-        docs_dir = self.tmpdir / 'docs'
-        docs_dir.mkdir()
-
-        cfg = _make_config(self.tmpdir, [{'name': 's', 'path_glob': 'docs/*.md'}])
-        specs = self.server._resolve_watch_specs(cfg)
-
-        dirs = [p for p, _r in specs]
-        self.assertIn(docs_dir.resolve(), dirs)
-        idx = dirs.index(docs_dir.resolve())
-        self.assertFalse(specs[idx][1])
-
-    def test_nonexistent_path_dropped(self):
-        """Source pointing at a path that doesn't exist -> omitted from results."""
-        cfg = _make_config(self.tmpdir, [{'name': 's', 'path': 'nonexistent_dir'}])
-        specs = self.server._resolve_watch_specs(cfg)
-        self.assertEqual(specs, [])
-
-    def test_duplicate_dirs_folded_recursive_wins(self):
-        """Two sources targeting the same dir: recursive wins over non-recursive."""
-        docs_dir = self.tmpdir / 'docs'
-        docs_dir.mkdir()
-
+    def test_corpus_watches_workspace_root_once_regardless_of_source_shape(self):
+        (self.tmpdir / 'docs').mkdir()
         cfg = _make_config(self.tmpdir, [
-            {'name': 's1', 'path': 'docs', 'recursive': True},
-            {'name': 's2', 'path': 'docs', 'recursive': False},
+            {'name': 'file', 'path': 'docs/lessons.md'},
+            {'name': 'dir', 'path': 'docs', 'recursive': False},
+            {'name': 'glob', 'path_glob': 'docs/**/*.md'},
         ])
-        specs = self.server._resolve_watch_specs(cfg)
 
-        dirs = [p for p, _r in specs]
-        self.assertEqual(dirs.count(docs_dir.resolve()), 1)
-        matched = next((r for p, r in specs if p == docs_dir.resolve()), None)
-        self.assertTrue(matched)
+        with patch('daecore.server.watcher._workspace_config_map', return_value={}):
+            specs = self.server._resolve_watch_specs(cfg)
+        self.assertEqual(specs, [(self.tmpdir.resolve(), True)])
+
+    def test_missing_workspace_root_is_not_scheduled(self):
+        missing = self.tmpdir / 'missing'
+        cfg = _make_config(missing, [])
+        with patch('daecore.server.watcher._workspace_config_map', return_value={}):
+            self.assertEqual(self.server._resolve_watch_specs(cfg), [])
 
     def test_consented_native_memory_source_is_watched(self):
         """Consented Claude/Codex native-memory dirs are live-sync watch targets."""
@@ -263,12 +192,12 @@ class ResolveWatchSpecsTests(unittest.TestCase):
             source = discover_native_memory_sources(fake_home)[0]
             record_consent(source)
             cfg = _make_config(self.tmpdir, [], live_reindex_enabled=True)
-            specs = self.server._resolve_watch_specs(cfg)
+            corpus_specs = self.server._resolve_watch_specs(cfg)
+            native_specs = self.server._resolve_native_watch_specs(cfg)
 
-        dirs = [p for p, _r in specs]
-        self.assertIn(codex_memory.resolve(), dirs)
-        matched = next((r for p, r in specs if p == codex_memory.resolve()), None)
-        self.assertTrue(matched)
+        self.assertNotIn(codex_memory.resolve(), [p for p, _r in corpus_specs])
+        self.assertIn(codex_memory.resolve(), [p for p, _r in native_specs])
+        self.assertTrue(next(r for p, r in native_specs if p == codex_memory.resolve()))
 
     def test_periodic_native_memory_sync_thread_starts_once(self):
         """The retention-prune sync loop is daemon-scoped and idempotent."""
@@ -306,12 +235,7 @@ class ResolveWatchSpecsTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class EnqueueEventDebounceTests(unittest.TestCase):
-    """Tests for _enqueue_event per-file trailing debounce.
-
-    Use a very large quiet_window_ms so the timers are scheduled but won't fire
-    during the test. Verify per-file coalescing, independent per-path timers,
-    and the max-wait cap structurally rather than waiting for a timer to drain.
-    """
+    """Integration coverage for routing into the bounded corpus queue."""
 
     _TOML = (
         'schema_version = 1\n'
@@ -324,118 +248,49 @@ class EnqueueEventDebounceTests(unittest.TestCase):
         'path = "docs"\n'
     )
 
-    def _reset_state(self):
-        with self.server._pending_events_lock:
-            self.server._pending_events.clear()
-            self.server._pending_timers.clear()
-
     def setUp(self):
         self.server, self.toml_path = _load_server_with_config(self._TOML)
         _cancel_debounce(self.server)
-        self._reset_state()
+        self.config = self.server._get_config()
 
     def tearDown(self):
         _cancel_debounce(self.server)
-        self._reset_state()
         try:
             os.unlink(self.toml_path)
         except OSError:
             pass
 
-    def test_single_enqueue_adds_path(self):
-        self.server._enqueue_event('/repo/docs/lessons.md')
-        with self.server._pending_events_lock:
-            keys = list(self.server._pending_events.keys())
-        self.assertIn('/repo/docs/lessons.md', keys)
-
     def test_rapid_events_same_path_coalesce(self):
-        """Ten rapid events for the same path -> exactly one entry + one timer."""
+        """Rapid repeats retain one bounded path and one fixed worker."""
         path = '/repo/docs/lessons.md'
-        for _ in range(10):
-            self.server._enqueue_event(path)
-        with self.server._pending_events_lock:
-            self.assertEqual(len(self.server._pending_events), 1)
-            self.assertEqual(len(self.server._pending_timers), 1)
-            self.assertIn(path, self.server._pending_timers)
+        with (
+            patch('daecore.server.watcher._config_for_event_path', return_value=self.config),
+            patch('daecore.server.watcher._matching_native_memory_source', return_value=None),
+        ):
+            for _ in range(10):
+                self.server._enqueue_event(path)
+        snapshot = self.server._change_queue_snapshot()['corpus']
+        self.assertEqual(snapshot.pending_paths, 1)
+        self.assertTrue(snapshot.worker_running)
 
-    def test_rapid_events_same_path_preserve_first_seen(self):
-        """Re-enqueuing the same path keeps its original first-seen timestamp
-        (the max-wait anchor), it does not reset on every edit."""
-        path = '/repo/docs/lessons.md'
-        self.server._enqueue_event(path)
-        with self.server._pending_events_lock:
-            first_seen = self.server._pending_events[path]
-        # A later edit must NOT overwrite the first-seen anchor.
-        self.server._enqueue_event(path)
-        with self.server._pending_events_lock:
-            self.assertEqual(self.server._pending_events[path], first_seen)
+    def test_distinct_paths_share_the_same_worker(self):
+        with (
+            patch('daecore.server.watcher._config_for_event_path', return_value=self.config),
+            patch('daecore.server.watcher._matching_native_memory_source', return_value=None),
+        ):
+            for index in range(5):
+                self.server._enqueue_event(f'/repo/docs/{index}.md')
+        snapshot = self.server._change_queue_snapshot()['corpus']
+        self.assertEqual(snapshot.pending_paths, 5)
+        self.assertTrue(snapshot.worker_running)
 
-    def test_rapid_events_same_path_reschedule_timer(self):
-        """Re-enqueuing the same path cancels its old timer and installs a new
-        one (rescheduled, not duplicated)."""
-        path = '/repo/docs/lessons.md'
-        self.server._enqueue_event(path)
-        with self.server._pending_events_lock:
-            first_timer = self.server._pending_timers[path]
-        self.server._enqueue_event(path)
-        with self.server._pending_events_lock:
-            second_timer = self.server._pending_timers[path]
-            self.assertEqual(len(self.server._pending_timers), 1)
-        self.assertIsNot(first_timer, second_timer)
-
-    def test_different_paths_independent_entries_and_timers(self):
-        """Events for distinct paths -> independent entries + independent timers."""
-        paths = [f'/repo/docs/file{i}.md' for i in range(5)]
-        for p in paths:
-            self.server._enqueue_event(p)
-        with self.server._pending_events_lock:
-            buffered = set(self.server._pending_events.keys())
-            timer_keys = set(self.server._pending_timers.keys())
-            timers = list(self.server._pending_timers.values())
-        self.assertEqual(buffered, set(paths))
-        self.assertEqual(timer_keys, set(paths))
-        # Each path owns a DISTINCT timer object (no shared/global timer).
-        self.assertEqual(len({id(t) for t in timers}), len(paths))
-
-    def test_timer_is_scheduled_after_enqueue(self):
-        path = '/repo/docs/lessons.md'
-        self.server._enqueue_event(path)
-        with self.server._pending_events_lock:
-            self.assertIn(path, self.server._pending_timers)
-            self.assertIsNotNone(self.server._pending_timers[path])
-
-    def test_max_wait_cap_clamps_delay_for_old_first_seen(self):
-        """A path whose first_seen is already older than max_wait gets a delay
-        clamped to ~0 (the continuous-edit cap bounds staleness)."""
-        path = '/repo/docs/hot.md'
-        cfg = self.server._get_config()
-        max_wait_s = cfg.live_reindex.max_wait_ms / 1000
-        # Seed first_seen far enough in the past that first_seen + max_wait is
-        # already behind us -> deadline clamps to now -> delay floors at 0.
-        with self.server._pending_events_lock:
-            self.server._pending_events[path] = time.monotonic() - (max_wait_s + 5)
-        # The clamped timer fires ~immediately; Timer binds its callback at
-        # construction, so patch the drain BEFORE enqueue or the real drain
-        # runs in the background and pollutes a later test's patch window.
-        with patch('daecore.server.watcher._drain_one_path'):
-            self.server._enqueue_event(path)
-            with self.server._pending_events_lock:
-                timer = self.server._pending_timers[path]
-            timer.cancel()
-        # threading.Timer stores its scheduled delay on `.interval`.
-        self.assertLess(timer.interval, 0.5)
-
-    def test_fresh_path_uses_quiet_window_delay(self):
-        """A newly-seen path schedules at ~quiet_window (not clamped), since the
-        max-wait cap is far in the future."""
-        path = '/repo/docs/fresh.md'
-        cfg = self.server._get_config()
-        quiet_s = cfg.live_reindex.quiet_window_ms / 1000
-        self.server._enqueue_event(path)
-        with self.server._pending_events_lock:
-            timer = self.server._pending_timers[path]
-        # 60000ms quiet window -> interval close to quiet_s, far above the cap test.
-        self.assertGreater(timer.interval, quiet_s - 5)
+    def test_unowned_path_is_not_queued(self):
+        with (
+            patch('daecore.server.watcher._config_for_event_path', return_value=None),
+            patch('daecore.server.watcher._matching_native_memory_source', return_value=None),
+        ):
+            self.server._enqueue_event('/outside/no-owner.md')
+        self.assertIsNone(self.server._change_queue_snapshot()['corpus'])
 
 
 # ---------------------------------------------------------------------------
@@ -443,8 +298,7 @@ class EnqueueEventDebounceTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class DrainPendingEventsTests(unittest.TestCase):
-    """Tests for _drain_one_path (per-path drain) and _drain_pending_events
-    (force-flush)."""
+    """Force-flush drains the bounded domain queues."""
 
     _TOML = (
         'schema_version = 1\n'
@@ -453,89 +307,58 @@ class DrainPendingEventsTests(unittest.TestCase):
         'path = "docs"\n'
     )
 
-    def _reset_state(self):
-        with self.server._pending_events_lock:
-            self.server._pending_events.clear()
-            self.server._pending_timers.clear()
-
     def setUp(self):
         self.server, self.toml_path = _load_server_with_config(self._TOML)
         _cancel_debounce(self.server)
-        self._reset_state()
+        self.config = self.server._get_config()
 
     def tearDown(self):
         _cancel_debounce(self.server)
-        self._reset_state()
         try:
             os.unlink(self.toml_path)
         except OSError:
             pass
 
-    def _seed_pending(self, *paths):
-        """Insert paths into the pending state as a real enqueue would
-        (float first-seen timestamp + a (cancelled-friendly) timer)."""
-        now = time.monotonic()
-        with self.server._pending_events_lock:
-            for p in paths:
-                self.server._pending_events[p] = now
-                t = self.server.threading.Timer(60000, lambda: None)
-                t.daemon = True
-                self.server._pending_timers[p] = t
-
-    def test_drain_one_path_applies_only_that_path(self):
-        """_drain_one_path(p) applies p and clears ONLY p's pending state."""
-        self._seed_pending('/repo/docs/a.md', '/repo/docs/b.md')
-        called_with = []
-        with patch('daecore.server.watcher._apply_delta_event',
-                   side_effect=lambda p: called_with.append(p)):
-            self.server._drain_one_path('/repo/docs/a.md')
-
-        self.assertEqual([Path(p) for p in called_with], [Path('/repo/docs/a.md')])
-        with self.server._pending_events_lock:
-            self.assertNotIn('/repo/docs/a.md', self.server._pending_events)
-            self.assertNotIn('/repo/docs/a.md', self.server._pending_timers)
-            # b's pending state is untouched.
-            self.assertIn('/repo/docs/b.md', self.server._pending_events)
-            self.assertIn('/repo/docs/b.md', self.server._pending_timers)
-
-    def test_drain_one_path_missing_path_is_noop(self):
-        """Draining a path with no pending state still applies it once, harmless."""
-        called = []
-        with patch('daecore.server.watcher._apply_delta_event',
-                   side_effect=lambda p: called.append(p)):
-            self.server._drain_one_path('/repo/docs/gone.md')
-        self.assertEqual([Path(p) for p in called], [Path('/repo/docs/gone.md')])
-
     def test_drain_pending_events_flushes_all_paths(self):
-        """_drain_pending_events applies _apply_delta_event for every buffered path."""
+        """Force-flush applies every coalesced path exactly once."""
         paths = ['/repo/docs/a.md', '/repo/docs/b.md']
-        self._seed_pending(*paths)
-
         called_with = []
-        with patch('daecore.server.watcher._apply_delta_event',
-                   side_effect=lambda p: called_with.append(p)):
+        with (
+            patch('daecore.server.watcher._config_for_event_path', return_value=self.config),
+            patch('daecore.server.watcher._matching_native_memory_source', return_value=None),
+            patch('daecore.server.watcher._apply_delta_event',
+                  side_effect=lambda p, _config=None: called_with.append(p) or True),
+            patch('daecore.server.watcher.read_corpus_pause', create=True, return_value=None),
+        ):
+            for path in paths:
+                self.server._enqueue_event(path)
             self.server._drain_pending_events()
 
-        self.assertEqual(len(called_with), 2)
         self.assertCountEqual(
             [Path(p) for p in called_with],
             [Path(p) for p in paths],
         )
+        self.assertEqual(self.server._change_queue_snapshot()['corpus'].pending_paths, 0)
 
-    def test_drain_pending_events_clears_both_maps(self):
-        """After a force-flush, both _pending_events and _pending_timers empty."""
-        self._seed_pending('/repo/docs/a.md', '/repo/docs/b.md')
-        with patch('daecore.server.watcher._apply_delta_event', return_value=None):
+    def test_single_enqueued_path_drains_through_the_corpus_queue(self):
+        from daecore.server.change_queue import QueueOutcome
+
+        with (
+            patch('daecore.server.watcher._matching_native_memory_source', return_value=None),
+            patch('daecore.server.watcher._config_for_event_path', return_value=self.config),
+            patch('daecore.server.watcher._apply_corpus_queued_event',
+                  return_value=QueueOutcome.APPLIED) as apply,
+        ):
+            self.server._enqueue_event('/repo/docs/a.md')
             self.server._drain_pending_events()
-        with self.server._pending_events_lock:
-            self.assertEqual(len(self.server._pending_events), 0)
-            self.assertEqual(len(self.server._pending_timers), 0)
+        apply.assert_called_once()
+        self.assertEqual(Path(apply.call_args.args[0]), Path('/repo/docs/a.md'))
 
     def test_drain_pending_events_empty_buffer_is_noop(self):
         """Force-flushing an empty buffer doesn't error and applies zero times."""
         called = []
         with patch('daecore.server.watcher._apply_delta_event',
-                   side_effect=lambda p: called.append(p)):
+                   side_effect=lambda p, _config=None: called.append(p)):
             self.server._drain_pending_events()
         self.assertEqual(called, [])
 
@@ -608,8 +431,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
 
     def tearDown(self):
         _cancel_debounce(self.server)
-        with self.server._pending_events_lock:
-            self.server._pending_events.clear()
         with self.server._singleton_lock:
             self.server._state._config = None
             self.server._state._searcher = None
@@ -934,8 +755,8 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
                 self.server._state._watcher_workspace_configs = None
             specs = self.server._resolve_watch_specs(self._global_daemon_cfg())
         watched = {p.resolve() for p, _r in specs}
-        self.assertIn((self.repo_a / 'docs').resolve(), watched)
-        self.assertIn((self.repo_b / 'docs').resolve(), watched)
+        self.assertIn(self.repo_a.resolve(), watched)
+        self.assertIn(self.repo_b.resolve(), watched)
 
     def test_apply_delta_event_scopes_edit_to_owning_workspace(self):
         """END-TO-END: a live file event under workspace A re-indexes ONLY A's
@@ -972,6 +793,12 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
             conn = storage.open_db(str(shared_index))
             try:
                 storage.init_schema(conn, embed_dim=768)
+                from tests._helpers.chunk_geometry import (
+                    character_geometry,
+                    stamp_geometry_meta,
+                )
+                geometry = character_geometry()
+                stamp_geometry_meta(conn, geometry)
                 for repo, wsid, head in (
                     (self.repo_a, ids[self.repo_a], 'Alpha'),
                     (self.repo_b, ids[self.repo_b], 'Beta'),
@@ -1028,6 +855,9 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
                 indexer, 'make_embedder', return_value=_FakeEmbedder(),
             ), patch.object(
                 indexer, '_load_ingest_classifier', return_value=None,
+            ), patch(
+                'daecore.retrieval.build.identity.passage_geometry_for_config',
+                return_value=geometry,
             ), patch.object(self.server, '_cache_clear'), patch(
                 'daecore.server.watcher._append_reindex_event'
             ):
@@ -1109,10 +939,303 @@ class NativeSyncEventShapeTests(unittest.TestCase):
         self.assertIs(event['scanner_flagged'], True)
         self.assertIs(event['scanner_unavailable'], False)
 
+    def test_watcher_queue_pause_and_native_lifecycle_events_are_schema_valid(self):
+        from daecore.observability.semconv import validate_event_record
+
+        cases = [
+            {
+                'kind': 'watcher_overflow', 'scope': 'ws-a',
+                'dropped_paths': 4, 'recovery': 'workspace-inventory-rescan',
+            },
+            {
+                'kind': 'watcher_recovered', 'scope': 'ws-a',
+                'recovery': 'workspace-inventory-rescan', 'path_count': 12,
+            },
+            {
+                'kind': 'native_watcher_overflow', 'scope': 'native-a',
+                'dropped_paths': 2, 'recovery': 'native-source-reconciliation',
+            },
+            {
+                'kind': 'native_watcher_recovered', 'scope': 'native-a',
+                'recovery': 'native-source-reconciliation',
+            },
+            {
+                'kind': 'watcher_paused', 'scope': 'ws-a',
+                'reason': 'passage_geometry_drift',
+                'detail': 'geometry changed',
+                'required_action': 'daecore refresh --all', 'pid': 42,
+            },
+            {
+                'kind': 'native_watcher_started', 'pid': 42,
+                'watch_count': 1, 'requested_watch_count': 2,
+            },
+            {'kind': 'native_watcher_failed', 'pid': 42, 'error': 'stopped'},
+        ]
+        for event in cases:
+            full = {'ts': '2026-08-06T00:00:00.000Z', **event}
+            issues = validate_event_record(
+                'reindex_events', full, file='reindex_events.jsonl',
+            )
+            self.assertEqual([issue.message for issue in issues], [], event)
+
     @staticmethod
     def server_module():
         from daecore.server import watcher
         return watcher
+
+
+class ProductionWatcherArchitectureTests(unittest.TestCase):
+    """Scale and authority contracts that the prior per-source design missed."""
+
+    def setUp(self):
+        self.tmpdir = Path(tempfile.mkdtemp())
+        self.server, self.toml_path = _load_server_with_config(
+            'schema_version = 1\n[[sources]]\nname = "s"\npath = "docs"\n'
+        )
+
+    def tearDown(self):
+        self.server._close_change_queues()
+        _cancel_debounce(self.server)
+        try:
+            os.unlink(self.toml_path)
+        except OSError:
+            pass
+        import shutil
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_watch_specs_scale_with_workspaces_not_source_directories(self):
+        roots = [self.tmpdir / 'alpha', self.tmpdir / 'beta']
+        configs = {}
+        for index, root in enumerate(roots):
+            for name in ('docs', 'notes', 'plans'):
+                (root / name).mkdir(parents=True, exist_ok=True)
+            cfg = _make_config(root, [
+                {'name': 'docs', 'path': 'docs', 'recursive': True},
+                {'name': 'notes', 'path': 'notes', 'recursive': True},
+                {'name': 'plans', 'path': 'plans', 'recursive': True},
+            ])
+            configs[f'ws-{index}'] = replace(cfg, workspace_id=f'ws-{index}')
+
+        with patch(
+            'daecore.server.watcher._workspace_config_map', return_value=configs,
+        ):
+            specs = self.server._resolve_watch_specs(next(iter(configs.values())))
+
+        self.assertEqual(
+            specs,
+            [(root.resolve(), True) for root in roots],
+        )
+
+    def test_enqueue_uses_one_fixed_queue_not_one_timer_per_path(self):
+        root = self.tmpdir / 'workspace'
+        root.mkdir()
+        cfg = replace(_make_config(root, []), workspace_id='ws-a')
+
+        with patch(
+            'daecore.server.watcher._config_for_event_path', return_value=cfg,
+        ), patch(
+            'daecore.server.watcher._matching_native_memory_source', return_value=None,
+        ), patch.object(
+            self.server.threading,
+            'Timer',
+            side_effect=AssertionError('per-path timers are forbidden'),
+        ):
+            for index in range(100):
+                self.server._enqueue_event(str(root / f'{index}.md'))
+
+        snapshot = self.server._change_queue_snapshot()['corpus']
+        self.assertEqual(snapshot.pending_paths, 100)
+        self.assertTrue(snapshot.worker_running)
+
+    def test_native_event_uses_native_authority_not_live_reindex_authority(self):
+        source = object()
+        admitted_names = []
+
+        @contextmanager
+        def _admit(name):
+            admitted_names.append(name)
+            yield True
+
+        with patch(
+            'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+            side_effect=_admit,
+        ), patch(
+            'daecore.server.watcher._apply_native_memory_event',
+        ) as apply_native:
+            self.server._apply_native_queued_event(
+                'native.md',
+                'native-source',
+                source,
+            )
+
+        self.assertEqual(admitted_names, ['native-memory-sync'])
+        apply_native.assert_called_once_with(Path('native.md'), source)
+
+    def test_corpus_and_native_handlers_do_not_claim_each_others_events(self):
+        corpus = self.server._make_watcher_handler()
+        native = self.server._make_native_watcher_handler()
+        with patch(
+            'daecore.server.watcher._is_native_memory_event_path', return_value=True,
+        ):
+            self.assertFalse(corpus._accept('memory.md'))
+            self.assertTrue(native._accept('memory.md'))
+
+        with patch(
+            'daecore.server.watcher._is_native_memory_event_path', return_value=False,
+        ):
+            self.assertFalse(native._accept('docs/guide.md'))
+
+
+def test_reconcile_workspace_availability_schedules_and_requests_rescan(
+    monkeypatch, tmp_path,
+):
+    """`daecore enable <ws>` under a running daemon: the reconciler schedules
+    the workspace's watch on the live observer and queues one authoritative
+    scope recovery; other workspaces are untouched."""
+    from types import SimpleNamespace
+
+    from daecore.server import _state, watcher
+
+    root_a = tmp_path / "a"
+    root_b = tmp_path / "b"
+    root_a.mkdir()
+    root_b.mkdir()
+
+    entry_a = SimpleNamespace(workspace_id="ws-a", disabled=False)
+    entry_b = SimpleNamespace(workspace_id="ws-b", disabled=False)
+    fake_registry = SimpleNamespace(
+        enabled_workspaces=lambda: (entry_a, entry_b),
+    )
+    scheduled = []
+    observer = SimpleNamespace(
+        schedule=lambda handler, path, recursive: scheduled.append(
+            (path, recursive)
+        ),
+    )
+    recoveries = []
+    queue = SimpleNamespace(
+        request_scope_recovery=lambda scope, payload: recoveries.append(
+            (scope, payload)
+        ) or True,
+    )
+    cfg_b = object()
+
+    monkeypatch.setattr(_state, "_watcher_started", True)
+    monkeypatch.setattr(_state, "_watcher_observer", observer)
+    monkeypatch.setattr(_state, "_watcher_handler", object())
+    monkeypatch.setattr(_state, "_watcher_root_config", object())
+    monkeypatch.setattr(
+        _state,
+        "_watcher_scheduled_paths",
+        {str(root_a).replace("\\", "/").lower()},
+    )
+    monkeypatch.setattr(watcher, "_cached_registry", lambda: fake_registry)
+    monkeypatch.setattr(
+        watcher, "_workspace_config_map", lambda: {"ws-a": object(), "ws-b": cfg_b},
+    )
+    monkeypatch.setattr(
+        watcher,
+        "_resolve_watch_specs",
+        lambda _cfg: [(root_a, True), (root_b, True)],
+    )
+    # Pins the production call shape: `_corpus_change_queue(config)` — a
+    # zero-arg fake here once masked a TypeError that killed the recovery leg.
+    monkeypatch.setattr(watcher, "_corpus_change_queue", lambda _cfg: queue)
+    monkeypatch.setattr(
+        watcher, "_stat_identity", lambda _p: (1, 2),
+    )
+    monkeypatch.setattr(
+        watcher,
+        "_availability_memo",
+        {"identity": None, "enabled": {"ws-a"}},
+    )
+
+    watcher.reconcile_workspace_availability()
+
+    assert scheduled == [(str(root_b), True)]
+    assert recoveries == [("ws-b", cfg_b)]
+    # A second call with the unchanged registry identity is a no-op.
+    watcher.reconcile_workspace_availability()
+    assert len(scheduled) == 1
+    assert len(recoveries) == 1
+
+
+def test_buffered_corpus_event_for_disabled_workspace_drops(monkeypatch):
+    """Work already queued when `daecore disable <ws>` lands must DROP at
+    drain time — a fence can hold deferred events for minutes, and applying
+    them afterwards would index a workspace the operator turned off."""
+    from types import SimpleNamespace
+
+    from daecore.server import watcher
+    from daecore.server.change_queue import QueueOutcome
+
+    entry = SimpleNamespace(workspace_id="ws-off", disabled=True)
+    registry = SimpleNamespace(get=lambda scope: entry if scope == "ws-off" else None)
+    monkeypatch.setattr(watcher, "_cached_registry", lambda: registry)
+    applied = []
+    monkeypatch.setattr(
+        watcher, "_apply_delta_event", lambda *a, **k: applied.append(a) or True,
+    )
+
+    outcome = watcher._apply_corpus_queued_event("C:/x/doc.md", "ws-off", object())
+
+    assert outcome is QueueOutcome.DROP
+    assert applied == []
+
+
+def test_scope_recovery_for_disabled_workspace_drops(monkeypatch):
+    """An enable-then-disable in quick succession must not run the queued
+    full-inventory rescan for the re-disabled workspace."""
+    from types import SimpleNamespace
+
+    from daecore.server import watcher
+    from daecore.server.change_queue import QueueOutcome
+
+    entry = SimpleNamespace(workspace_id="ws-off", disabled=True)
+    registry = SimpleNamespace(get=lambda scope: entry if scope == "ws-off" else None)
+    monkeypatch.setattr(watcher, "_cached_registry", lambda: registry)
+    monkeypatch.setattr(
+        watcher,
+        "_workspace_inventory_paths",
+        lambda _cfg: pytest.fail("inventory walked for a disabled workspace"),
+    )
+
+    outcome = watcher._recover_corpus_scope("ws-off", object())
+
+    assert outcome is QueueOutcome.DROP
+
+
+def test_enabled_workspace_event_still_applies(monkeypatch):
+    """The disabled-scope guard must not eat live work: an enabled (or
+    path-shaped, single-repo) scope proceeds to the delta apply."""
+    from types import SimpleNamespace
+
+    from daecore.server import watcher
+    from daecore.server.change_queue import QueueOutcome
+
+    entry = SimpleNamespace(workspace_id="ws-on", disabled=False)
+    registry = SimpleNamespace(get=lambda scope: entry if scope == "ws-on" else None)
+    monkeypatch.setattr(watcher, "_cached_registry", lambda: registry)
+    monkeypatch.setattr(
+        "daecore.server.watcher_state.read_corpus_pause", lambda **_k: None,
+    )
+    monkeypatch.setattr(watcher, "_apply_delta_event", lambda *a, **k: True)
+
+    class _Admitted:
+        def __enter__(self):
+            return True
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(
+        "daecore.daemon.maintenance.quiescence.background_mutation_unit",
+        lambda _name: _Admitted(),
+    )
+
+    outcome = watcher._apply_corpus_queued_event("C:/x/doc.md", "ws-on", object())
+
+    assert outcome is QueueOutcome.APPLIED
 
 
 if __name__ == '__main__':

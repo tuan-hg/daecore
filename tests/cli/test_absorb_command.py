@@ -317,7 +317,7 @@ def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     rc = _absorb(root)
     assert rc == 0
     captured = capsys.readouterr()
-    assert captured.err.count("lifecycle: daecore absorb") == 1
+    assert captured.err.count("lifecycle: Workspace intake") == 1
     assert captured.err.count("  Ready —") == 1
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1

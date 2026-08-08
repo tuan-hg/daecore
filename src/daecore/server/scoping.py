@@ -159,7 +159,42 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None) -> CorpusWorkspaceSe
         unknown, so the bad token surfaces instead of degrading the scope.
     """
     import daecore.server as _s
-    from daecore.workspace.registry import load_registry
+    from daecore.workspace.registry import load_registry_cached
+
+    def _disabled_entry(workspace_id: str):
+        try:
+            registry = load_registry_cached()
+        except ValueError:
+            return None
+        entry = registry.get(workspace_id) if registry is not None else None
+        return entry if entry is not None and entry.disabled else None
+
+    def _merged_selection() -> CorpusWorkspaceSelection:
+        """Merged corpus, narrowed to the enabled membership when any
+        workspace is disabled.
+
+        Applies identically to the per-call 'all' selector and the
+        configured merged posture — a disabled workspace must not exist for
+        recall under either spelling. Pure `merged` remains the fast path
+        when nothing is disabled. (Migration-era unattributed rows are
+        excluded in the narrowed state, consistent with their exclusion
+        under every other pin.)
+        """
+        try:
+            registry = load_registry_cached()
+        except ValueError:
+            registry = None
+        disabled = (
+            registry.disabled_workspaces() if registry is not None else ()
+        )
+        if not disabled:
+            return CorpusWorkspaceSelection.merged()
+        enabled = registry.enabled_workspaces()
+        if not enabled:
+            return CorpusWorkspaceSelection.unresolved()
+        return CorpusWorkspaceSelection.pinned(
+            *(w.workspace_id for w in enabled)
+        )
 
     if workspaces is None:
         # Fallback mirrors the shipped CrossWorkspaceConfig.default ('active');
@@ -168,11 +203,21 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None) -> CorpusWorkspaceSe
         posture = getattr(getattr(config, 'cross_workspace', None), 'default', 'active')
         if posture == 'active':
             active = _s._resolve_active_workspace(cwd)
+            if active and _disabled_entry(active) is not None:
+                # The request resolves into a DISABLED workspace: bare recall
+                # returns an empty corpus channel (with the unresolved notice)
+                # rather than serving evidence from a workspace the operator
+                # turned off — and never widens.
+                return CorpusWorkspaceSelection.unresolved()
             return (
                 CorpusWorkspaceSelection.pinned(active)
                 if active else CorpusWorkspaceSelection.unresolved()
             )
-        return CorpusWorkspaceSelection.merged()
+        # Configured merged postures ('global'/'all') narrow exactly like the
+        # per-call 'all' selector; a narrowed (pinned) result deliberately
+        # disables the global posture's soft local boost downstream, which
+        # keys on the 'merged' state.
+        return _merged_selection()
 
     token = str(workspaces).strip().lower()
     if not token or not [part for part in token.split(',') if part.strip()]:
@@ -181,7 +226,7 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None) -> CorpusWorkspaceSe
             "workspaces='all' for an explicitly merged corpus."
         )
     if token in ('all', '*'):
-        return CorpusWorkspaceSelection.merged()
+        return _merged_selection()
     if token in ('active', 'current'):
         active = _s._resolve_active_workspace(cwd)
         if not active:
@@ -190,10 +235,17 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None) -> CorpusWorkspaceSe
                 "`daecore use <id>`, name explicit workspaces, or use "
                 "workspaces='all' for an explicitly merged corpus."
             )
+        disabled_active = _disabled_entry(active)
+        if disabled_active is not None:
+            raise ValueError(
+                f"workspace {disabled_active.display_name!r} is disabled — "
+                f"enable it with `daecore enable "
+                f"{disabled_active.display_name}` or name other workspaces."
+            )
         return CorpusWorkspaceSelection.pinned(active)
 
     try:
-        registry = load_registry()
+        registry = load_registry_cached()
     except ValueError:
         registry = None
     if registry is None or not registry.workspaces:
@@ -204,6 +256,7 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None) -> CorpusWorkspaceSe
         )
     ids: list[str] = []
     unknown: list[str] = []
+    disabled_tokens: list[str] = []
     for tok in str(workspaces).split(','):
         tok = tok.strip()
         if not tok:
@@ -212,10 +265,15 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None) -> CorpusWorkspaceSe
         if entry is None:
             matches = [w for w in registry.workspaces if w.display_name == tok]
             entry = matches[0] if len(matches) == 1 else None
-        if entry is not None:
-            ids.append(entry.workspace_id)
-        else:
+        if entry is None:
             unknown.append(tok)
+        elif entry.disabled:
+            # Explicitly naming a disabled workspace fails the whole selection
+            # (like an unknown token): silently returning zero rows for it
+            # would misreport an operator-off workspace as empty.
+            disabled_tokens.append(tok)
+        else:
+            ids.append(entry.workspace_id)
     if unknown:
         available = ", ".join(
             f"{w.workspace_id} ({w.display_name})" for w in registry.workspaces
@@ -223,6 +281,11 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None) -> CorpusWorkspaceSe
         raise ValueError(
             f"unknown workspace(s) {unknown}: not in the registry. "
             f"Registered: {available}. Use workspaces='all' to merge them."
+        )
+    if disabled_tokens:
+        raise ValueError(
+            f"workspace(s) {disabled_tokens} are disabled — enable with "
+            f"`daecore enable <workspace>` or remove them from the selection."
         )
     return CorpusWorkspaceSelection.pinned(*ids)
 

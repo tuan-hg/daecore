@@ -211,12 +211,16 @@ def _cache_clear() -> None:
 from daecore.server.watcher import (
     _append_reindex_event,
     _apply_delta_event,
+    _apply_native_queued_event,
+    _change_queue_snapshot,
+    _close_change_queues,
     _config_for_event_path,
-    _drain_one_path,
     _drain_pending_events,
     _enqueue_event,
     _is_excluded_by_globs,
+    _make_native_watcher_handler,
     _make_watcher_handler,
+    _resolve_native_watch_specs,
     _resolve_watch_specs,
     _start_file_watcher,
     _start_native_memory_sync,
@@ -225,18 +229,14 @@ from daecore.server.watcher import (
     _workspace_config_map,
 )
 
-# Identity-stable watcher state re-exports. Dict and Lock objects are
-# never reassigned — the same object lives in _state for the process
-# lifetime. Snapshot here stays consistent with mutations via _state.<name>.
-_pending_events = _state._pending_events
-_pending_timers = _state._pending_timers
-_pending_events_lock = _state._pending_events_lock
+# Identity-stable watcher state re-exports. Lock objects are never
+# reassigned — the same object lives in _state for the process lifetime.
 _watcher_started_lock = _state._watcher_started_lock
 
-# Reassigned / per-key-mutated state (_pending_timers, _watcher_observer,
-# _watcher_started) is NOT re-exported here. Access it via _state.<name>
-# directly; a module-level snapshot would diverge from live state after the
-# first reassignment / rebinding in watcher.py.
+# Reassigned / per-key-mutated state (_watcher_observer, _watcher_started)
+# is NOT re-exported here. Access it via _state.<name> directly; a
+# module-level snapshot would diverge from live state after the first
+# reassignment / rebinding in watcher.py.
 
 
 
@@ -303,16 +303,6 @@ def _suppress_undelivered_capabilities(server) -> str:
 
 _CAPABILITY_TRUTH_MECHANISM = _suppress_undelivered_capabilities(mcp)
 register_agentic_prompts(mcp)
-
-
-
-
-
-
-
-
-
-
 
 @mcp.resource("daecore://sources")
 def resource_sources() -> str:

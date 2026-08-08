@@ -39,6 +39,7 @@ def _entry_payload(entry: Any) -> dict[str, Any]:
         'git_remote': entry.git_remote,
         'sources_origin': entry.sources_origin,
         'added_at': entry.added_at,
+        'disabled': bool(entry.disabled),
     }
 
 

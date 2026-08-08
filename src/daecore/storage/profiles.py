@@ -14,6 +14,14 @@ from daecore.storage.model_policy import EMBED_DIM
 from daecore.storage.schema import CHUNK_COLUMNS, SCHEMA_VERSION
 
 CURRENT_CHUNK_COLUMNS = frozenset(CHUNK_COLUMNS)
+PARENT_GEOMETRY_COLUMNS = frozenset({
+    "geometry_version",
+    "parent_id",
+    "parent_qrel_target_id",
+    "parent_content_hash",
+    "passage_ordinal",
+    "passage_count",
+})
 
 
 def _count_rows(conn: sqlite3.Connection, table: str) -> int:
@@ -36,6 +44,15 @@ class SchemaMismatchError(RuntimeError):
     """
 
 
+class PassageGeometryMismatchError(SchemaMismatchError):
+    """The serving index and active passage geometry cannot be mixed safely.
+
+    Live per-file updates cannot repair this whole-index contract change.  The
+    distinct type lets the watcher pause once and request an authoritative full
+    refresh without mistaking unrelated schema defects for geometry drift.
+    """
+
+
 class EmbedderMismatchError(RuntimeError):
     """Raised when query embedder differs from the embedder that built the index.
 
@@ -55,13 +72,14 @@ class EmbedderMismatchError(RuntimeError):
 def _table_column_diff(
     cur: sqlite3.Cursor,
     table: str,
+    expected_columns: frozenset[str] = CURRENT_CHUNK_COLUMNS,
 ) -> tuple[list[str], list[str]]:
     if table not in {"chunks", "chunk_parents"}:
         raise ValueError(f"unsupported chunk table: {table!r}")
     actual = {row[1] for row in cur.execute(f"PRAGMA table_info({table})")}
     return (
-        sorted(CURRENT_CHUNK_COLUMNS - actual),
-        sorted(actual - CURRENT_CHUNK_COLUMNS),
+        sorted(expected_columns - actual),
+        sorted(actual - expected_columns),
     )
 
 
@@ -129,14 +147,14 @@ def verify_schema(
     ).fetchone())
     if not chunks_exists:
         raise SchemaMismatchError(
-            'Index has no chunks table. Run `daecore refresh` to build the index.'
+            'Index has no chunks table. Run `daecore refresh --all` to build the index.'
         )
 
     existing_version = get_meta(conn, 'schema_version')
     if existing_version != str(SCHEMA_VERSION):
         raise SchemaMismatchError(
             f'Index schema_version is {existing_version or "pre-versioned"} but '
-            f'this daecore expects v{SCHEMA_VERSION}. Run `daecore refresh` to rebuild.'
+            f'this daecore expects v{SCHEMA_VERSION}. Run `daecore refresh --all` to rebuild.'
         )
 
     missing_columns, unexpected_columns = _chunk_column_diff(cur)
@@ -144,7 +162,7 @@ def verify_schema(
         raise SchemaMismatchError(
             'Index chunks columns do not match the current schema '
             f'(missing={missing_columns}, unexpected={unexpected_columns}). '
-            'Run `daecore refresh` to rebuild.'
+            'Run `daecore refresh --all` to rebuild.'
         )
 
     parents_exists = bool(
@@ -154,7 +172,7 @@ def verify_schema(
     )
     if not parents_exists:
         raise SchemaMismatchError(
-            "Index has no chunk_parents table. Run `daecore refresh` to rebuild."
+            "Index has no chunk_parents table. Run `daecore refresh --all` to rebuild."
         )
     missing_parent_columns, unexpected_parent_columns = _table_column_diff(cur, "chunk_parents")
     if missing_parent_columns or unexpected_parent_columns:
@@ -162,7 +180,7 @@ def verify_schema(
             "Index chunk_parents columns do not match the current schema "
             f"(missing={missing_parent_columns}, "
             f"unexpected={unexpected_parent_columns}). "
-            "Run `daecore refresh` to rebuild."
+            "Run `daecore refresh --all` to rebuild."
         )
 
     vec_exists = bool(
@@ -172,7 +190,7 @@ def verify_schema(
     )
     if not vec_exists:
         raise SchemaMismatchError(
-            'Index has chunks but no vec_chunks table. Run `daecore refresh` to rebuild.'
+            'Index has chunks but no vec_chunks table. Run `daecore refresh --all` to rebuild.'
         )
 
     # FTS5 virtual table for the BM25 lane. Without it the searcher
@@ -185,7 +203,7 @@ def verify_schema(
     if not fts_exists:
         raise SchemaMismatchError(
             'Index has chunks but no chunks_fts (FTS5) table. BM25 retrieval '
-            'would silently degrade to dense-only. Run `daecore refresh` to rebuild.'
+            'would silently degrade to dense-only. Run `daecore refresh --all` to rebuild.'
         )
 
     stored_dim_str = get_meta(conn, 'embedder_dim')
@@ -195,14 +213,14 @@ def verify_schema(
         except ValueError:
             raise SchemaMismatchError(
                 f'Index meta `embedder_dim` is {stored_dim_str!r}, expected '
-                f'an integer. Run `daecore refresh` to rebuild.'
+                f'an integer. Run `daecore refresh --all` to rebuild.'
             ) from None
         if stored_dim != embed_dim:
             raise SchemaMismatchError(
                 f'Index was built with embedder_dim={stored_dim} but the '
                 f'configured embedder produces dim={embed_dim}. The vec_chunks '
                 f'rows are the wrong shape for the current model. '
-                f'Run `daecore refresh` to rebuild.'
+                f'Run `daecore refresh --all` to rebuild.'
             )
 
     if embedder_model is not None:
@@ -218,7 +236,7 @@ def verify_schema(
             raise EmbedderMismatchError(
                 f'Index was built with embedder_model={stored_model!r} but the '
                 f'active embedder is {embedder_model!r}. Dense retrieval would '
-                f'return garbage. Run `daecore refresh` to rebuild under the '
+                f'return garbage. Run `daecore refresh --all` to rebuild under the '
                 f'active model, or set the active embedder to match the index, '
                 f'or set `DAECORE_ALLOW_EMBEDDER_MISMATCH=1` to bypass.'
             )
@@ -297,10 +315,9 @@ def check_version_drift(
     :class:`DriftReport` naming which lanes still serve rather than raising an
     all-or-nothing error.
 
-    Persistent schema identity is opaque and exact: any token mismatch, missing
-    current column, or retired column refuses both lanes. Reconciliation builds
-    a fresh immutable generation; the steady-state reader never guesses that an
-    older or newer layout is compatible.
+    Persistent schema identity remains exact: only the current layout may
+    serve; unknown, retired, future, or partial layouts refuse both lanes and
+    `daecore refresh --all` is the sole recovery.
 
     Current-layout lane faults (missing vec/FTS, embedder dimension, or model)
     may still degrade to the lane that remains serviceable. The structural lane
@@ -311,7 +328,7 @@ def check_version_drift(
     if not _table_present(cur, 'chunks'):
         return DriftReport(
             'missing-chunks', 'fail', False, False, True,
-            'Index has no chunks table. Run `daecore refresh` to build the index.',
+            'Index has no chunks table. Run `daecore refresh --all` to build the index.',
         )
 
     existing_version = get_meta(conn, 'schema_version')
@@ -320,7 +337,7 @@ def check_version_drift(
             'schema-version', 'fail', False, False, True,
             f'Index schema_version is {existing_version or "missing"} but this '
             f'daecore requires {SCHEMA_VERSION}; refusing the non-current layout. '
-            'Run `daecore refresh` to build a current generation.',
+            'Run `daecore refresh --all` to build a current generation.',
         )
 
     # Every structural predicate is computed once, up front, with no early
@@ -331,9 +348,9 @@ def check_version_drift(
     if missing_columns or unexpected_columns:
         return DriftReport(
             'schema-columns', 'fail', False, False, True,
-            'Index chunks columns do not match the current schema '
+            f'Index chunks columns do not match schema {existing_version} '
             f'(missing={missing_columns}, unexpected={unexpected_columns}); '
-            'refusing the non-current layout. Run `daecore refresh` to rebuild.',
+            'refusing the non-current layout. Run `daecore refresh --all` to rebuild.',
         )
     if not _table_present(cur, "chunk_parents"):
         return DriftReport(
@@ -343,9 +360,11 @@ def check_version_drift(
             False,
             True,
             "Index has no chunk_parents table; refusing the incomplete current "
-            "layout. Run `daecore refresh` to rebuild.",
+            "layout. Run `daecore refresh --all` to rebuild.",
         )
-    missing_parent_columns, unexpected_parent_columns = _table_column_diff(cur, "chunk_parents")
+    missing_parent_columns, unexpected_parent_columns = _table_column_diff(
+        cur, "chunk_parents",
+    )
     if missing_parent_columns or unexpected_parent_columns:
         return DriftReport(
             "schema-parents",
@@ -356,7 +375,7 @@ def check_version_drift(
             "Index chunk_parents columns do not match the current schema "
             f"(missing={missing_parent_columns}, "
             f"unexpected={unexpected_parent_columns}); refusing the incomplete "
-            "layout. Run `daecore refresh` to rebuild.",
+            "layout. Run `daecore refresh --all` to rebuild.",
         )
     geometry_faults = _geometry_contract_faults(conn)
     if geometry_faults:
@@ -393,7 +412,7 @@ def check_version_drift(
                 dim_message = (
                     f'Index was built with embedder_dim={stored_dim} but the configured '
                     f'embedder produces dim={embed_dim}; the vec_chunks rows are the wrong '
-                    f'shape, dense suppressed, serving BM25-only. Run `daecore refresh` to '
+                    f'shape, dense suppressed, serving BM25-only. Run `daecore refresh --all` to '
                     f'rebuild.'
                 )
 
@@ -410,7 +429,7 @@ def check_version_drift(
             model_message = (
                 f'Index was built with embedder_model={stored_model!r} but the active '
                 f'embedder is {embedder_model!r}; dense would return garbage, so it is '
-                f'suppressed and BM25 serves. Run `daecore refresh` to rebuild under the '
+                f'suppressed and BM25 serves. Run `daecore refresh --all` to rebuild under the '
                 f'active model, or set `DAECORE_ALLOW_EMBEDDER_MISMATCH=1` to bypass.'
             )
 
@@ -430,7 +449,7 @@ def check_version_drift(
         return DriftReport(
             'unusable', 'fail', False, False, True,
             f'Index is present but neither retrieval lane is serviceable '
-            f'({"; ".join(reasons)}). Run `daecore refresh` to rebuild.',
+            f'({"; ".join(reasons)}). Run `daecore refresh --all` to rebuild.',
         )
 
     if has_vec and has_fts and dim_ok and model_ok:
@@ -442,13 +461,13 @@ def check_version_drift(
         return DriftReport(
             'missing-vec', 'warn', dense_usable, bm25_usable, False,
             'Index has chunks but no vec_chunks table; serving BM25-only. Run '
-            '`daecore refresh` to rebuild.',
+            '`daecore refresh --all` to rebuild.',
         )
     if not has_fts:
         return DriftReport(
             'missing-fts', 'warn', dense_usable, bm25_usable, False,
             'Index has chunks but no chunks_fts (FTS5) table; serving dense-only. '
-            'Run `daecore refresh` to rebuild.',
+            'Run `daecore refresh --all` to rebuild.',
         )
     if not dim_ok:
         return DriftReport('embedder-dim', 'warn', dense_usable, bm25_usable, False, dim_message)

@@ -1,9 +1,8 @@
-"""cmd_doctor three-state rendering tests.
+"""Doctor human-output, exit-code, and live-status regression tests.
 
-Auto-enables when meta.enc exists (Archon is operational) or when the
-operator passes --three-state. Falls back to the flat output for
-legacy/pre-Archon homes so install-time scripts still see the expected
-shape.
+Doctor has one compact public human surface. Internal store state and stale
+direct-call namespace attributes must not select a second vocabulary or
+layout.
 """
 from __future__ import annotations
 
@@ -27,7 +26,7 @@ class _StubConfig:
         self.memory_root = home / 'memory'
 
 
-class DoctorThreeStateTests(unittest.TestCase):
+class DoctorPublicSurfaceTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
         self.addCleanup(self._cleanup)
@@ -36,14 +35,17 @@ class DoctorThreeStateTests(unittest.TestCase):
     def _cleanup(self) -> None:
         shutil.rmtree(self._tmp, ignore_errors=True)
 
-    def _make_args(self, *, three_state: bool = False) -> argparse.Namespace:
+    def _make_args(self, *, legacy_three_state: bool = False) -> argparse.Namespace:
         return argparse.Namespace(
             json=False,
             fix=False,
             yes=False,
             dry_run=False,
             project_root=str(self._tmp),
-            three_state=three_state,
+            # The public parser no longer creates this attribute. Keeping it in
+            # this direct-call fixture proves an older caller cannot reactivate
+            # the retired presentation branch.
+            three_state=legacy_three_state,
         )
 
     def _stub_checks(self):
@@ -54,7 +56,7 @@ class DoctorThreeStateTests(unittest.TestCase):
             DoctorFinding(name='F-unknown', status='FAIL', message='unknown failure'),
         ], {})
 
-    def test_flat_output_when_no_meta_enc_and_no_three_state_flag(self) -> None:
+    def test_default_output_is_compact_and_findings_first(self) -> None:
         from daecore.cli import daemon_commands as dc
         buf = io.StringIO()
         with patch.object(sys, 'stdout', buf), \
@@ -62,28 +64,24 @@ class DoctorThreeStateTests(unittest.TestCase):
              patch('daecore.doctor.checks.run_all_checks', return_value=self._stub_checks()):
             dc.cmd_doctor(self._make_args())
         out = buf.getvalue()
-        # Flat rendering signature: "daecore doctor" header + per-row [STATUS] lines.
-        self.assertIn('daecore doctor', out)
-        # No three-state section headers.
+        self.assertIn('Health check', out)
         self.assertNotIn('BREACH SIGNAL', out)
         self.assertNotIn('ESCALATION', out)
 
-    def test_three_state_when_three_state_flag_set(self) -> None:
+    def test_stale_direct_call_attribute_cannot_restore_retired_surface(self) -> None:
         from daecore.cli import daemon_commands as dc
         buf = io.StringIO()
         with patch.object(sys, 'stdout', buf), \
              patch.object(dc, '_doctor_global_config', return_value=_StubConfig(self._tmp)), \
              patch('daecore.doctor.checks.run_all_checks', return_value=self._stub_checks()):
-            dc.cmd_doctor(self._make_args(three_state=True))
+            dc.cmd_doctor(self._make_args(legacy_three_state=True))
         out = buf.getvalue()
-        # Three-state rendering MUST surface the breach + escalation sections.
-        self.assertIn('BREACH SIGNAL', out)
-        self.assertIn('page_checksum_mismatch', out)
-        self.assertIn('ESCALATION', out)
-        # The specialist view uses the shared command header/checklist grammar.
-        self.assertIn('daecore doctor', out)
+        self.assertIn('page checksum mismatch', out)
+        self.assertIn('Health check', out)
+        self.assertNotIn('BREACH SIGNAL', out)
+        self.assertNotIn('ESCALATION', out)
 
-    def test_three_state_uses_shared_checklist_and_timed_terminal_verdict(self) -> None:
+    def test_public_surface_uses_rows_and_a_timed_terminal_verdict(self) -> None:
         from daecore.cli import daemon_commands as dc
 
         checks, _meta = self._stub_checks()
@@ -91,34 +89,31 @@ class DoctorThreeStateTests(unittest.TestCase):
         with patch.object(sys, 'stdout', buf), \
              patch.object(dc, '_doctor_global_config', return_value=_StubConfig(self._tmp)), \
              patch('daecore.doctor.checks.run_all_checks', return_value=(checks, {})):
-            dc.cmd_doctor(self._make_args(three_state=True))
+            dc.cmd_doctor(self._make_args())
 
         rendered = buf.getvalue()
-        self.assertIn('daecore doctor', rendered)
-        self.assertIn('BREACH SIGNAL', rendered)
-        self.assertIn('page_checksum_mismatch', rendered)
-        self.assertIn('fix: daecore archon acknowledge', rendered)
-        self.assertIn('ESCALATION', rendered)
-        self.assertIn('fix: daecore update', rendered)
-        self.assertIn('HEALTHY checks', rendered)
-        self.assertIn('doctor found action-required findings', rendered)
+        self.assertIn('Health check', rendered)
+        self.assertIn('page checksum mismatch', rendered)
+        self.assertIn('2 issues', rendered)
+        self.assertNotIn('Archon', rendered)
         self.assertIn('0.0s', rendered)
 
-    def test_three_state_auto_enabled_when_meta_enc_exists(self) -> None:
+    def test_meta_store_does_not_change_the_public_output_mode(self) -> None:
         from daecore.cli import daemon_commands as dc
-        # Create meta.enc so the autodetect path fires.
         (self._tmp / 'meta.enc').write_bytes(b'placeholder')
         buf = io.StringIO()
         with patch.object(sys, 'stdout', buf), \
              patch.object(dc, '_doctor_global_config', return_value=_StubConfig(self._tmp)), \
              patch('daecore.doctor.checks.run_all_checks', return_value=self._stub_checks()):
-            dc.cmd_doctor(self._make_args(three_state=False))
+            dc.cmd_doctor(self._make_args())
         out = buf.getvalue()
-        self.assertIn('BREACH SIGNAL', out)
+        self.assertIn('page checksum mismatch', out)
+        self.assertNotIn('BREACH SIGNAL', out)
+        self.assertNotIn('ESCALATION', out)
 
 
 class DoctorActivationExitTests(unittest.TestCase):
-    """cmd_doctor must exit non-zero on ACTIVATION across all render paths."""
+    """Applicable-but-inactive findings fail both human and JSON reports."""
 
     def setUp(self) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-act-test-'))
@@ -162,35 +157,27 @@ class DoctorActivationExitTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn('ACTIVATION', out)
 
-    def test_three_state_path_exits_1_on_activation(self) -> None:
+    def test_human_path_exits_1_on_activation(self) -> None:
         rc, out = self._run(self._activation_checks(), meta_enc=True)
         self.assertEqual(rc, 1)
-        # ACTIVATION band renders at the top.
-        self.assertIn('ACTIVATION', out)
+        self.assertIn('classifier', out)
+        self.assertIn('not staged; run warm', out)
 
     def test_flat_path_exits_1_on_activation(self) -> None:
         rc, _out = self._run(self._activation_checks())
         self.assertEqual(rc, 1)
 
     def test_healthy_install_renders_short_all_active_line(self) -> None:
-        # A clean install (meta.enc present -> three-state) with only OK
-        # findings renders the short healthy-silent line, not a wall, exit 0.
+        # Internal store state does not make a clean run verbose.
         rc, out = self._run(self._all_ok_checks(), meta_enc=True)
         self.assertEqual(rc, 0)
-        self.assertIn('HEALTHY', out)
+        self.assertIn('all 2 checks passed', out)
         self.assertNotIn('ACTIVATION', out)
         self.assertNotIn('BREACH', out)
 
 
 class DoctorReconcilerReadbackExitTests(unittest.TestCase):
-    """reconciler-readback exit codes must agree across all three render paths.
-
-    Regression guard for the WARN-over-fires bug: an advisory reconciler-readback
-    WARN (DRIFT_DETECTED / malformed snapshot) must NOT fail the doctor run in the
-    three-state path (it was routing to upstream_patch_required -> exit 1, while
-    JSON/flat exit 0). A loud BREACH_SIGNAL / REPAIR_BLOCKED_EXTERNAL emits
-    ACTIVATION and must exit 1 everywhere.
-    """
+    """Reconciler readback has identical health semantics in human and JSON output."""
 
     def setUp(self) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-readback-test-'))
@@ -240,19 +227,18 @@ class DoctorReconcilerReadbackExitTests(unittest.TestCase):
             message='reconciler needs operator action: ChainIntegrityReconciler',
         )
 
-    def test_three_state_drift_warn_exits_0(self) -> None:
-        # meta.enc present -> three-state path (doctor's primary live surface).
+    def test_human_drift_warn_exits_0_with_meta_store(self) -> None:
         rc, _out = self._run(self._drift_warn(), meta_enc=True)
         self.assertEqual(rc, 0)
 
-    def test_three_state_malformed_warn_exits_0(self) -> None:
+    def test_human_malformed_warn_exits_0_with_meta_store(self) -> None:
         rc, _out = self._run(self._malformed_warn(), meta_enc=True)
         self.assertEqual(rc, 0)
 
-    def test_three_state_loud_activation_exits_1(self) -> None:
+    def test_human_loud_activation_exits_1(self) -> None:
         rc, out = self._run(self._loud_activation(), meta_enc=True)
         self.assertEqual(rc, 1)
-        self.assertIn('ACTIVATION', out)
+        self.assertIn('background integrity checks', out)
 
     def test_json_drift_warn_exits_0(self) -> None:
         rc, _out = self._run(self._drift_warn(), json_mode=True)
@@ -263,30 +249,14 @@ class DoctorReconcilerReadbackExitTests(unittest.TestCase):
         self.assertEqual(rc, 0)
 
     def test_flat_and_json_paths_exit_0_on_drift(self) -> None:
-        # The defect was the three render paths disagreeing on the same input.
-        # This covers flat + json (both share self._tmp, no meta.enc); the
-        # three-state path is asserted by test_three_state_drift_warn_exits_0
-        # with its own meta.enc, so all three agree on rc 0 for a DRIFT WARN.
+        # Human and JSON output must agree on the same advisory finding.
         flat, _ = self._run(self._drift_warn())
         js, _ = self._run(self._drift_warn(), json_mode=True)
         self.assertEqual((flat, js), (0, 0))
 
 
 class DoctorDiscoveryCascadeNoticeExitTests(unittest.TestCase):
-    """discovery-cascade-notice's INFO status must not fail the doctor run in
-    ANY render path (flat, json, three-state) -- it is an advisory,
-    self-silencing config notice, never a blocking condition.
-
-    Same regression SHAPE this file already guards for reconciler-readback's
-    WARN (see DoctorReconcilerReadbackExitTests): an unclassified WARN falls
-    into upstream_patch_required in three-state mode, which DOES exit 1 even
-    though the flat/json paths exit 0 for the same finding. This check
-    deliberately emits status='INFO' rather than 'WARN' so it routes to
-    internal_handling via partition_findings' own `if f.status == 'INFO'`
-    branch (doctor/three_state.py) -- no name-registration in
-    _INTERNAL_HANDLING_SIGNALS is needed, unlike reconciler-readback's WARN
-    case, which required exactly that special-case to close the same gap.
-    """
+    """Discovery notices remain advisory in both human and JSON output."""
 
     def setUp(self) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-cascade-notice-test-'))
@@ -328,12 +298,10 @@ class DoctorDiscoveryCascadeNoticeExitTests(unittest.TestCase):
             rc = dc.cmd_doctor(self._args(json_mode=json_mode, three_state=three_state))
         return rc, buf.getvalue()
 
-    def test_three_state_notice_exits_0(self) -> None:
-        # meta.enc present -> three-state path (doctor's primary live surface,
-        # and the ONLY path where an unclassified WARN would have exited 1).
+    def test_human_notice_exits_0_with_meta_store(self) -> None:
         rc, out = self._run(self._notice_finding(), meta_enc=True)
         self.assertEqual(rc, 0)
-        self.assertIn('discovery-cascade-notice', out)
+        self.assertIn('discovery cascade notice', out)
 
     def test_json_notice_exits_0(self) -> None:
         rc, _out = self._run(self._notice_finding(), json_mode=True)
@@ -343,11 +311,11 @@ class DoctorDiscoveryCascadeNoticeExitTests(unittest.TestCase):
         rc, _out = self._run(self._notice_finding())
         self.assertEqual(rc, 0)
 
-    def test_all_three_paths_agree_on_exit_0(self) -> None:
-        three_state, _ = self._run(self._notice_finding(), meta_enc=True)
+    def test_human_and_json_paths_agree_on_exit_0(self) -> None:
+        with_meta_store, _ = self._run(self._notice_finding(), meta_enc=True)
         flat, _ = self._run(self._notice_finding())
         js, _ = self._run(self._notice_finding(), json_mode=True)
-        self.assertEqual((three_state, flat, js), (0, 0, 0))
+        self.assertEqual((with_meta_store, flat, js), (0, 0, 0))
 
 
 class LiveStatusBuildSnapshotTests(unittest.TestCase):
@@ -553,13 +521,7 @@ class RenderSnapshotVisibilityTests(unittest.TestCase):
 
 
 class DoctorProblemsFirstTests(unittest.TestCase):
-    """The flat (non-Archon) default is problems-first; --all shows every check.
-
-    Only the non-three-state path changed: with no meta.enc and no
-    --three-state, the default lists only findings that need attention and
-    closes with a dim tally, while --all renders the full checklist. A clean
-    run collapses to a single bold verdict.
-    """
+    """The default is problems-first; --all shows every check."""
 
     def setUp(self) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-pf-test-'))
@@ -632,7 +594,7 @@ class DoctorProblemsFirstTests(unittest.TestCase):
                           message='daecore 1.3.0 is available; run `daecore update`'),
         ])
         self.assertEqual(rc, 0)
-        self.assertIn('update-available', out)
+        self.assertIn('update available', out)
         self.assertIn('1 of 1 checks passed', out)
         # INFO carries its own remediation; no collective doctor --fix pointer.
         self.assertNotIn('doctor --fix', out)
@@ -652,7 +614,7 @@ class DoctorProblemsFirstTests(unittest.TestCase):
 
     def test_activation_only_exits_1_and_renders_problem(self) -> None:
         # ACTIVATION (applicable-but-inactive) is loud: it counts as a problem
-        # and fails the run, matching the JSON and three-state paths.
+        # and fails the run, matching the JSON path.
         from daecore.doctor.signals import DoctorFinding
         rc, out = self._run([
             DoctorFinding(name='setup', status='OK', message='ok'),

@@ -353,6 +353,13 @@ def _stage_one_row(conn: sqlite3.Connection) -> str:
     )
     complete_stage(
         conn,
+        stage="facets",
+        item_ids=[f"chunk:{chunk_id}"],
+        completed_at="2026-07-18T12:01:30Z",
+        ordered_unique=True,
+    )
+    complete_stage(
+        conn,
         stage="embed",
         item_ids=[],
         completed_at="2026-07-18T12:02:00Z",

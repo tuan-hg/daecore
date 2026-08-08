@@ -78,6 +78,11 @@ class EncryptedVocabPreflightTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _build_encrypted_corpus(self) -> None:
+        from tests._helpers.chunk_geometry import (
+            character_geometry,
+            stamp_geometry_meta,
+        )
+
         conn = storage.open_db(str(self.db_path), encryption_key=TEST_KEY)
         try:
             storage.init_schema(conn, embed_dim=EMBED_DIM)
@@ -85,6 +90,7 @@ class EncryptedVocabPreflightTests(unittest.TestCase):
             storage.set_meta(conn, "embedder_dim", str(EMBED_DIM))
             storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
             storage.set_meta(conn, "indexed_at", str(int(time.time())))
+            stamp_geometry_meta(conn, character_geometry())
             now = int(time.time())
             from tests._helpers.chunks import make_chunk, project_chunks
 

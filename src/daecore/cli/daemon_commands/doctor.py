@@ -9,6 +9,77 @@ from daecore.cli import exit_codes, machine
 
 _DOCTOR_JSON_SCHEMA = 1
 
+_HUMAN_FINDING_LABELS = {
+    'bi_temporal_skew_detected': 'restored timestamps',
+    'event-log-errors': 'recent errors',
+    'generation-artifacts': 'old index artifacts',
+    'live-reindex-watcher': 'automatic source updates',
+    'pending-migrations': 'data migrations',
+    'projection-outbox-lag': 'memory indexing backlog',
+    'reconciler-readback': 'background integrity checks',
+    'runtime-install': 'runtime installation',
+    'scanner-flagged': 'quarantined memory',
+    'setup-context-binding': 'agent session setup',
+    'setup-template-drift': 'host templates',
+    'source-quality': 'source ingestion',
+}
+
+# Section grouping for the human render: 30+ flat rows read as a dump, so
+# findings render under area headers in this fixed order. Every SignalName
+# must appear in exactly one section — pinned by the doctor render contract
+# test — and an unmapped (future/synthetic) name falls into the final
+# catch-all instead of vanishing.
+_SECTION_FALLBACK = 'Other'
+_DOCTOR_SECTIONS: dict[str, tuple[str, ...]] = {
+    'Environment & runtime': (
+        'python', 'runtime-install', 'runtime-current', 'sqlite-vec',
+        'daecore-on-path', 'env-vars', 'env-shadow', 'config',
+        'fs-virtualization', 'uninstall-recovery', 'update-available',
+    ),
+    'Models & acceleration': (
+        'embedder', 'reranker', 'classifier', 'admission-prototypes', 'gpu',
+    ),
+    'Index & retrieval': (
+        'index', 'generation-pointer', 'generation-artifacts',
+        'generation-integrity', 'generation-publication', 'schema',
+        'ingestion-report', 'embed-geometry', 'source-quality',
+        'source-globs', 'discovery-cascade-notice', 'ingest-perf',
+        'sample-query', 'seed-drift', 'pending-migrations',
+        'corpus-classifier-stamps', 'workspace-registry',
+    ),
+    'Daemon & live updates': (
+        'maintenance-fence', 'live-reindex-watcher', 'live-reindex',
+        'daemon-pidfile', 'daemon-health', 'residency-decision',
+        'residency-skip', 'mcp-rate-limit', 'projection-outbox-lag',
+        'reconciler-readback',
+    ),
+    'Memory & governance': (
+        'memory-store', 'bi_temporal_skew_detected', 'read-audit-rate',
+        'salience-fire-unverified', 'salience-relay', 'scanner-flagged',
+        'event-log-errors',
+    ),
+    'Security & encryption': (
+        'keychain-unreachable-at-startup', 'project-key-decrypt-fail',
+        'page-checksum-mismatch', 'tpm-unavailable-after-opt-in',
+        'machine-derived-tier-refused', 'plaintext-at-rest',
+    ),
+    'Hosts & setup': (
+        'mcp-json-paths', 'mcp-json-template-hash', 'codex-cli-config-home',
+        'setup-split-scope', 'setup-sentinel-orphans',
+        'setup-context-binding', 'setup-schema-version',
+        'setup-template-drift',
+    ),
+}
+_SECTION_BY_NAME = {
+    name: section
+    for section, names in _DOCTOR_SECTIONS.items()
+    for name in names
+}
+
+
+def _doctor_section_for(name: str) -> str:
+    return _SECTION_BY_NAME.get(str(name), _SECTION_FALLBACK)
+
 
 def _doctor_workspace_targets(args) -> list:
     """Resolve the workspace roots doctor's workspace-scoped checks run against.
@@ -38,8 +109,12 @@ def _doctor_workspace_targets(args) -> list:
         # can tell the rows apart, but nothing keys off that text (a workspace
         # is free to be named literally what another one's label renders as,
         # which is exactly why routing must not read it).
-        names = [entry.display_name for entry in registry.workspaces]
-        return [
+        # Disabled workspaces get no target: workspace-rooted checks and
+        # repairs must not run against a root the operator turned off (the
+        # workspace-registry check still lists them).
+        enabled = registry.enabled_workspaces()
+        names = [entry.display_name for entry in enabled]
+        targets = [
             WorkspaceTarget(
                 root=Path(entry.root_path).resolve(),
                 label=(
@@ -49,8 +124,16 @@ def _doctor_workspace_targets(args) -> list:
                 ),
                 workspace_id=entry.workspace_id,
             )
-            for entry in registry.workspaces
+            for entry in enabled
         ]
+        if targets:
+            return targets
+        # Every registered workspace is disabled: return NO workspace targets
+        # rather than falling through to the cwd — that fallback exists for
+        # the unregistered-install case, and reusing it here would run
+        # workspace-rooted checks and --fix repairs against whatever
+        # directory the operator happens to be standing in.
+        return []
     return [WorkspaceTarget(root=Path.cwd().resolve())]
 
 
@@ -78,9 +161,14 @@ def _doctor_global_config(args):
 def _finding_row_label(finding) -> str:
     """Row label for a finding: the check name, suffixed with the workspace
     display name when the finding came from a per-workspace run."""
+    name = str(finding.name)
+    label = _HUMAN_FINDING_LABELS.get(
+        name,
+        name.replace('_', ' ').replace('-', ' '),
+    )
     if getattr(finding, 'workspace', None):
-        return f'{finding.name} ({finding.workspace})'
-    return finding.name
+        return f'{label} ({finding.workspace})'
+    return label
 
 
 def cmd_doctor(args, *, config_override=None, connected: bool = False):
@@ -121,7 +209,7 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
             }, schema_version=_DOCTOR_JSON_SCHEMA)
             return exit_codes.FAILED
         if not connected:
-            term.header("daecore doctor", stream=sys.stdout)
+            term.header("Health check", stream=sys.stdout)
         term.step('fail', 'config', detail=str(e), stream=sys.stdout)
         if not connected:
             term.summary(
@@ -137,25 +225,24 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
     # paths. --json keeps stdout a clean machine payload, so it runs the
     # batch silently. term auto-degrades on captured/non-TTY streams, so a
     # piped human run still emits bounded, escape-free progress lines.
-    emit_progress = not bool(getattr(args, 'json', False))
+    as_json = bool(getattr(args, 'json', False))
+    emit_progress = not as_json
     show_all = bool(getattr(args, 'all', False))
-    # The flat human screen is decidable before the checks run (json/fix are
-    # flags; the Archon surface keys on meta.enc) — render its header FIRST so
-    # the live probe line runs beneath it and the verb keeps one shape:
-    # header, then probes, then findings, then the tally.
+    # Render the one public human shape before slow probes begin: header,
+    # probes, findings, then verdict. Internal subsystem state must not switch
+    # Doctor to a different vocabulary or layout behind the user's back.
     _home_pre = _resolve_doctor_home(config)
-    _flat_human = not (
-        bool(getattr(args, 'json', False))
-        or bool(getattr(args, 'fix', False))
-        or bool(getattr(args, 'three_state', False))
-        or (_home_pre is not None and (_home_pre / 'meta.enc').exists())
-    )
-    if _flat_human and not connected:
-        term.header('daecore doctor', 'full checklist' if show_all else None,
-                    stream=sys.stdout)
+    if not as_json and not bool(getattr(args, 'fix', False)) and not connected:
+        # The header carries context instead of merely echoing the typed
+        # command: which home this diagnosis covers, and the checklist scope.
+        _home_label = str(_home_pre) if _home_pre is not None else None
+        term.header(
+            'Health check',
+            'full checklist' if show_all else _home_label,
+            stream=sys.stdout,
+        )
     import time as _time
     doctor_t0 = _time.monotonic()
-    as_json = bool(getattr(args, 'json', False))
     def _run_checks():
         checks, memory_stats = run_all_checks(
             config, targets, progress=emit_progress,
@@ -173,7 +260,6 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
     checks, memory_stats, summary = checked
 
     fails = summary['fail']
-    warns = summary['warn']
     # ACTIVATION is loud: an applicable-but-inactive/degraded feature must make
     # cmd_doctor exit non-zero (so `install`'s final doctor step and any agent
     # running `daecore doctor --json` fail loudly rather than reading green).
@@ -188,7 +274,7 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
         return exit_codes.USAGE
 
     if getattr(args, 'fix', False):
-        with term.lifecycle('daecore doctor --fix', stream=sys.stdout) as flow:
+        with term.lifecycle('Health repair', stream=sys.stdout) as flow:
             rc = run_fix(
                 checks=checks,
                 memory_stats=memory_stats,
@@ -221,206 +307,81 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
         machine.emit_success(payload, schema_version=_DOCTOR_JSON_SCHEMA)
         return exit_codes.FAILED if (fails or activations) else exit_codes.OK
 
-    # Three-state rendering activates when --three-state OR when
-    # meta.enc exists (Archon is operational). Falls back to the flat
-    # output for legacy/pre-Archon homes so the operator-facing shape
-    # stays consistent with what install-time scripts expect.
-    three_state_requested = bool(getattr(args, 'three_state', False))
-    home_path = _resolve_doctor_home(config)
-    archon_active = home_path is not None and (home_path / 'meta.enc').exists()
-    if three_state_requested or archon_active:
-        from daecore.doctor.three_state import (
-            HANDOFF_TEMPLATES_FILENAME,
-            _render_handoff,
-            load_templates,
-            partition_findings,
-        )
-        templates = None
-        if home_path is not None:
-            templates_path = home_path / HANDOFF_TEMPLATES_FILENAME
-            if templates_path.exists():
-                try:
-                    templates = load_templates(templates_path)
-                except Exception:
-                    templates = None
-        # Fall back to package-data templates when the operator hasn't
-        # placed a customized copy under ~/.daecore/.
-        if templates is None:
-            try:
-                from pathlib import Path as _PPath
-                pkg_templates = (
-                    _PPath(__file__).resolve().parent.parent
-                    / 'setup' / 'templates' / HANDOFF_TEMPLATES_FILENAME
-                )
-                if pkg_templates.exists():
-                    templates = load_templates(pkg_templates)
-            except Exception:
-                templates = None
-        view = partition_findings(checks)
-        if not connected:
-            term.header('daecore doctor', 'specialist checks', stream=sys.stdout)
-
-        def _band(label, findings, *, action=None):
-            if not findings:
-                return
-            term.step(
-                'warn' if all(f.status != 'FAIL' for f in findings) else 'fail',
-                label,
-                detail=f'{len(findings)} finding(s)',
-                stream=sys.stdout,
-            )
-            term.report(
-                [
-                    (
-                        'fail' if f.status in {'FAIL', 'ACTIVATION'} else 'warn',
-                        _finding_row_label(f),
-                        f.message,
-                    )
-                    for f in findings
-                ],
-                stream=sys.stdout,
-            )
-            if action:
-                term.fix_hint(action, stream=sys.stdout)
-
-        _band(
-            'ACTIVATION — applicable feature inactive',
-            view.activation,
-        )
-        _band(
-            'BREACH SIGNAL — immediate operator action',
-            view.breach_signals,
-            action=(
-                'daecore archon acknowledge --acknowledge-breach '
-                '--reason "<reviewed reason>"'
-            ),
-        )
-        _band('INTERNAL — Archon handling', view.internal_handling)
-        _band(
-            'ESCALATION — upstream patch required',
-            view.upstream_patch_required,
-            action='daecore update',
-        )
-        _band(
-            'ESCALATION — operator hardware action',
-            view.operator_hardware_action,
-        )
-        for finding in view.operator_hardware_action:
-            handoff = _render_handoff(finding, templates=templates)
-            if handoff:
-                term.step(
-                    'info', f'{_finding_row_label(finding)} AI handoff',
-                    detail=handoff,
-                    stream=sys.stdout,
-                )
-        term.step(
-            'ok', 'HEALTHY checks',
-            detail=f'{view.healthy_count} passed silently',
-            stream=sys.stdout,
-        )
-        # ACTIVATION (applicable-but-inactive) joins breach/upstream/operator as
-        # an exit-1 condition so an unwired layer fails the run. (DRIFT and other
-        # advisory WARN-class findings route to internal_handling and stay 0.)
-        failed = bool(
-            view.activation
-            or view.breach_signals
-            or view.upstream_patch_required
-            or view.operator_hardware_action
-        )
-        rc = exit_codes.FAILED if failed else exit_codes.OK
-        elapsed = term._fmt_secs(_time.monotonic() - doctor_t0)
-        if failed:
-            term.step(
-                'info', 'next action',
-                detail='complete the surfaced handoff before rerunning checks',
-                persistent=True,
-                stream=sys.stdout,
-            )
-            term.fix_hint(
-                'daecore doctor',
-                stream=sys.stdout,
-            )
-        if connected:
-            term.step(
-                'fail' if failed else 'ok',
-                'doctor',
-                detail=(
-                    'action required; follow the handoff above'
-                    if failed
-                    else 'specialist checks complete'
-                ),
-                elapsed=elapsed,
-                stream=sys.stdout,
-            )
-        else:
-            term.summary(
-                'doctor found action-required findings'
-                if failed
-                else 'doctor checks complete',
-                elapsed=elapsed,
-                ok=not failed,
-                stream=sys.stdout,
-            )
-        return rc
-
     # WARN maps to the dedicated 'warn' term status (amber ▲) — a caution that
     # reads distinctly from INFO (cyan ·) and the muted SKIP (‒). OK -> 'ok',
     # FAIL -> 'fail', SKIP -> 'skip', ACTIVATION -> 'fail' (loud: applicable-but-inactive).
     _step_status = {'OK': 'ok', 'FAIL': 'fail', 'SKIP': 'skip', 'WARN': 'warn', 'ACTIVATION': 'fail'}
+    human_checks = checks if show_all else _compact_human_findings(checks)
+    human_summary = summary if show_all else status_summary(human_checks)
     passed = summary['ok']
     # SKIP is not applicable and INFO is an out-of-band notice, so neither
     # belongs in the pass ratio. The denominator therefore always reconciles
     # as OK + WARN + FAIL/ACTIVATION.
-    total = sum(1 for c in checks if c.status not in ('SKIP', 'INFO'))
+    total = sum(1 for c in human_checks if c.status not in ('SKIP', 'INFO'))
     problems = fails + activations
+    human_problems = human_summary['fail'] + human_summary.get('activation', 0)
+    warns = human_summary['warn']
     # Everything the operator might act on. SKIP is not-applicable and OK is
     # silent in the default view — their counts fold into the tally line rather
     # than stacking a row apiece.
-    surfaced = [c for c in checks if c.status not in ('OK', 'SKIP')]
+    severity_order = {'ACTIVATION': 0, 'FAIL': 1, 'WARN': 2, 'INFO': 3}
+    surfaced = sorted(
+        (c for c in human_checks if c.status not in ('OK', 'SKIP')),
+        key=lambda finding: severity_order.get(finding.status, 4),
+    )
     elapsed = term._fmt_secs(_time.monotonic() - doctor_t0)
 
     verbose = bool(getattr(args, 'verbose', False))
-    if show_all:
-        # Every row keeps its status glyph — in a checklist the per-row state
-        # IS the data.
-        term.report(
-            [
-                (
-                    _step_status.get(finding.status, 'info'),
-                    _finding_row_label(finding),
-                    finding.message,
-                )
-                for finding in checks
-            ],
-            stream=sys.stdout,
-        )
-        if verbose:
-            for finding in checks:
-                if finding.detail:
-                    term.step(
-                        'info', f'{_finding_row_label(finding)} detail',
-                        detail=finding.detail,
-                        stream=sys.stdout,
+
+    def _render_grouped(findings) -> None:
+        """Checklist rows under fixed-order area headers.
+
+        Every row keeps its status glyph — in a checklist the per-row state
+        IS the data — and the section headers plus deeper indent turn a flat
+        dump into a scannable map. Sections with no visible rows render
+        nothing.
+        """
+        grouped: dict[str, list] = {}
+        for finding in findings:
+            grouped.setdefault(_doctor_section_for(finding.name), []).append(
+                finding
+            )
+        order = [*_DOCTOR_SECTIONS, _SECTION_FALLBACK]
+        for section in order:
+            members = grouped.get(section)
+            if not members:
+                continue
+            term.section(section, stream=sys.stdout)
+            term.report(
+                [
+                    (
+                        _step_status.get(finding.status, 'info'),
+                        _finding_row_label(finding),
+                        finding.message,
                     )
+                    for finding in members
+                ],
+                stream=sys.stdout,
+                indent=4,
+            )
+            if verbose:
+                for finding in members:
+                    if finding.detail:
+                        term.step(
+                            'info', f'{_finding_row_label(finding)} detail',
+                            detail=finding.detail,
+                            stream=sys.stdout,
+                        )
+
+    if show_all:
+        _render_grouped(human_checks)
     else:
         # Problems-first: only the findings that need attention, each with its
         # own message (which carries any per-finding remediation). A clean run
         # renders nothing here — just the verdict below. Long enumerations are
         # summarized in the message; --verbose expands the full list beneath
         # its finding.
-        for finding in surfaced:
-            term.step(
-                _step_status.get(finding.status, 'info'),
-                _finding_row_label(finding),
-                detail=finding.message,
-                stream=sys.stdout,
-            )
-            if verbose and finding.detail:
-                term.step(
-                    'info', f'{_finding_row_label(finding)} detail',
-                    detail=finding.detail,
-                    stream=sys.stdout,
-                )
+        _render_grouped(surfaced)
 
     if not surfaced:
         # Truly clean — the one bold verdict, carrying the passed count.
@@ -435,10 +396,11 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
 
     # Problems and/or advisories surfaced.  Put every pointer before the
     # terminal verdict so the verdict remains the command's final line.
-    if problems or warns:
+    has_owned_fix = _doctor_has_owned_fix(surfaced)
+    if has_owned_fix:
         term.fix_hint('daecore doctor --fix', stream=sys.stdout)
     if not verbose and any(
-        f.detail for f in (checks if show_all else surfaced)
+        f.detail for f in (human_checks if show_all else surfaced)
     ):
         term.step(
             'info', 'full lists', detail='daecore doctor --verbose',
@@ -449,8 +411,20 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
             'info', 'every check', detail='daecore doctor --all',
             stream=sys.stdout,
         )
-    tally = _doctor_tally_text(passed, total, warns, problems)
+    tally = _doctor_tally_text(passed, total, warns, human_problems)
     if connected:
+        if problems:
+            term.step(
+                'info',
+                'next action',
+                detail=(
+                    'run daecore doctor --fix, then rerun daecore doctor'
+                    if has_owned_fix
+                    else 'resolve the actions named above, then rerun daecore doctor'
+                ),
+                persistent=True,
+                stream=sys.stdout,
+            )
         term.step(
             'fail' if problems else 'ok',
             'doctor',
@@ -489,3 +463,37 @@ def _doctor_tally_text(passed: int, total: int, warns: int, problems: int) -> st
     if problems:
         parts.append(f'{problems} issue' if problems == 1 else f'{problems} issues')
     return sep.join(parts)
+
+
+def _compact_human_findings(checks):
+    """Remove redundant advisory rows from Doctor's default human view.
+
+    Machine output and ``--all`` retain every check. When the schema check
+    already names the mandatory index rebuild, a schema-only migration-plan
+    advisory repeats the same action and inflates the warning tally without
+    adding a decision.
+    """
+    schema_actionable = any(
+        finding.name == 'schema'
+        and finding.status in {'WARN', 'FAIL', 'ACTIVATION'}
+        for finding in checks
+    )
+    compacted = []
+    for finding in checks:
+        if finding.name == 'pending-migrations' and schema_actionable:
+            payload = finding.payload if isinstance(finding.payload, dict) else {}
+            if set(payload.get('rules') or ()) == {'schema'}:
+                continue
+        compacted.append(finding)
+    return compacted
+
+
+def _doctor_has_owned_fix(findings) -> bool:
+    """Whether ``doctor --fix`` can act on at least one surfaced finding."""
+    from daecore.doctor.remediation import SafetyTier, classify
+
+    return any(
+        finding.status not in {'OK', 'SKIP', 'INFO'}
+        and classify(finding.name).tier is not SafetyTier.UNFIXABLE
+        for finding in findings
+    )

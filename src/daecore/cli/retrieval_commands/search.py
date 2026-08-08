@@ -132,7 +132,7 @@ def cmd_search(args):
                 'warn', 'index degraded', detail=drift_report.message,
                 stream=sys.stderr,
             )
-            term.fix_hint('daecore reconcile', stream=sys.stderr)
+            term.fix_hint('daecore refresh --all', stream=sys.stderr)
 
         model = make_embedder(
             providers=query_path_providers(),
@@ -158,8 +158,8 @@ def cmd_search(args):
         # whatever a source filter would have admitted past the cut, so it is
         # reported alongside the results rather than left to the result count.
         # Reported, NOT folded into `degraded`: exit 3 (DRIFT) is contract-
-        # documented as "reconcile-clearable drift", and a corpus-size ceiling
-        # is not something `daecore reconcile` can change — mapping it there
+        # documented as migration-clearable drift, and a corpus-size ceiling
+        # is not something `daecore refresh --all` can change — mapping it there
         # gave every large-corpus search a permanently non-zero exit with no
         # clearing action.
         dense_degradation = getattr(searcher, 'dense_degradation', None)

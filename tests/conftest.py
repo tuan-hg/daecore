@@ -264,19 +264,6 @@ def control_plane_authority():
 
 
 @pytest.fixture
-def reconcile_authority():
-    """Run reconcile command tests under the registered operator policy."""
-    from daecore.operations.contract import Initiator
-    from daecore.operations.runtime import operation_scope
-
-    with operation_scope(
-        'daecore.cli.reconcile',
-        initiator=Initiator.CLI,
-    ):
-        yield
-
-
-@pytest.fixture
 def doctor_fix_authority():
     """Run doctor inspection/remediation tests under the registered fix policy."""
     from daecore.operations.contract import Initiator

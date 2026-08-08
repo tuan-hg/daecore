@@ -403,6 +403,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             last_seen_path = _default_last_seen_path()
             last_seen_path.parent.mkdir(parents=True, exist_ok=True)
             _pkg._start_heartbeat(last_seen_path)
+            lifecycle_watcher_stop = _pkg._start_lifecycle_watcher(pidfile)
             if not _lock_state.snapshot().locked:
                 try:
                     _pkg._start_scheduler(config=_daemon_cfg or _pkg._load_config(args))
@@ -538,6 +539,10 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 from daecore.server import run_http
                 run_http(host=host, port=port)
             finally:
+                try:
+                    lifecycle_watcher_stop.set()
+                except (AttributeError, TypeError):
+                    pass
                 try:
                     pidfile.unlink(missing_ok=True)
                 except OSError:
@@ -773,3 +778,100 @@ def _start_idle_watcher(idle_timeout_sec, pidfile):
 
     t = _threading.Thread(target=_watch, name='daecore-idle-watcher', daemon=True)
     t.start()
+
+
+_lifecycle_indeterminate_warned = False
+
+
+def _shutdown_daemon_if_lifecycle_fenced(pidfile, *, exit_process=None) -> bool:
+    """Drain and exit a running singleton when the user kill switch appears.
+
+    Returns ``False`` while the daemon should keep serving. Only a positively
+    observed ``disabled`` sentinel terminates: in-flight tool operations are
+    drained, the file watchers and their change queues are stopped (their
+    drain runs the queue callbacks, which DROP under the disabled sentinel —
+    the documented dropped-admission behavior), the diagnostic pidfile is
+    removed, and the whole process exits so resident watcher threads cannot
+    survive as an untracked headless process.
+
+    ``indeterminate`` (a transient sentinel read failure — an antivirus file
+    lock, a briefly unavailable network home) keeps the daemon up in a
+    degraded posture: every background mutation unit already refuses admission
+    while the state is unreadable, so the fence holds without an ``os._exit``
+    that would discard buffered watcher work over a one-poll blip.
+    """
+    import os as _os
+
+    from daecore.daemon.drain import get_controller
+    from daecore.sentinel.lifecycle import sentinel_state
+
+    global _lifecycle_indeterminate_warned
+    try:
+        state = sentinel_state(scope='user')
+    except Exception:  # noqa: BLE001 - an unreadable lifecycle fence reads as indeterminate
+        state = 'indeterminate'
+    if state != 'disabled':
+        if state == 'indeterminate':
+            if not _lifecycle_indeterminate_warned:
+                _lifecycle_indeterminate_warned = True
+                term.step(
+                    'warn',
+                    'lifecycle sentinel unreadable',
+                    detail='background mutations stay fenced until it can be read',
+                    stream=sys.stderr,
+                )
+        else:
+            _lifecycle_indeterminate_warned = False
+        return False
+
+    controller = get_controller()
+    controller.request_drain()
+    controller.wait_for_drain()
+    # ``os._exit`` skips ``run_http``'s ``finally``, so the watchers and
+    # change queues must be stopped here — otherwise a queue worker can die
+    # mid-delta under ``_rebuild_lock`` with its buffered work unaccounted.
+    try:
+        from daecore.server.watcher import _stop_file_watchers
+
+        _stop_file_watchers()
+    except Exception:  # noqa: BLE001 - shutdown must reach the exit either way
+        pass
+    try:
+        pidfile.unlink(missing_ok=True)
+    except OSError:
+        pass
+    (exit_process or _os._exit)(0)
+    return True
+
+
+def _start_lifecycle_watcher(pidfile):
+    """Observe the durable user sentinel for the lifetime of the daemon."""
+    import threading as _threading
+
+    stop_event = _threading.Event()
+
+    def _watch() -> None:
+        while not stop_event.is_set():
+            if _shutdown_daemon_if_lifecycle_fenced(pidfile):
+                return
+            # Registry availability reconciliation rides the same poll: a
+            # `daecore enable <workspace>` from another process schedules the
+            # workspace's watch and queues its authoritative catch-up rescan
+            # without a daemon restart. Stat-guarded, so a quiet registry
+            # costs one os.stat per tick.
+            try:
+                from daecore.server.watcher import (
+                    reconcile_workspace_availability,
+                )
+
+                reconcile_workspace_availability()
+            except Exception:  # noqa: BLE001 - reconciliation must not kill the poller
+                pass
+            stop_event.wait(1.0)
+
+    _threading.Thread(
+        target=_watch,
+        name='daecore-lifecycle-watcher',
+        daemon=True,
+    ).start()
+    return stop_event

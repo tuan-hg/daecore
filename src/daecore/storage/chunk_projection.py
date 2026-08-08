@@ -8,12 +8,11 @@ columns, schema initialization, and the insert/upsert/delete paths that keep
 import json
 import sqlite3
 
-from daecore.chunking.contract import GEOMETRY_VERSION
-from daecore.chunking.identity import canonical_parent_id, chunk_id, passage_id
 from daecore.storage.model_policy import EMBED_DIM
 from daecore.storage.profiles import SchemaMismatchError
 from daecore.storage.schema import (
     CHUNK_COLUMNS,
+    FACET_STAMP_COLUMNS,
     INGESTION_REPORT_ENTRIES_DDL,
     INGESTION_REPORT_PATH_INDEX_DDL,
     INGESTION_REPORTS_DDL,
@@ -21,6 +20,26 @@ from daecore.storage.schema import (
     SCHEMA_VERSION,
     chunks_ddl,
 )
+
+
+def chunk_id(
+    content: str,
+    source_path: str,
+    section_path: str | None = None,
+    workspace_id: str | None = None,
+) -> str:
+    """Storage facade over the geometry identity function.
+
+    Lazy delegation, not a module-level import: loading daecore.chunking
+    initializes its geometry module, which itself imports storage.schema —
+    the bottom storage layer must not load the chunking compute layer at
+    import time (see resolve_chunk_id).
+    """
+    from daecore.chunking.identity import chunk_id as _geometry_chunk_id
+
+    return _geometry_chunk_id(
+        content, source_path, section_path, workspace_id=workspace_id,
+    )
 
 
 def memory_chunk_id(memory_id: str) -> str:
@@ -35,6 +54,13 @@ def memory_chunk_id(memory_id: str) -> str:
 
 def resolve_chunk_id(chunk: dict, *, workspace_id: str | None = None) -> str:
     """Validate a geometry-issued id, falling back for unprojected callers."""
+
+    # Lazy: importing daecore.chunking initializes its geometry module, which
+    # itself imports storage.schema — a module-level edge would make the
+    # bottom storage layer load the chunking compute layer (and re-enter
+    # storage) at import time. Same rationale as
+    # profiles._geometry_contract_faults.
+    from daecore.chunking.identity import canonical_parent_id, chunk_id, passage_id
 
     projected = str(chunk.get("id") or "")
     if projected:
@@ -199,6 +225,8 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
     DROP INDEX IF EXISTS idx_chunk_parents_source_uid;
     CREATE INDEX IF NOT EXISTS idx_chunk_parents_workspace_source
         ON chunk_parents(workspace_id, source_path);
+    CREATE INDEX IF NOT EXISTS idx_chunks_workspace_source
+        ON chunks(workspace_id, source_path);
     """)
 
     cur.execute(_vec_chunks_ddl(embed_dim))
@@ -306,8 +334,21 @@ def insert_vector_batch(
     )
 
 
-def _chunk_row_values(chunk: dict, *, chunk_id_value: str, now_epoch: int) -> tuple:
-    """Serialize one fully projected chunk in the canonical column order."""
+def _chunk_row_values(
+    chunk: dict,
+    *,
+    chunk_id_value: str,
+    now_epoch: int,
+    deferred_facets: bool = False,
+) -> tuple:
+    """Serialize one fully projected chunk in the canonical column order.
+
+    `deferred_facets` admits a NULL `content_type`: the candidate build stages
+    rows before its facet pass stamps them, and `finalize_build_state` is the
+    replacement gate proving no row reaches publication unstamped. Every other
+    caller stamps before staging and keeps the strict check.
+    """
+    from daecore.chunking.contract import GEOMETRY_VERSION
 
     row = dict(chunk)
     row["id"] = chunk_id_value
@@ -343,12 +384,16 @@ def _chunk_row_values(chunk: dict, *, chunk_id_value: str, now_epoch: int) -> tu
         "passage_count",
         "source",
         "content",
-        "content_type",
         "origin",
         "observed_at",
         "served_from",
         "provisional",
     }
+    if not deferred_facets:
+        # content_types travels with content_type: the v17 DDL dropped its
+        # NOT NULL (the deferred-staging NULL window), so the strict staging
+        # paths must pin the pair here instead.
+        required = required | {"content_type", "content_types"}
     missing = sorted(name for name in required if row.get(name) is None)
     if missing:
         raise ValueError(f"chunk is not fully projected; missing {missing}")
@@ -362,6 +407,7 @@ def _upsert_chunk_row(
     chunk_id_value: str,
     now_epoch: int,
     table: str = "chunks",
+    deferred_facets: bool = False,
 ) -> int:
     """Upsert the primary row only; callers own FTS/vector sidecars."""
 
@@ -373,9 +419,32 @@ def _upsert_chunk_row(
     updated_columns = tuple(
         column for column in CHUNK_COLUMNS if column not in {"id", "created_at"}
     )
-    assignments = ", ".join(
-        f"{column}=excluded.{column}" for column in updated_columns
-    )
+    if deferred_facets:
+        # An unstamped incoming row (content_type NULL) preserves the target
+        # row's ENTIRE facet stamp: a chunk id binds the exact content/path/
+        # section/workspace, so on a resumed re-walk the existing stamp is
+        # still valid for the unchanged build contract — overwriting it with
+        # the incoming NULLs would erase durable inference work and re-run the
+        # model for every previously classified section. A stamped incoming
+        # row replaces the whole stamp; the CASE keys every facet column on
+        # excluded.content_type so old and new stamps never interleave.
+        # (Residual: a frontmatter-only edit that leaves section content — and
+        # so the chunk id — unchanged keeps its prior deterministic stamp
+        # until the next fresh build or single-file delta re-stamps it.)
+        facet_columns = set(FACET_STAMP_COLUMNS)
+        assignments = ", ".join(
+            (
+                f"{column}=CASE WHEN excluded.content_type IS NULL "
+                f"THEN {column} ELSE excluded.{column} END"
+            )
+            if column in facet_columns
+            else f"{column}=excluded.{column}"
+            for column in updated_columns
+        )
+    else:
+        assignments = ", ".join(
+            f"{column}=excluded.{column}" for column in updated_columns
+        )
     conn.execute(
         f"INSERT INTO {table} ({columns}) VALUES ({placeholders}) "
         f"ON CONFLICT(id) DO UPDATE SET {assignments}",
@@ -383,6 +452,7 @@ def _upsert_chunk_row(
             chunk,
             chunk_id_value=chunk_id_value,
             now_epoch=now_epoch,
+            deferred_facets=deferred_facets,
         ),
     )
     row = conn.execute(
@@ -399,8 +469,10 @@ def stage_chunk_parent(
     *,
     chunk: dict,
     now_epoch: int,
+    deferred_facets: bool = False,
 ) -> int:
     """Upsert one non-searchable canonical parent retained for overflow."""
+    from daecore.chunking.identity import canonical_parent_id
 
     parent_id = str(chunk.get("id") or chunk.get("parent_id") or "")
     if not parent_id:
@@ -418,6 +490,7 @@ def stage_chunk_parent(
         chunk_id_value=parent_id,
         now_epoch=now_epoch,
         table="chunk_parents",
+        deferred_facets=deferred_facets,
     )
 
 
@@ -427,6 +500,7 @@ def stage_chunk(
     chunk: dict,
     now_epoch: int,
     full_rebuild: bool = True,
+    deferred_facets: bool = False,
 ) -> int:
     """Insert one chunk and its FTS row, without an embedding.
 
@@ -461,6 +535,7 @@ def stage_chunk(
         chunk=chunk,
         chunk_id_value=cid,
         now_epoch=now_epoch,
+        deferred_facets=deferred_facets,
     )
 
     cur.execute(
@@ -534,12 +609,20 @@ def update_chunk_classifier_stamp(
     tau_version: str | None,
     zone: str | None,
     now_epoch: int,
+    table: str = "chunks",
 ) -> None:
-    """Update only classifier-owned metadata without touching identities."""
+    """Update only classifier-owned metadata without touching identities.
 
+    ``chunk_parents`` shares the chunks DDL and carries its own classifier
+    stamps (canonical overflow parents), so a corpus-wide restamp must be able
+    to address both tables.
+    """
+
+    if table not in {"chunks", "chunk_parents"}:
+        raise ValueError(f"unsupported chunk row table: {table!r}")
     changed = conn.execute(
-        """
-        UPDATE chunks SET
+        f"""
+        UPDATE {table} SET
             content_type = ?,
             content_types = ?,
             facet_confidence = ?,
@@ -565,7 +648,9 @@ def update_chunk_classifier_stamp(
         ),
     )
     if changed.rowcount != 1:
-        raise KeyError(f"cannot restamp missing corpus chunk {chunk_id_val!r}")
+        raise KeyError(
+            f"cannot restamp missing corpus chunk {chunk_id_val!r} in {table}"
+        )
 
 
 def upsert_memory_chunk(

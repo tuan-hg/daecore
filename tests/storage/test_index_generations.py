@@ -761,7 +761,9 @@ def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch
         config,
         index_path=tmp_path / 'index.db',
     )
-    registry = type('Registry', (), {'workspaces': []})()
+    from daecore.workspace.registry import Registry
+
+    registry = Registry()
 
     with pytest.raises(RuntimeError, match='semantic proof failed'):
         indexer._build_global_index_leased(
@@ -797,7 +799,9 @@ def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatc
         config,
         index_path=tmp_path / 'index.db',
     )
-    registry = type('Registry', (), {'workspaces': []})()
+    from daecore.workspace.registry import Registry
+
+    registry = Registry()
 
     def fake_commit(_base, _target, **_kwargs):
         raise IndexKeyUnavailable('keychain locked')

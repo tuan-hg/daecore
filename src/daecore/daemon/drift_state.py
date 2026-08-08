@@ -48,9 +48,9 @@ class DriftSnapshot:
     ``axes`` maps each probed fingerprint (``schema_version``,
     ``embedder_model``, and ``classifier_version`` when the store axis was
     probed) to the stored value, or ``None`` when the anchor is absent or
-    known-mismatched — matching the reconcile planner's convention that a
+    known-mismatched — matching the drift planner's convention that a
     ``None`` anchor always re-fires its rule. ``axes_probed`` names which axes
-    this pass actually read; ``drifted_rules`` names the reconcile rules whose
+    this pass actually read; ``drifted_rules`` names the migration rules whose
     stored anchor no longer matches the installed package (the detection
     result). ``seed_drift`` carries an externally-newer pipx seed when
     detected.
@@ -222,14 +222,14 @@ def capture(
     contract); running the reconciliations the snapshot implies is a separate,
     daemon-owned step.
     """
-    from daecore.cli.reconcile_commands import (
+    from daecore.cli.drift_commands import (
         _eligible_rules,
         _index_fingerprints,
         _package_fingerprints,
         _resolve_classifier_fingerprint,
         _store_classifier_version,
     )
-    from daecore.cli.update_reconcile import plan_reconciliations
+    from daecore.cli.drift_planner import plan_reconciliations
     from daecore.daemon.auto_update import detect_seed_drift
 
     eligible = _eligible_rules(config)
@@ -324,8 +324,8 @@ def capture_cli_preamble(
 # The convergence executor records a failed auto-reconcile rule as
 # ``{rule: {attempts, last_error, next_eligible_at}}`` so a transient failure
 # retries with exponential backoff across boots, and a rule that keeps failing
-# surfaces (a doctor FAIL) and stops auto-firing until an operator reconcile
-# clears it. This map is persisted in its OWN file, not the drift snapshot:
+# surfaces (a doctor FAIL) and stops auto-firing until its owning command
+# converges it. This map is persisted in its OWN file, not the drift snapshot:
 # the snapshot is idempotent detection with many writers (last-write-wins),
 # whereas this is accumulating state with exactly ONE writer — the executor,
 # under ``reconcile.lock``. Co-locating them would let a detection write
@@ -459,7 +459,7 @@ def rule_is_eligible(
 
     A rule with no failure record is eligible. One past its ``next_eligible_at``
     is eligible again (backoff elapsed). One at/over ``attempts_cap`` is NOT —
-    it needs an operator ``reconcile`` to clear the record first.
+    it needs its explicit owner command to converge the rule first.
     """
     rec = rule_failures.get(rule)
     if not rec:

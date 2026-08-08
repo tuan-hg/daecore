@@ -54,6 +54,7 @@ from daecore.cli.daemon_commands import (
     cmd_version,
 )
 from daecore.cli.discover_commands import cmd_discover
+from daecore.cli.drift_commands import cmd_drift_plan
 from daecore.cli.event_commands import cmd_verify_events
 from daecore.cli.forget_commands import cmd_forget, cmd_recover
 from daecore.cli.info_commands import cmd_info
@@ -94,7 +95,6 @@ from daecore.cli.native_import_commands import (
 from daecore.cli.parser import main
 from daecore.cli.portable_commands import cmd_export, cmd_import
 from daecore.cli.prune_commands import cmd_prune
-from daecore.cli.reconcile_commands import cmd_reconcile
 from daecore.cli.relocate_commands import cmd_relocate_home
 from daecore.cli.restart_commands import (
     cmd_restart,

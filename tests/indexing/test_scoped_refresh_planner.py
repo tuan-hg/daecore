@@ -47,11 +47,12 @@ def test_scoped_refresh_planner_never_stages_a_missing_bundle(
 ) -> None:
     db = tmp_path / "index.db"
     _seed_populated_index(db)
+    entries = (
+        SimpleNamespace(workspace_id="ws-a", disabled=False),
+        SimpleNamespace(workspace_id="ws-b", disabled=False),
+    )
     registry = SimpleNamespace(
-        workspaces=(
-            SimpleNamespace(workspace_id="ws-a"),
-            SimpleNamespace(workspace_id="ws-b"),
-        )
+        workspaces=entries, enabled_workspaces=lambda: entries,
     )
 
     def _unexpected_stage(_model: str) -> None:
@@ -89,11 +90,12 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
         stamp_geometry_meta(conn, geometry)
     finally:
         conn.close()
+    entries = (
+        SimpleNamespace(workspace_id="ws-a", disabled=False),
+        SimpleNamespace(workspace_id="ws-b", disabled=False),
+    )
     registry = SimpleNamespace(
-        workspaces=(
-            SimpleNamespace(workspace_id="ws-a"),
-            SimpleNamespace(workspace_id="ws-b"),
-        )
+        workspaces=entries, enabled_workspaces=lambda: entries,
     )
     monkeypatch.setattr(
         "daecore.retrieval.build.identity.embedding_semantic_sha256_for_config",

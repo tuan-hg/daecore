@@ -173,17 +173,27 @@ def _recent_corpus_items(
         predicate += f" AND c.rowid IN ({placeholders})"
         params.extend(sorted(allowed))
     params.append(max_results)
+    parent_geometry = bool(
+        getattr(searcher, 'parent_geometry_available', True)
+    )
+    canonical_content = (
+        "COALESCE(p.content, c.content)" if parent_geometry else "c.content"
+    )
+    parent_join = (
+        " LEFT JOIN chunk_parents AS p ON p.id = c.parent_id"
+        if parent_geometry else ""
+    )
     try:
         rows = conn.execute(
             "SELECT id, source, source_path, canonical_content AS content, "
             "corpus_date, origin, "
             "origin_subtype FROM ("
             "SELECT c.id, c.source, c.source_path, "
-            "COALESCE(p.content, c.content) AS canonical_content, "
+            f"{canonical_content} AS canonical_content, "
             "c.corpus_date, c.origin, c.origin_subtype, "
             "ROW_NUMBER() OVER (PARTITION BY c.source_path "
             "ORDER BY c.corpus_date DESC, c.id ASC) AS recency_rank "
-            "FROM chunks AS c LEFT JOIN chunk_parents AS p ON p.id = c.parent_id "
+            f"FROM chunks AS c{parent_join} "
             f"WHERE {predicate}"
             ") WHERE recency_rank = 1 "
             "ORDER BY corpus_date DESC, source_path ASC, id ASC LIMIT ?",
@@ -245,11 +255,21 @@ def _orientation_items_for_refs(
             CorpusWorkspaceSelection.pinned(workspace_ref), config
         )
         placeholders = ','.join('?' for _ in corpus_refs)
+        parent_geometry = bool(
+            getattr(searcher, 'parent_geometry_available', True)
+        )
+        canonical_content = (
+            "COALESCE(p.content, c.content)" if parent_geometry else "c.content"
+        )
+        parent_join = (
+            " LEFT JOIN chunk_parents AS p ON p.id = c.parent_id"
+            if parent_geometry else ""
+        )
         rows = conn.execute(
             "SELECT c.id, c.source, c.source_path, "
-            "COALESCE(p.content, c.content) AS content, c.corpus_date, c.origin, "
+            f"{canonical_content} AS content, c.corpus_date, c.origin, "
             "c.origin_subtype, c.rowid FROM chunks AS c "
-            "LEFT JOIN chunk_parents AS p ON p.id = c.parent_id "
+            f"{parent_join} "
             f"WHERE c.id IN ({placeholders}) AND c.memory_id IS NULL "
             "AND c.invalid_at IS NULL AND c.served_to IS NULL",
             tuple(corpus_refs),

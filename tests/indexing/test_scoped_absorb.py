@@ -845,7 +845,9 @@ class TestPerSourceDataLossGuard:
         )
         assert _corpus_row_ids(index_path, "ws-b") == b_before, "ws-b untouched"
         err = capsys.readouterr().err
-        assert "matched 0 files" in err, "the zero-match warning must be emitted"
+        assert "declared source matched no files" in err, (
+            "the zero-match warning must be emitted"
+        )
 
     def test_scoped_collapse_override_proceeds_with_warning(
         self, tmp_path, monkeypatch, capsys,

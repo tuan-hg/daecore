@@ -408,6 +408,18 @@ class TestReconcilerReadback:
         finding = _check_reconciler_readback(self._cfg(tmp_path))
         assert finding.status == 'SKIP'
 
+    def test_unwired_doctor_signal_is_not_yet_applicable(self, tmp_path):
+        # DoctorSignalReconciler deliberately has no trustworthy supplier yet.
+        # Its honest NOT_OBSERVING state is therefore typed inapplicability,
+        # not a permanent operator-facing activation on every healthy install.
+        self._write_snapshot(tmp_path, {
+            'DoctorSignalReconciler': {'state': 'NOT_OBSERVING'},
+            'ChainIntegrityReconciler': {'state': 'IN_SYNC'},
+        })
+        finding = _check_reconciler_readback(self._cfg(tmp_path))
+        assert finding.status == 'OK'
+        assert 'not observing' in finding.message.lower()
+
     def test_ok_when_inapplicable_not_observing_alongside_in_sync(self, tmp_path):
         # A not-yet-applicable stub NOT_OBSERVING alongside a healthy applicable
         # reconciler reads OK (the applicable one is IN_SYNC); the message notes

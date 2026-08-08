@@ -273,7 +273,7 @@ def test_search_hit_remains_plain_pipe_safe_data(monkeypatch, tmp_path, capsys):
     assert captured.err == ""
 
 
-def test_search_serves_degraded_results_with_drift_exit_and_reconcile_hint(
+def test_search_serves_degraded_results_with_drift_exit_and_refresh_hint(
     monkeypatch, tmp_path, capsys,
 ):
     index_path = tmp_path / "index.db"
@@ -322,7 +322,7 @@ def test_search_serves_degraded_results_with_drift_exit_and_reconcile_hint(
     assert code == exit_codes.DRIFT
     assert captured.out == retrieval._format_search_hit(hit) + "\n"
     assert "\u25b2 index degraded" in captured.err
-    assert "fix: daecore reconcile" in captured.err
+    assert "fix: daecore refresh --all" in captured.err
 
 
 def test_search_empty_result_uses_designed_chrome(monkeypatch, tmp_path, capsys):
@@ -422,7 +422,7 @@ def test_report_stats_existing_empty_index_is_a_designed_state(
 
     captured = capsys.readouterr()
     assert code == exit_codes.OK
-    assert "daecore report stats" in captured.out
+    assert "Index statistics" in captured.out
     assert "0 chunks indexed" in captured.out
     assert "ERROR:" not in captured.err
 
@@ -503,6 +503,41 @@ def test_report_stats_reads_the_same_active_generation_as_doctor_and_storage(
     assert doctor_finding.payload["generation"] == 1
     assert doctor_finding.payload["index_config_hash"] == "build-config-abc123"
     assert serving_model == "test/embedder"
+
+
+def test_report_stats_renders_stale_schema_as_an_untruncated_action(
+    monkeypatch, tmp_path, capsys,
+):
+    from daecore import storage
+
+    profile = SimpleNamespace(
+        resolved_index_path=tmp_path / 'index.db.gen-0017',
+        exists=True,
+        chunk_count=14317,
+        embedder_model='test/embedder',
+        embedder_dim='768',
+        schema_version='14',
+        index_config_hash='abc123',
+        indexed_at=None,
+        last_index_duration_ms=None,
+        source_counts={},
+        generation=17,
+    )
+    monkeypatch.setattr(storage, 'read_index_profile', lambda _path: profile)
+    monkeypatch.setattr(
+        retrieval,
+        '_load_config',
+        lambda _args: _config(tmp_path / 'index.db'),
+    )
+
+    code = retrieval.cmd_stats(SimpleNamespace(verbose=False))
+
+    captured = capsys.readouterr()
+    assert code == exit_codes.OK
+    assert '14 (expected 17)' in captured.out
+    assert 'index migration required' in captured.out
+    assert 'daecore refresh --all' in captured.out
+    assert 'refresh …' not in captured.out
 
 
 def test_runtime_warm_download_failure_keeps_detail_and_exact_retry(

@@ -86,7 +86,7 @@ def test_cli_modules_have_no_unclassified_direct_output_calls():
     cli_root = Path(__file__).resolve().parents[2] / 'src' / 'daecore' / 'cli'
     allowed = {'data.py', 'machine.py'}
     offenders: list[str] = []
-    for path in sorted(cli_root.glob('*.py')):
+    for path in sorted(cli_root.rglob('*.py')):
         if path.name in allowed:
             continue
         tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))

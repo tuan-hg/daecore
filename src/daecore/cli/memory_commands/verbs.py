@@ -116,7 +116,7 @@ def cmd_remember(args):
     if args.format == 'json':
         data.emit_json(_record_json(record))
     else:
-        term.header('daecore remember', stream=sys.stdout)
+        term.header('Saved memory', stream=sys.stdout)
         term.summary(
             f"remembered {record.id} [{record.tier.value}] strength={record.strength:.3f}",
             stream=sys.stdout,
@@ -430,7 +430,7 @@ def cmd_memory_clear_flag(args):
             {'memory_id': args.memory_id, 'cleared': True}, schema_version=1,
         )
     else:
-        term.header('daecore memory clear-flag', stream=sys.stdout)
+        term.header('Scanner flag cleared', stream=sys.stdout)
         term.step(
             'info', 'record already visible to direct-read surfaces',
             detail='daecore refresh --all also restores index-backed recall',
@@ -533,16 +533,18 @@ def cmd_memory_sync_native(args):
         data.emit_json(payload)
         return exit_codes.OK if not report.errors else exit_codes.FAILED
 
-    with term.lifecycle('daecore memory sync-native', stream=sys.stdout) as flow:
+    with term.lifecycle('Native memory sync', stream=sys.stdout) as flow:
         flow.stage(
             'resolved',
-            'Resolve native-memory sources',
+            'Resolving native-memory sources',
             detail='explicitly consented Claude and Codex files',
         )
         flow.stage(
             'apply',
             'Synchronize native memory',
-            detail='scan + import + fail-open reconciliation',
+            detail=(
+                'scan + import; retain records while a source is temporarily unavailable'
+            ),
         )
         try:
             report = _sync()
@@ -550,15 +552,16 @@ def cmd_memory_sync_native(args):
             flow.finish('failed', detail='memory store lock is held')
             return _render_lock_busy(exc)
         except KeyboardInterrupt:
-            term.aborted(
-                'completed imports remain valid; synchronization is safe to re-run',
-                stream=sys.stderr,
+            flow.finish(
+                'interrupted',
+                detail=(
+                    'completed imports remain valid; synchronization is safe to re-run'
+                ),
             )
-            flow.finish('interrupted', detail='completed imports remain valid')
             return exit_codes.INTERRUPTED
         flow.stage(
             'verify',
-            'Verify synchronization receipt',
+            'Verifying synchronization receipt',
             detail=f'{report.files_seen} file(s) scanned',
         )
         term.step(

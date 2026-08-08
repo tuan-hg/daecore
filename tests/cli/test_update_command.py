@@ -168,10 +168,10 @@ class ReconcilePendingConfigThreadingTests(unittest.TestCase):
             return ('rule-a',)  # truthy -> pending, so the wiring is exercised
 
         with mock.patch('daecore.cli.common._load_config', return_value=sentinel_config), \
-             mock.patch('daecore.cli.reconcile_commands._eligible_rules', _fake_eligible), \
-             mock.patch('daecore.cli.reconcile_commands._stored_fingerprints_for', _fake_stored_for), \
-             mock.patch('daecore.cli.reconcile_commands._package_fingerprints', _fake_package), \
-             mock.patch('daecore.cli.update_reconcile.plan_reconciliations', _fake_plan):
+             mock.patch('daecore.cli.drift_commands._eligible_rules', _fake_eligible), \
+             mock.patch('daecore.cli.drift_commands._stored_fingerprints_for', _fake_stored_for), \
+             mock.patch('daecore.cli.drift_commands._package_fingerprints', _fake_package), \
+             mock.patch('daecore.cli.drift_planner.plan_reconciliations', _fake_plan):
             result = up._reconcile_pending(Namespace(config=None))
 
         self.assertTrue(result)
@@ -239,8 +239,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.addCleanup(self._lifecycle_patch.stop)
 
     def _args(self, **kw):
-        base = {'source': None, 'check': False,
-                'no_reconcile': False, 'full': False}
+        base = {'source': None, 'check': False, 'full': False}
         base.update(kw)
         return Namespace(**base)
 
@@ -323,41 +322,37 @@ class CmdUpdateFlowTests(unittest.TestCase):
             run.assert_not_called()
             stop.assert_not_called()
 
-    def _run_full(self, *, reconcile_rc=0, no_reconcile=False, workspace=True,
+    def _run_full(self, *, remaining_rules=(), workspace=True,
                   registry_label=None, gpu_probes=(None, None), no_restart=False,
-                  run_override=None, plan_empty=False,
+                  run_override=None,
                   install_operation='installed'):
         """Drive the side-by-side update flow with the install seam
         (`auto_update.install_side_by_side`) mocked wholesale — these tests
-        exercise `cmd_update`'s ORCHESTRATION (warm/host-config/reconcile/
-        restart ordering, the update lock, GPU-flavor carry-over, marker
-        currency), not the real venv-creation/flip machinery — see
+        exercise `cmd_update`'s ORCHESTRATION (warm/host-config/reconcile-
+        detection/restart ordering, the update lock, GPU-flavor carry-over,
+        marker currency), not the real venv-creation/flip machinery — see
         test_update_side_by_side_integration.py for that.
 
-        `reconcile_rc` is the exit code of the streamed `daecore reconcile`
-        subprocess `cmd_update` invokes post-install: 0 = every planned
-        reconcile (if any) succeeded, nonzero = at least one failed.
-        `daecore reconcile` itself owns the schema/embedder/classifier
-        fingerprint diff and the cheap-migrate-then-refresh-if-needed
-        decision (see cli/reconcile_commands.py) -- `cmd_update` only sees
-        this exit code.
+        `remaining_rules` is what the NEW runtime's plan-only reconcile probe
+        (`_remaining_reconcile_rules`) reports post-install: `()`/`[]` =
+        provably nothing planned; a non-empty list = those rules are still
+        owed (update warns + exits DRIFT, never runs them); None = the probe
+        itself failed (treated as pending-unknown). `cmd_update` never spawns
+        a reconcile subprocess in any of these cases.
 
         `run_override(cmd) -> int | None` lets a caller override a specific
         `_run` call's exit code (e.g. to fail the setup step specifically);
-        returning None falls back to the default (reconcile_rc-aware)
-        behavior for that call.
+        returning None falls back to the default success for that call.
 
         `workspace` writes a daecore.toml into the fake cwd; `registry_label`
         is what the global registry reports for that cwd — the zero-config
-        absorbed-workspace case is `workspace=False, registry_label='...'`.
-
-        `plan_empty` is what the NEW runtime's captured `reconcile --check`
-        probe reports: False (default) = a reconcile is planned, so the real
-        reconcile subprocess streams; True = provably nothing planned, so
-        `cmd_update` skips the reconcile subprocess entirely."""
+        absorbed-workspace case is `workspace=False, registry_label='...'`."""
         calls: list[list[str]] = []
         lock_present_during_install: list[bool] = []
         lifecycle_lease = mock.Mock()
+        remaining = (
+            list(remaining_rules) if remaining_rules is not None else None
+        )
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
             lock = ws / 'update.lock'
@@ -371,8 +366,6 @@ class CmdUpdateFlowTests(unittest.TestCase):
                     overridden = run_override(cmd)
                     if overridden is not None:
                         return overridden
-                if cmd and cmd[-1] == 'reconcile':
-                    return reconcile_rc
                 return 0
 
             def _fake_install(
@@ -417,7 +410,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up, '_installed_version', return_value='9.9.9'), \
                  mock.patch.object(up, '_write_update_marker') as marker_mock, \
                  mock.patch.object(up, '_reconcile_pending', return_value=False), \
-                 mock.patch.object(up, '_reconcile_plan_empty', return_value=plan_empty), \
+                 mock.patch.object(up, '_remaining_reconcile_rules',
+                                   return_value=remaining) as probe_mock, \
                  mock.patch.object(up, '_cwd_workspace_label', return_value=registry_label), \
                  mock.patch.object(up, '_gc_runtimes', return_value=[]), \
                  mock.patch(
@@ -429,9 +423,11 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  ), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', side_effect=_record):
-                rc = up.cmd_update(self._args(no_restart=no_restart, no_reconcile=no_reconcile))
+                rc = up.cmd_update(self._args(no_restart=no_restart))
                 # Whether the install-currency marker was persisted this run.
                 self._marker_writes = marker_mock.call_count
+                # Whether (and how often) the plan-only reconcile probe ran.
+                self._reconcile_probes = probe_mock.call_count
             lock_idle_after = False
             if lock.exists():
                 payload = json.loads(lock.read_text(encoding='utf-8'))
@@ -445,7 +441,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # Default: after a successful install+reconcile the daemon is restarted
         # on the new code (a `<daecore> restart` subprocess), so the new surface
         # is live without a manual `daecore restart`.
-        rc, calls, _, _ = self._run_full(reconcile_rc=0)
+        rc, calls, _, _ = self._run_full()
         self.assertEqual(rc, 0)
         self.assertTrue(any(c[-1] == 'restart' for c in calls), calls)
 
@@ -458,17 +454,14 @@ class CmdUpdateFlowTests(unittest.TestCase):
         def _fail_restart(cmd):
             return 1 if cmd and cmd[-1] == 'restart' else None
 
-        rc, calls, _, _ = self._run_full(
-            reconcile_rc=0,
-            run_override=_fail_restart,
-        )
+        rc, calls, _, _ = self._run_full(run_override=_fail_restart)
 
         self.assertEqual(rc, exit_codes.FAILED)
         self.assertTrue(any(c[-1] == 'restart' for c in calls), calls)
 
     def test_no_restart_flag_skips_restart(self):
         # `--no-restart` opts out — no daemon is spawned (CI/headless).
-        rc, calls, _, _ = self._run_full(reconcile_rc=0, no_restart=True)
+        rc, calls, _, _ = self._run_full(no_restart=True)
         self.assertEqual(rc, 0)
         self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)
 
@@ -476,9 +469,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # The restart must run AFTER the update lock is released
         # (`finally: handle.release()`) -- the launcher refuses to spawn a
         # daemon while the lock is held. Every other `_run` call (warm, host
-        # setup, reconcile) happens INSIDE the held-lock try block, so the
-        # restart call recorded by `_run` is always the LAST one.
-        rc, calls, _, _ = self._run_full(reconcile_rc=0)
+        # setup) happens INSIDE the held-lock try block, so the restart call
+        # recorded by `_run` is always the LAST one.
+        rc, calls, _, _ = self._run_full()
         self.assertEqual(rc, 0)
         self.assertEqual(calls[-1][-1], 'restart', calls)
 
@@ -653,132 +646,100 @@ class CmdUpdateFlowTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             remove_tree.assert_called_once_with(target_dir)
 
-    def test_update_invokes_reconcile_via_the_new_executable(self):
-        # `update` does not refresh directly. It invokes the ONE shared
-        # `daecore reconcile` verb, streamed
-        # (stdout inherited, not captured -- see cmd_update's `quiet=False`).
-        rc, calls, _, _ = self._run_full(reconcile_rc=0)
-        self.assertEqual(rc, 0)
-        self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)
+    def test_update_never_runs_reconcile_only_detects(self):
+        # Decoupled by design: even when the NEW runtime still plans reconcile
+        # work, `update` never spawns the reconcile (or a refresh) — it warns
+        # with the converging command and exits DRIFT. Every current rule is an
+        # expensive rebuild; a version promotion must not inline one.
+        from daecore.cli import exit_codes
+        rc, calls, _, _ = self._run_full(remaining_rules=['schema'])
+        self.assertEqual(rc, exit_codes.DRIFT)
+        self.assertFalse(any(c[-1] == 'reconcile' for c in calls), calls)
         self.assertFalse(any('refresh' in c for c in calls))
 
-    def test_streamed_reconcile_child_keeps_update_as_the_only_final_verdict(self):
-        from daecore.cli import reconcile_commands as reconcile
-        from daecore.cli.update_reconcile import ReconcileRule
-
-        child_plan = [
-            ReconcileRule(
-                name='schema',
-                meta_key='schema_version',
-                package_fp=lambda config=None: 'pkg',
-                command=['refresh', '--all'],
-                cost='cheap',
-                order=0,
-            )
-        ]
-
-        def _run_child(cmd):
-            if not cmd or cmd[-1] != 'reconcile':
-                return None
-            held = mock.Mock()
-            with mock.patch.object(reconcile, '_load_config', return_value=object()), \
-                 mock.patch.object(reconcile, '_eligible_rules', return_value=()), \
-                 mock.patch.object(reconcile, '_stored_fingerprints_for', return_value={}), \
-                 mock.patch.object(reconcile, '_package_fingerprints', return_value={}), \
-                 mock.patch.object(reconcile, 'plan_reconciliations', return_value=child_plan), \
-                 mock.patch.object(reconcile, '_run_rule', return_value=0), \
-                 mock.patch(
-                     'daecore.daemon.filelock.acquire_held_lock',
-                     return_value=held,
-                 ):
-                return reconcile.cmd_reconcile(Namespace(config=None, check=False))
+    def test_pending_reconcile_renders_hint_and_single_verdict(self):
+        # The pending-reconcile update renders ONE update lifecycle with the
+        # warn + converging command inline — no nested reconcile screen (there
+        # is no reconcile subprocess to nest), and one final verdict naming
+        # the pending state, never a false "current".
+        from daecore.cli import exit_codes
 
         output = io.StringIO()
-        with mock.patch.dict(
-            'os.environ', {'DAECORE_CLI_PARENT_FLOW': '1'}, clear=False,
-        ), mock.patch('sys.stdout', output):
-            rc, _calls, _, _ = self._run_full(run_override=_run_child)
+        with mock.patch('sys.stdout', output):
+            rc, calls, _, _ = self._run_full(remaining_rules=['schema'])
 
-        self.assertEqual(rc, 0)
-        rendered = output.getvalue()
-        self.assertEqual(rendered.count('lifecycle: daecore update'), 1)
-        self.assertNotIn('lifecycle: daecore reconcile', rendered)
-        self.assertEqual(
-            rendered.count('  Success! -- runtime updated and current'),
-            1,
-        )
-        self.assertNotIn('resolved: Resolve update plan', rendered)
-        self.assertNotIn('preflight: Acquire update lock', rendered)
-        self.assertNotIn('apply: Install runtime', rendered)
-        self.assertNotIn('verify: Record update currency', rendered)
-        self.assertNotIn('Resolve fingerprint drift', rendered)
-        self.assertNotIn('Run classifier reconciliation', rendered)
-        self.assertNotIn('Verify reconciliation receipts', rendered)
-        self.assertNotIn('  classifier', rendered)
-
-    def test_reconcile_failure_surfaces_but_records_install_currency(self):
-        # A failing reconcile is surfaced (nonzero exit, no daemon restart) but
-        # must NOT block the install-currency marker. Coupling the marker to
-        # reconcile looped `update` forever: every run reinstalled identical
-        # code just to re-attempt a reconcile that kept failing. The install
-        # succeeded, so currency is recorded; reconcile is retried via
-        # `daecore reconcile`. (host_rc is 0 here — setup succeeds.)
-        rc, calls, _, _ = self._run_full(reconcile_rc=1)
-        self.assertNotEqual(rc, 0)
-        self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)
-        self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)  # no restart over a failure
-        self.assertEqual(self._marker_writes, 1)  # currency recorded despite the reconcile failure
-
-    def test_deferred_reconcile_drift_exits_drift_but_still_installs_and_restarts(self):
-        # The post-install reconcile subprocess returns exit_codes.DRIFT when it
-        # defers on a held reconcile.lock: the install landed but the new runtime
-        # is NOT converged, and the daemon will not auto-heal an expensive
-        # rebuild. So the verb exits DRIFT (exit 3 -- "detected but not
-        # fixed", distinct from a genuine reconcile FAILED at rc==1) rather than
-        # false-greening it as OK. The install itself still succeeded, so the
-        # currency marker is written and the daemon still restarts on the new
-        # code (a pending reconcile is orthogonal to which runtime the daemon
-        # runs).
-        from daecore.cli import exit_codes
-        rc, calls, _, _ = self._run_full(reconcile_rc=exit_codes.DRIFT)
         self.assertEqual(rc, exit_codes.DRIFT)
-        self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)
-        self.assertTrue(any(c[-1] == 'restart' for c in calls), calls)
-        self.assertEqual(self._marker_writes, 1)  # install currency recorded despite deferral
-
-    def test_no_reconcile_flag_skips_reconcile_call(self):
-        # --no-reconcile defers every reconciliation to a later manual
-        # `daecore reconcile`; install + host templates still run.
-        rc, calls, _, _ = self._run_full(reconcile_rc=1, no_reconcile=True)
-        self.assertEqual(rc, 0)   # host_rc alone gates success; reconcile never ran to fail it
         self.assertFalse(any(c[-1] == 'reconcile' for c in calls), calls)
-        self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
+        rendered = output.getvalue()
+        self.assertEqual(rendered.count('lifecycle: Update installation'), 1)
+        self.assertNotIn('lifecycle: daecore reconcile', rendered)
+        self.assertIn('data migration pending', rendered)
+        self.assertIn('run `daecore refresh --all`', rendered)
+        self.assertIn('required data migration remains pending', rendered)
+        self.assertNotIn('reconciliation remains pending', rendered)
+        self.assertNotIn('runtime updated and current', rendered)
+
+    def test_pending_reconcile_records_currency_and_restarts(self):
+        # A pending reconcile must NOT block the install-currency marker
+        # (coupling the marker to reconcile looped `update` forever: every run
+        # reinstalled identical code) and must not block the daemon restart —
+        # which runtime the daemon serves is orthogonal to owed data work.
+        from daecore.cli import exit_codes
+        rc, calls, _, _ = self._run_full(remaining_rules=['schema'])
+        self.assertEqual(rc, exit_codes.DRIFT)
+        self.assertTrue(any(c[-1] == 'restart' for c in calls), calls)
+        self.assertEqual(self._marker_writes, 1)  # currency recorded despite pending drift
+
+    def test_reconcile_probe_failure_reads_as_pending_unknown(self):
+        # The plan-only probe failing (None) must not silently declare
+        # currency: fail-safe leans toward surfacing a possibly-owed rebuild,
+        # so the verb exits DRIFT with a verify-first hint.
+        from daecore.cli import exit_codes
+
+        output = io.StringIO()
+        with mock.patch('sys.stdout', output):
+            rc, calls, _, _ = self._run_full(remaining_rules=None)
+
+        self.assertEqual(rc, exit_codes.DRIFT)
+        self.assertFalse(any(c[-1] == 'reconcile' for c in calls), calls)
+        self.assertIn('daecore doctor', output.getvalue())
+        self.assertEqual(self._marker_writes, 1)
+
+    def test_classifier_rule_hints_its_dedicated_verb(self):
+        # The classifier anchor converges only through its explicit offline
+        # verb; the hint must name a command that can actually succeed, never
+        # a `daecore reconcile` that would return DRIFT forever.
+        output = io.StringIO()
+        with mock.patch('sys.stdout', output):
+            rc, _calls, _, _ = self._run_full(remaining_rules=['classifier'])
+        self.assertIn('daecore memory reclassify --all', output.getvalue())
 
     def test_no_workspace_skips_workspace_steps(self):
         # cwd is neither a toml-configured nor a registry-absorbed workspace:
-        # host-config setup still runs (global), but the reconcile step
-        # (index-scoped) is skipped.
-        rc, calls, _, _ = self._run_full(reconcile_rc=0, workspace=False)
+        # host-config setup still runs (global), but the reconcile detection
+        # probe (index-scoped) is skipped.
+        rc, calls, _, _ = self._run_full(workspace=False)
         self.assertEqual(rc, 0)
         self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
-        self.assertFalse(any(c[-1] == 'reconcile' for c in calls), calls)
+        self.assertEqual(self._reconcile_probes, 0)
         self.assertFalse(any('refresh' in c for c in calls))
 
-    def test_registry_workspace_without_toml_still_reconciles(self):
+    def test_registry_workspace_without_toml_still_detects_reconcile(self):
         # Zero-config setups — an absorbed directory the global registry knows,
         # with no local daecore.toml (`sources_origin = "autodetect"`) — must
-        # still reconcile post-install. Live-smoke regression: gating on the
-        # toml alone silently skipped reconcile on exactly the default setup
-        # while the receipt still read "update complete".
-        rc, calls, _, _ = self._run_full(
-            reconcile_rc=0, workspace=False, registry_label='daecore')
-        self.assertEqual(rc, 0)
-        self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)
+        # still run reconcile detection post-install. Live-smoke regression:
+        # gating on the toml alone silently skipped it on exactly the default
+        # setup while the receipt still read "update complete".
+        from daecore.cli import exit_codes
+        rc, _calls, _, _ = self._run_full(
+            remaining_rules=['schema'], workspace=False, registry_label='daecore')
+        self.assertEqual(rc, exit_codes.DRIFT)
+        self.assertEqual(self._reconcile_probes, 1)
 
     def test_update_lock_held_during_install_and_released_to_idle_after(self):
         # Ownership must cover the install window. Release keeps the inode but
         # marks it idle with a stale mtime for freshness-only readers.
-        rc, _calls, lock_during, lock_idle = self._run_full(reconcile_rc=0)
+        rc, _calls, lock_during, lock_idle = self._run_full()
         self.assertEqual(rc, 0)
         self.assertTrue(lock_during and all(lock_during))
         self.assertTrue(lock_idle)
@@ -788,7 +749,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         with mock.patch(
             'daecore.daemon.auto_update.acquire_update_lock', return_value=None,
         ), mock.patch.object(up.sys, 'stderr', stderr):
-            rc, calls, install_attempts, _ = self._run_full(reconcile_rc=0)
+            rc, calls, install_attempts, _ = self._run_full()
 
         from daecore.cli import exit_codes
         self.assertEqual(rc, exit_codes.FAILED)
@@ -860,7 +821,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # A dependency reinstall that pulls a plain onnxruntime over a GPU wheel
         # is detected and restored (matters on --full / a dep bump).
         rc, calls, _, _ = self._run_full(
-            reconcile_rc=0, gpu_probes=('onnxruntime-directml', None),
+            gpu_probes=('onnxruntime-directml', None),
         )
         self.assertEqual(rc, 0)
         self.assertTrue(any(
@@ -874,7 +835,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
     def test_cuda_flavor_restores_the_verified_runtime_requirement(self):
         rc, calls, _, _ = self._run_full(
-            reconcile_rc=0, gpu_probes=('onnxruntime-gpu', None),
+            gpu_probes=('onnxruntime-gpu', None),
         )
         self.assertEqual(rc, 0)
         self.assertTrue(any(
@@ -887,7 +848,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
     def test_surviving_gpu_flavor_is_not_reinstalled(self):
         rc, calls, _, _ = self._run_full(
-            reconcile_rc=0, gpu_probes=('onnxruntime-directml', 'onnxruntime-directml'),
+            gpu_probes=('onnxruntime-directml', 'onnxruntime-directml'),
         )
         self.assertEqual(rc, 0)
         self.assertFalse(any('onnxruntime-directml' in c for c in calls))
@@ -897,7 +858,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # `--yes` (templates
         # only) — NOT the 5-verb `install` bootstrap that warms models + runs a
         # full re-embed. The latter was the 7m45s "host templates" regression.
-        rc, calls, _, _ = self._run_full(reconcile_rc=0)
+        rc, calls, _, _ = self._run_full()
         self.assertEqual(rc, 0)
         self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
         self.assertFalse(any(len(c) == 2 and c[1] == 'install' for c in calls), calls)
@@ -1214,23 +1175,25 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(len(probed), 1)
         self.assertIsNotNone(probed[0])
 
-    def test_noop_reconcile_plan_skips_the_nested_reconcile_screen(self):
-        # Post-install: when the NEW runtime's `reconcile --check` plans
-        # nothing, the reconcile subprocess must not stream at all — no
-        # 'daecore reconcile / nothing to reconcile' screen nested inside the
-        # update output (conditional steps render only when they run).
-        rc, calls, _, _ = self._run_full(plan_empty=True)
+    def test_empty_reconcile_plan_exits_ok_without_warning(self):
+        # Post-install: when the NEW runtime's plan-only probe reports nothing
+        # planned, the update stays clean OK — no 'reconcile pending' warn, no
+        # reconcile subprocess, no nested screen.
+        output = io.StringIO()
+        with mock.patch('sys.stdout', output):
+            rc, calls, _, _ = self._run_full(remaining_rules=[])
         self.assertEqual(rc, 0)
         self.assertFalse(any(c and c[-1] == 'reconcile' for c in calls), calls)
+        self.assertNotIn('data migration pending', output.getvalue())
 
-    def test_reconcile_pending_with_current_code_runs_reconcile_without_reinstall(self):
-        # Review finding 4: code is current but a reconcile is pending (e.g. a
-        # prior classifier reconcile could not stage its bundle). `update` must
-        # run `daecore reconcile` DIRECTLY and NOT reinstall — reinstalling
-        # identical code to retry a persistently-failing reconcile is the loop
-        # the marker-decouple killed; not retrying at all strands the reconcile
-        # behind "up to date". So: run reconcile, skip the install/daemon-stop.
+    def test_reconcile_pending_with_current_code_hints_without_reinstall(self):
+        # Code is current but a reconcile is pending (e.g. a prior reconcile
+        # could not converge). `update` must neither reinstall identical code
+        # nor run the reconcile itself: it names the converging command and
+        # exits DRIFT, skipping the install/daemon-stop entirely.
+        from daecore.cli import exit_codes
         calls = []
+        output = io.StringIO()
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ws = Path(tmp)
             (ws / 'daecore.toml').write_text('', encoding='utf-8')
@@ -1243,67 +1206,24 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up, '_code_current', return_value=True), \
                  mock.patch.object(up, '_templates_current', return_value=True), \
                  mock.patch.object(up, '_reconcile_pending', return_value=True), \
+                 mock.patch.object(up, '_remaining_reconcile_rules',
+                                   return_value=['schema']), \
                  mock.patch.object(up, '_stop_daemon') as stop, \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
-                 mock.patch.object(up, '_run', side_effect=_record):
-                rc = up.cmd_update(self._args())
-        self.assertEqual(rc, 0)
-        stop.assert_not_called()                                     # no daemon stop / install
-        self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)             # reconcile ran
-        self.assertFalse(any('install' in c or 'runpip' in c for c in calls), calls)  # no reinstall
-
-    def test_reconcile_pending_current_code_deferred_exits_drift(self):
-        # Same code-current + reconcile-pending path as above, but the reconcile
-        # DEFERS (exit_codes.DRIFT -- another holder has reconcile.lock) instead
-        # of completing. Code and host are current, but the workspace is NOT
-        # converged and the daemon won't auto-heal it, so the verb exits DRIFT
-        # (an owed action) rather than false-greening it as OK.
-        from daecore.cli import exit_codes
-        calls = []
-
-        def _record(cmd, **_kw):
-            calls.append(cmd)
-            return exit_codes.DRIFT if cmd and cmd[-1] == 'reconcile' else 0
-
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            ws = Path(tmp)
-            (ws / 'daecore.toml').write_text('', encoding='utf-8')
-            with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
-                 mock.patch.object(up, '_code_current', return_value=True), \
-                 mock.patch.object(up, '_templates_current', return_value=True), \
-                 mock.patch.object(up, '_reconcile_pending', return_value=True), \
-                 mock.patch.object(up, '_stop_daemon') as stop, \
-                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
-                 mock.patch.object(up, '_run', side_effect=_record):
+                 mock.patch.object(up, '_run', side_effect=_record), \
+                 mock.patch('sys.stdout', output):
                 rc = up.cmd_update(self._args())
         self.assertEqual(rc, exit_codes.DRIFT)
-        stop.assert_not_called()
-        self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)
-
-    def test_no_reconcile_flag_suppresses_pending_reconcile_autorun(self):
-        # --no-reconcile: an otherwise up-to-date install does NOT auto-run a
-        # pending reconcile; the probe is suppressed and it collapses to a plain
-        # "up to date" with nothing run.
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            ws = Path(tmp)
-            (ws / 'daecore.toml').write_text('', encoding='utf-8')
-            with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
-                 mock.patch.object(up, '_code_current', return_value=True), \
-                 mock.patch.object(up, '_templates_current', return_value=True), \
-                 mock.patch.object(up, '_reconcile_pending', return_value=True) as rp, \
-                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
-                 mock.patch.object(up, '_run') as run:
-                rc = up.cmd_update(self._args(no_reconcile=True))
-        self.assertEqual(rc, 0)
-        run.assert_not_called()   # nothing run under --no-reconcile
-        rp.assert_not_called()    # probe suppressed when --no-reconcile
+        stop.assert_not_called()                                     # no daemon stop / install
+        self.assertFalse(any(c and c[-1] == 'reconcile' for c in calls), calls)  # never run here
+        self.assertFalse(any('install' in c or 'runpip' in c for c in calls), calls)  # no reinstall
+        self.assertIn('run `daecore refresh --all`', output.getvalue())
 
     def test_setup_failure_blocks_success_and_marker(self):
         # A failed managed setup for the exact owned-host plan must make the update exit nonzero
         # and NOT write the no-op marker — otherwise the next run would
         # short-circuit over stale host wiring.
         rc, _calls, _, _ = self._run_full(
-            reconcile_rc=0,
             run_override=lambda cmd: 9 if 'setup' in cmd else None,
         )
         self.assertNotEqual(rc, 0)   # setup failure -> nonzero exit
@@ -1354,7 +1274,7 @@ class CwdWorkspaceLabelTests(unittest.TestCase):
              contextlib.redirect_stderr(err):
             self.assertIsNone(up._cwd_workspace_label())
         self.assertIn('workspace probe failed', err.getvalue())
-        self.assertIn('daecore reconcile', err.getvalue())
+        self.assertIn('daecore doctor', err.getvalue())
 
 
 class SourceHashAndMarkerTests(unittest.TestCase):
@@ -1483,7 +1403,7 @@ class GlobalOnlyTemplateStalenessTests(unittest.TestCase):
         # toml, so stale host files are refreshed in global-only installs.
         # Reuse CmdUpdateFlowTests._run_full with workspace=False.
         helper = CmdUpdateFlowTests()
-        rc, calls, _, _ = helper._run_full(reconcile_rc=0, workspace=False)
+        rc, calls, _, _ = helper._run_full(workspace=False)
         self.assertEqual(rc, 0)
         self.assertTrue(
             any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls),

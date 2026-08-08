@@ -419,8 +419,13 @@ class BootstrapMasterKeyTests(unittest.TestCase):
             scheduler.assert_not_called()
             reconciler.assert_not_called()
             convergence.assert_not_called()
-            # Only the pidfile publisher is constructed. Model warmup is not.
-            self.assertEqual(thread.call_count, 1)
+            # Only lifecycle infrastructure is constructed: pidfile publisher
+            # plus the sentinel watcher. Model warmup is not.
+            self.assertEqual(thread.call_count, 2)
+            self.assertEqual(
+                {call.kwargs.get('name') for call in thread.call_args_list},
+                {'daecore-pidfile-writer', 'daecore-lifecycle-watcher'},
+            )
         finally:
             lock_state.clear_locked()
 

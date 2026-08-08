@@ -405,8 +405,10 @@ class DurationFormatterTests:
     def test_bad_input_returns_placeholder(self):
         assert _fmt_duration('not a number') == '—'
 
-    def test_milliseconds_include_two_decimal_seconds(self):
-        assert _fmt_duration_ms(5432.1) == '5432 ms (5.43s)'
+    def test_milliseconds_break_down_to_human_units(self):
+        assert _fmt_duration_ms(5432.1) == '5.4s'
+        assert _fmt_duration_ms(412.0) == '412 ms'
+        assert _fmt_duration_ms(2262000.0) == '37m 42s'
 
     def test_millisecond_bad_input_returns_placeholder(self):
         assert _fmt_duration_ms('not a number') == '—'

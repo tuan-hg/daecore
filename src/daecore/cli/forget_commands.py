@@ -32,7 +32,7 @@ def _selector_from_args(args) -> ForgetSelector:
 def _print_plan_warning(plan, *, connected: bool = False) -> None:
     selector_type = plan.selector['type']
     if not connected:
-        term.header('daecore store forget', 'scheduled destruction', stream=sys.stdout)
+        term.header('Forget request', 'scheduled destruction', stream=sys.stdout)
     if selector_type == 'all':
         term.step(
             'warn',
@@ -45,7 +45,7 @@ def _print_plan_warning(plan, *, connected: bool = False) -> None:
         )
         term.step(
             'info',
-            'Pre-Archon note: OS keychain re-auth is not wired yet; '
+            'OS keychain re-authentication is not available yet; '
             'exact typed confirmation is required.',
             persistent=True,
             stream=sys.stdout,
@@ -79,9 +79,9 @@ def _render_failure(label: str, exc: Exception, *, fix: str) -> None:
 
 def _schedule(args) -> int:
     config = _load_config(args)
-    with term.lifecycle('daecore store forget', stream=sys.stdout) as flow:
+    with term.lifecycle('Forget request', stream=sys.stdout) as flow:
         selector = _selector_from_args(args)
-        flow.stage('resolved', 'Resolve destructive plan', detail='generated memory')
+        flow.stage('resolved', 'Resolving destructive plan', detail='generated memory')
         try:
             plan = plan_forget(config, selector)
         except (ForgetError, OSError) as exc:
@@ -97,7 +97,7 @@ def _schedule(args) -> int:
             return exit_codes.FAILED
         flow.stage(
             'preflight',
-            'Review blast radius',
+            'Reviewing blast radius',
             detail=f'{plan.record_count} record(s)',
         )
         _print_plan_warning(plan, connected=True)
@@ -117,7 +117,7 @@ def _schedule(args) -> int:
             flow.finish('interrupted', detail='no forget operation was scheduled')
             return exit_codes.FAILED
         flow.approval_granted(detail='typed confirmation matched')
-        flow.stage('apply', 'Schedule delayed destruction', detail='with recovery snapshot')
+        flow.stage('apply', 'Scheduling delayed destruction', detail='with recovery snapshot')
         try:
             result = schedule_forget(
                 config,
@@ -166,7 +166,7 @@ def _status(args) -> int:
         term.step('info', 'No pending forget operations.', stream=sys.stdout)
         term.summary('no forget operations pending', stream=sys.stdout)
         return 0
-    term.header('daecore store forget', 'pending operations', stream=sys.stdout)
+    term.header('Pending forget requests', stream=sys.stdout)
     for operation in operations:
         term.step(
             'info',
@@ -246,15 +246,15 @@ def cmd_recover(args) -> int:
     # snapshot, reads every existing record/edge, merges, and rewrites the
     # store under lock — indeterminate blocking work proportional to store
     # size, so it spins while it runs.
-    with term.lifecycle('daecore store recover', stream=sys.stdout) as flow:
+    with term.lifecycle('Memory recovery', stream=sys.stdout) as flow:
         flow.stage(
             'resolved',
-            'Resolve recovery snapshot',
+            'Resolving recovery snapshot',
             detail=str(Path(args.snapshot)),
         )
         flow.stage(
             'apply',
-            'Restore forgotten records',
+            'Restoring forgotten records',
             detail='lock-protected merge and rewrite',
         )
         try:
@@ -276,7 +276,7 @@ def cmd_recover(args) -> int:
             return rc
         flow.stage(
             'verify',
-            'Verify recovery receipt',
+            'Verifying recovery receipt',
             detail=f'{result.records_recovered} record(s)',
         )
         term.step(

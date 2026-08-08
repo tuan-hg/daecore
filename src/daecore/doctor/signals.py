@@ -25,17 +25,15 @@ from typing import Literal
 # staged, the UserPromptSubmit salience relay never wired, a running daemon
 # serving a stale runtime fingerprint). Distinct from FAIL (something is
 # broken) and WARN (non-blocking advisory): an unwired-but-applicable layer
-# must never read as success. ACTIVATION fails the doctor run (exit-1) and
-# renders at the TOP of the three-state surface. See doctor/three_state.py
-# (top band) and cli/daemon_commands/doctor.py cmd_doctor (exit gate, all
-# three render paths).
+# must never read as success. ACTIVATION fails the doctor run (exit-1); see
+# cli/daemon_commands/doctor.py cmd_doctor (exit gate and rendering).
 DoctorStatus = Literal['OK', 'WARN', 'FAIL', 'SKIP', 'INFO', 'ACTIVATION']
 
 # Canonical names for every check registered in
 # :data:`daecore.doctor.checks.CHECK_REGISTRY`. New checks MUST be added
 # here before they can be emitted as a DoctorFinding — the type system
 # refuses any name not in this set so a future emitter can't drift away
-# from the partition-routing table in :mod:`daecore.doctor.three_state`.
+# from the remediation registry keyed by these names.
 SignalName = Literal[
     'python',
     'runtime-install',
@@ -93,7 +91,7 @@ SignalName = Literal[
     'machine-derived-tier-refused',
     'update-available',
     'seed-drift',
-    'reconcile-drift',
+    'pending-migrations',
     'corpus-classifier-stamps',
     'read-audit-rate',
     'salience-fire-unverified',

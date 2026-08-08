@@ -182,11 +182,11 @@ class UpdateConfig:
     the default opt-in policy: no network poll or install unless either
     this value or `DAECORE_AUTO_UPDATE` is explicitly truthy.
 
-    `auto_reconcile` gates the daemon's boot-time convergence executor: when
-    True (default) it auto-runs only CHEAP reconciles (e.g. reclassify) in the
-    background; EXPENSIVE rebuilds (schema / embedder re-index) ALWAYS stay
-    operator-triggered regardless. False disables background convergence
-    entirely, so every drift waits for an explicit `daecore reconcile`.
+    `auto_reconcile` gates the daemon's boot-time convergence executor. Package
+    data migrations are currently all expensive, so detection is automatic but
+    execution remains explicit: `daecore refresh --all` owns index semantics and
+    `daecore memory reclassify --all` owns stored facets. False also disables
+    any future cheap background convergence rules.
     """
     auto: bool | None = None
     auto_reconcile: bool = True

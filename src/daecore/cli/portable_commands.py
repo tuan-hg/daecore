@@ -96,10 +96,10 @@ def cmd_export(args) -> int:
         )
         return exit_codes.FAILED
     config = _load_config(args)
-    with term.lifecycle('daecore store export', stream=sys.stdout) as flow:
+    with term.lifecycle('Archive export', stream=sys.stdout) as flow:
         flow.stage(
             'resolved',
-            'Resolve portable export',
+            'Resolving portable export',
             detail=str(Path(args.archive)),
         )
         rc = _cmd_export_encrypted(args, config, flow=flow)
@@ -150,10 +150,10 @@ def _post_import_refresh(args) -> int:
 
 def cmd_import(args) -> int:
     config = _load_config(args)
-    with term.lifecycle('daecore store import archive', stream=sys.stdout) as flow:
+    with term.lifecycle('Archive import', stream=sys.stdout) as flow:
         flow.stage(
             'resolved',
-            'Resolve portable import',
+            'Resolving portable import',
             detail=str(Path(args.archive)),
         )
         rc = _cmd_import_encrypted(args, config, flow=flow)
@@ -189,7 +189,7 @@ def _cmd_export_encrypted(args, config, *, flow) -> int:
     exclude_conversations = bool(getattr(args, 'exclude_conversations', False))
     flow.stage(
         'preflight',
-        'Validate encrypted export',
+        'Validating encrypted export',
         detail='TTY contract + keychain access + archive target',
     )
 
@@ -283,7 +283,7 @@ def _cmd_export_encrypted(args, config, *, flow) -> int:
     daecore_home = _daecore_home_dir(config)
     flow.stage(
         'apply',
-        'Decrypt and pack archive',
+        'Decrypting and packing archive',
         detail='portable encrypted export',
     )
     staging = Path(tempfile.mkdtemp(prefix='daecore-export-stage-'))
@@ -305,7 +305,7 @@ def _cmd_export_encrypted(args, config, *, flow) -> int:
 
     flow.stage(
         'verify',
-        'Verify encrypted export receipt',
+        'Verifying encrypted export receipt',
         detail=f'{record_count} record(s) across {project_count} project(s)',
     )
     flow.finish('complete', detail=f'wrote {archive_path}')
@@ -662,7 +662,7 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
     confirm_decrypt = bool(getattr(args, 'confirm_decrypt_import', False))
     flow.stage(
         'preflight',
-        'Validate encrypted import',
+        'Validating encrypted import',
         detail='archive + destination + filesystem + key policy',
     )
 
@@ -893,7 +893,7 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
 
     flow.stage(
         'verify',
-        'Project imported memory',
+        'Projecting imported memory',
         detail=f'{receipt.records_imported} record(s)',
     )
     if receipt.scanner_flagged or receipt.scanner_unavailable:
@@ -939,7 +939,7 @@ def _apply_encrypted_import(
     """
     flow.stage(
         'apply',
-        'Extract, verify, and re-encrypt',
+        'Extracting, verifying, and re-encrypting',
         detail='transactional destination replacement',
     )
 

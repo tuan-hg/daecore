@@ -66,6 +66,10 @@ domain        memory ⇄ inference       (documented pair — see exceptions)
 
 retrieval     retrieval ─→ memory, inference, storage, config, parsers,
                            observability
+              parsers  ─→ chunking     (structural atoms feed the passage
+                                        geometry)
+              chunking ─→ storage      (geometry identity anchors to
+                                        storage.schema hash primitives)
 
 policy        agent_use  (versioned agent-use policy + conversation receipts)
               salience ─→ memory, retrieval, config

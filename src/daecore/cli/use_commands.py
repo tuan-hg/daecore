@@ -46,7 +46,8 @@ def cmd_use(args) -> int:
     if not target:
         rows = [
             (
-                f"* {w.display_name}" if w.workspace_id == active else w.display_name,
+                (f"* {w.display_name}" if w.workspace_id == active else w.display_name)
+                + (" [disabled]" if w.disabled else ""),
                 w.workspace_id,
             )
             for w in sorted(registry.workspaces, key=lambda e: e.display_name.lower())
@@ -83,6 +84,17 @@ def cmd_use(args) -> int:
         term.fix_hint('daecore use <id-or-name>', stream=sys.stderr)
         term.summary('workspace selection failed', ok=False, stream=sys.stderr)
         return exit_codes.FAILED
+
+    if entry.disabled:
+        term.state_notice(
+            'Workspace is disabled',
+            detail=f'{entry.display_name} cannot become the active workspace',
+            action_label='enable',
+            action=f'daecore enable {entry.display_name}',
+            stream=sys.stderr,
+        )
+        term.summary('workspace selection failed', ok=False, stream=sys.stderr)
+        return exit_codes.DISABLED
 
     write_active_workspace(entry.workspace_id)
     term.step(

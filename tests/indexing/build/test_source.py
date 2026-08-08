@@ -4,6 +4,8 @@ import hashlib
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from daecore.auto_init.walker import DiscoveryContentSnapshotStore
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.build.source import logical_windows
@@ -34,6 +36,60 @@ def test_logical_windows_never_split_section_fragments():
         ["first", "second"],
         ["other"],
     ]
+
+
+def test_file_completion_follows_its_last_durable_window(monkeypatch, tmp_path):
+    source_file = tmp_path / "large.md"
+    source_file.write_text("unused", encoding="utf-8")
+    source = SimpleNamespace(name="docs", parser="markdown")
+    config = SimpleNamespace(
+        repo_root=tmp_path,
+        sources=(source,),
+        discovery_content_snapshot_store=None,
+    )
+    chunks = [
+        {"content": "first", "source_path": "large.md", "section_path": "One"},
+        {"content": "second", "source_path": "large.md", "section_path": "Two"},
+    ]
+    events: list[str] = []
+    monkeypatch.setattr(build_source, "_planned_paths", lambda *_: (source_file,))
+    monkeypatch.setattr(
+        "daecore.retrieval.indexer._parse_source_path",
+        lambda *_: (chunks, SimpleNamespace(status="ok")),
+    )
+
+    windows = build_source.iter_workspace_chunk_windows(
+        config,
+        include_auto=True,
+        enrich=False,
+        max_groups=1,
+        on_started=lambda *_: events.append("started"),
+        on_parsed=lambda *_: events.append("parsed"),
+        on_completed=lambda *_: events.append("completed"),
+    )
+
+    assert next(windows)[0]["content"] == "first"
+    assert events == ["started", "parsed"]
+    assert next(windows)[0]["content"] == "second"
+    assert events == ["started", "parsed"]
+    with pytest.raises(StopIteration):
+        next(windows)
+    assert events == ["started", "parsed", "completed"]
+
+
+def test_planned_file_count_matches_source_occurrences(monkeypatch, tmp_path):
+    sources = (
+        SimpleNamespace(name="one", parser="markdown"),
+        SimpleNamespace(name="two", parser="auto"),
+    )
+    config = SimpleNamespace(repo_root=tmp_path, sources=sources)
+    monkeypatch.setattr(
+        build_source,
+        "_planned_paths",
+        lambda _config, source: ("a", "b") if source.name == "one" else ("c",),
+    )
+
+    assert build_source.count_planned_source_files(config) == 3
 
 
 def test_induction_preserves_existing_sidecar_when_no_chunk_has_parser_trace(

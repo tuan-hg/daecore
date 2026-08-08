@@ -68,6 +68,38 @@ class TestBareInvocations:
 
 
 class TestHelpScreens:
+    def test_every_visible_leaf_help_explains_what_the_command_does(self):
+        import argparse
+
+        from daecore.cli.parser import build_parser
+
+        missing = []
+
+        def walk(parser, path=()):
+            subparsers = next(
+                (
+                    action
+                    for action in parser._actions
+                    if isinstance(action, argparse._SubParsersAction)
+                ),
+                None,
+            )
+            if subparsers is None:
+                if path and not (parser.description or '').strip():
+                    missing.append(' '.join(path))
+                return
+            visible = {
+                action.dest
+                for action in subparsers._choices_actions
+                if action.help is not argparse.SUPPRESS
+            }
+            for name in visible:
+                walk(subparsers.choices[name], (*path, name))
+
+        walk(build_parser())
+
+        assert missing == []
+
     def test_root_help_sections_and_group_pointer(self):
         result = _run_cli('--help')
         assert result.returncode == 0

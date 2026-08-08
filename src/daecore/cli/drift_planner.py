@@ -1,12 +1,11 @@
-"""Pure fingerprint-diff planner for `daecore update`'s reconcile step.
+"""Pure fingerprint-diff planner for package-owned data migrations.
 
 This module owns ONLY the pure comparison: given what is STORED (index
 + store meta anchors) and what the installed PACKAGE expects, which
-reconcile commands are required. It has no side effects and touches no
-database -- callers (`daecore.cli.reconcile_commands.cmd_reconcile`) resolve
-the fingerprints and execute the plan; both `daecore update` paths (in-process
-POSIX, detached Windows) drive that SAME ONE executor, so this planner is
-the single place a future fingerprint gets registered.
+migration commands are required. It has no side effects and touches no
+database. Update, Doctor, readiness checks, and the daemon read this same
+planner, so a future fingerprint is registered in one place without creating
+another public wrapper verb.
 """
 from __future__ import annotations
 
@@ -29,7 +28,7 @@ class ReconcileRule:
     and planning against it would report drift on a fresh system (and the
     rule's command would provision state as a side effect of what should be
     a read-only probe). Callers filter by subject via
-    `cli.reconcile_commands._eligible_rules` before planning; a new rule
+    `cli.drift_commands._eligible_rules` before planning; a new rule
     must declare its subject rather than rely on the default.
     """
 
@@ -138,10 +137,9 @@ def plan_reconciliations(
 
 CORPUS_RESTAMP_ADVISORY = (
     'corpus chunks were indexed before the comprehension classifier was '
-    'staged and still carry deterministic facet stamps; run `daecore refresh '
-    '--all` to re-stamp them. Advisory only — corpus recall works either way, '
-    'and this is separate from the store-side `daecore memory reclassify '
-    '--all` restamp.'
+    'staged and still carry deterministic facet stamps; run `daecore memory '
+    'reclassify --all` to re-stamp corpus facets and generated memory without '
+    're-embedding. Advisory only — corpus recall works either way.'
 )
 
 
@@ -155,14 +153,14 @@ def corpus_restamp_advised(
 
     True only when there IS an index, the classifier bundle IS on disk, and the
     index carries NO classifier anchor — the exact shape of a corpus indexed
-    before the classifier arrived. The reconcile registry cannot express this:
-    its classifier rule converges the STORE (`memory reclassify --all`), which
-    never re-stamps a corpus chunk, so an index missing the anchor stays
-    missing it forever with nothing reporting the fact.
+    before the classifier arrived. The advisory makes that condition visible
+    even when store eligibility does not independently plan the classifier
+    rule; the owning `memory reclassify --all` command covers both corpus facets
+    and generated memory.
 
-    Deliberately NOT a reconcile rule: this is a suggestion, never an
-    automatic action. A corpus re-stamp means a full rebuild, which is an
-    operator decision.
+    Deliberately NOT a second drift rule: this is a suggestion, never an
+    automatic action, and duplicating the classifier rule would produce two
+    findings for the same owning command.
 
     Silent on every other shape: no index (nothing to stamp), no staged bundle
     (nothing better to stamp WITH — the deterministic stamps are correct for

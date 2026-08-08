@@ -81,7 +81,7 @@ def test_contracted_and_unstable_are_disjoint():
 
 def test_all_operational_surfaces_are_contracted():
     assert machine.CONTRACTED == {
-        'status', 'doctor', 'reconcile', 'update',
+        'status', 'doctor', 'update',
         'runtime versions', 'discover', 'report info', 'report ingestion',
     }
 
@@ -211,7 +211,7 @@ def _doctor_fix_json_case(monkeypatch):
     monkeypatch.setattr(doctor_checks, 'run_all_checks', lambda *a, **kw: ([], {}))
     monkeypatch.setattr(doctor_checks, 'run_fix', _tripwire('run_fix'))
     args = argparse.Namespace(
-        json=True, fix=True, all=False, three_state=False, verbose=False,
+        json=True, fix=True, all=False, verbose=False,
         project_root=None, config=None,
     )
     return cmd_doctor, args

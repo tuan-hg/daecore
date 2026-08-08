@@ -58,7 +58,7 @@ def cmd_store_import_list(args) -> int:
     if not families:
         term.summary('no native import families', ok=True, stream=sys.stdout)
         return exit_codes.OK
-    term.header('daecore store import list', stream=sys.stdout)
+    term.header('Native import sources', stream=sys.stdout)
     for family in families:
         state = 'consented' if family.consent_enabled else 'detached'
         availability = (
@@ -92,7 +92,7 @@ def cmd_store_import_detach(args) -> int:
         data.emit_json({'dry_run': True, 'plan': payload})
         return exit_codes.OK
     if args.format != 'json':
-        term.header('daecore store import detach', 'dry-run' if args.dry_run else None)
+        term.header('Detach native import', 'dry-run' if args.dry_run else None)
         term.step(
             'info',
             plan.family,

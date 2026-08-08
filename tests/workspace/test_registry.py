@@ -62,6 +62,48 @@ class TestLoadSave:
         assert loaded.workspaces[0].git_remote is None
 
 
+class TestDisabledFlag:
+    def test_round_trips_and_defaults_enabled(self):
+        register_workspace(_entry())
+        assert load_registry().workspaces[0].disabled is False
+        from daecore.workspace.registry import set_workspace_disabled
+
+        updated = set_workspace_disabled("ws-aaa", True)
+        assert updated.disabled is True
+        loaded = load_registry()
+        assert loaded.workspaces[0].disabled is True
+        assert loaded.enabled_workspaces() == ()
+        assert loaded.disabled_workspaces()[0].workspace_id == "ws-aaa"
+        set_workspace_disabled("ws-aaa", False)
+        assert load_registry().workspaces[0].disabled is False
+
+    def test_toggle_never_changes_the_registry_signature(self):
+        # Availability is not membership: a disable/enable flip must not
+        # invalidate index or config identity.
+        register_workspace(_entry())
+        from daecore.workspace.registry import set_workspace_disabled
+
+        before = load_registry().signature()
+        set_workspace_disabled("ws-aaa", True)
+        assert load_registry().signature() == before
+
+    def test_reabsorb_preserves_a_disabled_flag(self):
+        register_workspace(_entry(name="old-name"))
+        from daecore.workspace.registry import set_workspace_disabled
+
+        set_workspace_disabled("ws-aaa", True)
+        register_workspace(_entry(name="new-name"))
+        got = load_registry().workspaces[0]
+        assert got.display_name == "new-name"
+        assert got.disabled is True
+
+    def test_unknown_workspace_fails_loud(self):
+        from daecore.workspace.registry import set_workspace_disabled
+
+        with pytest.raises(ValueError, match="not registered"):
+            set_workspace_disabled("ws-nope", True)
+
+
 class TestRegisterIdempotency:
     def test_reregister_same_id_updates_in_place(self):
         register_workspace(_entry(name="old-name"))

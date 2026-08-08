@@ -13,12 +13,21 @@ from daecore.cli import exit_codes
 def _corpus_reclassify_scope(
     config, *, all_ws: bool, workspace_id: str | None,
 ) -> tuple[list[dict], int]:
-    """Corpus chunk rows in scope for `reclassify`, reconstructed into the
-    ingest-time chunk-dict shape `_classify_and_stamp_facets` expects (id +
-    source + source_path + section_path + content + metadata + workspace_id).
-    A bare run is the cwd-resolved corpus workspace; `--all` is every corpus
-    workspace, including legacy NULL-`workspace_id` rows. Generated memory is
-    installation-global and is therefore not narrowed by this helper.
+    """Corpus chunk AND overflow-parent rows in scope for `reclassify`,
+    reconstructed into the ingest-time chunk-dict shape
+    `_classify_and_stamp_facets` expects (id + source + source_path +
+    section_path + content + metadata + workspace_id). Each dict also carries
+    `row_table` ('chunks' or 'chunk_parents') and, for passages, `parent_id`:
+    facets belong to canonical semantic units, so overflow passages inherit
+    their parent's stamp instead of being classified on slice content (see the
+    ingest-time invariant in `retrieval/indexer.py`). A bare run is the
+    cwd-resolved corpus workspace; `--all` is every ENABLED corpus workspace,
+    including legacy NULL-`workspace_id` rows. A disabled workspace's rows
+    may persist in the serving index until the next refresh, but reclassify
+    treats them as out of scope — resolving that workspace's classification
+    config could require a root the operator turned off (or unplugged).
+    Generated memory is installation-global and is therefore not narrowed by
+    this helper.
 
     Fail-soft: no index yet, an uninitialized index file, or any read error
     reads as zero rows -- reclassify must stay usable for a memory-only
@@ -29,33 +38,56 @@ def _corpus_reclassify_scope(
 
     if not index_exists(config.index_path):
         return [], 0
+    columns = (
+        "id, source, source_path, section_path, content, "
+        "metadata, workspace_id, parent_id"
+    )
     conn = storage.open_db(config.index_path)
     try:
         try:
-            if all_ws:
-                rows = conn.execute(
-                    "SELECT id, source, source_path, section_path, content, "
-                    "metadata, workspace_id FROM chunks WHERE memory_id IS NULL"
-                ).fetchall()
-                out_of_scope = 0
-            else:
-                rows = conn.execute(
-                    "SELECT id, source, source_path, section_path, content, "
-                    "metadata, workspace_id FROM chunks "
-                    "WHERE memory_id IS NULL AND workspace_id = ?",
-                    (workspace_id,),
-                ).fetchall()
-                total = conn.execute(
-                    "SELECT COUNT(*) AS n FROM chunks WHERE memory_id IS NULL"
-                ).fetchone()
-                out_of_scope = (total['n'] if total else 0) - len(rows)
+            rows: list[tuple[str, object]] = []
+            out_of_scope = 0
+            for table in ("chunks", "chunk_parents"):
+                if all_ws:
+                    fetched = conn.execute(
+                        f"SELECT {columns} FROM {table} WHERE memory_id IS NULL"
+                    ).fetchall()
+                else:
+                    fetched = conn.execute(
+                        f"SELECT {columns} FROM {table} "
+                        "WHERE memory_id IS NULL AND workspace_id = ?",
+                        (workspace_id,),
+                    ).fetchall()
+                    # Counted per table, so the total is ROWS (searchable
+                    # chunks AND overflow parents) in other workspaces —
+                    # rendered with the matching "row(s)" label below.
+                    total = conn.execute(
+                        f"SELECT COUNT(*) AS n FROM {table} "
+                        "WHERE memory_id IS NULL"
+                    ).fetchone()
+                    out_of_scope += (total['n'] if total else 0) - len(fetched)
+                rows.extend((table, row) for row in fetched)
         except Exception:
             return [], 0
     finally:
         conn.close()
 
+    disabled_ids: set[str] = set()
+    if all_ws:
+        try:
+            from daecore.workspace.registry import load_registry
+
+            disabled_ids = {
+                e.workspace_id for e in load_registry().disabled_workspaces()
+            }
+        except Exception:  # noqa: BLE001 - an unreadable registry narrows nothing
+            disabled_ids = set()
+
     chunks: list[dict] = []
-    for r in rows:
+    for table, r in rows:
+        if r['workspace_id'] is not None and str(r['workspace_id']) in disabled_ids:
+            out_of_scope += 1
+            continue
         meta = None
         if r['metadata']:
             try:
@@ -70,6 +102,8 @@ def _corpus_reclassify_scope(
             'content': r['content'],
             'metadata': meta,
             'workspace_id': r['workspace_id'],
+            'row_table': table,
+            'parent_id': r['parent_id'] if table == 'chunks' else None,
         })
     return chunks, max(0, out_of_scope)
 
@@ -128,9 +162,9 @@ def _restamp_corpus_chunks(
     on_progress=None,
     workspace_configs: dict[str, object] | None = None,
 ) -> int:
-    """Re-run the classifier over `corpus_rows` (see `_corpus_reclassify_scope`)
-    and write the resolved facets back via
-    `storage.update_chunk_classifier_stamp` --
+    """Re-run the classifier over `corpus_rows` (see `_corpus_reclassify_scope`,
+    which yields both `chunks` and `chunk_parents` rows) and write the resolved
+    facets back via `storage.update_chunk_classifier_stamp` --
     NO re-embed (`vec_chunks`/`chunks_fts` are untouched). Reuses the SAME
     ingest-time planner (`_classify_and_stamp_facets`) so a deterministically
     stamped row (frontmatter/override/source-name) is left alone exactly as
@@ -153,7 +187,7 @@ def _restamp_corpus_chunks(
 
     from daecore import storage
     from daecore.retrieval.indexer import _classify_and_stamp_facets, _read_existing_facets
-
+    from daecore.storage.schema import FACET_STAMP_COLUMNS as stamp_fields
     conn = storage.open_db(config.index_path)
     try:
         facet_cache = _read_existing_facets(conn)
@@ -163,6 +197,26 @@ def _restamp_corpus_chunks(
 
         now_epoch = int(time.time())
         done = 0
+
+        def _stamp(row: dict, *, table: str) -> None:
+            nonlocal done
+            storage.update_chunk_classifier_stamp(
+                conn, row['id'],
+                content_type=row.get('content_type'),
+                content_types=row.get('content_types'),
+                facet_confidence=row.get('facet_confidence'),
+                corpus_date=row.get('corpus_date'),
+                facet_posteriors=row.get('facet_posteriors'),
+                classifier_version=row.get('classifier_version'),
+                tau_version=row.get('tau_version'),
+                zone=row.get('zone'),
+                now_epoch=now_epoch,
+                table=table,
+            )
+            done += 1
+            if on_progress is not None:
+                on_progress(done)
+
         for ws_id, group in by_workspace.items():
             if workspace_configs is not None and ws_id is not None:
                 try:
@@ -173,26 +227,39 @@ def _restamp_corpus_chunks(
                     ) from exc
             else:
                 classification_config = config
+            # Facets belong to canonical semantic units: classify overflow
+            # parents and standalone passages on their own content, and let
+            # passages under a parent inherit the parent's stamp — classifying
+            # a slice independently would make a source's label depend on the
+            # passage cut points, the exact drift ingest avoids.
+            parents = [r for r in group if r.get('row_table') == 'chunk_parents']
+            parent_by_id = {r['id']: r for r in parents}
+            inheriting = [
+                r for r in group
+                if r.get('row_table') != 'chunk_parents'
+                and r.get('parent_id') in parent_by_id
+            ]
+            inheriting_ids = {id(r) for r in inheriting}
+            # A passage whose parent row is missing from scope (legacy data)
+            # falls back to direct classification rather than staying stale.
+            direct = [
+                r for r in group
+                if r.get('row_table') != 'chunk_parents'
+                and id(r) not in inheriting_ids
+            ]
             _classify_and_stamp_facets(
-                classification_config, group, classifier=classifier,
+                classification_config, parents + direct, classifier=classifier,
                 facet_cache=facet_cache, workspace_id=ws_id,
             )
-            for row in group:
-                storage.update_chunk_classifier_stamp(
-                    conn, row['id'],
-                    content_type=row.get('content_type'),
-                    content_types=row.get('content_types'),
-                    facet_confidence=row.get('facet_confidence'),
-                    corpus_date=row.get('corpus_date'),
-                    facet_posteriors=row.get('facet_posteriors'),
-                    classifier_version=row.get('classifier_version'),
-                    tau_version=row.get('tau_version'),
-                    zone=row.get('zone'),
-                    now_epoch=now_epoch,
-                )
-                done += 1
-                if on_progress is not None:
-                    on_progress(done)
+            for row in parents:
+                _stamp(row, table='chunk_parents')
+            for row in direct:
+                _stamp(row, table='chunks')
+            for row in inheriting:
+                parent = parent_by_id[row['parent_id']]
+                for field in stamp_fields:
+                    row[field] = parent.get(field)
+                _stamp(row, table='chunks')
         conn.commit()
     finally:
         conn.close()
@@ -274,6 +341,21 @@ def _render_reclassify_anchor_io_failure(
     return exit_codes.FAILED
 
 
+def _report_reclassify_interrupted(
+    *, flow, finish_flow: bool, detail: str,
+) -> int:
+    """Render one interruption receipt at the lifecycle owner boundary."""
+    if flow is None:
+        term.aborted(detail, stream=sys.stderr)
+    elif finish_flow:
+        flow.finish('interrupted', detail=detail)
+    else:
+        # A composed parent owns the final verdict, but it still needs the
+        # stage-accurate recovery receipt from this child operation.
+        flow.stage('interrupted', 'Reclassification cancelled', detail=detail)
+    return exit_codes.INTERRUPTED
+
+
 def cmd_reclassify(args, *, config_override=None, flow=None) -> int:
     """Serialize reclassification across memory records, corpus facets, and backup."""
     import daecore.cli.memory_commands as _pkg
@@ -289,7 +371,7 @@ def cmd_reclassify(args, *, config_override=None, flow=None) -> int:
         if flow is not None:
             flow.stage(
                 'preflight',
-                'Acquire reclassification lock',
+                'Acquiring reclassification lock',
                 detail=str(lock_path),
             )
         lock = acquire_held_lock(lock_path)
@@ -392,10 +474,10 @@ def cmd_reclassify(args, *, config_override=None, flow=None) -> int:
     try:
         if flow is not None:
             return _run_fenced(flow, finish_flow=False)
-        with term.lifecycle('daecore memory reclassify', stream=sys.stdout) as flow:
+        with term.lifecycle('Memory reclassification', stream=sys.stdout) as flow:
             flow.stage(
                 'resolved',
-                'Resolve reclassification request',
+                'Resolving reclassification request',
                 detail='all workspaces' if all_ws else 'current workspace',
             )
             rc = _run_fenced(flow, finish_flow=True)
@@ -512,14 +594,14 @@ def _cmd_reclassify_locked(
     if flow is not None:
         flow.stage(
             'resolved',
-            'Resolve reclassification scope',
+            'Resolving reclassification scope',
             detail=(
                 f'{len(memory_records)} global memory record(s); '
-                f'{len(corpus_rows)} corpus chunk(s)'
+                f'{len(corpus_rows)} corpus row(s)'
             ),
         )
     else:
-        term.header('daecore memory reclassify', scope_label, stream=sys.stdout)
+        term.header('Memory reclassification', scope_label, stream=sys.stdout)
     term.step('info', 'store', detail=str(store.memory_dir), stream=sys.stdout)
     stale = sum(1 for r in memory_records if needs_facet_restamp(r))
     term.step(
@@ -533,7 +615,7 @@ def _cmd_reclassify_locked(
     term.step(
         'info', 'corpus scope',
         detail=(
-            f'{len(corpus_rows)} chunk(s) in scope' if index_exists(config.index_path)
+            f'{len(corpus_rows)} row(s) in scope' if index_exists(config.index_path)
             else 'no index yet -- corpus skipped, run `daecore refresh` first'
         ),
         stream=sys.stdout,
@@ -541,7 +623,7 @@ def _cmd_reclassify_locked(
     if corpus_out_of_scope:
         term.step(
             'info', 'corpus out of scope',
-            detail=f'{corpus_out_of_scope} chunk(s) in other workspaces '
+            detail=f'{corpus_out_of_scope} row(s) in other workspaces '
                    '-- use --all to reclassify the whole corpus',
             stream=sys.stdout,
         )
@@ -556,18 +638,20 @@ def _cmd_reclassify_locked(
                 if flow is not None:
                     flow.stage(
                         'apply',
-                        'Anchor empty classifier state',
+                        'Anchoring empty classifier state',
                         detail='vacuously current store and corpus',
                     )
                 _pkg._anchor_classifier_version(config, store)
             except KeyboardInterrupt:
-                term.aborted(
-                    'empty-state classifier anchor update interrupted; '
-                    'classifier anchors may be split; safe to re-run '
-                    '`daecore memory reclassify --all`',
-                    stream=sys.stderr,
+                return _report_reclassify_interrupted(
+                    flow=flow,
+                    finish_flow=finish_flow,
+                    detail=(
+                        'empty-state classifier anchor update interrupted; '
+                        'classifier anchors may be split; safe to re-run '
+                        '`daecore memory reclassify --all`'
+                    ),
                 )
-                return exit_codes.INTERRUPTED
             except OSError as exc:
                 return _render_reclassify_anchor_io_failure(
                     exc,
@@ -575,7 +659,7 @@ def _cmd_reclassify_locked(
                     empty_state=True,
                 )
         if flow is not None:
-            flow.stage('verify', 'Verify classifier anchors', detail='nothing in scope')
+            flow.stage('verify', 'Verifying classifier anchors', detail='nothing in scope')
             if finish_flow:
                 flow.finish('complete', detail='nothing to reclassify')
         else:
@@ -596,7 +680,7 @@ def _cmd_reclassify_locked(
                 stream=sys.stdout,
             )
         term.summary(
-            f'{len(memory_records)} record(s) and {len(corpus_rows)} corpus chunk(s) would be '
+            f'{len(memory_records)} record(s) and {len(corpus_rows)} corpus row(s) would be '
             f're-stamped ({stale} restamp-pending) -- dry-run, nothing mutated',
             ok=True, stream=sys.stdout,
         )
@@ -607,8 +691,8 @@ def _cmd_reclassify_locked(
         if flow is not None:
             flow.stage(
                 'preflight',
-                'Resolve per-workspace classification policies',
-                detail='reuse each corpus workspace ingest contract',
+                'Resolving per-workspace classification policies',
+                detail='reusing each corpus workspace ingest contract',
             )
         try:
             workspace_configs = _pkg._resolve_corpus_reclassify_configs(config, corpus_rows)
@@ -625,7 +709,7 @@ def _cmd_reclassify_locked(
     if flow is not None:
         flow.stage(
             'preflight',
-            'Load comprehension classifier',
+            'Loading comprehension classifier',
             detail='classify-only; embeddings unchanged',
         )
     try:
@@ -649,11 +733,11 @@ def _cmd_reclassify_locked(
                 return exit_codes.FAILED
             t.stop(detail=getattr(classifier, 'version', None) or 'ready')
     except KeyboardInterrupt:
-        term.aborted(
-            'classifier load interrupted; no backup created and no records changed',
-            stream=sys.stderr,
+        return _report_reclassify_interrupted(
+            flow=flow,
+            finish_flow=finish_flow,
+            detail='classifier load interrupted; no backup created and no records changed',
         )
-        return exit_codes.INTERRUPTED
 
     stamp = datetime.now(tz=UTC).strftime('%Y%m%dT%H%M%SZ')
     backup_dir = home() / 'backups' / f'reclassify-{stamp}'
@@ -661,7 +745,7 @@ def _cmd_reclassify_locked(
         if flow is not None:
             flow.stage(
                 'apply',
-                'Create rollback backup',
+                'Creating rollback backup',
                 detail=str(backup_dir),
             )
         try:
@@ -669,12 +753,14 @@ def _cmd_reclassify_locked(
                 backup_store(store, backup_dir)
                 t.stop(detail=str(backup_dir))
         except KeyboardInterrupt:
-            term.aborted(
-                f'backup creation interrupted at {backup_dir}; '
-                'no reclassification started; inspect partial backup before retry',
-                stream=sys.stderr,
+            return _report_reclassify_interrupted(
+                flow=flow,
+                finish_flow=finish_flow,
+                detail=(
+                    f'backup creation interrupted at {backup_dir}; '
+                    'no reclassification started; inspect partial backup before retry'
+                ),
             )
-            return exit_codes.INTERRUPTED
         except OSError as exc:
             term.step(
                 'fail',
@@ -711,7 +797,7 @@ def _cmd_reclassify_locked(
     if flow is not None:
         flow.stage(
             'apply',
-            'Re-stamp memory and corpus facets',
+            'Re-stamping memory and corpus facets',
             detail=f'{len(memory_records) + len(corpus_rows)} item(s)',
         )
     try:
@@ -738,15 +824,18 @@ def _cmd_reclassify_locked(
             if memory_records
             else 'corpus transaction rolls back; safe to re-run'
         )
-        term.aborted(state_note, stream=sys.stderr)
-        return exit_codes.INTERRUPTED
+        return _report_reclassify_interrupted(
+            flow=flow,
+            finish_flow=finish_flow,
+            detail=state_note,
+        )
     elapsed = time.perf_counter() - t0
 
     if all_ws:
         if flow is not None:
             flow.stage(
                 'verify',
-                'Publish classifier anchors',
+                'Publishing classifier anchors',
                 detail='store and corpus convergence',
             )
         try:
@@ -757,13 +846,15 @@ def _cmd_reclassify_locked(
                 if memory_records
                 else 'backup skipped because no memory records were in scope'
             )
-            term.aborted(
-                'data reclassification completed, but classifier anchor update '
-                f'interrupted; classifier anchors may be split; {backup_note}; '
-                'safe to re-run `daecore memory reclassify --all`',
-                stream=sys.stderr,
+            return _report_reclassify_interrupted(
+                flow=flow,
+                finish_flow=finish_flow,
+                detail=(
+                    'data reclassification completed, but classifier anchor update '
+                    f'interrupted; classifier anchors may be split; {backup_note}; '
+                    'safe to re-run `daecore memory reclassify --all`'
+                ),
             )
-            return exit_codes.INTERRUPTED
         except OSError as exc:
             backup_note = (
                 f'backup retained at {backup_dir}'
@@ -777,14 +868,14 @@ def _cmd_reclassify_locked(
             )
 
     detail = (
-        f'reclassified {len(memory_records)} record(s), {len(corpus_rows)} corpus chunk(s); '
+        f'reclassified {len(memory_records)} record(s), {len(corpus_rows)} corpus row(s); '
         f'backup: {backup_summary}'
     )
     if flow is not None:
         if not all_ws:
             flow.stage(
                 'verify',
-                'Verify reclassification receipt',
+                'Verifying reclassification receipt',
                 detail=f'completed in {term._fmt_secs(elapsed)}',
             )
         if finish_flow:

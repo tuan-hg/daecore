@@ -75,6 +75,24 @@ def test_warn_when_signature_stale(tmp_path):
     assert 'OLD-GEOMETRY' in finding.message
 
 
+def test_non_current_schema_suppresses_conflicting_reembed_advice(tmp_path):
+    db = tmp_path / 'index.db'
+    _make_index(db, config_hash='OLD-GEOMETRY')
+    conn = storage.open_db(str(db))
+    try:
+        storage.set_meta(conn, 'schema_version', '14')
+        conn.commit()
+    finally:
+        conn.close()
+
+    finding = _check_embed_geometry(_cfg(db, sig='NEW-GEOMETRY'))
+
+    assert finding.status == 'SKIP'
+    assert 'schema migration' in finding.message
+    assert 'daecore refresh --all' in finding.message
+    assert 'reembed-only' not in finding.message
+
+
 def test_global_mode_compares_against_registry_signature(tmp_path):
     db = tmp_path / 'index.db'
     _make_index(db, config_hash='REG-SIG')

@@ -79,6 +79,7 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
     accelerator = None
     idle_countdown_sec = None
     locked = None
+    live_updates = None
 
     uptime_sec: float | None = None
     if started_at is not None:
@@ -142,6 +143,9 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         _locked_raw = health.get('locked')
         if isinstance(_locked_raw, dict):
             locked = _locked_raw
+        _live_updates_raw = health.get('live_updates')
+        if isinstance(_live_updates_raw, dict):
+            live_updates = _live_updates_raw
 
     return {
         'version': version,
@@ -168,6 +172,7 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         'accelerator': accelerator,
         'idle_countdown_sec': idle_countdown_sec,
         'locked': locked,
+        'live_updates': live_updates,
         'maintenance': maintenance,
     }
 

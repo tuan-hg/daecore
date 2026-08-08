@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -542,6 +543,42 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
     assert_semantic_equivalent(ptr_resumed.path, clean_pointer.path)
 
 
+def test_source_preparation_cancel_stops_at_durable_boundary_and_resumes(
+    tmp_path,
+    monkeypatch,
+):
+    from daecore.retrieval.build import pipeline
+    from daecore.retrieval.build.vectors import BuildCancelled
+
+    root = tmp_path / "repo-a"
+    _make_workspace(
+        root,
+        doc_name="a.md",
+        body="# Alpha\n\nSource preparation cancellation must remain resumable.\n",
+    )
+    register_workspace(_entry("ws-a", root, "repo-a"))
+    cfg = load_config(root / "daecore.toml", repo_root=root)
+    real_guard = pipeline.defer_first_sigint
+
+    @contextmanager
+    def _requested_guard():
+        yield lambda: True
+
+    monkeypatch.setattr(pipeline, "defer_first_sigint", _requested_guard)
+    with pytest.raises(BuildCancelled, match="durable source batch"):
+        _build_global(cfg, load_registry())
+
+    assert read_pointer(cfg.index_path) is None
+    candidate = generation_path(cfg.index_path, 1)
+    assert candidate.exists()
+
+    monkeypatch.setattr(pipeline, "defer_first_sigint", real_guard)
+    resumed = _build_global(cfg, load_registry())
+
+    assert resumed["metrics"]["candidate_adopted"] is True
+    assert read_pointer(cfg.index_path) is not None
+
+
 def test_cold_global_rebuild_retires_a_resumable_candidate(tmp_path):
     root = tmp_path / "repo-a"
     _make_workspace(
@@ -599,6 +636,12 @@ def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypat
     register_workspace(_entry("ws-a", root, "repo-a"))
     cfg = load_config(root / "daecore.toml", repo_root=root)
     monkeypatch.setattr(pipeline, "FACET_WINDOW_GROUPS", 1)
+    # One source file per facet batch so the second file's classify call is a
+    # separate durable transaction — the injected failure must land between
+    # two committed batches, not inside one.
+    from daecore.retrieval.build import facets
+
+    monkeypatch.setattr(facets, "FACET_BATCH_ROW_BUDGET", 1)
 
     first_calls = {"n": 0}
 
@@ -665,7 +708,7 @@ def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypat
     assert resumed_calls["n"] == 1
 
 
-def test_resumable_build_uses_one_governor_and_one_progress_surface(
+def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     tmp_path,
     monkeypatch,
     capsys,
@@ -731,7 +774,16 @@ def test_resumable_build_uses_one_governor_and_one_progress_surface(
     assert governors[0].pace_calls >= 1
     assert captured.count("loading classifier") <= 1
     assert "ingesting (classify)" not in captured
-    assert captured.count("building candidate: 4/4") == 1
+    assert "building candidate" not in captured
+    assert "opening candidate" in captured
+    assert "preparing source files" in captured
+    assert "matching reusable vectors" in captured
+    assert "2 corpus chunks" in captured
+    # One umbrella bar covers the classify and embed segments in sequence;
+    # its total is cost-weighted units, so pin the label and completion only.
+    assert "ingesting sources: 100%" in captured
+    assert "embedding vectors" not in captured
+    assert "sections to classify" in captured
 
 
 def test_warm_build_does_not_construct_embedder_when_every_vector_is_reused(

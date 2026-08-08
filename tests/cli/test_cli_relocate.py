@@ -96,7 +96,7 @@ def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
 
     rendered = capsys.readouterr().out
     assert code == 0
-    assert rendered.count("lifecycle: daecore store relocate") == 1
+    assert rendered.count("lifecycle: Storage relocation") == 1
     assert rendered.count("  Success! —") == 1
 
 

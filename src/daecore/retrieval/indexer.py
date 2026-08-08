@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from daecore import envconf, storage
+from daecore import envconf, storage, term
 from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path, resolved_logical_path
 from daecore.inference import residency
@@ -250,11 +250,14 @@ def _publication_drift_notes(
 def _report_publication_drift(notes: list[str]) -> None:
     if not notes:
         return
-    print(
-        f'daecore: {len(notes)} workspace census change(s) detected while the '
-        'build ran; publishing the admitted snapshot — changed files are '
-        'picked up by the next sync.',
-        file=sys.stderr,
+    term.step(
+        'warn',
+        'workspace sources changed during refresh',
+        detail=(
+            f'{len(notes)} census change(s); publishing the admitted snapshot; '
+            'changed files are picked up by the next sync'
+        ),
+        stream=sys.stderr,
     )
 
 
@@ -315,7 +318,8 @@ def _emit_embed_init(stage: str, dt_ms: float | None = None) -> None:
         line = f"daecore profile: embed_init.{stage} {dt_ms:.1f}ms"
     _profile_io.profile_write(line)
     if bool(envconf.get('DAECORE_PROFILE_WARMUP')):
-        print(line, file=sys.stderr)
+        from daecore.term import emit_line
+        emit_line(line, stream=sys.stderr)
 
 # Tunable for memory pressure. fastembed default is 256 — far too large for
 # bge-large on 8-16GB Windows boxes. 32 fits comfortably in <2GB peak.
@@ -473,11 +477,13 @@ def _index_is_stale(config: Config) -> bool:
         # genuine drift. Either way, rebuild — the cache layer reuses
         # embeddings for unchanged chunks, so the cost is bounded.
         if stored_config_hash is not None:
-            print(
-                f"daecore: config changed since last index "
-                f"({stored_config_hash} -> {expected_hash}); "
-                f"marking stale.",
-                file=sys.stderr,
+            term.step(
+                'info',
+                'index configuration changed',
+                detail=(
+                    f'{stored_config_hash} -> {expected_hash}; index marked stale'
+                ),
+                stream=sys.stderr,
             )
         return True
     for source in config.sources:
@@ -718,8 +724,16 @@ def _estimate_embed_progress_units(
     used by the adaptive DML wrapper. Units are proportional to expected
     steady-state milliseconds, scaled to integers for :class:`term.Progress`.
     """
+    return _estimate_embed_progress_units_from_len(len(text or ''), model_id)
+
+
+def _estimate_embed_progress_units_from_len(
+    n_chars: int, model_id: str | None = None,
+) -> int:
+    """`_estimate_embed_progress_units` from a character count alone — for
+    callers sizing a bar from `LENGTH(content)` without hydrating the text."""
     window = max(1, _embedder_seq_len(model_id))
-    est_seq = int(len(text or '') / _DML_EST_CHARS_PER_TOKEN) + 2
+    est_seq = int(max(0, n_chars) / _DML_EST_CHARS_PER_TOKEN) + 2
     est_seq = max(8, min(window, est_seq))
     # Interpolate from a short-text floor to full-window cost. This is not a
     # benchmark; it prevents the first longest-first slice from representing the
@@ -2167,6 +2181,7 @@ def _run_classify(
     progress_base: int = 0,
     progress_span: int | None = None,
     governor=None,
+    show_progress: bool = True,
 ) -> None:
     """Run the comprehension classifier over every plan's pending sections in
     ONE batched pass and scatter the stamps back into each plan's `clf_stamps`.
@@ -2176,8 +2191,10 @@ def _run_classify(
     classify together in a single model pass. With `progress` given, advance
     that SHARED bar across `[progress_base, progress_base + progress_span]`
     (the global core's unified `ingesting` bar); otherwise own a private
-    `ingesting (classify)` bar (the single-doc delta path). No-op when nothing
-    needs classifying or `classifier` is None.
+    `ingesting (classify)` bar (the single-doc delta path). A caller already
+    showing an indeterminate preparation phase can set ``show_progress=False``
+    to avoid manufacturing a percentage across dynamic parse windows. No-op
+    when nothing needs classifying or `classifier` is None.
     """
     if classifier is None:
         return
@@ -2191,7 +2208,7 @@ def _run_classify(
         return
     span = progress_span if progress_span is not None else len(texts)
 
-    if progress is None:
+    if progress is None and show_progress:
         # Delta path: surface the classifier identity and own the bar. version
         # is the artifact id (dir name + weights-hash prefix); ASCII, cp1252-safe.
         _clf_ver = getattr(classifier, 'version', None)
@@ -2212,7 +2229,7 @@ def _run_classify(
             frac = (done / total) if total else 1.0
             progress.update(progress_base + min(span, round(frac * span)))
             return
-        if not _bar:
+        if show_progress and not _bar:
             # Enter the renderer so it can borrow an enclosing lifecycle rail.
             # Constructing Progress without entering it bypasses that ownership
             # handshake and makes every bounded classify window emit a separate
@@ -2220,7 +2237,8 @@ def _run_classify(
             owned = Progress('  ingesting (classify)', total)
             owned.__enter__()
             _bar.append(owned)
-        _bar[0].update(done)
+        if _bar:
+            _bar[0].update(done)
 
     try:
         results = classifier.classify_batch(texts, on_progress=_on_progress)
@@ -2229,7 +2247,9 @@ def _run_classify(
         # direct close() (no context manager here) needs the status. The shared
         # bar is the caller's to close.
         if _bar:
-            _bar[0].close('fail')
+            import sys as _sys
+
+            _bar[0].__exit__(*_sys.exc_info())
         raise
     else:
         if _bar:
@@ -2705,7 +2725,7 @@ def delta_update_for_file(
             geometry = passage_geometry_for_config(config)
         mismatched_geometry = _geometry_meta_mismatches(conn, geometry)
         if mismatched_geometry:
-            raise storage.SchemaMismatchError(
+            raise storage.PassageGeometryMismatchError(
                 "index passage geometry does not match the active tokenizer "
                 f"contract ({mismatched_geometry}); run `daecore refresh --all`"
             )
@@ -3181,10 +3201,14 @@ def _read_existing_embeddings(
         or old_max_seq != str(eff_max_seq)
     ):
         if old_model is not None:
-            print(
-                f"  cache invalidated: {old_model}/{old_dim}/{old_max_seq} -> "
-                f"{eff_model}/{eff_dim}/{eff_max_seq}",
-                file=sys.stderr,
+            term.step(
+                'info',
+                'vector cache invalidated',
+                detail=(
+                    f'{old_model}/{old_dim}/{old_max_seq} -> '
+                    f'{eff_model}/{eff_dim}/{eff_max_seq}'
+                ),
+                stream=sys.stderr,
             )
         return {}
     try:
@@ -3459,21 +3483,27 @@ def _guard_declared_source_data_loss(
         prev_note = (
             f' (previously contributed {prev} indexed row(s))' if prev else ''
         )
-        print(
-            f"  daecore: declared source {name!r} in workspace "
-            f"{workspace_id!r} matched 0 files{prev_note}; {other_chunk_count} "
-            f"chunk(s) still resolve from other sources",
-            file=sys.stderr,
+        term.step(
+            'warn',
+            'declared source matched no files',
+            detail=(
+                f'{name!r} in workspace {workspace_id!r}{prev_note}; '
+                f'{other_chunk_count} chunk(s) still resolve from other sources'
+            ),
+            stream=sys.stderr,
         )
     if not collapsed:
         return
     names = ", ".join(f"{n!r} ({c} row(s))" for n, c in collapsed)
     if allow_empty:
-        print(
-            f"  daecore: DAECORE_ALLOW_EMPTY_REBUILD set — dropping "
-            f"previously-indexed content for zero-matching declared "
-            f"source(s): {names}",
-            file=sys.stderr,
+        term.step(
+            'warn',
+            'source removal explicitly allowed',
+            detail=(
+                'DAECORE_ALLOW_EMPTY_REBUILD is set; dropping previously indexed '
+                f'content for zero-matching source(s): {names}'
+            ),
+            stream=sys.stderr,
         )
         return
     raise EmptyRebuildError(
@@ -3514,7 +3544,8 @@ def build_index(config: Config) -> dict:
             "here first (or `daecore install`) to intake this repo as a "
             "workspace; `daecore refresh` then rebuilds the shared index."
         )
-    return build_global_index(config, registry)
+    result = build_global_index(config, registry)
+    return result
 
 
 def reembed_index(config: Config) -> dict:
@@ -3551,18 +3582,21 @@ def reembed_index(config: Config) -> dict:
     base_path = Path(config.index_path)
     db_path = str(gens.resolve_index_path(base_path))
     if not _existing_index_is_populated(db_path):
-        print(
-            "  reembed-only: no populated index to re-embed; running a full "
-            "build instead",
-            file=sys.stderr,
+        term.step(
+            'warn',
+            're-embed expanded to full refresh',
+            detail='no populated index exists to re-embed',
+            stream=sys.stderr,
         )
         return build_index(config)
 
     layout_drift = _reembed_layout_drift(db_path)
     if layout_drift is not None:
-        print(
-            f"  reembed-only: {layout_drift}; running a full refresh instead",
-            file=sys.stderr,
+        term.step(
+            'warn',
+            're-embed expanded to full refresh',
+            detail=str(layout_drift),
+            stream=sys.stderr,
         )
         return build_index(config)
 
@@ -3574,10 +3608,11 @@ def reembed_index(config: Config) -> dict:
     # fall back to it rather than silently re-vectoring stale content.
     drift = _reembed_content_drift(config)
     if drift is not None:
-        print(
-            f"  reembed-only: {drift}; running a full refresh instead "
-            f"(reembed-only does not re-read sources)",
-            file=sys.stderr,
+        term.step(
+            'warn',
+            're-embed expanded to full refresh',
+            detail=f'{drift}; re-embed-only does not re-read sources',
+            stream=sys.stderr,
         )
         return build_index(config)
 
@@ -3601,9 +3636,11 @@ def reembed_index(config: Config) -> dict:
     )
     geometry_drift = _reembed_geometry_drift(db_path, geometry)
     if geometry_drift is not None:
-        print(
-            f"  reembed-only: {geometry_drift}; running a full refresh instead",
-            file=sys.stderr,
+        term.step(
+            'warn',
+            're-embed expanded to full refresh',
+            detail=str(geometry_drift),
+            stream=sys.stderr,
         )
         return build_index(config)
     embedding_fingerprint = embedding_semantic_sha256_for_config(
@@ -3660,7 +3697,8 @@ def _reembed_core(
 
         providers = _embedder_providers()
         if providers:
-            print(f"  embedder providers: {providers}", file=sys.stderr)
+            from daecore.term import emit_line
+            emit_line(f"  embedder providers: {providers}", stream=sys.stderr)
         with _term_task('loading embedder', stream=sys.stderr) as _t:
             model = make_embedder(providers=providers, model_id=effective_embedder)
             _t.stop(detail=effective_embedder)
@@ -4268,7 +4306,7 @@ def complete_interrupted_publication(config: Config, registry):
         resolved_workspace_configs: dict[str, Config] = {}
         skipped: list[str] = []
         try:
-            for entry in registry.workspaces:
+            for entry in registry.enabled_workspaces():
                 pcfg = _resolve_workspace_config(
                     entry,
                     embedder_model=config.embedder_model,
@@ -4314,7 +4352,24 @@ def complete_interrupted_publication(config: Config, registry):
         finally:
             for pcfg in resolved_workspace_configs.values():
                 _release_discovery_content_snapshot(pcfg)
+        if outcome.complete:
+            _clear_corpus_watcher_pause()
         return outcome
+
+
+def _clear_corpus_watcher_pause(*, scope: str | None = None) -> None:
+    """Clear only pause state repaired by a completed publication."""
+    try:
+        from daecore.server.watcher_state import clear_corpus_pause
+
+        clear_corpus_pause(scope=scope)
+    except OSError as exc:
+        term.step(
+            'warn',
+            'watcher remains paused',
+            detail=f'index published, but the durable pause could not be cleared: {exc}',
+            stream=sys.stderr,
+        )
 
 
 def build_global_index(
@@ -4354,6 +4409,7 @@ def build_global_index(
         duration_ms = (time.perf_counter() - started) * 1000
         result[LAST_INDEX_DURATION_MS_META] = duration_ms
         _record_last_index_duration(str(config.index_path), duration_ms)
+        _clear_corpus_watcher_pause()
     return result
 
 
@@ -4486,13 +4542,42 @@ def _build_global_index_leased(
         admit_started = time.perf_counter()
         prepared: list[PreparedWorkspace] = []
         skipped: list[str] = []
-        for entry in registry.workspaces:
+        disabled_entries = registry.disabled_workspaces()
+        if disabled_entries:
+            term.step(
+                'skip',
+                'disabled workspaces excluded',
+                detail=(
+                    f"{len(disabled_entries)} workspace(s) stay out of this "
+                    "build: "
+                    + ", ".join(e.display_name for e in disabled_entries)
+                    + "; re-enable with `daecore enable <workspace>`"
+                ),
+                stream=sys.stderr,
+            )
+            if not registry.enabled_workspaces():
+                # A registry whose every workspace is disabled must not
+                # publish: the zero-membership build below would replace the
+                # served generation with an empty one. (A registry with zero
+                # REGISTERED workspaces keeps its existing semantics — the
+                # empty-install paths pin them.)
+                raise EmptyRebuildError(
+                    "every registered workspace is disabled — refusing to "
+                    "publish an empty index. Re-enable one with "
+                    "`daecore enable <workspace>`."
+                )
+        for entry in registry.enabled_workspaces():
             pcfg = (
                 workspace_config_overrides.get(entry.workspace_id)
                 if workspace_config_overrides is not None
                 else None
             )
             if pcfg is None:
+                # --cold re-derives EVERYTHING from scratch, admission
+                # verdicts included: the flag's contract is a trust-nothing
+                # rebuild, so it must not read the decision cache even though
+                # re-scoring identical content is expensive (Stage-3 runs
+                # deliberate batch-1 CPU forwards for determinism).
                 pcfg = _resolve_workspace_config(
                     entry,
                     embedder_model=config.embedder_model,
@@ -4562,10 +4647,13 @@ def _build_global_index_leased(
                 "DAECORE_ALLOW_EMPTY_REBUILD=1 to authorize destructive removal."
             )
         if skipped:
-            print(
-                f"  WARNING: {len(skipped)} registered workspace(s) skipped "
-                f"(missing root or unbuildable config): {skipped}",
-                file=sys.stderr,
+            term.step(
+                'warn',
+                'registered workspaces skipped',
+                detail=(
+                    f'{len(skipped)} missing or unbuildable workspace(s): {skipped}'
+                ),
+                stream=sys.stderr,
             )
 
         # Induction changes parser semantics, so finish it before sealing the
@@ -4732,7 +4820,7 @@ def _build_global_index_leased(
                     for preimages in workspace_source_preimages.values():
                         _validate_source_preimages(preimages)
                 drift_notes: list[str] = []
-                for entry in registry.workspaces:
+                for entry in registry.enabled_workspaces():
                     pcfg = resolved_workspace_configs.get(entry.workspace_id)
                     if pcfg is not None:
                         drift_notes += _publication_drift_notes(
@@ -4775,9 +4863,11 @@ def _build_global_index_leased(
                 finally:
                     published.close()
             except Exception as exc:  # noqa: BLE001 - compact receipt is inert
-                print(
-                    f"daecore: published build receipt cleanup deferred ({exc})",
-                    file=sys.stderr,
+                term.step(
+                    'warn',
+                    'build receipt cleanup deferred',
+                    detail=str(exc),
+                    stream=sys.stderr,
                 )
 
             # Publication is not finished at the flip. Still under this build's
@@ -4873,6 +4963,12 @@ def build_workspace_index(
     entry = next(
         (e for e in registry.workspaces if e.workspace_id == workspace_id), None,
     )
+    if entry is not None and entry.disabled:
+        raise ValueError(
+            f"workspace {entry.display_name!r} is disabled and cannot be "
+            f"rebuilt — enable it with `daecore enable {entry.display_name}` "
+            "first"
+        )
     if workspace_config_overrides is None:
         workspace_config_overrides = (
             {workspace_id: workspace_config_override}
@@ -4986,6 +5082,7 @@ def build_workspace_index(
         finally:
             pcfg = _release_discovery_content_snapshot(pcfg)
         gens.prune_generations(src_path)
+        _clear_corpus_watcher_pause(scope=workspace_id)
         return result
 
 
@@ -4998,9 +5095,12 @@ def _workspace_refresh_requires_global(config: Config, registry, workspace_id: s
     serving, pointer_repair_required = _resolve_rebuild_source(config.index_path)
     if pointer_repair_required:
         return True
+    enabled_count = len(registry.enabled_workspaces())
     if (
         entry is None
-        or len(registry.workspaces) <= 1
+        # Disabled workspaces are not build members, so a single ENABLED
+        # workspace is the degenerate whole-index case.
+        or enabled_count <= 1
         or not serving.exists()
         or not _existing_index_is_populated(str(serving))
     ):
@@ -5139,7 +5239,9 @@ def _build_workspace_rows_into(
         new_emb: dict[str, bytes] = {}
         embedder = None
         ingest_total = embed_progress_total + classify_progress_total
-        with Progress('  ingesting', ingest_total, stream=sys.stderr) as ingest:
+        with Progress(
+            '  ingesting sources', ingest_total, stream=sys.stderr,
+        ) as ingest:
             if ingest_total > 0:
                 with _term_task('loading models', stream=sys.stderr) as _t:
                     detail = []
@@ -5157,6 +5259,24 @@ def _build_workspace_rows_into(
                     _t.stop(detail=' + '.join(detail) if detail else None)
 
             gov = _IngestRamGovernor(EMBED_BATCH_SIZE, note_fn=ingest.set_note)
+            # Classify first, then embed — the same sequential segment order
+            # the global candidate pipeline renders under "ingesting sources".
+            t_classify = time.perf_counter()
+            _run_classify(
+                ws_classifier, plans, progress=ingest,
+                progress_base=0,
+                progress_span=classify_progress_total, governor=gov,
+            )
+            perf_classify_s = time.perf_counter() - t_classify
+            for p in plans:
+                _stamp_chunks_from_plan(p)
+            final_projection = geometry.project(raw)
+            final_chunks, final_ids = _dedupe_passages(final_projection)
+            if final_ids != ded_ids:
+                raise AssertionError("facet stamping changed passage identity")
+            ded_chunks = final_chunks
+            overflow_parents = final_projection.overflow_parents
+
             perf_embed_s = 0.0
             if needs:
                 # Longest-first for homogeneous adaptive-DML batches; order-free
@@ -5177,25 +5297,9 @@ def _build_workspace_rows_into(
                     ):
                         new_emb[ded_ids[window[off]]] = storage.pack_float32(emb)
                         done_embed_units += embed_progress_units.get(window[off], 1)
-                        ingest.update(done_embed_units)
+                        ingest.update(classify_progress_total + done_embed_units)
                     pos += len(window)
                 perf_embed_s = time.perf_counter() - t_embed
-
-            t_classify = time.perf_counter()
-            _run_classify(
-                ws_classifier, plans, progress=ingest,
-                progress_base=embed_progress_total,
-                progress_span=classify_progress_total, governor=gov,
-            )
-            perf_classify_s = time.perf_counter() - t_classify
-            for p in plans:
-                _stamp_chunks_from_plan(p)
-            final_projection = geometry.project(raw)
-            final_chunks, final_ids = _dedupe_passages(final_projection)
-            if final_ids != ded_ids:
-                raise AssertionError("facet stamping changed passage identity")
-            ded_chunks = final_chunks
-            overflow_parents = final_projection.overflow_parents
 
             now_epoch = (
                 int(time.time()) if started_epoch is None else started_epoch
@@ -5372,9 +5476,10 @@ def _record_last_index_duration(db_path: str, duration_ms: float) -> None:
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001
-        print(
+        from daecore.term import emit_line
+        emit_line(
             f"  WARNING: could not record last index duration: {exc}",
-            file=sys.stderr,
+            stream=sys.stderr,
         )
 
 

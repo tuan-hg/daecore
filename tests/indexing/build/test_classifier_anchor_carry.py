@@ -14,7 +14,7 @@ re-anchors the CURRENT generation, so the next refresh asks again.
 from __future__ import annotations
 
 from daecore import storage
-from daecore.cli.reconcile_commands import _resolve_classifier_fingerprint
+from daecore.cli.drift_commands import _resolve_classifier_fingerprint
 from daecore.retrieval.build.pipeline import _carry_classifier_anchor
 
 DIM = 8

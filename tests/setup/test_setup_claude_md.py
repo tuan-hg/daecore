@@ -7,6 +7,7 @@ matching uninstall enumeration. Mirrors the patterns from
 """
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -127,6 +128,39 @@ class WalkTests:
 
     def test_missing_root_returns_empty(self, tmp_path: Path):
         assert iter_claude_md_paths(tmp_path / 'does-not-exist') == []
+
+    def test_git_workspace_skips_ignored_generated_trees(self, tmp_path: Path):
+        subprocess.run(
+            ['git', 'init', '--quiet', str(tmp_path)],
+            check=True,
+            capture_output=True,
+        )
+        (tmp_path / '.gitignore').write_text('generated/\n', encoding='utf-8')
+        visible = tmp_path / 'services' / 'api'
+        visible.mkdir(parents=True)
+        (visible / 'CLAUDE.md').write_text('# Authored\n', encoding='utf-8')
+        ignored = tmp_path / 'generated' / 'deep' / 'fixture'
+        ignored.mkdir(parents=True)
+        (ignored / 'CLAUDE.md').write_text('# Generated copy\n', encoding='utf-8')
+
+        paths = iter_claude_md_paths(tmp_path)
+
+        assert paths == [visible / 'CLAUDE.md']
+
+    def test_git_workspace_keeps_ignored_authored_claude_md(self, tmp_path: Path):
+        subprocess.run(
+            ['git', 'init', '--quiet', str(tmp_path)],
+            check=True,
+            capture_output=True,
+        )
+        (tmp_path / '.gitignore').write_text('.operator/\n', encoding='utf-8')
+        ignored_authored = tmp_path / '.operator' / 'CLAUDE.md'
+        ignored_authored.parent.mkdir()
+        ignored_authored.write_text('# Private operator rules\n', encoding='utf-8')
+
+        paths = iter_claude_md_paths(tmp_path)
+
+        assert paths == [ignored_authored]
 
 
 class DetectClaudeMdTests:

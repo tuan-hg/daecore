@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,7 +24,7 @@ _CLAUDE_MD_SKIP_DIRS = frozenset({
     # VCS, virtualenvs, package managers.
     '.git', '.venv', 'venv', '__pycache__', 'node_modules', 'attic',
     # Build / dist / cache.
-    'dist', 'build', 'target', '.next', '.nuxt', 'out', 'coverage',
+    'dist', 'build', 'target', '.next', '.nuxt', 'out', 'coverage', 'generated',
     '.tox', '.mypy_cache', '.pytest_cache', '.ruff_cache', '.cache',
     # IDE state.
     '.idea', '.vscode', '.gradle', '.terraform',
@@ -68,17 +69,118 @@ def detect_all(project_root: Path | None = None) -> dict[str, HostSignal]:
     }
 
 
+def _git_visible_claude_md_paths(root: Path) -> list[Path] | None:
+    """Return authored ``CLAUDE.md`` paths from Git, or ``None`` on failure.
+
+    The first query covers tracked and ordinary untracked files. The second
+    includes ignored matches but asks Git to collapse wholly ignored trees to
+    their scope root. That distinction matters on workspaces with multi-GB
+    ignored evaluation corpora: recursively enumerating every ignored leaf can
+    take tens of seconds even with a ``CLAUDE.md`` pathspec. An ignored
+    ``CLAUDE.md`` file in a visible directory is returned directly; when a
+    whole directory is ignored, its root-level ``CLAUDE.md`` is probed without
+    walking the generated subtree. This preserves private operator instruction
+    roots while keeping setup and Doctor bounded.
+    ``None`` deliberately means "Git was unavailable", distinct from an
+    authoritative empty result.
+    """
+    commands = (
+        [
+            'git', '-C', str(root), 'ls-files', '-z',
+            '--cached', '--others', '--exclude-standard', '--',
+            'CLAUDE.md', ':(glob)**/CLAUDE.md',
+        ],
+        [
+            'git', '-C', str(root), 'ls-files', '-z',
+            '--others', '--ignored', '--exclude-standard', '--directory', '--',
+            'CLAUDE.md', ':(glob)**/CLAUDE.md',
+        ],
+    )
+    # One shared budget across every git invocation: three sequential
+    # per-call timeouts would let a slow filesystem hold setup/doctor for
+    # 15 s with no spinner; the composed enumeration answers or fails within
+    # a single bound.
+    import time as _time
+
+    deadline = _time.monotonic() + 7.5
+
+    def _remaining() -> float:
+        return max(0.5, deadline - _time.monotonic())
+
+    outputs: list[bytes] = []
+    for command in commands:
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                timeout=_remaining(),
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if result.returncode != 0:
+            return None
+        outputs.append(result.stdout)
+    # `ls-files` never descends into submodules (it reports the gitlink as one
+    # collapsed entry the pathspec filters out), so tracked submodule content
+    # needs its own query. `--recurse-submodules` excludes `--others`, hence a
+    # separate cached-only pass — and it is best-effort: it fails on git
+    # versions predating the flag, and losing it must not discard the two
+    # authoritative queries above. Informal nested repositories (a `.git`
+    # directory Git does not track) remain outside Git's visibility; only
+    # their root-level CLAUDE.md is found, via the collapsed-directory probe.
+    try:
+        result = subprocess.run(
+            [
+                'git', '-C', str(root), 'ls-files', '-z',
+                '--recurse-submodules', '--cached', '--',
+                'CLAUDE.md', ':(glob)**/CLAUDE.md',
+            ],
+            capture_output=True,
+            timeout=_remaining(),
+            check=False,
+        )
+        if result.returncode == 0:
+            outputs.append(result.stdout)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    matches: set[Path] = set()
+    for raw_path in b'\0'.join(outputs).split(b'\0'):
+        if not raw_path:
+            continue
+        decoded = os.fsdecode(raw_path)
+        collapsed_scope = decoded.endswith(('/', '\\'))
+        relative = Path(decoded.rstrip('/\\'))
+        if any(part in _CLAUDE_MD_SKIP_DIRS for part in relative.parts[:-1]):
+            continue
+        candidate = root / relative
+        if collapsed_scope:
+            if relative.name in _CLAUDE_MD_SKIP_DIRS:
+                continue
+            candidate = candidate / 'CLAUDE.md'
+        if candidate.is_symlink() or not candidate.is_file():
+            continue
+        matches.add(candidate)
+    return sorted(matches)
+
+
 def iter_claude_md_paths(root: Path) -> list[Path]:
-    """Return every `CLAUDE.md` under `root` (sorted), skipping build/cache dirs.
+    """Return authored `CLAUDE.md` files under ``root`` in sorted order.
 
     Shared between the detector (`_detect_claude_md`) and the uninstall
-    enumerator. Walk is iterative-DFS, symlink-safe, and deterministic via
-    a sort on the returned list. Permission errors on individual entries
-    are swallowed and that subtree is skipped — the walk never fails the
-    whole call because one directory is unreadable.
+    enumerator. Git workspaces use targeted tracked, untracked, and ignored
+    ``CLAUDE.md`` queries; generated and dependency directories are filtered
+    without recursively scanning their contents. Non-Git workspaces use an
+    iterative, symlink-safe fallback with the same standard directory
+    exclusions. Permission errors skip only the unreadable subtree.
     """
     if not root.exists():
         return []
+    root = root.resolve()
+    git_paths = _git_visible_claude_md_paths(root)
+    if git_paths is not None:
+        return git_paths
     matches: list[Path] = []
     stack: list[Path] = [root]
     while stack:

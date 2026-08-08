@@ -272,6 +272,11 @@ def set_active_workspace(workspace_id: str, ctx: Context | None = None) -> str:
             f"{w.workspace_id} ({w.display_name})" for w in registry.workspaces
         )
         return f"ERROR: unknown workspace {target!r}. Registered: {available}"
+    if entry.disabled:
+        return (
+            f"ERROR: workspace {entry.display_name!r} is disabled — enable it "
+            f"with `daecore enable {entry.display_name}` before selecting it."
+        )
 
     write_active_workspace(entry.workspace_id)
     body = (

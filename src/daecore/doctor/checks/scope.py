@@ -101,12 +101,34 @@ def _check_workspace_registry(config) -> DoctorFinding:
     missing_roots: list[str] = []
     unabsorbed: list[str] = []
     healthy: list[str] = []
+    disabled: list[str] = []
+    mirror_drift: list[str] = []
     counts = _workspace_chunk_counts(
         [e.workspace_id for e in reg.workspaces],
         index_path=getattr(config, 'index_path', None),
     )
     for entry in reg.workspaces:
         root = _Path(entry.root_path)
+        if root.is_dir():
+            # The registry flag is authoritative; `<root>/.daecore/disabled`
+            # is its mirror for the no-import hook layer. Drift means hooks
+            # and the CLI fence in that root disagree with the registry —
+            # including a leftover project sentinel from the retired
+            # `--scope project` verb. Re-running the matching verb repairs
+            # the mirror even when the registry flag is already correct.
+            mirror = (root / '.daecore' / 'disabled').exists()
+            if mirror != bool(entry.disabled):
+                verb = 'disable' if entry.disabled else 'enable'
+                mirror_drift.append(
+                    f'{entry.display_name} (run `daecore {verb} '
+                    f'{entry.display_name}`)'
+                )
+        if entry.disabled:
+            # A disabled workspace is deliberately out of every indexing and
+            # recall surface — a missing root or zero chunks is expected
+            # there, never a health problem.
+            disabled.append(entry.display_name)
+            continue
         if not root.is_dir():
             missing_roots.append(f'{entry.display_name} ({entry.root_path})')
             continue
@@ -118,24 +140,39 @@ def _check_workspace_registry(config) -> DoctorFinding:
         else:
             healthy.append(f'{entry.display_name} ({n} chunks)')
 
+    disabled_note = (
+        f'; {len(disabled)} disabled: ' + ', '.join(disabled)
+        if disabled
+        else ''
+    )
+    if mirror_drift:
+        return DoctorFinding(
+            'workspace-registry', 'WARN',
+            f'{len(mirror_drift)} workspace(s) whose on-disk availability '
+            'mirror disagrees with the registry: '
+            + ', '.join(mirror_drift)
+            + ' — hooks and CLI verbs in those roots follow the stale mirror'
+            + disabled_note + cwd_note,
+        )
     if missing_roots:
         return DoctorFinding(
             'workspace-registry', 'WARN',
             f'{len(missing_roots)} registered workspace root(s) missing on '
             f'disk: {", ".join(missing_roots)} — remove stale entries from '
-            '~/.daecore/config.toml or restore the directories' + cwd_note,
+            '~/.daecore/config.toml or restore the directories'
+            + disabled_note + cwd_note,
         )
     if unabsorbed:
         return DoctorFinding(
             'workspace-registry', 'INFO',
             f'{len(unabsorbed)} registered workspace(s) with no absorbed '
             f'chunks: {", ".join(unabsorbed)} — run `daecore refresh --all` '
-            'to index them' + cwd_note,
+            'to index them' + disabled_note + cwd_note,
         )
     return DoctorFinding(
         'workspace-registry', 'OK',
         f'{len(reg.workspaces)} workspace(s) registered and absorbed: '
-        + ', '.join(healthy) + cwd_note,
+        + ', '.join(healthy) + disabled_note + cwd_note,
     )
 
 

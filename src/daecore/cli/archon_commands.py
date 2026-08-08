@@ -216,13 +216,13 @@ def cmd_breach_acknowledge(args) -> int:
     from daecore.archon.breach import BreachWatcher
     from daecore.archon.decisions import DecisionLog
     lifecycle = (
-        term.lifecycle('daecore archon acknowledge', stream=sys.stdout)
+        term.lifecycle('Breach acknowledgment', stream=sys.stdout)
         if not machine_output
         else nullcontext(None)
     )
     with lifecycle as flow:
         if flow is not None:
-            flow.stage('resolved', 'Resolve acknowledgement', detail='breach sentinel + reason')
+            flow.stage('resolved', 'Resolving acknowledgement', detail='breach sentinel + reason')
         home = _resolve_home(args)
         if not (home / 'meta.enc').exists():
             message = (
@@ -236,7 +236,7 @@ def cmd_breach_acknowledge(args) -> int:
             return exit_codes.USAGE
         watcher = BreachWatcher(home)
         if flow is not None:
-            flow.stage('preflight', 'Verify durable audit access', detail=str(home))
+            flow.stage('preflight', 'Verifying durable audit access', detail=str(home))
         try:
             master = _resolve_master_key(home)
         except Exception as exc:
@@ -280,7 +280,7 @@ def cmd_breach_acknowledge(args) -> int:
                     else 'typed confirmation matched'
                 ),
             )
-            flow.stage('apply', 'Write audit and clear sentinel', detail='ordered durable commit')
+            flow.stage('apply', 'Writing audit and clearing sentinel', detail='ordered durable commit')
         from daecore.storage.meta_store import open_meta_store
         meta_store = open_meta_store(home, master)
         decision_log = DecisionLog(meta_store)
@@ -293,7 +293,7 @@ def cmd_breach_acknowledge(args) -> int:
         finally:
             meta_store.close()
         if flow is not None:
-            flow.stage('verify', 'Verify acknowledgement receipt', detail='durable audit recorded')
+            flow.stage('verify', 'Verifying acknowledgement receipt', detail='durable audit recorded')
         payload = {
             'ok': True,
             'acknowledged_at': new_state.acknowledged_at,

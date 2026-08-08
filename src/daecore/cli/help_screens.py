@@ -36,7 +36,7 @@ _ROOT_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('core', ('search', 'brief', 'remember')),
     ('workspace', ('absorb', 'discover', 'use', 'refresh')),
     ('machine', (
-        'install', 'setup', 'update', 'reconcile', 'doctor', 'status',
+        'install', 'setup', 'update', 'doctor', 'status',
         'restart', 'console', 'enable', 'disable', 'uninstall', 'version',
     )),
 )

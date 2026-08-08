@@ -64,6 +64,9 @@ ALLOWED: dict[str, set[str]] = {
         "setup",
         "storage",
     },
+    # storage.schema identity/hash primitives (passage_content_hash,
+    # stable_qrel_target_id) anchor geometry identity to the persisted layout.
+    "chunking": {"storage"},
     # Maintenance fence, manifest, adjudication, and background schedulers
     # bind admitted operation contexts and policy descriptors.
     "daemon": {"operations"},
@@ -96,6 +99,9 @@ ALLOWED: dict[str, set[str]] = {
     # it reaches inference.{accelerator,residency}, neither of which imports
     # operations.
     "operations": {"inference"},
+    # Structural atom emission: parsers hand structural units to the chunking
+    # geometry that projects them into passages.
+    "parsers": {"chunking"},
     "retrieval": {
         "config",
         "inference",

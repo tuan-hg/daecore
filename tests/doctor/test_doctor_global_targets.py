@@ -552,4 +552,4 @@ class TestWorkspaceLabelSerialization:
         plain = DoctorFinding('python', 'OK', 'msg')
         labeled = DoctorFinding('salience-relay', 'WARN', 'msg', workspace='alpha')
         assert _finding_row_label(plain) == 'python'
-        assert _finding_row_label(labeled) == 'salience-relay (alpha)'
+        assert _finding_row_label(labeled) == 'salience relay (alpha)'

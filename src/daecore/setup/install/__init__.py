@@ -708,7 +708,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     if opts.interactive_host_selection:
         flow.stage(
             'resolved',
-            'Select agent hosts',
+            'Selecting agent hosts',
             detail='space toggles selection · enter confirms',
         )
     setup_plan, setup_error = _resolve_setup_plan(opts)
@@ -774,10 +774,38 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                     registry,
                     refresh_identity.workspace_id,
                 )
+                if not global_build and target_entry.disabled:
+                    # A scoped refresh for a disabled workspace would be
+                    # refused by the build core; skip the refresh leg rather
+                    # than freeze a root the operator turned off. (The
+                    # dispatch fence normally refuses earlier via the mirror;
+                    # this covers mirror drift. A due GLOBAL rebuild still
+                    # runs below — its enabled-only freeze excludes the
+                    # disabled target on its own.)
+                    term.step(
+                        'skip',
+                        'index refresh skipped',
+                        detail=(
+                            f'workspace {target_entry.display_name} is '
+                            f'disabled — re-enable with `daecore enable '
+                            f'{target_entry.display_name}` and run '
+                            f'`daecore refresh`'
+                        ),
+                        stream=sys.stderr,
+                    )
+                    target_entry = None
+            if target_entry is not None:
+                # A global refresh freezes sources for ENABLED workspaces only:
+                # the build excludes disabled ones, and resolving a disabled
+                # (possibly broken or unplugged) root here would walk it — and
+                # fail the whole install — for a workspace that contributes
+                # nothing to the published generation.
                 workspace_ids = tuple(
                     entry.workspace_id
                     for entry in (
-                        registry.workspaces if global_build else (target_entry,)
+                        registry.enabled_workspaces()
+                        if global_build
+                        else (target_entry,)
                     )
                 )
                 try:
@@ -897,7 +925,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
             )
             _cleanup_install_refresh_inputs(plan)
             return 1
-    flow.stage('apply', 'Apply approved plan', detail='unchanged intent DAG')
+    flow.stage('apply', 'Applying approved plan', detail='unchanged intent DAG')
     results: list[StepResult] = []
     if 'init' in opts.skip:
         results.append(StepResult(name='init', status='skipped', note='--skip flag'))

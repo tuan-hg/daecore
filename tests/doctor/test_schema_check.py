@@ -61,4 +61,4 @@ def test_real_non_current_schema_index_is_fail(tmp_path):
     config = SimpleNamespace(index_path=idx, embedder_model=storage.EMBED_MODEL)
     finding = _check_schema(config)
     assert finding.status == 'FAIL'
-    assert 'refresh' in finding.message.lower()
+    assert 'daecore refresh --all' in finding.message

@@ -34,7 +34,7 @@ def _drive_doctor(tmp_path, monkeypatch, findings, **arg_overrides):
         lambda config, project_root, progress=False: (findings, {}),
     )
     args = {
-        'json': False, 'fix': False, 'three_state': False, 'all': False,
+        'json': False, 'fix': False, 'all': False,
         'verbose': False, 'project_root': str(tmp_path),
     }
     args.update(arg_overrides)

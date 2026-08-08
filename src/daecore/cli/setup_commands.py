@@ -205,7 +205,7 @@ def cmd_uninstall(args):
     """Render the destructive lifecycle register around uninstall/purge."""
     from daecore import term
 
-    with term.lifecycle('daecore uninstall', stream=sys.stdout) as flow:
+    with term.lifecycle('Uninstall', stream=sys.stdout) as flow:
         rc = _cmd_uninstall(args, flow=flow)
         if not flow.finished:
             flow.finish(
@@ -540,11 +540,11 @@ def _cmd_uninstall(args, *, flow):
     if dry_run:
         flow.stage(
             'apply',
-            'Apply uninstall plan',
+            'Applying uninstall plan',
             detail='dry-run',
         )
         apply_rc = _apply_uninstall_plan(**apply_kwargs)
-        flow.stage('verify', 'Verify final state', detail=f'exit={apply_rc}')
+        flow.stage('verify', 'Verifying final state', detail=f'exit={apply_rc}')
         flow.finish(
             'complete' if apply_rc == 0 else 'failed',
             detail='dry-run remained write-free',
@@ -762,7 +762,7 @@ def _cmd_uninstall(args, *, flow):
                 transaction.transaction_id,
                 reason='uninstall apply or final verification failed',
             )
-        flow.stage('verify', 'Verify destructive final state', detail=f'exit={apply_rc}')
+        flow.stage('verify', 'Verifying destructive final state', detail=f'exit={apply_rc}')
         flow.finish(
             'complete' if apply_rc == 0 else 'failed',
             detail=(

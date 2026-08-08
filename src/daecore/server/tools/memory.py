@@ -758,8 +758,10 @@ def brief(
         if corpus_selection.state == 'unresolved':
             body += (
                 "\n\ncorpus_workspace_unresolved: no request workspace or "
-                "active workspace could be resolved; the corpus channel "
-                "was empty and the global memory channel remained enabled."
+                "active workspace could be resolved, or the resolved "
+                "workspace is disabled (`daecore enable <workspace>` "
+                "restores it); the corpus channel was empty and the "
+                "global memory channel remained enabled."
             )
         if dense_truncation is not None:
             body += _dense_pool_note(dense_truncation)

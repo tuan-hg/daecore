@@ -39,13 +39,19 @@ def main():
         # Consumed here, pre-parse, so the flag also works on the delegated
         # setup/install path whose own parsers do not know it.
         sys.argv = [sys.argv[0]] + [a for a in sys.argv[1:] if a not in _traceback_flags]
+    from daecore import term
+
+    term._reset_interrupt_receipt()
     try:
-        from daecore import term
         with term.command_timing():
             rc = _pkg._dispatch()
-    except KeyboardInterrupt:
-        from daecore import term
-        term.aborted(stream=sys.stderr)
+    except KeyboardInterrupt as exc:
+        if not term._consume_interrupt_receipt():
+            # A bare Ctrl-C carries no message; a BuildCancelled (cooperative
+            # cancellation at a durable batch boundary) carries its state
+            # guarantee — "candidate remains resumable" — which the operator
+            # must see to know a rerun continues instead of restarting.
+            term.aborted(str(exc), stream=sys.stderr)
         rc = exit_codes.INTERRUPTED
     except SystemExit:
         raise

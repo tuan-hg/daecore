@@ -1,0 +1,594 @@
+"""Bounded watcher queue contract: coalescing, overload recovery, and lifecycle."""
+from __future__ import annotations
+
+from daecore.server.change_queue import (
+    CoalescingChangeQueue,
+    QueueOutcome,
+    QueueRetry,
+)
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _queue(*, limit=4):
+    clock = _Clock()
+    applied = []
+    recovered = []
+    overflows = []
+    queue = CoalescingChangeQueue(
+        name="test",
+        quiet_seconds=2.0,
+        max_wait_seconds=10.0,
+        limit=limit,
+        apply=lambda key, scope, payload: (
+            applied.append((key, scope, payload)), QueueOutcome.APPLIED
+        )[1],
+        recover=lambda scope, payload: (
+            recovered.append((scope, payload)), QueueOutcome.APPLIED
+        )[1],
+        on_overflow=lambda scope, dropped: overflows.append((scope, dropped)),
+        clock=clock,
+        autostart=False,
+    )
+    return queue, clock, applied, recovered, overflows
+
+
+def test_same_path_coalesces_and_quiet_window_slides_without_moving_max_wait():
+    queue, clock, applied, _recovered, _overflows = _queue()
+    queue.enqueue("a.md", scope="ws-a", payload="A")
+    clock.now = 1.0
+    queue.enqueue("a.md", scope="ws-a", payload="A2")
+
+    assert queue.snapshot().pending_paths == 1
+    assert queue.drain_ready(now=2.5) == 0
+    assert queue.drain_ready(now=3.0) == 1
+    assert applied == [("a.md", "ws-a", "A2")]
+
+
+def test_max_wait_bounds_a_continuously_modified_path():
+    queue, clock, applied, _recovered, _overflows = _queue()
+    queue.enqueue("hot.md", scope="ws-a", payload="v0")
+    for second in range(1, 11):
+        clock.now = float(second)
+        queue.enqueue("hot.md", scope="ws-a", payload=f"v{second}")
+
+    assert queue.drain_ready(now=10.0) == 1
+    assert applied == [("hot.md", "ws-a", "v10")]
+
+
+def test_overflow_discards_stale_paths_for_scope_and_recovers_once():
+    queue, clock, applied, recovered, overflows = _queue(limit=2)
+    queue.enqueue("a.md", scope="ws-a", payload="A")
+    queue.enqueue("b.md", scope="ws-a", payload="A")
+    queue.enqueue("c.md", scope="ws-a", payload="A-new")
+
+    snapshot = queue.snapshot()
+    assert snapshot.pending_paths == 0
+    assert snapshot.dirty_scopes == ("ws-a",)
+    assert overflows == [("ws-a", 2)]
+
+    clock.now = 2.0
+    assert queue.drain_ready(now=clock.now) == 1
+    assert applied == []
+    assert recovered == [("ws-a", "A-new")]
+
+
+def test_dirty_scope_absorbs_later_events_without_rebuilding_a_path_backlog():
+    queue, clock, _applied, recovered, _overflows = _queue(limit=1)
+    queue.enqueue("a.md", scope="ws-a", payload="A")
+    queue.enqueue("b.md", scope="ws-a", payload="A")
+    for index in range(100):
+        clock.now += 0.01
+        queue.enqueue(f"storm-{index}.md", scope="ws-a", payload=f"v{index}")
+
+    snapshot = queue.snapshot()
+    assert snapshot.pending_paths == 0
+    assert snapshot.dirty_scopes == ("ws-a",)
+    assert queue.drain_ready(now=clock.now + 2.0) == 1
+    assert recovered == [("ws-a", "v99")]
+
+
+def test_overflow_is_scoped_and_does_not_discard_another_workspace():
+    queue, _clock, applied, recovered, _overflows = _queue(limit=2)
+    queue.enqueue("a.md", scope="ws-a", payload="A")
+    queue.enqueue("b.md", scope="ws-b", payload="B")
+    queue.enqueue("c.md", scope="ws-a", payload="A2")
+
+    snapshot = queue.snapshot()
+    assert snapshot.pending_paths == 1
+    assert snapshot.dirty_scopes == ("ws-a",)
+    assert queue.drain_ready(now=2.0) == 2
+    assert applied == [("b.md", "ws-b", "B")]
+    assert recovered == [("ws-a", "A2")]
+
+
+def test_drain_now_flushes_each_path_or_dirty_scope_exactly_once():
+    queue, _clock, applied, recovered, _overflows = _queue(limit=2)
+    queue.enqueue("a.md", scope="ws-a", payload="A")
+    queue.enqueue("b.md", scope="ws-b", payload="B")
+    queue.enqueue("c.md", scope="ws-a", payload="A2")
+
+    assert queue.drain_now() == 2
+    assert applied == [("b.md", "ws-b", "B")]
+    assert recovered == [("ws-a", "A2")]
+    assert queue.snapshot().pending_paths == 0
+    assert queue.snapshot().dirty_scopes == ()
+
+
+def test_close_drain_surfaces_a_retry_instead_of_silently_discarding_it():
+    applied = []
+    exhausted = []
+    queue = CoalescingChangeQueue(
+        name='shutdown-drain',
+        quiet_seconds=30.0,
+        max_wait_seconds=60.0,
+        limit=4,
+        apply=lambda key, _scope, _payload: (
+            applied.append(key), QueueOutcome.RETRY
+        )[1],
+        recover=lambda _scope, _payload: QueueOutcome.APPLIED,
+        on_exhausted=lambda scope, attempts, reason: exhausted.append(
+            (scope, attempts, reason)
+        ),
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='A')
+
+    queue.close(drain=True)
+
+    snapshot = queue.snapshot()
+    assert applied == ['a.md']
+    assert snapshot.closed is True
+    assert snapshot.pending_paths == 0
+    assert snapshot.blocked_scopes == ('ws-a',)
+    assert exhausted == [
+        ('ws-a', 1, 'shutdown drain could not apply path a.md: callback requested retry'),
+    ]
+
+
+def test_failed_callback_is_requeued_with_backoff_instead_of_spinning():
+    clock = _Clock()
+    outcomes = [QueueOutcome.RETRY, QueueOutcome.APPLIED]
+    applied = []
+    queue = CoalescingChangeQueue(
+        name='retry',
+        quiet_seconds=2.0,
+        max_wait_seconds=10.0,
+        limit=4,
+        apply=lambda key, scope, payload: (
+            applied.append((clock.now, key)), outcomes.pop(0)
+        )[1],
+        recover=lambda _scope, _payload: True,
+        clock=clock,
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='A')
+
+    clock.now = 2.0
+    assert queue.drain_ready(now=clock.now) == 1
+    assert queue.snapshot().pending_paths == 1
+    assert queue.drain_ready(now=clock.now) == 0
+
+    clock.now = 6.0
+    assert queue.drain_ready(now=clock.now) == 1
+    assert applied == [(2.0, 'a.md'), (6.0, 'a.md')]
+    assert queue.snapshot().pending_paths == 0
+
+
+def test_callback_exception_retries_instead_of_dropping_the_change():
+    clock = _Clock()
+    calls = []
+    errors = []
+
+    def _apply(key, _scope, _payload):
+        calls.append(key)
+        if len(calls) == 1:
+            raise RuntimeError('transient failure')
+        return QueueOutcome.APPLIED
+
+    queue = CoalescingChangeQueue(
+        name='exception-retry',
+        quiet_seconds=1.0,
+        max_wait_seconds=10.0,
+        limit=4,
+        apply=_apply,
+        recover=lambda _scope, _payload: QueueOutcome.APPLIED,
+        on_error=lambda kind, identity, error: errors.append(
+            (kind, identity, type(error).__name__)
+        ),
+        clock=clock,
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='A')
+
+    clock.now = 1.0
+    assert queue.drain_ready(now=clock.now) == 1
+    assert queue.snapshot().pending_paths == 1
+    clock.now = 2.0
+    assert queue.drain_ready(now=clock.now) == 1
+
+    assert calls == ['a.md', 'a.md']
+    assert errors == [('path', 'a.md', 'RuntimeError')]
+
+
+def test_path_retry_exhaustion_promotes_once_then_scope_failure_blocks():
+    clock = _Clock()
+    exhausted = []
+    queue = CoalescingChangeQueue(
+        name='bounded-retry',
+        quiet_seconds=1.0,
+        max_wait_seconds=10.0,
+        limit=4,
+        apply=lambda _key, _scope, _payload: QueueOutcome.RETRY,
+        recover=lambda _scope, _payload: QueueOutcome.RETRY,
+        on_exhausted=lambda scope, attempts, reason: exhausted.append(
+            (scope, attempts, reason)
+        ),
+        max_attempts=2,
+        retry_base_seconds=1.0,
+        retry_max_seconds=2.0,
+        clock=clock,
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='A')
+
+    for now in (1.0, 2.0, 4.0, 5.0):
+        clock.now = now
+        queue.drain_ready(now=now)
+
+    snapshot = queue.snapshot()
+    assert snapshot.pending_paths == 0
+    assert snapshot.dirty_scopes == ()
+    assert snapshot.blocked_scopes == ('ws-a',)
+    assert exhausted == [('ws-a', 2, 'recovery callback requested retry')]
+
+
+def test_full_queue_collapses_the_scope_using_capacity_not_new_workspace():
+    queue, _clock, _applied, _recovered, overflows = _queue(limit=2)
+    queue.enqueue('a.md', scope='ws-a', payload='A1')
+    queue.enqueue('b.md', scope='ws-a', payload='A2')
+    queue.enqueue('c.md', scope='ws-b', payload='B1')
+
+    snapshot = queue.snapshot()
+    assert snapshot.pending_paths == 1
+    assert snapshot.dirty_scopes == ('ws-a',)
+    assert overflows == [('ws-a', 2)]
+
+
+def test_scope_retry_absorbs_paths_arriving_during_recovery():
+    clock = _Clock()
+    recovery_calls = []
+    queue = None
+
+    def _recover(scope, payload):
+        recovery_calls.append((scope, payload))
+        queue.enqueue('late.md', scope=scope, payload='newest')
+        return QueueOutcome.RETRY
+
+    queue = CoalescingChangeQueue(
+        name='concurrent-recovery',
+        quiet_seconds=1.0,
+        max_wait_seconds=10.0,
+        limit=1,
+        apply=lambda *_args: QueueOutcome.APPLIED,
+        recover=_recover,
+        max_attempts=3,
+        retry_base_seconds=1.0,
+        clock=clock,
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='old')
+    queue.enqueue('b.md', scope='ws-a', payload='overflow')
+
+    clock.now = 1.0
+    queue.drain_ready(now=clock.now)
+
+    snapshot = queue.snapshot()
+    assert recovery_calls == [('ws-a', 'overflow')]
+    assert snapshot.pending_paths == 0
+    assert snapshot.dirty_scopes == ('ws-a',)
+
+
+def test_scope_exhaustion_absorbs_concurrent_paths_before_blocking():
+    clock = _Clock()
+    queue = None
+
+    def _recover(scope, _payload):
+        queue.enqueue('late.md', scope=scope, payload='newest')
+        return QueueOutcome.RETRY
+
+    queue = CoalescingChangeQueue(
+        name='concurrent-exhaustion',
+        quiet_seconds=1.0,
+        max_wait_seconds=10.0,
+        limit=1,
+        apply=lambda *_args: QueueOutcome.APPLIED,
+        recover=_recover,
+        max_attempts=1,
+        retry_base_seconds=1.0,
+        clock=clock,
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='old')
+    queue.enqueue('b.md', scope='ws-a', payload='overflow')
+
+    clock.now = 1.0
+    queue.drain_ready(now=clock.now)
+
+    snapshot = queue.snapshot()
+    assert snapshot.pending_paths == 0
+    assert snapshot.dirty_scopes == ()
+    assert snapshot.blocked_scopes == ('ws-a',)
+
+
+def test_unblock_scope_rearms_with_fresh_bounded_attempts():
+    clock = _Clock()
+    calls = []
+
+    def _recover(scope, payload):
+        calls.append((scope, payload))
+        return QueueOutcome.RETRY if len(calls) == 1 else QueueOutcome.APPLIED
+
+    queue = CoalescingChangeQueue(
+        name='unblock',
+        quiet_seconds=1.0,
+        max_wait_seconds=10.0,
+        limit=1,
+        apply=lambda *_args: QueueOutcome.APPLIED,
+        recover=_recover,
+        max_attempts=1,
+        retry_base_seconds=1.0,
+        clock=clock,
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='old')
+    queue.enqueue('b.md', scope='ws-a', payload='overflow')
+    clock.now = 1.0
+    queue.drain_ready(now=clock.now)
+    assert queue.snapshot().blocked_scopes == ('ws-a',)
+    # Blocked scopes retain payloads without re-arming.
+    assert queue.enqueue('c.md', scope='ws-a', payload='newest') is True
+    assert queue.snapshot().pending_paths == 0
+
+    assert queue.unblock_scope('ws-a') is True
+    assert queue.unblock_scope('ws-a') is False
+    snapshot = queue.snapshot()
+    assert snapshot.blocked_scopes == ()
+    assert snapshot.dirty_scopes == ('ws-a',)
+
+    clock.now = 2.0
+    queue.drain_ready(now=clock.now)
+    assert calls[-1] == ('ws-a', 'newest')
+    assert queue.snapshot().blocked_scopes == ()
+
+
+def test_scope_retry_merger_reconciles_narrowed_payload_with_concurrent_paths():
+    clock = _Clock()
+    calls = []
+    merges = []
+    queue = None
+
+    def _recover(scope, payload):
+        calls.append((scope, payload))
+        if len(calls) == 1:
+            queue.enqueue('late.md', scope=scope, payload='concurrent')
+            return QueueRetry(payload='narrowed')
+        return QueueOutcome.APPLIED
+
+    def _merge(retry_payload, concurrent, dirty_payload):
+        merges.append((retry_payload, concurrent, dirty_payload))
+        return (retry_payload, tuple(key for key, _payload in concurrent))
+
+    queue = CoalescingChangeQueue(
+        name='merge-recovery',
+        quiet_seconds=1.0,
+        max_wait_seconds=10.0,
+        limit=1,
+        apply=lambda *_args: QueueOutcome.APPLIED,
+        recover=_recover,
+        retry_base_seconds=1.0,
+        merge_scope_retry=_merge,
+        clock=clock,
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='full-inventory')
+    queue.enqueue('b.md', scope='ws-a', payload='overflow')
+
+    clock.now = 1.0
+    queue.drain_ready(now=clock.now)
+    clock.now = 2.0
+    queue.drain_ready(now=clock.now)
+
+    assert merges == [('narrowed', [('late.md', 'concurrent')], None)]
+    # Without the merger the newest concurrent payload would win and the
+    # narrowing would be lost; the merged payload must reach the next retry.
+    assert calls[1] == ('ws-a', ('narrowed', ('late.md',)))
+
+
+def test_scope_retry_can_narrow_its_next_recovery_payload():
+    clock = _Clock()
+    calls = []
+
+    def _recover(scope, payload):
+        calls.append((scope, payload))
+        if len(calls) == 1:
+            return QueueRetry(payload='only-the-failed-paths')
+        return QueueOutcome.APPLIED
+
+    queue = CoalescingChangeQueue(
+        name='narrow-recovery',
+        quiet_seconds=1.0,
+        max_wait_seconds=10.0,
+        limit=1,
+        apply=lambda *_args: QueueOutcome.APPLIED,
+        recover=_recover,
+        retry_base_seconds=1.0,
+        clock=clock,
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='full-inventory')
+    queue.enqueue('b.md', scope='ws-a', payload='overflow')
+
+    clock.now = 1.0
+    queue.drain_ready(now=clock.now)
+    clock.now = 2.0
+    queue.drain_ready(now=clock.now)
+
+    assert calls == [
+        ('ws-a', 'overflow'),
+        ('ws-a', 'only-the-failed-paths'),
+    ]
+
+
+def test_defer_reschedules_without_consuming_bounded_attempts():
+    # A maintenance fence can outlast every retry delay; refusals must
+    # therefore never march a path/scope toward the terminal blocked state.
+    clock = _Clock()
+    outcomes = []
+    exhausted = []
+
+    def _apply(_key, _scope, _payload):
+        outcomes.append('apply')
+        return QueueOutcome.DEFER
+
+    queue = CoalescingChangeQueue(
+        name='fenced',
+        quiet_seconds=1.0,
+        max_wait_seconds=4.0,
+        limit=4,
+        apply=_apply,
+        recover=lambda *_args: QueueOutcome.APPLIED,
+        on_exhausted=lambda *args: exhausted.append(args),
+        max_attempts=2,
+        retry_base_seconds=1.0,
+        retry_max_seconds=4.0,
+        clock=clock,
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='v1')
+    # Far more deliveries than max_attempts: each defer re-files the path
+    # (never dirty, never blocked) and pushes not_before by retry_max.
+    for step in range(5):
+        clock.now += 5.0
+        queue.drain_ready(now=clock.now)
+    snapshot = queue.snapshot()
+    assert len(outcomes) == 5
+    assert snapshot.pending_paths == 1
+    assert snapshot.dirty_scopes == ()
+    assert snapshot.blocked_scopes == ()
+    assert exhausted == []
+
+
+def test_deferred_scope_recovery_keeps_the_dirty_scope_unblocked():
+    clock = _Clock()
+    recoveries = []
+    exhausted = []
+
+    def _recover(scope, payload):
+        recoveries.append((scope, payload))
+        return QueueOutcome.DEFER
+
+    queue = CoalescingChangeQueue(
+        name='fenced-scope',
+        quiet_seconds=1.0,
+        max_wait_seconds=4.0,
+        limit=1,
+        apply=lambda *_args: QueueOutcome.APPLIED,
+        recover=_recover,
+        on_exhausted=lambda *args: exhausted.append(args),
+        max_attempts=2,
+        retry_base_seconds=1.0,
+        retry_max_seconds=4.0,
+        clock=clock,
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='v1')
+    queue.enqueue('b.md', scope='ws-a', payload='v2')  # overflow -> dirty scope
+    for _step in range(5):
+        clock.now += 5.0
+        queue.drain_ready(now=clock.now)
+    snapshot = queue.snapshot()
+    assert len(recoveries) == 5
+    assert snapshot.dirty_scopes == ('ws-a',)
+    assert snapshot.blocked_scopes == ()
+    assert exhausted == []
+
+
+def test_request_scope_recovery_marks_dirty_and_absorbs_path_hints():
+    queue, clock, applied, recovered, _overflows = _queue()
+    queue.enqueue("a.md", scope="ws-a", payload="A")
+    queue.enqueue("b.md", scope="ws-b", payload="B")
+
+    assert queue.request_scope_recovery("ws-a", payload="CFG-A") is True
+
+    snapshot = queue.snapshot()
+    assert "ws-a" in snapshot.dirty_scopes
+    # ws-a path hints are absorbed by the authoritative pass; ws-b keeps its
+    # ordinary pending path.
+    assert snapshot.pending_paths == 1
+    clock.now = 3.0
+    queue.drain_ready(now=3.0)
+    assert ("ws-a", "CFG-A") in recovered
+    assert ("b.md", "ws-b", "B") in applied
+
+
+def test_enqueue_on_dirty_scope_routes_through_the_scope_merger():
+    """A new event landing on a dirty scope must not blindly clobber a
+    narrowed retry payload — the owner-supplied merger reconciles them, the
+    same as the out-of-lock absorption path."""
+    clock = _Clock()
+    merges = []
+
+    def _merge(retry_payload, concurrent, dirty_payload):
+        merges.append((retry_payload, concurrent, dirty_payload))
+        return f"{retry_payload}+{concurrent[0][0]}"
+
+    queue = CoalescingChangeQueue(
+        name="test",
+        quiet_seconds=2.0,
+        max_wait_seconds=10.0,
+        limit=4,
+        apply=lambda key, scope, payload: QueueOutcome.APPLIED,
+        recover=lambda scope, payload: QueueOutcome.APPLIED,
+        merge_scope_retry=_merge,
+        clock=clock,
+        autostart=False,
+    )
+    queue.request_scope_recovery("ws-a", payload="NARROWED")
+
+    queue.enqueue("late.md", scope="ws-a", payload="EVENT")
+
+    assert merges == [("NARROWED", [("late.md", "EVENT")], None)]
+    assert queue._dirty["ws-a"].payload == "NARROWED+late.md"
+
+
+def test_enqueue_on_dirty_scope_without_merger_keeps_newest_payload():
+    queue, _clock, _applied, _recovered, _overflows = _queue()
+    queue.request_scope_recovery("ws-a", payload="OLD")
+
+    queue.enqueue("late.md", scope="ws-a", payload="NEW")
+
+    assert queue._dirty["ws-a"].payload == "NEW"
+
+
+def test_request_scope_recovery_rearms_a_blocked_scope_with_fresh_attempts():
+    queue, clock, _applied, recovered, _overflows = _queue()
+    queue.enqueue("a.md", scope="ws-a", payload="A")
+    # Exhaust the scope into the blocked state via repeated recovery failure.
+    queue._dirty["ws-a"] = queue._pending.pop("a.md")
+    pending = queue._dirty["ws-a"]
+    pending.attempts = 99
+    queue._blocked["ws-a"] = queue._dirty.pop("ws-a")
+
+    assert queue.request_scope_recovery("ws-a", payload="CFG-NEW") is True
+
+    snapshot = queue.snapshot()
+    assert "ws-a" in snapshot.dirty_scopes
+    assert queue._dirty["ws-a"].attempts == 0
+    assert queue._dirty["ws-a"].payload == "CFG-NEW"

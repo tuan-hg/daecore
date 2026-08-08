@@ -59,7 +59,7 @@ from daecore.doctor.checks._common import (  # noqa: F401
 )
 from daecore.doctor.checks.convergence import (  # noqa: F401
     _check_corpus_classifier_stamps,
-    _check_reconcile_drift,
+    _check_pending_migrations,
     _check_seed_drift,
     _check_uninstall_recovery,
     _check_update_available,
@@ -273,7 +273,7 @@ for _n in (
     '_check_gpu',
     '_check_live_reindex',
     '_check_mcp_rate_limit_anomaly',
-    '_check_reconcile_drift',
+    '_check_pending_migrations',
     '_check_seed_drift',
     '_check_uninstall_recovery',
     '_check_update_available',
@@ -475,7 +475,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('setup-template-drift', _check_setup_template_drift, ARG_PROJECT_ROOT),
     ('update-available', _check_update_available, ARG_CONFIG),
     ('seed-drift', _check_seed_drift, ARG_NONE),
-    ('reconcile-drift', _check_reconcile_drift, ARG_CONFIG),
+    ('pending-migrations', _check_pending_migrations, ARG_CONFIG),
     # Slotted before read-audit-rate so the registry order pin keeps holding.
     ('corpus-classifier-stamps', _check_corpus_classifier_stamps, ARG_CONFIG),
     ('read-audit-rate', _check_read_audit_rate, ARG_NONE),
@@ -507,6 +507,7 @@ _SLOW_CHECK_SPINNERS: dict[str, str] = {
     'daemon-health': 'probing daemon /health',
     'codex-cli-config-home': 'checking codex MCP config',
     'page-checksum-mismatch': 'verifying encrypted-store integrity',
+    'setup-template-drift': 'checking installed host templates',
     'update-available': 'checking for a newer release',
 }
 
@@ -690,6 +691,24 @@ def run_all_checks(
     return checks, memory_stats
 
 
+_MANUAL_TRAILER = 'Requires operator action; --fix cannot resolve automatically.'
+
+
+def _manual_action_summary(detail: str) -> str:
+    """First sentence of an unfixable row's remediation prose.
+
+    The full description plus the shared "--fix cannot resolve" trailer,
+    repeated for every manual row, drowned the rows that actually changed
+    something. The leading sentence names the converging command; the full
+    prose remains in the JSON rows and the doctor findings.
+    """
+    text = str(detail or '').strip()
+    if text.endswith(_MANUAL_TRAILER):
+        text = text[: -len(_MANUAL_TRAILER)].rstrip()
+    head, separator, _rest = text.partition('. ')
+    return head + ('.' if separator else '')
+
+
 def run_fix(
     *,
     checks: list[DoctorFinding],
@@ -780,10 +799,13 @@ def run_fix(
                    'applicable finding(s)',
         )
     prompt_approvals: dict[int, ApprovalDecision] = {}
+    # SKIP is "not applicable" (blocked or wrong hardware/state) — a repair
+    # for a not-applicable check has nothing to fix, so it neither prompts
+    # nor applies; the check's own message names the real surface.
     prompt_count = sum(
         1
         for finding, plan in planned
-        if finding.status != 'OK' and plan.entry.tier is SafetyTier.PROMPT
+        if finding.status not in ('OK', 'SKIP') and plan.entry.tier is SafetyTier.PROMPT
     )
     if flow is not None:
         flow.stage(
@@ -799,7 +821,7 @@ def run_fix(
             ),
         )
     for index, (finding, plan) in enumerate(planned):
-        if finding.status == 'OK' or plan.entry.tier is not SafetyTier.PROMPT:
+        if finding.status in ('OK', 'SKIP') or plan.entry.tier is not SafetyTier.PROMPT:
             continue
         prompt_approvals[index] = approve_binary(
             prompt=f'{plan.entry.description} Apply this repair?',
@@ -809,10 +831,26 @@ def run_fix(
         )
 
     if flow is not None:
+        actionable = [
+            (finding, plan)
+            for finding, plan in planned
+            if finding.status not in ('OK', 'SKIP')
+        ]
+        auto_n = sum(
+            1 for _f, plan in actionable if plan.entry.tier is SafetyTier.AUTO
+        )
+        approved_n = sum(1 for a in prompt_approvals.values() if a.approved)
+        manual_n = len(actionable) - auto_n - sum(
+            1 for _f, plan in actionable if plan.entry.tier is SafetyTier.PROMPT
+        )
         flow.stage(
             'apply',
-            'Preview remediation plan' if dry_run else 'Apply remediation plan',
-            detail='dry-run' if dry_run else 'tier-gated unchanged plan',
+            'Previewing remediation plan' if dry_run else 'Applying remediation plan',
+            detail=(
+                'dry-run'
+                if dry_run
+                else f'{auto_n} auto · {approved_n} approved · {manual_n} manual'
+            ),
         )
     fix_rows: list[dict] = []
     any_unresolved = False
@@ -820,13 +858,13 @@ def run_fix(
     for index, (finding, plan) in enumerate(planned):
         name = finding.name
         status = finding.status
-        if status == 'OK':
+        if status in ('OK', 'SKIP'):
             fix_rows.append({
                 'name': name,
                 'status': status,
                 'tier': 'auto',
                 'remediation': 'noop',
-                'detail': '',
+                'detail': 'not applicable' if status == 'SKIP' else '',
             })
             continue
         approval = prompt_approvals.get(index)
@@ -873,7 +911,15 @@ def run_fix(
     }
     if flow is None:
         term.header('daecore doctor', 'fix (dry-run)' if dry_run else 'fix', stream=sys.stdout)
+    manual_rows: list[dict] = []
     for row in fix_rows:
+        # UNFIXABLE-by-design rows collapse into one compact manual-actions
+        # section below: repeating the full remediation prose plus a
+        # "--fix cannot resolve automatically" trailer per row buried the
+        # rows that actually changed something.
+        if row['remediation'] == 'skipped' and row['tier'] == 'unfixable':
+            manual_rows.append(row)
+            continue
         # Detail keeps the remediation + tier text the operator (and tests)
         # rely on: "(auto) fixed", "(prompt) prompt-required", etc., plus any
         # remediation note appended after a separator.
@@ -893,11 +939,25 @@ def run_fix(
             detail=detail,
             stream=sys.stdout,
         )
+    if manual_rows:
+        term.step(
+            'skip',
+            f'{len(manual_rows)} manual action(s)',
+            detail='--fix cannot resolve these; run the named command',
+            stream=sys.stdout,
+        )
+        for row in manual_rows:
+            term.step(
+                'skip',
+                row['name'],
+                detail=_manual_action_summary(row['detail']),
+                stream=sys.stdout,
+            )
     if any_unresolved:
         if flow is not None:
             flow.stage(
                 'verify',
-                'Verify remediation preview' if dry_run else 'Verify remediation',
+                'Verifying remediation preview' if dry_run else 'Verifying remediation',
                 detail='unresolved findings remain',
             )
         if flow is not None:
@@ -920,7 +980,7 @@ def run_fix(
     if flow is not None:
         flow.stage(
             'verify',
-            'Verify remediation preview' if dry_run else 'Verify remediation',
+            'Verifying remediation preview' if dry_run else 'Verifying remediation',
             detail=(
                 'all fixable findings have an applicable plan'
                 if dry_run

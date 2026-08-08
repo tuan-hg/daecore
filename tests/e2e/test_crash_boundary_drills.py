@@ -396,6 +396,7 @@ def unbuilt_home(
     (
         'build-pre-manifest',
         'build-row-window-committed',
+        'build-facet-batch-committed',
         'build-embed-batch-committed',
         'build-corpus-complete',
         'build-memory-projection-committed',

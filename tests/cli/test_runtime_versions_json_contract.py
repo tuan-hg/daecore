@@ -177,6 +177,6 @@ def test_json_flag_absent_defaults_to_styled_path(tmp_path, monkeypatch, capsys)
 
     assert code == exit_codes.OK
     out = capsys.readouterr().out
-    assert 'daecore runtime versions' in out
+    assert 'Runtime versions' in out
     with pytest.raises(json.JSONDecodeError):
         json.loads(out)

@@ -1,7 +1,7 @@
 """Real-child admission drills for the `update` coordinator.
 
 `daecore update` holds the MAINTENANCE lifecycle lease across the
-`setup` / `reconcile` / `runtime warm` child processes it spawns. The unit
+`setup` / `runtime warm` child processes it spawns. The unit
 suite for `update` mocks the child runner, so nothing there would catch an
 admission gate that consults the lifecycle lease and refuses the parent's
 own children — the exact regression a speculative gate once introduced.
@@ -29,7 +29,6 @@ _CHILD_ADMISSION_PROBE = textwrap.dedent(
 
     for operation_type in (
         'daecore.cli.setup',
-        'daecore.cli.reconcile',
         'daecore.cli.runtime.warm',
     ):
         context = admit_operation(operation_type, initiator=Initiator.CLI)

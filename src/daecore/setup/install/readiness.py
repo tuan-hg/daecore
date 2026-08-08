@@ -391,12 +391,12 @@ def _verify_install_readiness(
 
 def _pending_install_reconciliations(config) -> tuple:
     """Return the live stored-vs-package reconciliation plan without mutation."""
-    from daecore.cli.reconcile_commands import (
+    from daecore.cli.drift_commands import (
         _eligible_rules,
         _package_fingerprints,
         _stored_fingerprints_for,
     )
-    from daecore.cli.update_reconcile import plan_reconciliations
+    from daecore.cli.drift_planner import plan_reconciliations
 
     rules = _eligible_rules(config)
     stored = _stored_fingerprints_for(config)
@@ -427,14 +427,20 @@ def _wait_for_install_convergence(
             rule.name for rule in pending if getattr(rule, 'cost', None) != 'cheap'
         )
         if operator_owned:
+            commands = ', then '.join(
+                f'`daecore {" ".join(rule.command)}`' for rule in pending
+            )
             return False, (
-                'operator reconciliation required: '
-                f'{", ".join(operator_owned)}; run `daecore reconcile`'
+                'operator data migration required: '
+                f'{", ".join(operator_owned)}; run {commands}'
             )
         if time.monotonic() >= deadline:
             names = ', '.join(rule.name for rule in pending)
+            commands = ', then '.join(
+                f'`daecore {" ".join(rule.command)}`' for rule in pending
+            )
             return False, (
                 'timed out waiting for daemon-owned fingerprint convergence '
-                f'({names}); run `daecore reconcile`'
+                f'({names}); run {commands}'
             )
         time.sleep(max(0.01, poll_sec))

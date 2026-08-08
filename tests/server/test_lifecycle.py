@@ -162,7 +162,7 @@ def test_status_reports_both_scopes(fake_daecore_home, tmp_path):
     report = status(project_root=project)
     assert report.user_disabled is True
     assert report.project_disabled is False
-    assert any('disabled user-wide' in note for note in report.notes)
+    assert any('disabled installation-wide' in note for note in report.notes)
 
 
 def test_status_notes_no_memory_store_present(fake_daecore_home, tmp_path):

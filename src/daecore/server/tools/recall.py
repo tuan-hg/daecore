@@ -644,8 +644,10 @@ def _make_facet_recall_tool(
             if workspace_ids.state == 'unresolved':
                 body += (
                     "\n\ncorpus_workspace_unresolved: no request workspace or "
-                    "active workspace could be resolved; the corpus channel "
-                    "was empty and the global memory channel remained enabled."
+                    "active workspace could be resolved, or the resolved "
+                    "workspace is disabled (`daecore enable <workspace>` "
+                    "restores it); the corpus channel was empty and the "
+                    "global memory channel remained enabled."
                 )
             if corpus_degradation_reason is not None:
                 body += (

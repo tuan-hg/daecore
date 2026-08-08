@@ -324,6 +324,74 @@ class TestResolveWorkspaceIds:
         with pytest.raises(ValueError, match="unknown workspace"):
             server._resolve_workspace_ids(_fake_global_config(), "bogus")
 
+    def test_all_narrows_to_enabled_when_a_workspace_is_disabled(self, tmp_path):
+        from daecore.workspace.registry import set_workspace_disabled
+
+        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
+        set_workspace_disabled("ws-b", True)
+        out = server._resolve_workspace_ids(_fake_global_config("active"), "all")
+        assert (out.state, out.workspace_ids) == ("pinned", ("ws-a",))
+
+    def test_all_with_every_workspace_disabled_is_empty_not_merged(self, tmp_path):
+        from daecore.workspace.registry import set_workspace_disabled
+
+        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        set_workspace_disabled("ws-a", True)
+        out = server._resolve_workspace_ids(_fake_global_config("active"), "all")
+        assert (out.state, out.workspace_ids) == ("unresolved", ())
+
+    def test_naming_a_disabled_workspace_fails_loud(self, tmp_path):
+        from daecore.workspace.registry import set_workspace_disabled
+
+        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
+        set_workspace_disabled("ws-b", True)
+        with pytest.raises(ValueError, match="disabled"):
+            server._resolve_workspace_ids(_fake_global_config(), "ws-a,ws-b")
+
+    def test_explicit_active_on_a_disabled_workspace_fails_loud(self, tmp_path):
+        from daecore.workspace.registry import set_workspace_disabled
+
+        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        write_active_workspace("ws-a")
+        set_workspace_disabled("ws-a", True)
+        with pytest.raises(ValueError, match="disabled"):
+            server._resolve_workspace_ids(_fake_global_config(), "active")
+
+    def test_bare_recall_from_a_disabled_workspace_is_empty_never_widened(
+        self, tmp_path,
+    ):
+        from daecore.workspace.registry import set_workspace_disabled
+
+        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        write_active_workspace("ws-a")
+        set_workspace_disabled("ws-a", True)
+        out = server._resolve_workspace_ids(_fake_global_config("active"), None)
+        assert (out.state, out.workspace_ids) == ("unresolved", ())
+
+    def test_configured_global_posture_narrows_when_a_workspace_is_disabled(
+        self, tmp_path,
+    ):
+        # The opt-in merged POSTURE must honor disable exactly like the
+        # per-call 'all' selector — a disabled workspace's evidence must not
+        # surface merely because the operator runs a merged default.
+        from daecore.workspace.registry import set_workspace_disabled
+
+        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
+        set_workspace_disabled("ws-b", True)
+        out = server._resolve_workspace_ids(_fake_global_config("global"), None)
+        assert (out.state, out.workspace_ids) == ("pinned", ("ws-a",))
+
+    def test_configured_global_posture_with_all_disabled_is_empty(self, tmp_path):
+        from daecore.workspace.registry import set_workspace_disabled
+
+        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        set_workspace_disabled("ws-a", True)
+        out = server._resolve_workspace_ids(_fake_global_config("global"), None)
+        assert (out.state, out.workspace_ids) == ("unresolved", ())
+
     def test_partial_unknown_fails_loud(self, tmp_path):
         # If ANY token in an explicit list is unknown, the bad token must surface
         # rather than the recall silently scoping to only the valid subset.
@@ -626,8 +694,11 @@ class _ScopeStubSearcher(SemanticSearcher):
 def _row(rowid, wsid, memory_id=None):
     # Corpus rows carry memory_id NULL; store-owned memory rows carry the
     # record id (the corpus/memory discriminator on the current chunks schema).
+    # `id` is the stable chunk identity every real row carries; the parent
+    # dedupe in _build_results falls back to it when parent_id is absent.
     return {
         'rowid': rowid,
+        'id': f'chunk-{rowid}',
         'workspace_id': wsid,
         'memory_id': memory_id,
     }

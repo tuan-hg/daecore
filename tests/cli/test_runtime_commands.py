@@ -125,7 +125,7 @@ def test_successful_rollback_stops_daemon_emits_distinct_event_and_restarts(
     assert restart_cmd[-1] == 'restart'
     assert restart_kwargs.get('check') is False
     rendered = capsys.readouterr().out
-    assert rendered.count('lifecycle: daecore runtime rollback') == 1
+    assert rendered.count('lifecycle: Runtime rollback') == 1
     assert rendered.count('  Success! —') == 1
 
 

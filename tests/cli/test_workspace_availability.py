@@ -1,0 +1,163 @@
+"""`daecore disable <workspace>` / `daecore enable <workspace>` behavior."""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.cli import exit_codes
+from daecore.cli.daemon_commands.lifecycle import cmd_disable, cmd_enable
+from daecore.workspace.registry import (
+    WorkspaceEntry,
+    load_registry,
+    register_workspace,
+)
+
+pytestmark = pytest.mark.usefixtures("control_plane_authority")
+
+
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    return tmp_path
+
+
+def _register(tmp_path, name="repo-a", wsid="ws-aaa") -> WorkspaceEntry:
+    root = tmp_path / name
+    root.mkdir(parents=True, exist_ok=True)
+    entry = WorkspaceEntry(
+        workspace_id=wsid, display_name=name, root_path=str(root),
+    )
+    register_workspace(entry)
+    return entry
+
+
+def _args(workspace, **kw):
+    return SimpleNamespace(workspace=workspace, dry_run=False, reason=None, **kw)
+
+
+def test_disable_flips_registry_and_writes_the_mirror(tmp_path, capsys):
+    entry = _register(tmp_path)
+
+    rc = cmd_disable(_args(entry.display_name))
+
+    assert rc == exit_codes.OK
+    assert load_registry().get(entry.workspace_id).disabled is True
+    mirror = Path(entry.root_path) / ".daecore" / "disabled"
+    assert mirror.exists(), "hook-visible mirror sentinel must be written"
+    out = capsys.readouterr().out
+    assert "workspace disabled" in out
+    assert entry.display_name in out
+
+
+def test_enable_clears_registry_flag_and_mirror(tmp_path, capsys):
+    entry = _register(tmp_path)
+    assert cmd_disable(_args(entry.display_name)) == exit_codes.OK
+
+    rc = cmd_enable(_args(entry.display_name))
+
+    assert rc == exit_codes.OK
+    assert load_registry().get(entry.workspace_id).disabled is False
+    mirror = Path(entry.root_path) / ".daecore" / "disabled"
+    assert not mirror.exists()
+    out = capsys.readouterr().out
+    assert "workspace enabled" in out
+    # The catch-up contract is stated on the receipt.
+    assert "rescans this workspace" in out
+    assert "daecore refresh" in out
+
+
+def test_already_disabled_is_a_noop_that_still_repairs_the_mirror(tmp_path, capsys):
+    entry = _register(tmp_path)
+    assert cmd_disable(_args(entry.display_name)) == exit_codes.OK
+    mirror = Path(entry.root_path) / ".daecore" / "disabled"
+    mirror.unlink()  # operator drift: mirror deleted by hand
+
+    rc = cmd_disable(_args(entry.display_name))
+
+    assert rc == exit_codes.OK
+    assert mirror.exists(), "a repeat call reconciles mirror drift"
+    assert "already" in capsys.readouterr().out
+
+
+def test_unknown_workspace_fails_loud(tmp_path, capsys):
+    _register(tmp_path)
+
+    rc = cmd_disable(_args("nope"))
+
+    assert rc == exit_codes.FAILED
+    err = capsys.readouterr().err
+    assert "unknown workspace" in err
+    assert "repo-a" in err, "the refusal lists the registered set"
+
+
+def test_missing_root_warns_but_registry_flag_still_applies(tmp_path, capsys):
+    root = tmp_path / "gone"
+    root.mkdir()
+    entry = WorkspaceEntry(
+        workspace_id="ws-gone", display_name="gone", root_path=str(root),
+    )
+    register_workspace(entry)
+    root.rmdir()
+
+    rc = cmd_disable(_args("gone"))
+
+    assert rc == exit_codes.OK
+    assert load_registry().get("ws-gone").disabled is True
+    captured = capsys.readouterr()
+    assert "registry flag still applies" in captured.err
+
+
+def test_mirror_write_failure_exits_partial_with_the_registry_flip_standing(
+    tmp_path, capsys, monkeypatch,
+):
+    """The registry is authoritative and the flip stands, but a failed mirror
+    write leaves hooks/CLI in that root on the stale state — scripts must see
+    partial success, not exit 0."""
+    entry = _register(tmp_path)
+
+    def _boom(**_kw):
+        raise OSError("mirror path is read-only")
+
+    monkeypatch.setattr("daecore.sentinel.lifecycle.disable", _boom)
+
+    rc = cmd_disable(_args(entry.display_name))
+
+    assert rc == exit_codes.PARTIAL
+    assert load_registry().get(entry.workspace_id).disabled is True
+    err = capsys.readouterr().err
+    assert "could not update the workspace sentinel mirror" in err
+    assert "stale mirror" in err
+
+
+def test_ambiguous_display_name_is_reported_as_ambiguous(tmp_path, capsys):
+    _register(tmp_path, name="repo-a", wsid="ws-aaa")
+    other = tmp_path / "elsewhere" / "repo-a"
+    other.mkdir(parents=True)
+    register_workspace(WorkspaceEntry(
+        workspace_id="ws-bbb", display_name="repo-a", root_path=str(other),
+    ))
+
+    rc = cmd_disable(_args("repo-a"))
+
+    assert rc == exit_codes.FAILED
+    err = capsys.readouterr().err
+    assert "ambiguous" in err
+    assert "ws-aaa" in err and "ws-bbb" in err
+
+
+def test_bare_disable_still_reaches_the_installation_path(tmp_path, monkeypatch):
+    # No workspace argument = the existing whole-installation semantics; pin
+    # only the routing (the transition machinery has its own suite).
+    sentinel = {}
+
+    def _fake_transition(**_kw):
+        sentinel["called"] = True
+        return []
+
+    monkeypatch.setattr("daecore.sentinel.lifecycle.disable", _fake_transition)
+    args = SimpleNamespace(workspace=None, dry_run=True, reason=None)
+    rc = cmd_disable(args)
+    assert sentinel.get("called") is True
+    assert rc == exit_codes.OK

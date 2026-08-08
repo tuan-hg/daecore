@@ -24,6 +24,7 @@ if str(SRC) not in sys.path:
 from daecore import storage  # noqa: E402
 from daecore.retrieval.channel_fusion import RerankChannel  # noqa: E402
 from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
+from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta  # noqa: E402
 
 EMBED_DIM = 768
 EMBEDDER_LABEL = "BAAI/bge-base-en-v1.5"
@@ -61,6 +62,7 @@ class LexicalOnlyLaneTests(unittest.TestCase):
             storage.set_meta(conn, "embedder_dim", str(EMBED_DIM))
             storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
             storage.set_meta(conn, "indexed_at", str(int(time.time())))
+            stamp_geometry_meta(conn, character_geometry())
             now = int(time.time())
             for seed in range(1, 4):
                 chunk = project_chunks([
@@ -130,6 +132,27 @@ class LexicalOnlyLaneTests(unittest.TestCase):
             "rollback runbook", None, top_k=5, top_n=20, dense_threshold=0.99,
         )
         self.assertTrue(results, "a missing cosine is not a failing cosine")
+
+    def test_pre_geometry_generation_refuses_to_serve(self):
+        # Only the current schema serves. A pre-geometry generation (schema 14)
+        # gets no read lane: the searcher must refuse loudly with the
+        # `refresh --all` recovery, never degrade onto an unverified layout.
+        self.searcher.close()
+        conn = storage.open_db(str(self.db_path))
+        try:
+            storage.set_meta(conn, "schema_version", "14")
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaises(storage.SchemaMismatchError) as ctx:
+            SemanticSearcher(
+                str(self.db_path),
+                embedder_model=EMBEDDER_LABEL,
+                reranker_model="test/synthetic-reranker",
+                announce_drift=False,
+            ).close()
+        self.assertIn("refresh --all", str(ctx.exception))
 
 
 if __name__ == "__main__":

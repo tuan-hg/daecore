@@ -193,6 +193,7 @@ def _check_salience_relay(config, project_root: Path) -> DoctorFinding:
 # the wiring regressed — exactly the blindness that must surface loud.
 _NOT_YET_APPLICABLE_RECONCILERS: frozenset[str] = frozenset({
     'AnchorFreshnessReconciler',
+    'DoctorSignalReconciler',
 })
 
 
@@ -200,11 +201,11 @@ def _reconciler_applicable(reconciler_id: str, config) -> bool:
     """Whether a reconciler's monitored capability is applicable on this install.
 
     Deliberately minimal — a fuller activation-manifest / monitoring-mode split
-    is intentionally deferred. The anchor-freshness stub awaits its native
-    capability and is not-yet-applicable, so its expected NOT_OBSERVING
-    renders SKIP. Every other expected reconciler is applicable, and an UNKNOWN
-    reconciler defaults to applicable so a missing observation stays loud
-    rather than silently skipped.
+    is intentionally deferred. Anchor freshness awaits its native capability,
+    and DoctorSignal has no trustworthy supplier yet; their expected
+    NOT_OBSERVING renders SKIP. Every other expected reconciler is applicable,
+    and an UNKNOWN reconciler defaults to applicable so a missing observation
+    stays loud rather than silently skipped.
     """
     return reconciler_id not in _NOT_YET_APPLICABLE_RECONCILERS
 

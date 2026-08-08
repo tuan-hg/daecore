@@ -76,14 +76,18 @@ _model_build_lock: threading.Lock = threading.Lock()
 # Watcher state variables
 # ---------------------------------------------------------------------------
 
-# Per-file debounce state. Both dicts are protected by _pending_events_lock.
-# `_pending_events` maps abs_path -> the monotonic timestamp at which the path
-# was FIRST seen since its last drain (anchors the max-wait cap).
-# `_pending_timers` maps abs_path -> its live quiet-window timer; the watchdog
-# handler (re)schedules per path, the per-path drain pops both on fire.
-_pending_events: dict[str, float] = {}
-_pending_timers: dict[str, threading.Timer] = {}
-_pending_events_lock: threading.Lock = threading.Lock()
+# Corpus and native-memory changes have separate bounded queues, workers, and
+# operation authorities.  Constructed lazily after config resolution and
+# closed when the HTTP transport unwinds.
+_change_queues_lock: threading.Lock = threading.Lock()
+_corpus_change_queue = None
+_native_change_queue = None
+
+# Index identity captured when a corpus scope exhausted its recovery attempts.
+# A later event whose current identity differs proves an authoritative refresh
+# published since the block, so the scope re-arms for one fresh bounded
+# recovery. Keyed by queue scope; guarded by _change_queues_lock.
+_corpus_blocked_identities: dict = {}
 
 # watchdog.observers.Observer instance; None until watcher boots.
 _watcher_observer = None
@@ -91,6 +95,30 @@ _watcher_observer = None
 # True once the Observer has started successfully this process lifetime.
 _watcher_started: bool = False
 _watcher_started_lock: threading.Lock = threading.Lock()
+_watcher_watch_count: int = 0
+_watcher_requested_watch_count: int = 0
+
+# Live re-arm state for registry availability reconciliation: the boot-time
+# event handler, the normalized paths already scheduled on the observer, and
+# the daemon config watch specs are resolved against. Lets the lifecycle
+# poller schedule a newly re-enabled workspace's watch without a restart.
+_watcher_handler = None
+_watcher_scheduled_paths: set[str] | None = None
+_watcher_root_config = None
+
+# Native-memory filesystem observation is independent of corpus live reindex.
+# Startup/periodic native reconciliation remains useful even when this observer
+# cannot start, so it has its own lifecycle and health state.
+_native_watcher_observer = None
+_native_watcher_started: bool = False
+_native_watcher_started_lock: threading.Lock = threading.Lock()
+_native_watcher_watch_count: int = 0
+_native_watcher_requested_watch_count: int = 0
+
+# Set before HTTP transport shutdown tears down background services.  The boot
+# thread consults it before and after constructing observers, closing the race
+# where the main transport unwinds while background startup is still running.
+_lifecycle_stopping: threading.Event = threading.Event()
 
 # Periodic native-memory reconciliation loop; started by the live watcher so
 # source health and confirmed absence are rechecked even without later events.

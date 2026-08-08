@@ -86,7 +86,7 @@ class CmdInfoTests(unittest.TestCase):
                 rc = info.cmd_info(argparse.Namespace(json=False, config=None))
         out = buf.getvalue()
         self.assertEqual(rc, 0)
-        for token in ('daecore report info', 'models', 'retrieval', 'index',
+        for token in ('Capability report', 'models', 'retrieval', 'index',
                       'bge-base', 'jina-reranker', '768', schema, 'facet'):
             self.assertIn(token, out)
 

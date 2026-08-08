@@ -547,7 +547,7 @@ def test_remember_human_confirmation_uses_one_command_shape(monkeypatch, capsys)
 
     captured = capsys.readouterr()
     assert code == exit_codes.OK
-    assert "daecore remember" in captured.out
+    assert "Saved memory" in captured.out
     assert "\u2714 remembered mem_123" in captured.out
     assert captured.err == ""
 
@@ -1625,7 +1625,7 @@ def test_sync_native_external_failure_has_detail_and_exact_retry(
 
     captured = capsys.readouterr()
     assert code == exit_codes.FAILED
-    assert captured.out.count("lifecycle: daecore memory sync-native") == 1
+    assert captured.out.count("lifecycle: Native memory sync") == 1
     assert captured.out.count("  Failed —") == 1
     assert "\u2717 native memory sync failed" in captured.err
     assert "codex import failed" in captured.err
@@ -1797,8 +1797,9 @@ def test_sync_native_interrupt_states_safe_rerun(monkeypatch, capsys):
 
     captured = capsys.readouterr()
     assert code == exit_codes.INTERRUPTED
-    assert "aborted" in captured.err
-    assert "safe to re-run" in captured.err
+    assert captured.out.count("Cancelled") == 1
+    assert "safe to re-run" in captured.out
+    assert "aborted" not in captured.out + captured.err
 
 
 @pytest.mark.parametrize(
@@ -2745,9 +2746,10 @@ def test_reclassify_interrupt_names_backup_and_safe_rerun(
 
     captured = capsys.readouterr()
     assert code == exit_codes.INTERRUPTED
-    assert "aborted" in captured.err
-    assert "backup" in captured.err
-    assert "safe to re-run" in captured.err
+    assert captured.out.count("Cancelled") == 1
+    assert "backup" in captured.out
+    assert "safe to re-run" in captured.out
+    assert "aborted" not in captured.out + captured.err
 
 
 @pytest.mark.parametrize(
@@ -2805,8 +2807,9 @@ def test_reclassify_early_interrupt_reports_stage_accurate_state(
 
     captured = capsys.readouterr()
     assert code == exit_codes.INTERRUPTED
-    assert "aborted" in captured.err
-    assert expected_note in captured.err
+    assert captured.out.count("Cancelled") == 1
+    assert expected_note in captured.out
+    assert "aborted" not in captured.out + captured.err
 
 
 def test_reclassify_missing_classifier_names_runtime_warm_prerequisite(
@@ -2930,7 +2933,7 @@ def test_classifier_anchor_always_writes_the_package_version(
 
     assert anchored["classifier_version"] == CLASSIFIER_BUNDLE.classifier_version
 
-    from daecore.cli.update_reconcile import (
+    from daecore.cli.drift_planner import (
         RECONCILE_RULES,
         plan_reconciliations,
     )
@@ -3051,9 +3054,10 @@ def test_reclassify_empty_state_anchor_interrupt_has_no_success_summary(
     captured = capsys.readouterr()
     assert code == exit_codes.INTERRUPTED
     assert "nothing to reclassify" not in captured.out
-    assert "empty-state classifier anchor update interrupted" in captured.err
-    assert "classifier anchors may be split" in captured.err
-    assert "safe to re-run" in captured.err
+    assert "empty-state classifier anchor update interrupted" in captured.out
+    assert "classifier anchors may be split" in captured.out
+    assert "safe to re-run" in captured.out
+    assert captured.err == ""
 
 
 def test_reclassify_command_held_operation_lock_is_designed_busy(

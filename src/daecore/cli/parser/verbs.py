@@ -6,7 +6,17 @@ from daecore.cli.parser.visibility import _help_for, _unstable_json_help
 
 def _wire_workspace_verbs(sub):
     """Indexing & workspace intake: refresh, absorb, discover, use."""
-    refresh_p = sub.add_parser('refresh', help='Re-index source files')
+    refresh_p = sub.add_parser(
+        'refresh',
+        help='Re-index source files',
+        description=(
+            'Build and atomically publish a new index generation from source '
+            'files. The default refreshes only the current registered '
+            'workspace; --all refreshes every registered workspace. Compatible '
+            'classifier results and byte-identical vectors are reused, and an '
+            'interrupted compatible candidate resumes automatically.'
+        ),
+    )
     refresh_mode = refresh_p.add_mutually_exclusive_group()
     refresh_mode.add_argument(
         '--reembed-only',
@@ -141,17 +151,20 @@ def _wire_lifecycle_verbs(sub):
     )
     disable_p = sub.add_parser(
         'disable',
-        help='Disable daecore hooks and the MCP server (reversible with daecore enable)',
+        help='Disable Daecore entirely, or disable one workspace',
+        description=(
+            'Without a workspace, hold the whole installation off: hooks and '
+            'the MCP server stay silent and the daemon stops. With a '
+            'workspace (registry id or display name), disable only that '
+            'workspace: it leaves recall, indexing, watching, and hooks as '
+            'though it were not registered until re-enabled.'
+        ),
     )
     disable_p.add_argument(
-        '--scope',
-        choices=('user', 'project', 'all'),
-        default='user',
-        help='Which scope to disable (default: user — silences across every project).',
-    )
-    disable_p.add_argument(
-        '--project-root',
-        help='Project root for project-scope sentinel (defaults to CWD).',
+        'workspace',
+        nargs='?',
+        help='Registered workspace (id or unique display name) to disable; '
+             'omit to disable the whole installation.',
     )
     disable_p.add_argument(
         '--reason',
@@ -166,7 +179,7 @@ def _wire_lifecycle_verbs(sub):
 
 def _wire_versioning_verbs(sub):
     """Versioning, update, daemon restart & diagnostics: version, update,
-    reconcile, restart, enable, status, doctor."""
+    restart, enable, status, doctor."""
     version_p = sub.add_parser(
         'version',
         help='Print the installed version and recent update history',
@@ -182,6 +195,13 @@ def _wire_versioning_verbs(sub):
         'update',
         help=('Converge the managed Daecore runtime; no-op when current '
               '(--auto on|off toggles auto-update)'),
+        description=(
+            'Install and activate the newest runtime side-by-side, refresh '
+            'host templates, and restart the daemon. Pending data '
+            'migration (schema/embedder/classifier fingerprint drift) is '
+            'detected with its owning command. Update never rebuilds the index '
+            'or restamps memory itself and exits 3 while either is owed.'
+        ),
     )
     update_p.add_argument(
         '--source',
@@ -195,14 +215,7 @@ def _wire_versioning_verbs(sub):
         '--json', action='store_true',
         help='With --check, emit the update assessment as a versioned JSON '
              'object and exit (implies --check; never installs). Exit 0 when '
-             'up to date, 3 when an update or reconcile is pending.',
-    )
-    update_p.add_argument(
-        '--no-reconcile', action='store_true', dest='no_reconcile',
-        help='Skip the post-install `daecore reconcile` step (schema/embedder/'
-             'classifier fingerprint diff -> refresh/reclassify). Defers every '
-             'reconciliation to a later manual `daecore reconcile`; the code '
-             'install + host template refresh still run',
+             'up to date, 3 when an update or data migration is pending.',
     )
     update_p.add_argument(
         '--full', action='store_true', dest='full',
@@ -219,9 +232,9 @@ def _wire_versioning_verbs(sub):
     )
     update_p.add_argument(
         '--skip-warm', action='store_true', dest='skip_warm',
-        help='Skip warming the new runtime\'s models before reconcile. Default '
-             'warms them so the first reconcile does not ambush a cold '
-             'classifier; models otherwise warm on first use.',
+        help='Skip warming the new runtime\'s models. Default warms them so '
+             'the first post-update workload does not ambush a cold model; '
+             'models otherwise warm on first use.',
     )
     update_p.add_argument(
         '--verbose', action='store_true',
@@ -239,21 +252,6 @@ def _wire_versioning_verbs(sub):
         help='Project root holding daecore.toml (defaults to CWD; used by --auto).',
     )
 
-    reconcile_p = sub.add_parser(
-        'reconcile',
-        help='Run the reconciliations a version change requires',
-    )
-    reconcile_p.add_argument(
-        '--check', action='store_true',
-        help='Print the reconcile plan without running anything',
-    )
-    reconcile_p.add_argument(
-        '--json', action='store_true',
-        help='Emit the reconcile plan as a versioned JSON object and exit '
-             '(implies --check; never runs a reconcile). Exit 0 when nothing '
-             'is planned, 3 when drift is planned.',
-    )
-
     sub.add_parser(
         'restart',
         help='Restart the daemon in place',
@@ -261,17 +259,20 @@ def _wire_versioning_verbs(sub):
 
     enable_p = sub.add_parser(
         'enable',
-        help='Re-enable daecore hooks and the MCP server',
+        help='Re-enable Daecore entirely, or enable one workspace',
+        description=(
+            'Without a workspace, restore the whole installation (removes the '
+            'disable sentinel and starts the daemon). With a workspace '
+            '(registry id or display name), re-enable that workspace: a '
+            'running daemon rescans it to catch up file changes; without one, '
+            'the next daemon start sweeps it, or run `daecore refresh` there.'
+        ),
     )
     enable_p.add_argument(
-        '--scope',
-        choices=('user', 'project', 'all'),
-        default='user',
-        help='Which scope to enable (default: user).',
-    )
-    enable_p.add_argument(
-        '--project-root',
-        help='Project root for project-scope sentinel (defaults to CWD).',
+        'workspace',
+        nargs='?',
+        help='Registered workspace (id or unique display name) to enable; '
+             'omit to enable the whole installation.',
     )
     enable_p.add_argument(
         '--dry-run',
@@ -359,16 +360,6 @@ def _wire_versioning_verbs(sub):
     doctor_p.add_argument(
         '--project-root',
         help='Project root for setup-layer remediations (defaults to CWD).',
-    )
-    doctor_p.add_argument(
-        '--three-state',
-        action='store_true',
-        help=(
-            'Force the Archon three-state surface (BREACH SIGNAL / '
-            'INTERNAL Archon handling / ESCALATION upstream-patch / '
-            'ESCALATION operator-hardware) even when Archon is not '
-            'detected via meta.enc. Auto-enabled when meta.enc exists.'
-        ),
     )
 
 

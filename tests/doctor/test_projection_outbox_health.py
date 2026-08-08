@@ -6,13 +6,16 @@ from types import SimpleNamespace
 from daecore.doctor.checks import encryption
 
 
-def _obligation(*, age_minutes: int = 0, attempts: int = 0):
+def _obligation(
+    *, age_minutes: int = 0, attempts: int = 0,
+    last_error: str | None = None,
+):
     return SimpleNamespace(
         enqueued_at=(
             datetime.now(UTC) - timedelta(minutes=age_minutes)
         ).isoformat(),
         attempts=attempts,
-        last_error='projection failed' if attempts else None,
+        last_error=last_error or ('projection failed' if attempts else None),
     )
 
 
@@ -47,6 +50,22 @@ def test_projection_outbox_stale_oldest_is_activation(monkeypatch) -> None:
     finding = _check(monkeypatch, [_obligation(age_minutes=10)])
     assert finding.status == 'ACTIVATION'
     assert 'oldest' in finding.message
+    assert 'Run `daecore doctor`' not in finding.message
+    assert 'restart Daecore' in finding.message
+
+
+def test_projection_outbox_schema_failure_names_exact_recovery(monkeypatch) -> None:
+    finding = _check(monkeypatch, [
+        _obligation(
+            attempts=5,
+            last_error='table chunks has no column named geometry_version',
+        ),
+    ])
+
+    assert finding.status == 'ACTIVATION'
+    assert '`daecore refresh --all`' in finding.message
+    assert '`daecore restart`' in finding.message
+    assert 'index/key finding' not in finding.message
 
 
 def test_projection_outbox_check_is_registered() -> None:

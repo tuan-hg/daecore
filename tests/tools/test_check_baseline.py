@@ -53,7 +53,7 @@ class PackageAttributionTests(unittest.TestCase):
 
     def test_absolute_path_prefix_is_tolerated(self) -> None:
         self.assertEqual(
-            check_baseline._package_for('C:/build/src/daecore/doctor/three_state.py'),
+            check_baseline._package_for('C:/build/src/daecore/doctor/signals.py'),
             'src/daecore/doctor',
         )
 

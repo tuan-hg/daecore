@@ -57,25 +57,25 @@ def cmd_runtime_rollback(args) -> int:
         term.precondition('no rollback target', 'update')
         return exit_codes.FAILED
 
-    with term.lifecycle('daecore runtime rollback', stream=sys.stdout) as flow:
+    with term.lifecycle('Runtime rollback', stream=sys.stdout) as flow:
         rolled_back_from = runtime.current_target()
         flow.stage(
             'resolved',
-            'Resolve rollback target',
+            'Resolving rollback target',
             detail=(
                 str(getattr(health, 'rollback_target', None) or 'recorded target')
             ),
         )
         flow.stage(
             'preflight',
-            'Validate runtime pointers',
+            'Validating runtime pointers',
             detail=str(rolled_back_from or 'current target unavailable'),
         )
-        flow.stage('apply', 'Stop daemon', detail='quiesce the active runtime')
+        flow.stage('apply', 'Stopping daemon', detail='quiescing the active runtime')
         if not update_commands._stop_daemon():
             term.step('info', 'daemon', detail='already stopped', stream=sys.stdout)
 
-        flow.stage('apply', 'Restore previous runtime', detail='atomic pointer flip')
+        flow.stage('apply', 'Restoring previous runtime', detail='atomic pointer flip')
         restored = runtime.rollback()
         if restored is None:
             term.fix_hint('daecore update', stream=sys.stdout)
@@ -85,7 +85,7 @@ def cmd_runtime_rollback(args) -> int:
         target_version = update_commands._installed_version(restored)
         flow.stage(
             'verify',
-            'Record rollback evidence',
+            'Recording rollback evidence',
             detail=f'{restored.name} ({target_version or "unknown"})',
         )
         from daecore.observability.event_log import append_daemon_event
@@ -96,7 +96,7 @@ def cmd_runtime_rollback(args) -> int:
             prior_dir=str(rolled_back_from) if rolled_back_from is not None else None,
         )
 
-        flow.stage('verify', 'Restart daemon', detail='serve the restored runtime')
+        flow.stage('verify', 'Restarting daemon', detail='restored runtime serves immediately')
         restart_rc = update_commands._run(
             [str(update_commands._exe(restored, 'daecore')), 'restart'],
             check=False, quiet=True,
@@ -183,8 +183,8 @@ def _emit_runtime_versions_json() -> int:
     """Machine-contract surface: installed runtime targets + update history.
 
     Reads the same data the styled listing renders (`_collect_runtime_targets`
-    / `read_update_history`) into a versioned JSON envelope. Unlike `reconcile
-    --json`, there is no `drift` field -- an installed-runtime inventory has
+    / `read_update_history`) into a versioned JSON envelope. Unlike the hidden
+    package-drift plan, there is no `drift` field -- an installed-runtime inventory has
     no stored-vs-package fingerprint to diff against, only a point-in-time
     listing of what is on disk.
     """
@@ -225,7 +225,7 @@ def cmd_runtime_versions(args) -> int:
 
     targets = _collect_runtime_targets()
 
-    term.header('daecore runtime versions', stream=sys.stdout)
+    term.header('Runtime versions', stream=sys.stdout)
     if not targets:
         term.step('info', 'no installed runtime targets found', stream=sys.stdout)
     for entry in targets:

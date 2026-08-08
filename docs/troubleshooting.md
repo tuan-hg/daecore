@@ -12,8 +12,9 @@ daecore doctor
 Runs the full check battery (Python version, sqlite-vec, config, env-shadow,
 embedder/reranker cache, GPU, index file, schema, sample-query, index
 generations, residency, and more).
-Exits 1 on any FAIL. Most "it doesn't work" cases produce a FAIL line
-with a fix hint.
+Exits 1 when a blocking issue or required activation is present. The default
+view lists only findings that need attention, with an exact action where one is
+known; `--all` shows the complete checklist.
 
 ## Install / setup
 
@@ -104,12 +105,39 @@ is not needed for routine synchronization. The currently served generation
 remains readable until the cold candidate passes verification and the atomic
 pointer flips.
 
+An interrupted ordinary refresh preserves exact-contract work in its unserved
+candidate and adopts it on the next run; use `--cold` only when intentionally
+discarding that work. Before inference starts, refresh reports exact reusable
+and newly generated vector counts. A determinate phase shows one bar without a
+spinner. Remaining-time ETA stays hidden until throughput is stable and is
+removed if the estimate becomes unreliable — it must not begin low and count up.
+
 The default-on live-reindex watcher applies observed source-file deltas while
-the daemon is running. `daecore doctor` reports whether the watcher started in
-the current daemon process; run an explicit refresh when it is disabled or
-degraded, or when a full reconciliation is required. A running daemon can keep
-serving the previous generation during a rebuild and observes the atomic
-pointer flip afterward.
+the daemon is running. It is a low-latency delivery optimization, not a long-build
+watchdog and not the publication authority. Bounded per-domain queues coalesce
+saves, retry temporary maintenance failures with backoff, and escalate repeated
+path failures to an authoritative workspace/native-source recovery rather than
+retrying the whole installation forever. `daecore doctor` reports current-daemon
+startup, backlog, and durable pause state.
+
+Editing `.daecoreignore` pauses only the affected workspace until a successful
+scoped `daecore refresh`; a passage-geometry change requires `daecore refresh
+--all`. Doctor prints the exact command. Run an explicit refresh when the
+watcher is disabled, paused, or degraded. The previous generation remains
+readable during a rebuild and the daemon observes the atomic pointer flip.
+
+### Doctor reports stale classifier stamps
+
+Run:
+
+```bash
+daecore memory reclassify --all
+```
+
+This restamps corpus facets and generated-memory records under the active
+classifier contract. It does not rebuild source chunks or re-embed vectors.
+`refresh --all` is the wrong owner for classifier-only drift and can turn a
+bounded restamp into an unnecessary full generation build.
 
 ### `daecore refresh` reports `chunks: 0`
 
@@ -275,11 +303,15 @@ current runtime.
 **Fix:**
 
 ```bash
-daecore refresh   # rebuilds against current schema
+daecore refresh --all   # builds one current-schema global generation
 ```
 
-The cache layer reuses chunk-content embeddings, so the rebuild is
-fast — typically < 10 s for an existing 2K-chunk index.
+Refresh reuses only byte-identical text under the complete embedding contract.
+The preflight prints exact reusable and new-vector counts; runtime depends on
+the misses, active provider, and classifier work, so no fixed duration is
+promised. Only the current schema serves: an index on any other version
+refuses both retrieval lanes until the rebuild completes, so plan the refresh
+before recall is needed rather than during.
 
 ### `ValueError: ... must match ^[a-z][a-z0-9_]{0,31}$`
 

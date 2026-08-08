@@ -7,6 +7,7 @@ never touched.
 """
 from __future__ import annotations
 
+import importlib
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,6 +50,13 @@ def _offline_decision() -> ResidencyDecision:
 
 def _config(tmp_path: Path):
     return SimpleNamespace(index_path=tmp_path / "index.db", sources=())
+
+
+def _registry_stub():
+    entries = [object()]
+    return SimpleNamespace(
+        workspaces=entries, enabled_workspaces=lambda: entries,
+    )
 
 
 # --- FakeFence unit coverage of the offline branch --------------------------
@@ -145,6 +153,87 @@ def test_offline_branch_enters_fence_with_journal_kind_and_marks_cutover(
     fence = _offline_seam["fence"]
     assert fence.cutover_marked is True
     assert order == ["build-start", "flip"]
+
+
+def test_offline_branch_completes_interrupted_publication_inside_fence(
+    _offline_seam, tmp_path, monkeypatch,
+):
+    seen = []
+    registry = object()
+    monkeypatch.setattr(
+        retrieval,
+        '_complete_interrupted_publication',
+        lambda config, supplied_registry: (
+            seen.append((config, supplied_registry)),
+            (exit_codes.OK, 'reconciled in 1 round'),
+        )[1],
+    )
+    monkeypatch.setattr(
+        retrieval,
+        '_run_offline_rebuild',
+        lambda *_a, **_k: pytest.fail(
+            'a completed interrupted publication must not start another build'
+        ),
+    )
+    config = _config(tmp_path)
+
+    rc = retrieval._cmd_refresh_offline(
+        SimpleNamespace(),
+        config,
+        _offline_decision(),
+        reembed_only=False,
+        registry_override=registry,
+        attempt_publication_recovery=True,
+        connected=True,
+    )
+
+    assert rc == exit_codes.OK
+    assert seen == [(config, registry)]
+    fence = _offline_seam['fence']
+    assert fence.cutover_marked is False
+    assert fence.reopen_evidence['outcome'] == 'publication-recovered'
+
+
+def test_offline_residency_routes_before_live_publication_recovery(
+    tmp_path, monkeypatch,
+):
+    config = _config(tmp_path)
+    refresh_module = importlib.import_module(
+        'daecore.cli.retrieval_commands.refresh'
+    )
+    registry = _registry_stub()
+    monkeypatch.setattr(retrieval, '_load_config', lambda _args: config)
+    monkeypatch.setattr(
+        retrieval, '_approved_install_config_matches', lambda _config: True,
+    )
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry', lambda: registry,
+    )
+    monkeypatch.setattr(
+        refresh_module, '_complete_interrupted_publication',
+        lambda *_a, **_k: pytest.fail(
+            'publication recovery ran in the live lane'
+        ),
+    )
+    captured = {}
+
+    def _offline(*_args, **kwargs):
+        captured.update(kwargs)
+        return exit_codes.OK
+
+    monkeypatch.setattr(refresh_module, '_cmd_refresh_offline', _offline)
+    args = SimpleNamespace(
+        rebuild_global=True,
+        reembed_only=False,
+        incremental=False,
+        _daecore_residency_decision=_offline_decision(),
+    )
+
+    rc = retrieval._cmd_refresh(args, connected=True)
+
+    assert rc == exit_codes.OK
+    assert captured['attempt_publication_recovery'] is True
+    assert captured['registry_override'] is registry
 
 
 def test_offline_branch_threads_cold_mode_into_the_build(
@@ -382,7 +471,7 @@ def test_live_build_residency_escalation_refuses_without_entering_a_fence(
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     monkeypatch.setattr(
         "daecore.workspace.registry.load_registry",
-        lambda: SimpleNamespace(workspaces=[object()]),
+        lambda: _registry_stub(),
         raising=False,
     )
 
@@ -663,7 +752,7 @@ def _live_refresh_seam(cfg, tmp_path, monkeypatch):
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     monkeypatch.setattr(
         "daecore.workspace.registry.load_registry",
-        lambda: SimpleNamespace(workspaces=[object()]),
+        lambda: _registry_stub(),
         raising=False,
     )
     monkeypatch.setattr(

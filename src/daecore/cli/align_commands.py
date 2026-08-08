@@ -46,7 +46,7 @@ def cmd_hosts(args) -> int:
 
     if not args.apply:
         report = align_hosts(paths, apply=False)
-        term.header("daecore runtime hosts", "MCP config alignment", stream=sys.stdout)
+        term.header("Host configuration", "MCP alignment", stream=sys.stdout)
         _render(report, preview=True)
         term.summary(
             (
@@ -64,23 +64,23 @@ def cmd_hosts(args) -> int:
             stream=sys.stdout,
         )
         return exit_codes.OK
-    with term.lifecycle("daecore runtime hosts", stream=sys.stdout) as flow:
+    with term.lifecycle("Host configuration", stream=sys.stdout) as flow:
         flow.stage(
             "resolved",
-            "Resolve host alignment plan",
+            "Resolving host alignment plan",
             detail=f"{plan.checked} checked · {plan.drifted} drifted",
         )
         flow.stage(
             "preflight",
-            "Validate host configuration targets",
+            "Validating host configuration targets",
             detail=f"{len(paths)} path(s)",
         )
         _render(plan)
-        flow.stage("apply", "Align host configurations", detail="lease-protected writes")
+        flow.stage("apply", "Aligning host configurations", detail="lease-protected writes")
         report = align_hosts(paths, apply=True)
         flow.stage(
             "verify",
-            "Verify host alignment receipt",
+            "Verifying host alignment receipt",
             detail=(
                 f"checked={report.checked}; drifted={report.drifted}; "
                 f"changed={report.changed}"

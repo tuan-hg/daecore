@@ -8,14 +8,14 @@ preamble (a preamble only hints). One pass:
 - reads the boot detection snapshot as a CHEAP GATE: no drifted rules ⇒
   return immediately (the common steady state pays only a tiny JSON read, not
   a store unseal);
-- defers to an in-flight manual ``update`` (the update run owns reconcile
-  ordering — it will reconcile post-install);
+- defers to an in-flight manual ``update`` (the update run owns the runtime
+  mutation window; it surfaces any owed migration as a hint on exit);
 - takes the shared ``reconcile.lock`` (a held-handle OS lock, pid-liveness
   authority, no TTL — see :mod:`daecore.daemon.filelock`) so a second entrant
-  (operator ``reconcile``, ``update``'s post-install reconcile, or another
-  daemon) SKIPS with a ``reconcile.deferred`` event rather than queueing;
-- RE-PLANS LIVE under the lock (stored-vs-package fingerprints, exactly like
-  ``cmd_reconcile``) — the snapshot's drifted list is only the trigger, never
+  (an owning migration command or another daemon) SKIPS with a
+  ``reconcile.deferred`` event rather than queueing;
+- RE-PLANS LIVE under the lock (stored-vs-package fingerprints through the
+  shared drift planner) — the snapshot's drifted list is only the trigger, never
   the authority: a rule converged earlier this lifetime has its anchor updated
   and drops out of the live plan (never re-run), while a FAILED rule still
   drifts (anchor-on-success) and re-fires once its backoff elapses;
@@ -25,7 +25,11 @@ preamble (a preamble only hints). One pass:
 - persists per-rule retry/backoff state to its own single-writer file so a
   transient failure retries with exponential backoff and a rule failing
   ``RULE_FAILURE_ATTEMPTS_CAP`` times stops auto-firing (and surfaces as a
-  doctor FAIL) until an operator ``reconcile`` clears it.
+  doctor FAIL) until its owning command converges it. Auto-execution, the
+  backoff store, and that FAIL escalation apply only to ``cost='cheap'``
+  rules — every rule registered today is ``expensive``, so all three are
+  currently dormant by design: an expensive migration is never run
+  unattended, only surfaced as a doctor WARN naming the owner command.
 
 ``reconcile.lock`` is the true mutex. The ``update.lock`` check is a
 best-effort first line (on Windows a genuinely-held ``update.lock`` may read
@@ -89,19 +93,19 @@ class ConvergenceResult:
 def _default_plan_drift(config, args):
     """Live re-plan: the reconcile rules whose stored anchor ≠ the package.
 
-    Mirrors ``cmd_reconcile``'s planner — eligible-by-subject rules compared
-    stored-vs-package — so the daemon executor and the operator verb converge
-    on identical plans. Every read is taken from the ONE resolved ``config`` the
+    Uses the shared eligible-by-subject, stored-vs-package planner so daemon
+    policy and the explicit owner commands converge on identical plans. Every
+    read is taken from the ONE resolved ``config`` the
     pass was handed (the daemon-global config it serves), never re-resolved from
     ``args`` — so eligibility and fingerprints assess the same index/store, and
     the executor reconciles that same one.
     """
-    from daecore.cli.reconcile_commands import (
+    from daecore.cli.drift_commands import (
         _eligible_rules,
         _package_fingerprints,
         _stored_fingerprints_for,
     )
-    from daecore.cli.update_reconcile import plan_reconciliations
+    from daecore.cli.drift_planner import plan_reconciliations
 
     rules = _eligible_rules(config)
     stored = _stored_fingerprints_for(config)
@@ -110,7 +114,7 @@ def _default_plan_drift(config, args):
 
 
 def _default_run_rule(rule, args, config) -> int:
-    from daecore.cli.reconcile_commands import _run_rule
+    from daecore.cli.drift_commands import _run_rule
     return _run_rule(rule, args, config)
 
 
@@ -192,7 +196,7 @@ def run_convergence_pass(
         if config is None:
             from daecore.cli.common import _load_config
             config = _load_config(args)
-        from daecore.cli.reconcile_commands import _eligible_rules
+        from daecore.cli.drift_commands import _eligible_rules
         if not _eligible_rules(config):
             return ConvergenceResult(status="clean")
         drifted_for_events: tuple[str, ...] = ()
@@ -258,12 +262,13 @@ def run_convergence_pass(
             failures = {**failures, **_unpersisted_failures}
         planned = tuple(_plan(config, args))
         # Reconcile the in-process latch with reality: drop entries for rules
-        # that have since CONVERGED (no longer in the live plan — e.g. an
-        # operator `reconcile` ran the rule and updated the on-disk anchor while
-        # this latch still held its old failure). A converged rule's backoff/cap
-        # is moot, and an operator's disk-based clear can't reach this in-memory
-        # latch, so a stale cap here would keep the rule operator-only if it
-        # re-drifts this daemon lifetime. Pruning lets any re-drift start fresh.
+        # that have since CONVERGED (no longer in the live plan — e.g. its
+        # owning command ran the rule and updated the on-disk anchor while
+        # this latch still held its old failure). A converged rule's
+        # backoff/cap is moot, and an owner's disk-based clear can't reach
+        # this in-memory latch, so a stale cap here would keep the rule
+        # operator-only if it re-drifts this daemon lifetime. Pruning lets
+        # any re-drift start fresh.
         if _unpersisted_failures:
             _planned_names = {r.name for r in planned}
             for _stale in [n for n in _unpersisted_failures if n not in _planned_names]:
@@ -280,8 +285,8 @@ def run_convergence_pass(
             if not auto_reconcile or rule.cost != 'cheap':
                 # Operator-only: an expensive rebuild (or any rule when
                 # auto_reconcile is off) is never auto-run here. Detection has
-                # already surfaced it; the operator converges it with an explicit
-                # `daecore reconcile`.
+                # already surfaced it; the operator runs the exact owner command
+                # named by the planner.
                 skipped.append(rule.name)
                 deferred_to_operator.append(rule.name)
                 continue

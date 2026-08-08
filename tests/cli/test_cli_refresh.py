@@ -15,6 +15,11 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.cli import retrieval_commands as retrieval
+from daecore.cli.retrieval_commands.refresh import (
+    RefreshPreflightState,
+    _render_refresh_build_receipt,
+    _render_refresh_preflight,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -22,6 +27,14 @@ def _home(tmp_path, monkeypatch):
     """Isolate DAECORE_HOME so the registry read/write never touches real home."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "daecore-home"))
     return tmp_path
+
+
+def _registry_stub(n_workspaces: int):
+    """Registry fake modelling the real API: all entries enabled."""
+    entries = [object() for _ in range(n_workspaces)]
+    return SimpleNamespace(
+        workspaces=entries, enabled_workspaces=lambda: entries,
+    )
 
 
 def _register_cwd(root):
@@ -51,6 +64,172 @@ def test_refresh_parser_exposes_cold_global_rebuild_mode():
     assert args.rebuild_global is True
     assert args.cold is True
     assert args.reembed_only is False
+
+
+def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
+    monkeypatch, capsys,
+):
+    from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+    from daecore.retrieval import indexer
+
+    monkeypatch.setattr(
+        indexer,
+        "_embedder_providers",
+        lambda: ["DmlExecutionProvider", "CPUExecutionProvider"],
+    )
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.accelerator_notice",
+        lambda: "GPU acceleration ready (DirectML)",
+    )
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.detect_accelerator_status",
+        lambda: SimpleNamespace(
+            gpu_hardware_detail="GPU 0: Synthetic RTX (UUID: GPU-test)",
+        ),
+    )
+    config = SimpleNamespace(
+        embedder_model="model-a",
+        index_path="index.db",
+    )
+    state = RefreshPreflightState(
+        served_chunks=1000,
+        served_embedder_model="model-a",
+        served_embedder_dim="1024",
+        served_embedder_max_seq="512",
+        served_embedding_semantic_sha256="a" * 64,
+        served_geometry_version=f"{GEOMETRY_VERSION}-old",
+        served_chunking_contract_version=str(CHUNKING_CONTRACT_VERSION - 1),
+        candidate_name="index.g2.db",
+        candidate_chunks=920,
+        candidate_vectors=900,
+        candidate_top_sources=(("docs/large.md", 700), ("notes.jsonl", 200)),
+    )
+    monkeypatch.setattr(
+        "daecore.storage.infer_embed_dim", lambda _model: 1024,
+    )
+    monkeypatch.setattr(
+        "daecore.config.schema._effective_embedder_max_seq", lambda _model: 512,
+    )
+
+    _render_refresh_preflight(
+        config,
+        cold=False,
+        reembed_only=False,
+        refresh_all=True,
+        registry=_registry_stub(2),
+        state=state,
+    )
+
+    out = capsys.readouterr().out
+    assert "2 registered workspaces" in out
+    assert "geometry migration required" in out
+    assert "exact new chunk count follows parsing" in out
+    assert "byte-identical text" in out
+    assert "exact reuse count follows preparation" in out
+    assert "900 vectors already durable" in out
+    assert "semantic contract validation" in out
+    # The compute row is terse: provider — device, nothing else.
+    assert "DirectML — GPU 0: Synthetic RTX" in out
+    assert "80 fewer chunks than the served corpus" in out
+    assert "docs/large.md (700)" in out
+
+
+def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkeypatch):
+    from daecore.retrieval import indexer
+
+    monkeypatch.setattr(indexer, "_embedder_providers", lambda: [])
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.accelerator_notice", lambda: None,
+    )
+    # Pin hardware detection: the compute row names the real GPU otherwise,
+    # making these expectations depend on the machine running the tests.
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.detect_accelerator_status",
+        lambda: SimpleNamespace(gpu_hardware_detail=None),
+    )
+    config = SimpleNamespace(embedder_model="model-a", index_path="index.db")
+
+    _render_refresh_preflight(
+        config,
+        cold=False,
+        reembed_only=False,
+        refresh_all=True,
+        registry=_registry_stub(1),
+        state=RefreshPreflightState(
+            served_chunks=13_049,
+            candidate_name="index.db.gen-0018",
+            candidate_chunks=28_597,
+            candidate_vectors=0,
+            candidate_top_sources=(
+                ("scripts/kaggle/classifier-refit/dataset/train.jsonl", 7_868),
+                ("scripts/kaggle/classifier-refit/dataset/dev.jsonl", 1_889),
+            ),
+        ),
+    )
+
+    out = capsys.readouterr().out
+    assert "15,548 more chunks than the served corpus" in out
+    assert "scripts/kaggle/classifier-refit/dataset/train.jsonl (7,868)" in out
+    # A >25% jump names the actual review command instead of a bare
+    # "review admission" instruction with no verb to run.
+    assert "daecore discover" in out
+
+
+def test_refresh_cold_preflight_never_promises_reuse(monkeypatch, capsys):
+    from daecore.retrieval import indexer
+
+    monkeypatch.setattr(
+        indexer, "_embedder_providers", lambda: ["CPUExecutionProvider"],
+    )
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.accelerator_notice", lambda: None,
+    )
+    # Pin hardware detection: the compute row names the real GPU otherwise,
+    # making these expectations depend on the machine running the tests.
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.detect_accelerator_status",
+        lambda: SimpleNamespace(gpu_hardware_detail=None),
+    )
+    config = SimpleNamespace(embedder_model="model-a", index_path="index.db")
+
+    _render_refresh_preflight(
+        config,
+        cold=True,
+        reembed_only=False,
+        refresh_all=True,
+        registry=_registry_stub(1),
+        state=RefreshPreflightState(served_chunks=1000),
+    )
+
+    out = capsys.readouterr().out
+    assert "CPU" in out
+    assert "disabled by --cold" in out
+    assert "eligible" not in out
+
+
+def test_refresh_receipt_explains_reused_and_new_vectors_without_debug_syntax(capsys):
+    _render_refresh_build_receipt({
+        "chunk_count": 1000,
+        "cached": 900,
+        "embedded": 100,
+        "mode": "full",
+        "metrics": {
+            "vectors_reused_candidate": 50,
+            "vectors_reused_serving_by_id": 700,
+            "vectors_reused_serving_by_content": 150,
+        },
+    })
+
+    out = capsys.readouterr().out
+    assert "1000 chunks indexed" in out
+    assert "full source refresh" in out
+    assert "900 reused" in out
+    assert "700 by stable identity" in out
+    assert "150 by byte-identical text" in out
+    assert "50 resumed from the candidate" in out
+    assert "100 newly generated" in out
+    assert "cached=" not in out
+    assert "mode=" not in out
 
 
 def test_refresh_cold_requires_all_before_workspace_resolution(monkeypatch, capsys):
@@ -163,6 +342,10 @@ def test_refresh_refuses_when_no_registry_at_all(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None
     )
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.detect_accelerator_status",
+        lambda: SimpleNamespace(gpu_hardware_detail=None),
+    )
 
     def _boom(*_a, **_k):
         raise AssertionError("_load_config reached past the intake gate")
@@ -188,6 +371,10 @@ def test_refresh_proceeds_to_global_when_registered(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None
+    )
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.detect_accelerator_status",
+        lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
     calls: list[str] = []
     from daecore.retrieval import indexer
@@ -223,6 +410,10 @@ def test_refresh_rebuild_global_bypasses_cwd_gate_when_registry_nonempty(
 
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None
+    )
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.detect_accelerator_status",
+        lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
     cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), is_global=True)
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: cfg)
@@ -299,6 +490,12 @@ def _global_refresh_config(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None,
+    )
+    # Pin hardware detection: the compute row names the real GPU otherwise,
+    # making these expectations depend on the machine running the tests.
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.detect_accelerator_status",
+        lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
     config = SimpleNamespace(
         index_path=tmp_path / "index.db",
@@ -514,6 +711,12 @@ def test_scoped_refresh_never_probes_for_an_interrupted_publication(
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None,
     )
+    # Pin hardware detection: the compute row names the real GPU otherwise,
+    # making these expectations depend on the machine running the tests.
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.detect_accelerator_status",
+        lambda: SimpleNamespace(gpu_hardware_detail=None),
+    )
 
     def _boom(*_a, **_k):
         raise AssertionError("the scoped path probed for a crashed publication")
@@ -550,6 +753,10 @@ def test_refresh_reembed_only_bypasses_cwd_gate_when_registry_nonempty(
 
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None
+    )
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.detect_accelerator_status",
+        lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
     cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), is_global=True)
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: cfg)
@@ -612,7 +819,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     # Even if a caller passes the old flag, it must not change behavior.
     args = SimpleNamespace(incremental=True, reembed_only=False)
 
-    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _args: True)
+    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _args: None)
     monkeypatch.setattr(retrieval, "_load_config", lambda _args: cfg)
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice",
@@ -747,6 +954,10 @@ def test_refresh_refuses_registered_workspace_with_missing_root(
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice", lambda: None
     )
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.detect_accelerator_status",
+        lambda: SimpleNamespace(gpu_hardware_detail=None),
+    )
     import numpy as np
 
     from daecore.retrieval import indexer
@@ -818,7 +1029,7 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
     immediately, instead of the retired static "daemon running on <port>"
     advisory print. Restart is mocked out: a real cmd_restart drains/spawns a
     daemon, which is neither hermetic nor what this unit test is pinning."""
-    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: True)
+    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: None)
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
@@ -845,7 +1056,7 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
 def test_cmd_refresh_warns_but_still_succeeds_when_restart_fails(monkeypatch, tmp_path, capsys):
     """A failed automatic restart must not fail the refresh — it already
     succeeded — but must warn visibly so the operator knows to restart by hand."""
-    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: True)
+    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: None)
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
@@ -873,7 +1084,7 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
     monkeypatch, tmp_path, capsys,
 ):
     """The restart child contributes detail, never a second lifecycle/final."""
-    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: True)
+    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: None)
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
@@ -902,8 +1113,8 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
 
     assert rc == 0
     out = capsys.readouterr().out
-    assert out.count("lifecycle: daecore refresh") == 1
-    assert "lifecycle: daecore restart" not in out
+    assert out.count("lifecycle: Index refresh") == 1
+    assert "lifecycle: Daemon restart" not in out
     assert out.count("  Ready — indexed ") == 1
     kinds = [
         line.strip().split(":", 1)[0]
@@ -916,7 +1127,7 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
 
 def test_cmd_refresh_silent_when_daemon_not_alive(monkeypatch, tmp_path, capsys):
     """When build_snapshot reports alive=False, no daemon notice is printed."""
-    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: True)
+    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: None)
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
@@ -937,7 +1148,7 @@ def test_cmd_refresh_silent_when_daemon_not_alive(monkeypatch, tmp_path, capsys)
 
 def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_path):
     """A crash in build_snapshot must never propagate — cmd_refresh always returns 0."""
-    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: True)
+    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: None)
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)

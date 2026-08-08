@@ -374,17 +374,7 @@ def run_mcp_tool(
 
                 with background_mutation_unit("mcp-tool-execution") as admitted:
                     if not admitted:
-                        raise McpError(ErrorData(
-                            code=MCP_TOOL_MAINTENANCE_ERROR_CODE,
-                            message=(
-                                'Daecore content work is paused for '
-                                'installation maintenance'
-                            ),
-                            data={
-                                'maintenance_active': True,
-                                'retryable': True,
-                            },
-                        ))
+                        raise _mcp_admission_refused_error()
                     _assert_tool_store_unlocked(tool_name)
                     if breach_check:
                         _assert_recall_breach_gate(tool_name)
@@ -468,6 +458,43 @@ def run_mcp_tool(
     executor.shutdown(wait=False, cancel_futures=True)
     _release_worker_slot()
     return result
+
+
+def _mcp_admission_refused_error() -> McpError:
+    """Name the actual cause of a refused MCP admission.
+
+    The mutation unit yields a bare False for two distinct causes: the
+    operator's durable kill switch, and a genuine maintenance fence. The
+    re-probe is advisory (a race can misattribute one message), but telling
+    an operator who ran `daecore disable` that "maintenance is in progress"
+    sends them chasing a maintenance run that does not exist.
+    """
+    try:
+        from daecore.sentinel.lifecycle import sentinel_state
+
+        disabled = sentinel_state(scope='user') == 'disabled'
+    except Exception:  # noqa: BLE001 - the message probe must not mask the refusal
+        disabled = False
+    if disabled:
+        return McpError(ErrorData(
+            code=MCP_TOOL_MAINTENANCE_ERROR_CODE,
+            message=(
+                'Daecore is disabled by the operator; run `daecore enable` '
+                'to resume'
+            ),
+            data={
+                'disabled': True,
+                'retryable': False,
+            },
+        ))
+    return McpError(ErrorData(
+        code=MCP_TOOL_MAINTENANCE_ERROR_CODE,
+        message='Daecore content work is paused for installation maintenance',
+        data={
+            'maintenance_active': True,
+            'retryable': True,
+        },
+    ))
 
 
 def _operation_refusal_error(exc) -> McpError:

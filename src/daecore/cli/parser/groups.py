@@ -290,6 +290,10 @@ def _wire_report(report_sub, _cli):
     """Report group, internal order: stats, ingestion, oci, routing, observability,
     near-dup-shadow, inspect, info, explain."""
     stats_p = report_sub.add_parser('stats', help='Index health and strategy advice')
+    stats_p.add_argument(
+        '--verbose', action='store_true',
+        help='List every source; the default shows the 20 largest',
+    )
     stats_p.set_defaults(report_func=_cli.cmd_stats)
     ingestion_p = report_sub.add_parser(
         'ingestion',
@@ -839,10 +843,19 @@ def _wire_memory(memory_sub, _cli, *, cmd_memory_map, cmd_memory_clear_flag):
         'reclassify',
         help='Re-stamp all generated memory and the current corpus workspace; '
              '--all widens the corpus side',
+        description=(
+            'Recompute classification facets without rebuilding text or '
+            'vectors. Generated memory is installation-global and is always '
+            're-stamped; the default also updates the current registered '
+            'corpus workspace, while --all updates every corpus workspace. '
+            'The operation is backup-first and runs under exclusive '
+            'maintenance.'
+        ),
     )
     memory_reclassify_p.add_argument(
         '--dry-run', action='store_true',
-        help='Report the records that would be re-stamped without mutating the store',
+        help='Report memory records and corpus chunks that would be re-stamped '
+             'without changing either surface',
     )
     memory_reclassify_p.add_argument(
         '--all', '--global',

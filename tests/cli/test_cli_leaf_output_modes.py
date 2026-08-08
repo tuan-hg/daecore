@@ -160,14 +160,14 @@ def test_flat_real_handler_tty():
     with mock.patch.dict(os.environ, {"FORCE_COLOR": "1", "NO_COLOR": ""}):
         rendered = _render_flat(out)
     plain = term._ANSI_RE.sub("", rendered)
-    assert "daecore version" in plain and "installed" in plain
+    assert "Version" in plain and "installed" in plain
     assert "lifecycle:" not in plain
     assert not any(glyph in plain for glyph in ("┌", "◇", "◆", "●", "└"))
 
 
 def test_flat_real_handler_captured():
     rendered = _render_flat(_Captured())
-    assert "daecore version" in rendered and "installed" in rendered
+    assert "Version" in rendered and "installed" in rendered
     assert "\x1b[" not in rendered and "lifecycle:" not in rendered
 
 
@@ -190,7 +190,7 @@ def test_streaming_real_handler_captured_has_start_event_without_fake_verdict():
 
 def test_report_info_flat_tty_closes_with_timed_verdict():
     rendered = term._ANSI_RE.sub("", _render_report_info(_Utf8Tty()))
-    assert "daecore report info" in rendered
+    assert "Capability report" in rendered
     assert "capability report ready" in rendered
     assert "0.0s" in rendered
 
@@ -208,13 +208,13 @@ def test_lifecycle_real_handler_tty():
         rendered = _render_lifecycle(out)
     plain = term._ANSI_RE.sub("", rendered)
     assert "┌" in plain and "└" in plain
-    assert "Resolve prune plan" in plain and "Delete superseded artifacts" in plain
+    assert "Resolving prune plan" in plain and "Deleting superseded artifacts" in plain
     assert "Success!" in plain and "[0.0s]" not in plain
 
 
 def test_lifecycle_real_handler_captured():
     rendered = _render_lifecycle(_Captured())
-    assert "lifecycle: daecore store prune" in rendered
+    assert "lifecycle: Storage cleanup" in rendered
     assert "resolved: Resolve prune plan" not in rendered
     assert "apply: Delete superseded artifacts" not in rendered
     assert "Success! — pruned 1 artifact(s)" in rendered

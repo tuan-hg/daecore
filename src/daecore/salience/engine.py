@@ -57,11 +57,12 @@ class SalienceResult:
     top_score: float | None = None            # best candidate score this turn
     # Set when the corpus channel `infer_candidates` retrieved from this turn
     # was fail-closed to empty because neither a request cwd nor the active
-    # workspace pointer resolved (see `DaemonRetrievalBackend.
-    # corpus_workspace_unresolved`) — the same condition the interactive
-    # recall tools annotate as `corpus_workspace_unresolved`. Distinguishes
-    # "corpus legitimately had no relevant hits" from "corpus channel was
-    # filtered to nothing", which is otherwise invisible in this audit trail.
+    # workspace pointer resolved — or the resolved workspace is disabled —
+    # (see `DaemonRetrievalBackend.corpus_workspace_unresolved`), the same
+    # condition the interactive recall tools annotate as
+    # `corpus_workspace_unresolved`. Distinguishes "corpus legitimately had
+    # no relevant hits" from "corpus channel was filtered to nothing", which
+    # is otherwise invisible in this audit trail.
     corpus_workspace_unresolved: bool = False
     # Monitor-only stream: every generated-memory candidate computed this
     # turn, with its ranking/score identity — recorded but never rendered,

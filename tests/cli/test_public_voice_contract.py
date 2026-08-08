@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -20,6 +21,40 @@ _INTERNAL_STAGE_MARKER = re.compile(
     r'|\b(?:DEC|SC)-\d+\b',
     re.IGNORECASE,
 )
+
+
+def test_terminal_titles_do_not_echo_the_typed_command() -> None:
+    """The shell already shows argv; terminal chrome names the task instead."""
+    root = Path(__file__).resolve().parents[2]
+    pattern = re.compile(r"term\.(?:header|lifecycle)\(\s*f?['\"]daecore\b")
+    offenders = [
+        path.relative_to(root).as_posix()
+        for path in (root / 'src' / 'daecore' / 'cli').rglob('*.py')
+        if pattern.search(path.read_text(encoding='utf-8'))
+    ]
+
+    assert offenders == []
+
+
+def test_refresh_build_paths_do_not_write_around_terminal_renderer() -> None:
+    """Raw prints corrupt the lifecycle rail and leave frozen progress rows."""
+    root = Path(__file__).resolve().parents[2]
+    paths = [
+        root / 'src' / 'daecore' / 'retrieval' / 'indexer.py',
+        *(root / 'src' / 'daecore' / 'retrieval' / 'build').glob('*.py'),
+    ]
+    offenders: list[str] = []
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+        if any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == 'print'
+            for node in ast.walk(tree)
+        ):
+            offenders.append(path.relative_to(root).as_posix())
+
+    assert offenders == []
 
 
 def _without_markdown_code(text: str) -> str:
@@ -67,31 +102,10 @@ def test_destructive_confirmation_phrases_are_explicit_operator_acknowledgements
     )
 
 
-def test_packaged_handoff_prompts_use_neutral_operator_voice() -> None:
-    template_path = (
-        Path(__file__).parents[2]
-        / 'src'
-        / 'daecore'
-        / 'setup'
-        / 'templates'
-        / 'handoff_templates.yaml'
-    )
-    text = template_path.read_text(encoding='utf-8')
-
-    assert re.search(r'\b(?:I|we|our|us|me|my)\b', text, re.IGNORECASE) is None
-    assert 'the maintainer' not in text.casefold()
-
-
-def test_breach_handoff_routes_to_a_shipped_security_policy() -> None:
-    root = Path(__file__).parents[2]
-    security_policy = root / 'SECURITY.md'
-    handoff_templates = (
-        root / 'src' / 'daecore' / 'setup' / 'templates'
-        / 'handoff_templates.yaml'
-    )
+def test_security_policy_ships_with_reporting_guidance() -> None:
+    security_policy = Path(__file__).parents[2] / 'SECURITY.md'
 
     assert security_policy.is_file()
-    assert 'SECURITY.md' in handoff_templates.read_text(encoding='utf-8')
     policy = security_policy.read_text(encoding='utf-8')
     assert 'Report a vulnerability' in policy
     assert 'Do not include exploit details' in policy

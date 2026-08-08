@@ -263,7 +263,7 @@ def resolve_setup_plan(
     if flow is not None:
         flow.stage(
             'resolved',
-            'Detect agent hosts',
+            'Detecting agent hosts',
             detail='workspace and user integrations',
         )
         signals = detect_all(opts.project_root)
@@ -312,7 +312,7 @@ def resolve_setup_plan(
                 detected = sum(1 for signal in signals.values() if signal.detected)
                 flow.stage(
                     'resolved',
-                    'Select agent hosts',
+                    'Selecting agent hosts',
                     detail=f'{detected} detected · space toggles selection',
                 )
             enabled = _interactive_pick(
@@ -356,7 +356,7 @@ def resolve_setup_plan(
     if flow is not None:
         flow.stage(
             'preflight',
-            'Resolve host templates',
+            'Resolving host templates',
             detail=f'{sum(1 for active in enabled.values() if active)} selected',
         )
         plans = build_plan(
@@ -772,8 +772,8 @@ def _apply_setup_plan_locked(
     if flow is not None:
         flow.stage(
             'apply',
-            'Apply setup plan',
-            detail='dry-run' if opts.dry_run else 'publish relay and host configuration',
+            'Applying setup plan',
+            detail='dry-run' if opts.dry_run else 'publishing relay and host configuration',
         )
     relay_failed = False
     if relay_plan.needs_write:
@@ -883,7 +883,7 @@ def _apply_setup_plan_locked(
     if flow is not None:
         flow.stage(
             'verify',
-            'Verify setup plan' if opts.dry_run else 'Verify host configuration',
+            'Verifying setup plan' if opts.dry_run else 'Verifying host configuration',
             detail=(
                 f'{"would_write" if opts.dry_run else "written"}={report.written}; '
                 f'noop={report.noop}; failed={report.failed}'

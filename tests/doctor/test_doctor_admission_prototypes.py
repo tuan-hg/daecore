@@ -70,13 +70,15 @@ def test_ok_when_prototypes_load_and_cache_present():
     assert str(cache_path) in finding.message
 
 
-def test_warn_when_cache_missing():
-    # Fresh DAECORE_HOME, never warmed -- the natural "not yet created" state.
+def test_missing_lazy_cache_is_healthy_not_a_warning():
+    # Fresh DAECORE_HOME, never warmed -- this is the designed lazy state, not
+    # an operator problem.
     finding = _check_admission_prototypes(_config())
 
-    assert finding.status == 'WARN'
+    assert finding.status == 'OK'
     assert 'not yet created' in finding.message
-    assert 'daecore refresh' in finding.message and 'daecore discover' not in finding.message
+    assert 'automatically' in finding.message
+    assert 'run `daecore refresh`' not in finding.message
 
 
 def test_warn_when_cache_corrupt():

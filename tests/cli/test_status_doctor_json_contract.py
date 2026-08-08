@@ -123,6 +123,46 @@ def test_status_json_daemon_running_envelope_and_exit_zero():
     assert obj['notes'] == []
 
 
+def test_status_surfaces_live_update_coverage_queue_and_pause():
+    # One workspace pause: daemon-level state stays 'active' (other
+    # workspaces keep indexing), the paused scope surfaces through
+    # `pauses`/`paused_scopes`, and its remedy renders as an action row.
+    live_updates = {
+        'corpus': {
+            'state': 'active', 'watch_count': 2,
+            'requested_watch_count': 2, 'queue_depth': 7,
+            'dirty_scopes': 1,
+            'paused_scopes': 1,
+            'pause': None,
+            'pauses': [{
+                'scope': 'ws-a',
+                'reason': 'passage_geometry_drift',
+                'required_action': 'daecore refresh --all',
+            }],
+        },
+        'native_memory': {
+            'state': 'active', 'watch_count': 1,
+            'requested_watch_count': 1, 'queue_depth': 0,
+            'dirty_scopes': 0,
+        },
+    }
+    snapshot = {
+        'alive': True, 'host': '127.0.0.1', 'port': 7424,
+        'accelerator': {'label': 'DirectML'}, 'models_warm': True,
+        'idle_countdown_sec': 120, 'live_updates': live_updates,
+    }
+    with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
+         mock.patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot):
+        code, obj = _run_json(dc.cmd_status, _status_args())
+        text_code, output = _run_text(dc.cmd_status, _status_args(json=False))
+
+    assert code == text_code == exit_codes.OK
+    assert obj['live_updates'] == live_updates
+    assert 'live updates' in output
+    assert '1 workspace(s) paused' in output
+    assert 'daecore refresh --all' in output
+
+
 def test_status_json_daemon_not_running_is_still_a_valid_success():
     snapshot = {
         'alive': False, 'host': None, 'port': None,
@@ -245,7 +285,7 @@ def test_status_non_json_gatherer_failure_still_raises():
 
 def _doctor_args(**kw):
     base = {
-        'json': True, 'all': False, 'fix': False, 'three_state': False,
+        'json': True, 'all': False, 'fix': False,
         'verbose': False, 'project_root': None, 'config': None,
     }
     base.update(kw)

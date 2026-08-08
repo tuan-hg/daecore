@@ -82,7 +82,6 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         # Versioning, update & daemon
         'version': _cli.cmd_version,
         'update': _cli.cmd_update,
-        'reconcile': _cli.cmd_reconcile,
         'restart': _cli.cmd_restart,
         # Diagnostics
         'status': _cli.cmd_status,
@@ -95,6 +94,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'maintenance': _cmd_maintenance,
         # Host-internal, never advertised.
         '_context-bind': _cli.cmd_context_bind,
+        '_drift-plan': _cli.cmd_drift_plan,
         # Hidden (DEV_ONLY)
         'serve': _cli.cmd_serve,
         'verify': _cmd_verify,
@@ -181,26 +181,77 @@ def _refuse_disabled_command(args, *, override: bool) -> int | None:
     display = blocked_leaf or command
     if state == 'disabled':
         code = 'disabled'
+        try:
+            from daecore.sentinel.lifecycle import sentinel_state
+
+            user_disabled = sentinel_state(scope='user') == 'disabled'
+            workspace_disabled = (
+                command not in _USER_SCOPE_ONLY_COMMANDS
+                and sentinel_state(scope='project', project_root=Path.cwd()) == 'disabled'
+            )
+        except Exception:  # noqa: BLE001 - the composed probe already proved disabled
+            user_disabled = False
+            workspace_disabled = False
+        if user_disabled:
+            scope_label = 'the whole installation'
+            enable_command = 'daecore enable'
+        elif workspace_disabled:
+            # The workspace-root sentinel is the registry-owned mirror of a
+            # per-workspace disable; name the workspace so the enable command
+            # targets it, and give machine consumers a code distinct from the
+            # installation kill switch.
+            code = 'workspace-disabled'
+            workspace_name = None
+            try:
+                from daecore.workspace.registry import load_registry
+
+                entry = load_registry().workspace_for_path(Path.cwd())
+                workspace_name = entry.display_name if entry is not None else None
+            except Exception:  # noqa: BLE001 - naming is best-effort
+                workspace_name = None
+            scope_label = (
+                f'this workspace ({workspace_name})'
+                if workspace_name
+                else 'this workspace'
+            )
+            enable_command = (
+                f'daecore enable {workspace_name}'
+                if workspace_name
+                else 'daecore enable <workspace>'
+            )
+        else:
+            scope_label = 'the active scope'
+            enable_command = 'daecore enable'
         message = (
-            f'Daecore is disabled — `{display}` did not run. Run `daecore enable` '
-            f'to restore it, or re-run with {_WHILE_DISABLED_FLAG} to act anyway.'
+            f'Daecore is disabled in {scope_label}; `{display}` did not run. '
+            f'Enable it with `{enable_command}`.'
         )
     else:
         code = 'sentinel-indeterminate'
         message = (
             f'Daecore\'s disable sentinel could not be read — `{display}` did '
             f'not run (failing closed). Check filesystem access to the '
-            f'sentinel paths shown by `daecore status`, or re-run with '
-            f'{_WHILE_DISABLED_FLAG} to act anyway.'
+            f'sentinel paths shown by `daecore status`.'
         )
     if _machine_output_requested(args):
         from daecore.cli import machine
-        machine.emit_error(message, schema_version=1, code=code)
+        fields = {'code': code}
+        if state == 'disabled':
+            fields.update(scope=scope_label, enable_command=enable_command)
+        machine.emit_error(message, schema_version=1, **fields)
     else:
         from daecore import term
-        term.step('fail', message, stream=sys.stderr)
-        hint = 'daecore enable' if state == 'disabled' else 'daecore status'
-        term.fix_hint(hint, stream=sys.stderr)
+        if state == 'disabled':
+            term.state_notice(
+                'Daecore is disabled',
+                detail=f'`{display}` did not run · {scope_label}',
+                action_label='enable',
+                action=enable_command,
+                stream=sys.stderr,
+            )
+        else:
+            term.step('fail', message, stream=sys.stderr)
+            term.fix_hint('daecore status', stream=sys.stderr)
     return exit_codes.DISABLED
 
 
@@ -390,11 +441,11 @@ def _maybe_capture_drift(args) -> None:
     command; the daemon boot pass owns the full three-axis snapshot.
     Watermark-gated (skips when a fresh snapshot exists) and never raises into
     dispatch. Suppressed for verbs that own their own convergence flow —
-    `update`, `reconcile`, and `doctor --fix` (a bare `doctor` still detects:
+    `update` and `doctor --fix` (a bare `doctor` still detects:
     surfacing drift is its whole job).
     """
     cmd = getattr(args, 'cmd', None)
-    if cmd in ('update', 'reconcile'):
+    if cmd == 'update':
         return
     if cmd == 'doctor' and getattr(args, 'fix', False):
         return

@@ -79,9 +79,9 @@ class StartReconcilerLoopTests(unittest.TestCase):
         self.assertEqual(ids, expected, 'every default reconciler must register')
         self.assertEqual(len(ids), len(expected))
 
-    def test_loop_wires_doctor_signal_findings_supplier(self) -> None:
-        # The DoctorSignalReconciler must get a findings-supplier so it stops
-        # reporting the dead "no doctor-findings supplier wired" IN_SYNC.
+    def test_loop_does_not_fake_a_doctor_finding_lifecycle_supplier(self) -> None:
+        # Persisted Doctor finding lifecycle has not shipped. An empty lambda
+        # would turn absence of evidence into a false-green IN_SYNC state.
         from daecore.archon.reconcilers._base import ReconcilerState
         from daecore.archon.reconcilers.doctor_signal import DoctorSignalReconciler
         from daecore.cli.daemon_commands import _start_reconciler_loop
@@ -95,12 +95,10 @@ class StartReconcilerLoopTests(unittest.TestCase):
         doctor_signal = next(
             r for r in registry.all() if isinstance(r, DoctorSignalReconciler)
         )
-        self.assertIsNotNone(doctor_signal._findings_supplier)
-        # With the ephemeral (empty) supplier wired, evaluate() leaves the
-        # dead "no supplier" path and reports IN_SYNC.
+        self.assertIsNone(doctor_signal._findings_supplier)
         result = doctor_signal.evaluate()
-        self.assertEqual(result.state, ReconcilerState.IN_SYNC)
-        self.assertNotIn('no doctor-findings supplier', result.detail or '')
+        self.assertEqual(result.state, ReconcilerState.NOT_OBSERVING)
+        self.assertIn('finding lifecycle supplier', result.detail or '')
 
     def test_loop_wires_wrapper_reconciler_suppliers(self) -> None:
         # Encryption + EventSchema must leave the NOT_OBSERVING dead path:

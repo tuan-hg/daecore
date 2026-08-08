@@ -42,6 +42,7 @@ from daecore.cli.parser.visibility import (
     _WHILE_DISABLED_FLAG,
     _finalize_help_surface,
     _help_for,
+    _inherit_subcommand_descriptions,
     _show_dev_commands,
 )
 
@@ -103,6 +104,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=_help_for('_context-bind', 'Establish bounded conversation context'),
     )
     context_bind_p.set_defaults(_skip_autonomous_housekeeping=True)
+    drift_plan_p = sub.add_parser(
+        '_drift-plan',
+        help=_help_for('_drift-plan', 'Inspect package-owned data migrations'),
+    )
+    drift_plan_p.set_defaults(_skip_autonomous_housekeeping=True)
 
     # --- Noun-group parents ---------------------------------------------------
     # Members attach to these `<group>_sub` handles; each group parent is
@@ -167,5 +173,6 @@ def build_parser() -> argparse.ArgumentParser:
         group_parser = sub.choices.get(group_name)
         if group_parser is not None:
             group_parser._dc_role = ('group', group_name)  # noqa: SLF001
+    _inherit_subcommand_descriptions(parser)
     _accept_config_after_subcommand(parser)
     return parser

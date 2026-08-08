@@ -75,8 +75,11 @@ def test_zero_chunk_outcomes_are_explained(
 
 
 def test_declared_nonfixed_suffix_keeps_the_safe_superset_fallback(tmp_path):
+    # A suffix in no fixed dispatch table (unlike .rst/.txt/.adoc/.org, which
+    # route to plaintext_blocks by extension): shape detection must abstain
+    # and the safe-superset extractor must still emit indexable chunks.
     path = _write(
-        tmp_path / "notes.rst",
+        tmp_path / "notes.texinfo",
         "Declared prose with enough useful content to remain indexable.\n",
     )
 
