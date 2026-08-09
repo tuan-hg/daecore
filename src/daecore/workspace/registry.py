@@ -212,28 +212,77 @@ def load_registry() -> Registry:
             "(renamed to [[workspaces]]). Re-run `daecore absorb <path>` for each "
             "repo, or delete the file to reset."
         )
+    if 'registry_version' not in data:
+        raise ValueError(
+            f'daecore registry at {path} requires explicit registry_version='
+            f'{REGISTRY_VERSION}'
+        )
+    raw_version = data['registry_version']
+    if type(raw_version) is not int:
+        raise ValueError(
+            f'daecore registry at {path} requires registry_version to be an integer'
+        )
+    if raw_version != REGISTRY_VERSION:
+        raise ValueError(
+            f'daecore registry at {path} has registry_version={raw_version}; '
+            f'this Daecore expects {REGISTRY_VERSION}'
+        )
+    raw_workspaces = data.get('workspaces', [])
+    if not isinstance(raw_workspaces, list):
+        raise ValueError(
+            f'daecore registry at {path} requires workspaces to be an array of tables'
+        )
     workspaces: list[WorkspaceEntry] = []
-    for raw in data.get("workspaces", []):
+    for index, raw in enumerate(raw_workspaces):
+        if not isinstance(raw, dict):
+            raise ValueError(
+                f'daecore registry at {path} requires workspaces[{index}] to be a table'
+            )
         wsid = raw.get("workspace_id")
         root = raw.get("root_path")
-        if not wsid or not root:
+        if not isinstance(wsid, str) or not wsid:
             raise ValueError(
-                f"daecore registry entry missing workspace_id/root_path: {raw!r}"
+                f'daecore registry at {path} requires '
+                f'workspaces[{index}].workspace_id to be a non-empty string'
+            )
+        if not isinstance(root, str) or not root:
+            raise ValueError(
+                f'daecore registry at {path} requires '
+                f'workspaces[{index}].root_path to be a non-empty string'
+            )
+        for field in ('display_name', 'git_remote', 'sources_origin', 'added_at'):
+            value = raw.get(field)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(
+                    f'daecore registry at {path} requires '
+                    f'workspaces[{index}].{field} to be a string'
+                )
+        disabled = raw.get('disabled', False)
+        if type(disabled) is not bool:
+            raise ValueError(
+                f'daecore registry at {path} requires '
+                f'workspaces[{index}].disabled to be true or false'
+            )
+        sources_origin = raw.get('sources_origin', 'autodetect')
+        if sources_origin not in {'autodetect', 'toml'}:
+            raise ValueError(
+                f'daecore registry at {path} has unsupported '
+                f'workspaces[{index}].sources_origin={sources_origin!r}'
             )
         workspaces.append(
             WorkspaceEntry(
-                workspace_id=str(wsid),
-                display_name=str(raw.get("display_name") or wsid),
-                root_path=str(root),
-                git_remote=(str(raw["git_remote"]) if raw.get("git_remote") else None),
-                sources_origin=str(raw.get("sources_origin") or "autodetect"),
-                added_at=str(raw.get("added_at") or ""),
-                disabled=bool(raw.get("disabled", False)),
+                workspace_id=wsid,
+                display_name=raw.get('display_name') or wsid,
+                root_path=root,
+                git_remote=raw.get('git_remote') or None,
+                sources_origin=sources_origin,
+                added_at=raw.get('added_at') or '',
+                disabled=disabled,
             )
         )
     return Registry(
         workspaces=tuple(workspaces),
-        registry_version=int(data.get("registry_version", REGISTRY_VERSION)),
+        registry_version=raw_version,
     )
 
 

@@ -646,5 +646,6 @@
 "tests/workspace/test_cwd_propagation.py": 451,
 "tests/workspace/test_identity.py": 79,
 "tests/workspace/test_registry.py": 284,
+"tests/workspace/test_registry_types.py": 49,
 "tests/workspace/test_scoped_recall.py": 1293
 }
