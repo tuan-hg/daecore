@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import admission
+import daecore.admission.ignore_policy as admission
 from daecore.admission.cascade import classify_workspace
 from daecore.auto_init.walker import (
     DiscoveryContentSnapshotStore,

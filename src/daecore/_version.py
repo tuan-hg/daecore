@@ -2,8 +2,8 @@
 
 `pyproject.toml` reads `__version__` from here via
 `[tool.hatch.version] path = "src/daecore/_version.py"` (regex-matched at
-build time without importing the module), and `daecore/__init__.py` falls
-back to it when running from a source tree without installed metadata.
+build time without importing the module), and `daecore.__version__` imports
+the same value directly.
 
 Bump on release; keep PEP 440 compliant.
 """

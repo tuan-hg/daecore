@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.admission import AdmissionReport, FileVerdict
+from daecore.admission.cascade import AdmissionReport, FileVerdict
 from daecore.auto_init.walker import CandidateFingerprint, DiscoveryInventory
 from daecore.config.schema import Config, FusionConfig, SourceConfig
 from daecore.filesystem_walk import physical_path

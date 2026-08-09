@@ -17,7 +17,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.admission import AdmissionReport, FileVerdict
+from daecore.admission.cascade import AdmissionReport, FileVerdict
 from daecore.auto_init.walker import ExcludedPath
 from daecore.cli import discover_commands, exit_codes
 from daecore.cli.discover_commands import cmd_discover

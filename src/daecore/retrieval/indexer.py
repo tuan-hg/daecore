@@ -1417,7 +1417,7 @@ def _reconcile_discovered_admission(
 ) -> Config:
     """Re-admit one discovery-owned path without enumerating its workspace."""
 
-    from daecore import admission
+    import daecore.admission.cascade as admission
 
     previous_report = getattr(config, "admission_report", None)
     previous_inventory = getattr(previous_report, "discovery_inventory", None)

@@ -472,7 +472,7 @@ def _apply_workspace_intake_plan(
                 return 1
             source_origin = 'toml'
         else:
-            from daecore.admission import classify_workspace
+            from daecore.admission.cascade import classify_workspace
 
             try:
                 indexable = bool(classify_workspace(plan.root, embed_fn=None).admitted)
@@ -629,7 +629,7 @@ def _run_absorb(opts: InstallOptions) -> int:
         # count — the full build re-runs the cascade with the embedder. When
         # nothing is admitted the workspace has no indexable content; skip without
         # error rather than registering an empty entry.
-        from daecore.admission import classify_workspace
+        from daecore.admission.cascade import classify_workspace
         try:
             report = classify_workspace(root, embed_fn=None)
             indexable = len(report.admitted) > 0

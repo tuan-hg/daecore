@@ -41,8 +41,7 @@ ROOT_LEAVES = {
 # justified by a live edge (the reverse check enforces it); the comment names
 # the load-bearing dependency, not every file.
 ALLOWED: dict[str, set[str]] = {
-    # Public API facade: `daecore.Daecore` wraps MemoryStore.
-    "(root):__init__": {"memory"},
+    # The root package exposes only lightweight version metadata.
     # Discovery walker + config schema feed classify_workspace/build_config_data.
     "admission": {"auto_init", "config"},
     "agentic": {"observability", "retrieval"},

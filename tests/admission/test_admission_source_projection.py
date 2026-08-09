@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from daecore.admission import AdmissionReport, FileVerdict, build_config_data
+from daecore.admission.cascade import AdmissionReport, FileVerdict, build_config_data
 
 
 def _report(*paths: str) -> AdmissionReport:

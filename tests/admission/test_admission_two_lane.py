@@ -32,7 +32,7 @@ from unittest import mock
 import numpy as np
 import pytest
 
-import daecore.admission as admission
+import daecore.admission.cascade as admission
 from daecore.config.loader import ConfigError, _parse_discovery
 from daecore.config.schema import Config, DiscoveryConfig, FusionConfig
 from tests.admission._support import _AbstainingStudent

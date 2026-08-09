@@ -707,10 +707,9 @@ def _compute_registry_signature(
     """
     import hashlib as _hashlib
 
-    from daecore import admission as _admission
+    import daecore.admission.ignore_policy as _ignore_policy
     from daecore.config.schema import _reranker_passage_geometry_identity
-    from daecore.retrieval.indexer import _resolve_workspace_config
-    from daecore.storage import SCHEMA_VERSION as _schema_version
+    from daecore.schema_versions import INDEX_SCHEMA_VERSION as _schema_version
 
     parts: list[str] = [
         registry.signature(),
@@ -744,9 +743,14 @@ def _compute_registry_signature(
                 if not root.is_dir():
                     sig = "MISSING"
                 else:
-                    _rules, ignore_sha256 = _admission.load_ignore_policy(root)
+                    _rules, ignore_sha256 = _ignore_policy.load_ignore_policy(root)
                     ignore_identity = ignore_sha256 or "ABSENT"
                     if (root / 'daecore.toml').exists():
+                        # Only a toml-present workspace needs the indexer to
+                        # resolve its effective configuration.
+                        from daecore.retrieval.indexer import (
+                            _resolve_workspace_config,
+                        )
                         # skip_discovery_lane=True: see the docstring above --
                         # this fold must not pay a full-repo discovery walk per
                         # toml-present workspace on every CLI call / daemon boot.
@@ -763,8 +767,8 @@ def _compute_registry_signature(
                         config_identity = "NOTOML"
                     sig = f"{config_identity}:IGNORE={ignore_identity}"
             except (
-                _admission.InvalidIgnoreFileError,
-                _admission.UnreadableIgnoreFileError,
+                _ignore_policy.InvalidIgnoreFileError,
+                _ignore_policy.UnreadableIgnoreFileError,
             ):
                 raise
             except Exception:  # noqa: BLE001

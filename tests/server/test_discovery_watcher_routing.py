@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from daecore import admission
+import daecore.admission.ignore_policy as admission
 from daecore.retrieval import indexer
 from daecore.retrieval.watch_specs import derive_watch_specs
 from daecore.server import watcher

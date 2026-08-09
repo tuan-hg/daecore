@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from daecore import admission
+import daecore.admission.cascade as admission
+import daecore.admission.ignore_policy as ignore_policy
 from daecore.retrieval import indexer, workspace_resolution
 from daecore.workspace.registry import WorkspaceEntry
 
@@ -22,8 +23,8 @@ def test_existing_unreadable_ignore_policy_is_not_treated_as_absent(
         return real_read_bytes(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_bytes", _read_bytes)
-    with pytest.raises(admission.UnreadableIgnoreFileError, match="could not read"):
-        admission.load_ignore_rules(tmp_path)
+    with pytest.raises(ignore_policy.UnreadableIgnoreFileError, match="could not read"):
+        ignore_policy.load_ignore_rules(tmp_path)
 
 
 def test_workspace_resolution_propagates_unreadable_ignore_policy(
@@ -43,10 +44,10 @@ def test_workspace_resolution_propagates_unreadable_ignore_policy(
     )
 
     def _denied(_root):
-        raise admission.UnreadableIgnoreFileError("denied")
+        raise ignore_policy.UnreadableIgnoreFileError("denied")
 
-    monkeypatch.setattr(admission, "load_ignore_policy", _denied)
-    with pytest.raises(admission.UnreadableIgnoreFileError, match="denied"):
+    monkeypatch.setattr(ignore_policy, "load_ignore_policy", _denied)
+    with pytest.raises(ignore_policy.UnreadableIgnoreFileError, match="denied"):
         indexer._resolve_workspace_config(entry, embedder_model="embedder")
 
 
@@ -85,5 +86,5 @@ def test_ignore_policy_directory_marks_discovery_snapshot_incomplete(tmp_path):
 def test_invalid_ignore_policy_aborts_before_admission(tmp_path):
     (tmp_path / ".daecoreignore").write_bytes(b"\xff")
 
-    with pytest.raises(admission.InvalidIgnoreFileError, match="valid UTF-8"):
+    with pytest.raises(ignore_policy.InvalidIgnoreFileError, match="valid UTF-8"):
         admission.classify_workspace(tmp_path, embed_fn=None)

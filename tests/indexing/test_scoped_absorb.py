@@ -297,7 +297,7 @@ class TestManifestWritten:
         # Build a minimal config for the toml-less workspace pointing at its docs
         toml_less_cfg = _lc(root_anchor / "daecore.toml", repo_root=root_toml_less)
         # Redirect sources path to the toml-less docs
-        from daecore.admission import classify_workspace
+        from daecore.admission.cascade import classify_workspace
 
         admission_report = classify_workspace(
             root_toml_less,

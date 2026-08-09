@@ -54,7 +54,7 @@ def _sources_from_admission_report(
 ) -> tuple:
     """Rebuild discovery-owned source rows from an admission receipt."""
 
-    from daecore import admission as _admission
+    import daecore.admission.cascade as _admission
     from daecore.config import loader as _loader
 
     data = _stamp_discovered_sources(
@@ -124,7 +124,8 @@ def _autodetect_workspace_config(
     no chunks rather than aborting the whole global build). A workspace that
     legitimately admits zero docs returns a Config with an empty source list.
     """
-    from daecore import admission as _admission
+    import daecore.admission.cascade as _admission
+    import daecore.admission.ignore_policy as _ignore_policy
     from daecore.config import loader as _loader
     from daecore.retrieval import indexer as _ix
 
@@ -243,8 +244,8 @@ def _autodetect_workspace_config(
         )
         return _ix._freeze_build_source_plan(resolved)
     except (
-        _admission.InvalidIgnoreFileError,
-        _admission.UnreadableIgnoreFileError,
+        _ignore_policy.InvalidIgnoreFileError,
+        _ignore_policy.UnreadableIgnoreFileError,
         _ix.DiscoveryInputsChangedError,
     ):
         # Ignore policy is an operator safety boundary. Publishing a partial
@@ -416,7 +417,7 @@ def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
 def _manifest_matches_current_ignore_policy(config: Config, root: Path) -> bool:
     """Allow manifest reuse only under the policy that selected its sources."""
 
-    from daecore import admission as _admission
+    import daecore.admission.ignore_policy as _admission
 
     inventory = config.discovery_inventory
     if inventory is None:
@@ -459,7 +460,7 @@ def _declared_lane_suppressed_by_ignore(
     import dataclasses
     import glob as _glob
 
-    from daecore import admission as _admission
+    import daecore.admission.ignore_policy as _admission
 
     root = cfg.repo_root
     if not rules:
@@ -538,7 +539,7 @@ def _discovery_lane_report(
     `admission.classify_workspace`), activating the persistent home cache
     instead of the ephemeral per-pass one.
     """
-    from daecore import admission as _admission
+    import daecore.admission.cascade as _admission
     from daecore.retrieval import indexer as _ix
 
     _model_holder: list = []
@@ -638,7 +639,8 @@ def _merge_discovery_lane(
     if skip_discovery_lane:
         return cfg
 
-    from daecore import admission as _admission
+    import daecore.admission.cascade as _admission
+    import daecore.admission.ignore_policy as _ignore_policy
     from daecore.config import loader as _loader
     from daecore.retrieval import indexer as _ix
 
@@ -646,7 +648,7 @@ def _merge_discovery_lane(
     # convenience. Read and apply it before the discovery-lane fail-open
     # boundary so a disabled cascade still honors it and an unreadable policy
     # cannot silently include declared files.
-    ignore_rules, ignore_sha256 = _admission.load_ignore_policy(cfg.repo_root)
+    ignore_rules, ignore_sha256 = _ignore_policy.load_ignore_policy(cfg.repo_root)
     cfg = _declared_lane_suppressed_by_ignore(cfg, ignore_rules)
     if not cfg.discovery.cascade:
         return cfg
@@ -772,8 +774,8 @@ def _merge_discovery_lane(
 
         return dataclasses.replace(cfg, sources=cfg.sources + tuple(deduped_sources))
     except (
-        _admission.InvalidIgnoreFileError,
-        _admission.UnreadableIgnoreFileError,
+        _ignore_policy.InvalidIgnoreFileError,
+        _ignore_policy.UnreadableIgnoreFileError,
         _ix.DiscoveryInputsChangedError,
     ):
         raise

@@ -1375,7 +1375,7 @@ def test_convention_discovery_exception_is_failure_not_empty_corpus(
         ),
     )
     monkeypatch.setattr(
-        'daecore.admission.classify_workspace',
+        'daecore.admission.cascade.classify_workspace',
         lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError('discovery unavailable')),
     )
     opts = InstallReadinessTests._opts(tmp_path)

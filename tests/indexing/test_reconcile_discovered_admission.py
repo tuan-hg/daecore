@@ -10,7 +10,8 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore import admission, storage
+import daecore.admission.cascade as admission
+from daecore import storage
 from daecore.config import load_config
 from daecore.retrieval import indexer
 from daecore.retrieval.build import pipeline as pipeline_mod

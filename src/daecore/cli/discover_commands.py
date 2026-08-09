@@ -34,7 +34,7 @@ import sys
 from pathlib import Path
 
 from daecore import storage, term
-from daecore.admission import classify_workspace
+from daecore.admission.cascade import classify_workspace
 from daecore.cli import data, exit_codes
 from daecore.cli.common import _load_config
 

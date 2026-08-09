@@ -587,7 +587,7 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
             )
         source_origin = 'toml'
     else:
-        from daecore.admission import classify_workspace
+        from daecore.admission.cascade import classify_workspace
 
         try:
             report = classify_workspace(root, embed_fn=None)

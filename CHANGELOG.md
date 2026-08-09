@@ -11,6 +11,17 @@ Notable changes to Daecore are recorded here. The format follows
   names `daecore enable` as the recovery action. Transient reconnect failures
   still advise a retry, so agents no longer loop against an intentional fence.
 
+- **Fixed: config loading no longer imports the indexer and admission model
+  stack on every command (2026-08-08).** Registry fingerprinting needs only
+  the index schema version and one ignore-policy hash per workspace. Those
+  values now come from lightweight owner modules; the indexer is imported only
+  for a workspace that actually declares `daecore.toml`. Toml-less registry
+  folds no longer load sqlite-vec, numpy, the prototype scorer, or the admission
+  cascade. Callers import the owning admission modules directly; the package
+  root carries no compatibility export map. The fingerprint value is unchanged,
+  so stored config remains valid. The unused package-root `Daecore` alias is
+  also removed; programmatic store users import `MemoryStore` from its owner.
+
 - **Added: per-workspace disable and enable (2026-08-07).** `daecore disable
   <workspace>` marks one registered workspace unavailable in the registry:
   recall selection, watcher routing, `refresh --all`, the install/update

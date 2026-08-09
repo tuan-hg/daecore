@@ -381,7 +381,7 @@ def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
     if rel_path == ".daecoreignore":
         return "refresh-required"
 
-    from daecore import admission
+    import daecore.admission.ignore_policy as admission
 
     try:
         ignore_rules = admission.load_ignore_rules(Path(config.repo_root))
@@ -414,7 +414,7 @@ def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
 def _corpus_event_is_ignored(config: Config, abs_path: Path) -> bool:
     """Distinguish an ignored deleted path from the legacy delete fallback."""
 
-    from daecore import admission
+    import daecore.admission.ignore_policy as admission
 
     try:
         rel_path = logical_relative_path(abs_path, config.repo_root)

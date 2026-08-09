@@ -66,8 +66,8 @@ class AdmissionLoaderTuiTests(unittest.TestCase):
         return (returned_cfg, captured_stderr, classify_mock)."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            with mock.patch('daecore.admission.classify_workspace') as classify, \
-                 mock.patch('daecore.admission.build_config_data', return_value={}), \
+            with mock.patch('daecore.admission.cascade.classify_workspace') as classify, \
+                 mock.patch('daecore.admission.cascade.build_config_data', return_value={}), \
                  mock.patch(
                      'daecore.config.loader._build_config',
                      return_value=_FakeCfg(repo_root=root),
@@ -98,8 +98,8 @@ class AdmissionLoaderTuiTests(unittest.TestCase):
         # global build (the per-workspace chunk line uses the same name).
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            with mock.patch('daecore.admission.classify_workspace', return_value=_report()), \
-                 mock.patch('daecore.admission.build_config_data', return_value={}), \
+            with mock.patch('daecore.admission.cascade.classify_workspace', return_value=_report()), \
+                 mock.patch('daecore.admission.cascade.build_config_data', return_value={}), \
                  mock.patch(
                      'daecore.config.loader._build_config',
                      return_value=_FakeCfg(repo_root=root),

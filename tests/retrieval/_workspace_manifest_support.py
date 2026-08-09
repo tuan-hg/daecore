@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from daecore import storage
-from daecore.admission import AdmissionReport
+from daecore.admission.cascade import AdmissionReport
 from daecore.auto_init.walker import DiscoveryInventory
 from daecore.retrieval import indexer
 

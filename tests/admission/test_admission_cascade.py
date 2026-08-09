@@ -39,11 +39,10 @@ import pytest
 from daecore.admission.cascade import (
     AdmissionReport,
     FileVerdict,
-    _compile_ignore,
-    _is_ignored,
     build_config_data,
     classify_workspace,
 )
+from daecore.admission.ignore_policy import _compile_ignore, _is_ignored
 from tests.admission._support import (
     _JUNK,
     _KNOW,

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from daecore import storage
-from daecore.admission import AdmissionReport, FileVerdict
+from daecore.admission.cascade import AdmissionReport, FileVerdict
 from daecore.auto_init.walker import (
     CandidateFingerprint,
     DiscoveryContentSnapshotStore,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from unittest import mock
 
-from daecore import admission
+import daecore.admission.cascade as admission
 from daecore.auto_init.walker import consider_discovery_file
 
 

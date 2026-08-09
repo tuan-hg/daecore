@@ -8,7 +8,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 17
+from daecore.schema_versions import INDEX_SCHEMA_VERSION as SCHEMA_VERSION
+
 PROJECTION_IDENTITY_SCHEMA = "stable-projection-identity.v1"
 PROJECTION_VERSION = "corpus-projection.v1"
 INGESTION_REPORT_SCHEMA = "ingestion-report.v1"
