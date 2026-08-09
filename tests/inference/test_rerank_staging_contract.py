@@ -17,6 +17,27 @@ def _write_bundle_files(destination: Path, spec) -> None:
         (destination / filename).write_text("existing", encoding="utf-8")
 
 
+def test_cpu_fallback_policy_changes_the_serving_identity() -> None:
+    strict = reranker.RerankBundleSpec(
+        bundle_id="daecore/test-rr",
+        hf_repo="org/test-rr",
+        onnx_file="onnx/model.onnx",
+        revision="0123abcd",
+        required_provider="DmlExecutionProvider",
+        include_cpu_control_provider=False,
+    )
+    explicit_fallback = dataclasses.replace(
+        strict, include_cpu_control_provider=True,
+    )
+
+    strict_identity = strict.serving_identity()
+    fallback_identity = explicit_fallback.serving_identity()
+
+    assert strict_identity["include_cpu_control_provider"] is False
+    assert fallback_identity["include_cpu_control_provider"] is True
+    assert strict_identity["sha256"] != fallback_identity["sha256"]
+
+
 def test_current_sentinel_rechecks_the_current_bundle_bytes(
     tmp_path: Path,
     monkeypatch,
@@ -151,6 +172,7 @@ def test_make_reranker_stamps_contract_and_realization_identity(
     tmp_path: Path, monkeypatch,
 ) -> None:
     runtime = mock.Mock()
+    runtime.__version__ = "1.24.4"
     monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
 
     class _Session:
@@ -165,8 +187,8 @@ def test_make_reranker_stamps_contract_and_realization_identity(
     monkeypatch.setattr(reranker, "LoraOnnxReranker", _FakeReranker)
     monkeypatch.setattr(
         reranker,
-        "_ensure_bundle_staged",
-        lambda _model_id, _destination: tmp_path,
+        "_stage_rerank_bundle",
+        lambda _spec, _destination: tmp_path,
     )
 
     result = reranker.make_reranker(

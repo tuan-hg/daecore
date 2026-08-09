@@ -20,7 +20,6 @@ if str(SRC) not in sys.path:
 
 from daecore.inference.providers import (  # noqa: E402
     _detect_best_providers,
-    _detect_best_rerank_providers,
     _embedder_providers,
     query_path_providers,
     rerank_providers,
@@ -37,7 +36,7 @@ class RerankProvidersTests(unittest.TestCase):
         ]
         with mock.patch.dict(sys.modules, {"onnxruntime": runtime}):
             self.assertEqual(
-                _detect_best_rerank_providers(),
+                _detect_best_providers(),
                 ["CUDAExecutionProvider", "CPUExecutionProvider"],
             )
 

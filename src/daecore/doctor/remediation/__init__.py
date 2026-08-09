@@ -62,7 +62,6 @@ from daecore.doctor.remediation.models import (  # noqa: F401
 )
 from daecore.doctor.remediation.runtime import (  # noqa: F401
     _apply_gpu_runtime_plan,
-    _remediate_gpu_runtime,
     _remediate_repair_runtime_current,
 )
 from daecore.doctor.remediation.setup_drift import (  # noqa: F401
@@ -229,11 +228,11 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     ),
     'gpu': RemediationEntry(
         tier=SafetyTier.PROMPT,
-        fn=_remediate_gpu_runtime,
+        fn=None,
         description=(
-            'Install the recommended GPU ONNX Runtime for this machine, '
-            'replacing the current runtime package (CPU, or DirectML on '
-            'NVIDIA hardware where the reranker needs CUDA).'
+            'Switch to the recommended GPU ONNX Runtime by promoting a fresh '
+            'runtime (`daecore update --accelerator`); installs side-by-side, '
+            'verifies the provider, and restarts the daemon.'
         ),
     ),
     'index': RemediationEntry(
@@ -623,13 +622,11 @@ def resolve_remediation(
     entry = classify(check_name)
     if status == 'OK' or entry.tier in {SafetyTier.UNFIXABLE, SafetyTier.INTERACTIVE}:
         return ResolvedRemediation(check_name, status, entry, entry.fn)
-    if entry.fn is None:
+    if entry.fn is None and check_name != 'gpu':
         return ResolvedRemediation(check_name, status, entry, None)
     if check_name == 'gpu':
         try:
             accelerator_status = detect_accelerator_status()
-            # The chooser owns the whole policy, including the NVIDIA-with-DML
-            # case — a second providers gate here would re-mask the CUDA offer.
             runtime_plan = choose_runtime_install(accelerator_status)
         except Exception as exc:  # noqa: BLE001 - planning fails closed
             return ResolvedRemediation(
@@ -765,11 +762,6 @@ def apply_resolved_remediation(
                 'sidecar `.new` written. Resolve by hand, then re-run.'
             ),
         )
-    if plan.fn is None:
-        return RemediationOutcome(
-            status='skipped',
-            detail=f'no remediation registered for {plan.check_name!r}',
-        )
     if plan.entry.tier == SafetyTier.PROMPT and not ctx.yes:
         return RemediationOutcome(
             status='prompt-required',
@@ -777,10 +769,6 @@ def apply_resolved_remediation(
         )
     if plan.kind == 'gpu':
         accelerator_status, runtime_plan = plan.payload
-        # A non-None plan applies even when an accelerated provider is already
-        # loaded: the chooser owns the whole policy, and on NVIDIA hardware it
-        # deliberately offers CUDA over a working DirectML runtime. Gating on
-        # providers here would re-mask that offer at the apply boundary.
         if runtime_plan is None:
             if accelerator_status.accelerated_providers:
                 return RemediationOutcome(
@@ -798,6 +786,11 @@ def apply_resolved_remediation(
             ctx,
             runtime_plan,
             status=accelerator_status,
+        )
+    if plan.fn is None:
+        return RemediationOutcome(
+            status='skipped',
+            detail=f'no remediation registered for {plan.check_name!r}',
         )
     if plan.kind == 'daemon-pidfile':
         return _apply_daemon_pidfile_plan(ctx, plan.payload)

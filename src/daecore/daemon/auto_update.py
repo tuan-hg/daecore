@@ -325,12 +325,20 @@ def install_side_by_side(
     *,
     target_version: str,
     runtime_root: Path | None = None,
+    requirement_version: str | None = None,
     create_venv: Callable[[Path], None] | None = None,
     pip_install: Callable[[Path, str], None] | None = None,
     pre_activate: Callable[[Path], None] | None = None,
     flip_current_symlink: Callable[[Path, Path], None] | None = None,
 ) -> InstallOutcome:
     """Provision a side-by-side venv and flip the ``current`` symlink.
+
+    ``target_version`` names the runtime DIRECTORY; ``requirement_version``
+    is what pip is asked to resolve, defaulting to the same string. They
+    diverge for an accelerator flavor: the directory must be distinct per
+    flavor (``daecore-1.2.3+cuda``), while the flavor is applied by a
+    separate provider install afterwards and is not part of any published
+    requirement — asking pip for ``daecore==1.2.3+cuda`` can only fail.
 
     The callables (``create_venv``, ``pip_install``, ``pre_activate``,
     ``flip_current_symlink``) carry the production defaults but exist
@@ -393,9 +401,12 @@ def install_side_by_side(
 
     create_fn = create_venv if create_venv is not None else _default_create_venv
     pip_fn = pip_install if pip_install is not None else _default_pip_install
+    requirement = (
+        requirement_version if requirement_version is not None else target_version
+    )
     try:
         create_fn(target_dir)
-        pip_fn(target_dir, target_version)
+        pip_fn(target_dir, requirement)
     except Exception as exc:  # noqa: BLE001
         # Best-effort cleanup: failed install must leave no half-built dir.
         _safe_remove_tree(target_dir)
@@ -440,6 +451,24 @@ def _pre_activation_error(
             operation='error',
         )
     return None
+
+
+def _background_prepare_candidate(candidate: Path) -> None:
+    """Preserve and prove the running provider, then validate the candidate."""
+    from daecore.inference.accelerator import (
+        detect_runtime_mode,
+        ensure_runtime_provider,
+        runtime_install_plan,
+    )
+
+    sub = 'Scripts' if sys.platform == 'win32' else 'bin'
+    python_name = 'python.exe' if sys.platform == 'win32' else 'python'
+    plan = runtime_install_plan(detect_runtime_mode(sys.executable))
+    ensure_runtime_provider(
+        plan,
+        python_executable=str(candidate / sub / python_name),
+    )
+    validate_runtime_candidate(candidate)
 
 
 def validate_runtime_candidate(venv_dir: Path) -> None:
@@ -710,7 +739,7 @@ def run_auto_update_check(
         if install is None:
             outcome = install_side_by_side(
                 target_version=latest,
-                pre_activate=validate_runtime_candidate,
+                pre_activate=_background_prepare_candidate,
             )
         else:
             outcome = install(target_version=latest)

@@ -110,26 +110,27 @@ baseline; configure and evaluate a multilingual model before relying on it.
 
 ONNX Runtime CPU, DirectML, and CUDA wheels share the same import
 namespace. `fastembed` declares a dependency on the CPU package name, so
-Daecore keeps the base install CPU-safe. The default reranker requires NVIDIA
-CUDA; without it, search stays available and preserves the fused ranking with
-a warning. DirectML can still accelerate indexing on supported Windows GPUs.
-`daecore install --host detected --yes` selects the supported runtime before
-refresh starts; `doctor --fix --yes` applies the same remediation later.
+Daecore keeps the base install CPU-safe. The registered reranker has two fixed
+GPU realizations: FP16 on CUDA and correctness-checked FP32 on DirectML. CUDA
+is provider-only. DirectML explicitly adds CPU for the fixed graph's required
+shape/control nodes while DirectML owns the substantive compute. A sustained
+slow DirectML full-window path warns once but stays active. `daecore install
+--host detected --yes` selects a supported runtime when none is working;
+`doctor --fix --yes` applies the same repair later without replacing a healthy
+DirectML or CUDA provider.
 
 ```bash
 pipx upgrade --install daecore
 daecore update
-daecore install --host detected --yes  # installs the detected provider runtime
+
+# Choose one only when intentionally changing providers:
+daecore update --accelerator dml   # Windows DirectML
+daecore update --accelerator cuda  # NVIDIA CUDA
 ```
 
-Manual equivalent:
-
-```bash
-python -m pip uninstall -y onnxruntime-directml onnxruntime-gpu
-python -m pip install onnxruntime
-python -m pip install "onnxruntime-gpu[cuda,cudnn]==1.24.4"  # NVIDIA + default reranker
-# Windows AMD/Intel indexing only: use onnxruntime-directml for the final command.
-```
+Bare `daecore update` preserves the provider the active runtime actually
+serves. The explicit accelerator commands build a fresh candidate, execute a
+provider smoke graph in a fresh process, and switch only after it passes.
 
 </details>
 

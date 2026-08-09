@@ -88,6 +88,18 @@ def test_sqlcipher_extra_is_retired() -> None:
     assert 'sqlcipher' not in extras
 
 
+def test_gpu_runtime_extras_are_retired() -> None:
+    """GPU runtimes install only through the verified promotion path.
+
+    A package extra lets pip place overlapping ONNX Runtime distributions in
+    an undefined order and cannot prove the provider before activation.
+    """
+    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+
+    extras = data['project'].get('optional-dependencies', {})
+    assert {'gpu-directml', 'gpu-cuda'}.isdisjoint(extras)
+
+
 def test_canonical_source_paths_json_is_included_in_wheel_artifacts() -> None:
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 

@@ -12,7 +12,6 @@ from __future__ import annotations
 import contextlib
 import io
 import os
-import sys
 import tempfile
 import unittest
 from argparse import Namespace
@@ -22,29 +21,9 @@ from unittest import mock
 import pytest
 
 from daecore.cli import update_commands as up
-from daecore.daemon import runtime
+from daecore.daemon import auto_update, runtime
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
-
-# The shape harness lives under tests/term/; make the `tests` package importable
-# from this (package-less) tests/cli module so glyph assertions ride the shared
-# status-token canon instead of raw styling bytes (mirrors test_restart_command.py).
-_ROOT = Path(__file__).resolve().parents[2]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
-from tests.term.shape import shape  # noqa: E402
-
-
-def _statuses_for(shaped: list[str], label: str) -> set[str]:
-    """Status tokens (OK/FAIL/…) shape() assigned to ``label``'s step line(s).
-    Mirrors tests/cli/test_restart_command.py's `_statuses_for` idiom."""
-    tokens = set()
-    for line in shaped:
-        head, _, rest = line.partition(' ')
-        if rest.startswith(label):
-            tokens.add(head)
-    return tokens
-
 
 def _fake_create_venv(target_dir: Path) -> None:
     """Stand-in for `auto_update._default_create_venv`: no real venv, just a
@@ -97,6 +76,9 @@ class _Harness:
             'USERPROFILE': str(tmp / 'user-home'),
             **lifecycle_env,
         }, clear=False))
+        expected_runtime_root = self.home / 'runtime'
+        assert auto_update.default_runtime_root().resolve() == expected_runtime_root.resolve()
+        assert not expected_runtime_root.exists()
 
         self.source_hash = 'abcd1234ef'
         self.calls: list[list[str]] = []
@@ -118,8 +100,12 @@ class _Harness:
             side_effect=_fake_create_venv))
         self._stack.enter_context(mock.patch.object(up, '_run', side_effect=_record_run))
         self._stack.enter_context(mock.patch.object(up, '_stop_daemon', return_value=True))
-        self._stack.enter_context(mock.patch.object(
-            up, '_accelerated_gpu_package', return_value=None))
+        self._stack.enter_context(mock.patch(
+            'daecore.inference.accelerator.detect_runtime_mode',
+            return_value='cpu'))
+        self._stack.enter_context(mock.patch(
+            'daecore.inference.accelerator.verify_runtime_provider',
+            return_value=(True, '')))
         self._stack.enter_context(mock.patch(
             'daecore.daemon.auto_update.validate_runtime_candidate',
         ))
@@ -294,7 +280,8 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
         """Regression (adversarial review): `daecore update --full` on the ACTIVE
         version must NOT delete the live `current` dir (which would open a
         BROKEN window before rebuild). The pre-removal is skipped when the
-        target dir resolves to the active runtime.
+        target dir resolves to the active runtime. The rebuild must land in a
+        fresh sibling and flip only after that candidate passes.
 
         Deterministic guard via a sentinel file: pre-fix, `--full`'s
         `_safe_remove_tree(existing)` deletes the live dir (and the sentinel),
@@ -310,45 +297,37 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             rc = h.update(full=True)
             self.assertEqual(rc, 0)
             self.assertTrue(first.exists())
-            self.assertEqual(runtime.current_target(), first)
+            self.assertNotEqual(runtime.current_target(), first)
             self.assertTrue(
                 sentinel.exists(),
                 'the live runtime dir was deleted by --full (F2 regression)')
 
     def test_failed_gpu_restore_renders_fail_not_a_false_ok(self):
-        # Finding-2 regression (a `daecore doctor`-class regression carried
-        # from an earlier review): a failed GPU-flavor restore must render
-        # FAIL, not a false OK via `_Task.__exit__`'s idempotent stop. The
-        # code already calls `step.stop('fail', ...)` explicitly on a nonzero
-        # restore exit, so this is a green guard proving the regression stays
-        # fixed, not a bug hunt.
         with _Harness() as h:
-            probe_values = iter(['onnxruntime-directml', None])
+            before = runtime.current_target()
 
             def _rc_for(cmd):
-                if cmd[-2:] == ['install', 'onnxruntime-directml']:
+                if cmd[-2:] == ['install', 'onnxruntime-directml==1.24.4']:
                     return 1
                 return 0
             h.run_rc_for = _rc_for
 
             buf = io.StringIO()
-            with mock.patch.object(
-                up, '_accelerated_gpu_package',
-                side_effect=lambda _python: next(probe_values),
+            with mock.patch(
+                'daecore.inference.accelerator.detect_runtime_mode',
+                return_value='dml',
+            ), mock.patch(
+                'daecore.inference.accelerator.verify_runtime_provider',
+                return_value=(False, 'CPU only'),
             ), contextlib.redirect_stdout(buf):
                 rc = h.update()
 
-            # The overall update still completes: GPU-flavor restoration is
-            # best-effort, but it must remain a visible warning rather than a
-            # false success claim.
-            self.assertEqual(rc, 0)
-            statuses = _statuses_for(
-                shape(buf.getvalue()),
-                'onnxruntime-directml restore deferred',
-            )
-            self.assertIn('WARN', statuses)
-            self.assertNotIn('OK', statuses)
-            self.assertNotIn('FAIL', statuses)
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(runtime.current_target(), before)
+            self.assertTrue(any(
+                cmd[-2:] == ['install', 'onnxruntime-directml==1.24.4']
+                for cmd in h.calls
+            ))
 
 
 if __name__ == '__main__':

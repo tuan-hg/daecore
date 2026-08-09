@@ -219,9 +219,16 @@ def _wire_versioning_verbs(sub):
     )
     update_p.add_argument(
         '--full', action='store_true', dest='full',
-        help='Force-reinstall every dependency (the old slow path). The default '
-             'is an incremental install that reinstalls only daecore and lets '
-             'pip/uv skip unchanged dependencies',
+        help='Rebuild the runtime even when the code is already current, '
+             'replacing an existing non-active target of the same version. '
+             'Every update builds a fresh side-by-side venv either way.',
+    )
+    update_p.add_argument(
+        '--accelerator', choices=('cuda', 'dml', 'cpu'),
+        help='Switch the runtime\'s ONNX accelerator: builds a fresh runtime '
+             'with the named flavor, verifies the provider actually serves, '
+             'and flips atomically. Without this flag the current flavor '
+             'carries over. cuda and dml both serve the registered reranker.',
     )
     update_p.add_argument(
         '--no-restart', action='store_true', dest='no_restart',

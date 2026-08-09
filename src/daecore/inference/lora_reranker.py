@@ -17,8 +17,9 @@ bundles retain the conservative 512-token pair-wide behavior.
 # This path serves ONNX cross-encoders torch-free, and it is the DEFAULT
 # reranker path: ``storage.DEFAULT_RERANKER_MODEL = daecore/gte-reranker-modernbert``
 # ships active, staged on first use from a pinned, checksum-verified HF revision
-# (``RERANK_BUNDLE_SPECS``). The registered default uses an exact FP16 artifact
-# on CUDA; when CUDA cannot be realized the searcher serves fusion order. The same
+# (``RERANK_BUNDLE_SPECS``). The registered default has release-fixed CUDA
+# FP16 and DirectML FP32 realizations. When neither provider is available the
+# searcher serves fusion order. The same
 # path also backs private LoRA bundles (bring-your-own via
 # ``DAECORE_LORA_RERANKER_DIR`` or any ``daecore/<name>`` id). Adaptive
 # GPU-to-CPU routing remains available for unregistered/custom rerankers; the
@@ -30,7 +31,6 @@ from __future__ import annotations
 # Default location of the exported reranker ONNX bundle. Same resolution
 # rules as lora_embedder.DEFAULT_ONNX_DIR: env override first, then the
 # runtime model dir, then the source checkout's `<repo_root>/models/`.
-import contextlib as _contextlib
 import hashlib as _hashlib
 import json as _json
 import os as _os
@@ -39,11 +39,15 @@ import sys as _sys
 import threading as _threading
 import time as _time
 from dataclasses import dataclass
+from dataclasses import replace as _dc_replace
 from pathlib import Path
 
 from daecore import envconf
 from daecore.inference._locked_session import LockedSession
-from daecore.inference.accelerator import CUDA_RUNTIME_REQUIREMENT
+from daecore.inference.accelerator import (
+    CUDA_RUNTIME_REQUIREMENT,
+    DML_RUNTIME_REQUIREMENT,
+)
 from daecore.inference.sequence_budget import (
     MODERNBERT_CONTENT_TOKENIZER_SHA256,
     MODERNBERT_PAIR_TEMPLATE_SHA256,
@@ -58,6 +62,10 @@ from daecore.inference.sequence_budget import (
 )
 from daecore.observability import profile_io as _profile_io
 from daecore.paths import models_home
+
+_DML_LATENCY_WINDOW = 50
+_DML_LATENCY_LIMIT_SECONDS = 3.0
+_DML_SLOW_STREAK_TO_WARN = 3
 
 
 def _emit_init(stage: str, dt_ms: float | None = None) -> None:
@@ -132,6 +140,7 @@ class LoraOnnxReranker:
         expected_content_tokenizer_sha256: str | None = None,
         weights_name: str | None = None,
         required_provider: str | None = None,
+        include_cpu_control_provider: bool = False,
         batch_size: int = 16,
         length_sort: bool = False,
     ):
@@ -169,6 +178,10 @@ class LoraOnnxReranker:
         self.sequence_profile = sequence_profile
         self.batch_size = int(batch_size)
         self.length_sort = bool(length_sort)
+        self.required_provider = required_provider
+        self.include_cpu_control_provider = bool(include_cpu_control_provider)
+        self._slow_full_window_streak = 0
+        self._slow_warning_emitted = False
         if expected_content_tokenizer_sha256 is not None:
             observed = content_tokenizer_fingerprint(tokenizer_json)
             if observed != expected_content_tokenizer_sha256:
@@ -217,19 +230,37 @@ class LoraOnnxReranker:
         self.weights_path = str(weights_path)
         t = _time.perf_counter()
         from daecore.inference.providers import resident_session_options
-        self.session = LockedSession(ort.InferenceSession(
-            self.weights_path,
-            sess_options=resident_session_options(),
-            providers=requested_providers,
-        ))
-        _emit_init('lora.session_create', (_time.perf_counter() - t) * 1000)
+        session_options = resident_session_options()
         if required_provider is not None:
-            realized = list(self.session.get_providers())
-            if required_provider not in realized:
-                raise RerankerProviderUnavailable(
-                    f"{required_provider} was requested but the ONNX session "
-                    f"fell back to {realized}; the registered reranker will be skipped"
+            requested_providers = [required_provider]
+            if include_cpu_control_provider:
+                if 'CPUExecutionProvider' not in list(providers or []):
+                    raise RerankerProviderUnavailable(
+                        'the registered provider chain requires CPUExecutionProvider'
+                    )
+                requested_providers.append('CPUExecutionProvider')
+            else:
+                session_options.add_session_config_entry(
+                    'session.disable_cpu_ep_fallback', '1',
                 )
+        if required_provider == 'DmlExecutionProvider':
+            session_options.enable_mem_pattern = False
+            session_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        try:
+            session = ort.InferenceSession(
+                self.weights_path,
+                sess_options=session_options,
+                providers=requested_providers,
+            )
+        except Exception as exc:
+            if required_provider is None:
+                raise
+            raise RerankerProviderUnavailable(
+                f"{required_provider} could not create the registered "
+                f"reranker session: {exc}"
+            ) from exc
+        self.session = LockedSession(session)
+        _emit_init('lora.session_create', (_time.perf_counter() - t) * 1000)
         self.input_names = {i.name for i in self.session.get_inputs()}
         self.max_length = (
             sequence_profile.pair_total_tokens
@@ -310,7 +341,16 @@ class LoraOnnxReranker:
                 [e.type_ids for e in encodings], dtype=np.int64,
             )
         outputs = self.session.run(None, feeds)
-        logits = outputs[0].squeeze(-1)
+        try:
+            logits = np.asarray(outputs[0])
+        except IndexError as exc:
+            raise RuntimeError("reranker returned the wrong score count") from exc
+        if logits.ndim == 2 and logits.shape[1] == 1:
+            logits = logits[:, 0]
+        if logits.ndim != 1 or logits.shape[0] != len(encodings):
+            raise RuntimeError("reranker returned the wrong score count")
+        if not np.isfinite(logits).all():
+            raise RuntimeError("reranker returned non-finite scores")
         return [float(score) for score in logits]
 
     def warmup_inputs(self, batch_size: int | None = None) -> tuple[str, list[str]]:
@@ -350,6 +390,12 @@ class LoraOnnxReranker:
         batch_size = self.batch_size if batch_size is None else int(batch_size)
         if batch_size < 1:
             raise ValueError('reranker batch size must be positive')
+        track_dml_latency = (
+            self.required_provider == 'DmlExecutionProvider'
+            and len(passages) == _DML_LATENCY_WINDOW
+            and not self._slow_warning_emitted
+        )
+        started_at = _time.perf_counter() if track_dml_latency else 0.0
 
         if self.sequence_profile is not None and self.length_sort:
             query_encoding = self._encode_query(query)
@@ -363,14 +409,30 @@ class LoraOnnxReranker:
                 batch = indexed[i:i + batch_size]
                 encodings = self._pad_encodings([item[1] for item in batch])
                 scores = self._score_encodings(encodings)
-                if len(scores) != len(batch):
-                    raise RuntimeError('reranker returned the wrong score count')
                 for (original_index, _encoding), score in zip(
                     batch, scores, strict=True,
                 ):
                     restored[original_index] = score
             if any(score is None for score in restored):
                 raise RuntimeError('reranker failed to restore every score')
+            if track_dml_latency:
+                elapsed = _time.perf_counter() - started_at
+                if elapsed > _DML_LATENCY_LIMIT_SECONDS:
+                    self._slow_full_window_streak += 1
+                else:
+                    self._slow_full_window_streak = 0
+                if self._slow_full_window_streak >= _DML_SLOW_STREAK_TO_WARN:
+                    print(
+                        'daecore: DirectML reranking is consistently slow '
+                        f'(more than {_DML_LATENCY_LIMIT_SECONDS:.1f}s for '
+                        f'{_DML_SLOW_STREAK_TO_WARN} consecutive '
+                        f'{_DML_LATENCY_WINDOW}-candidate calls). DirectML '
+                        'remains active; on NVIDIA hardware, switch with '
+                        '`daecore update --accelerator cuda` if lower latency '
+                        'is required.',
+                        file=_sys.stderr,
+                    )
+                    self._slow_warning_emitted = True
             for score in restored:
                 yield float(score)
             return
@@ -578,10 +640,11 @@ class RerankBundleSpec:
     artifact_sha256: str | None = None
     precision: str | None = None
     required_provider: str | None = None
+    include_cpu_control_provider: bool = False
     runtime_requirement: str | None = None
     batch_size: int = 16
     length_sort: bool = False
-    execution_mode: str = "in-process"
+    serving_realizations: tuple[RerankBundleSpec, ...] = ()
 
     @property
     def local_onnx_file(self) -> str:
@@ -589,10 +652,10 @@ class RerankBundleSpec:
 
     def serving_identity(self) -> dict[str, object]:
         return _identity_with_sha256({
-            "schema": "daecore.rerank-serving-realization.v1",
+            "schema": "daecore.rerank-serving-realization.v2",
             "artifact_sha256": self.artifact_sha256,
+            "include_cpu_control_provider": self.include_cpu_control_provider,
             "batch_size": self.batch_size,
-            "execution_mode": self.execution_mode,
             "length_sort": self.length_sort,
             "onnx_file": self.onnx_file,
             "precision": self.precision,
@@ -632,28 +695,47 @@ class RerankBundleSpec:
 # Reranker bundles daecore stages on first use (download-on-demand keeps the
 # wheel small). A `daecore/<name>` id NOT listed here must be supplied on disk
 # (e.g. a private LoRA bundle via DAECORE_LORA_RERANKER_DIR). The default
-# off-the-shelf cross-encoder is served FP16 + torch-free through the same
+# off-the-shelf cross-encoder is served torch-free through the same
 # LoraOnnxReranker path the LoRA bundles use.
 #
-RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
-    "daecore/gte-reranker-modernbert": RerankBundleSpec(
-        bundle_id="daecore/gte-reranker-modernbert",
-        hf_repo="Alibaba-NLP/gte-reranker-modernbert-base",
-        onnx_file="onnx/model_fp16.onnx",
-        revision="f7481e6055501a30fb19d090657df9ec1f79ab2c",
-        max_seq_len=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
-        sequence_profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
-        content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
-        pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
-        artifact_sha256=(
-            "18acede2913b05211687cfd627d8b3d85bbb91ad36b44252263322760eb68d7b"
-        ),
-        precision="fp16",
-        required_provider="CUDAExecutionProvider",
-        runtime_requirement=CUDA_RUNTIME_REQUIREMENT,
-        batch_size=4,
-        length_sort=True,
+_GTE_RERANKER_CUDA = RerankBundleSpec(
+    bundle_id="daecore/gte-reranker-modernbert",
+    hf_repo="Alibaba-NLP/gte-reranker-modernbert-base",
+    onnx_file="onnx/model_fp16.onnx",
+    revision="f7481e6055501a30fb19d090657df9ec1f79ab2c",
+    max_seq_len=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
+    sequence_profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
+    content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
+    pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
+    artifact_sha256=(
+        "18acede2913b05211687cfd627d8b3d85bbb91ad36b44252263322760eb68d7b"
     ),
+    precision="fp16",
+    required_provider="CUDAExecutionProvider",
+    runtime_requirement=CUDA_RUNTIME_REQUIREMENT,
+    batch_size=4,
+    length_sort=True,
+)
+
+_GTE_RERANKER_DIRECTML = _dc_replace(
+    _GTE_RERANKER_CUDA,
+    onnx_file="onnx/model.onnx",
+    artifact_sha256=(
+        "c6d3226502addbcd4d2cf273802957ebf8a2a6bf94037dcb9b1d95bfc01e5d93"
+    ),
+    precision="fp32",
+    required_provider="DmlExecutionProvider",
+    include_cpu_control_provider=True,
+    runtime_requirement=DML_RUNTIME_REQUIREMENT,
+    batch_size=8,
+)
+_GTE_RERANKER_CUDA = _dc_replace(
+    _GTE_RERANKER_CUDA,
+    serving_realizations=(_GTE_RERANKER_DIRECTML,),
+)
+
+RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
+    "daecore/gte-reranker-modernbert": _GTE_RERANKER_CUDA,
 }
 
 _RERANK_STAGE_SENTINEL = ".staged-ok"
@@ -1092,14 +1174,93 @@ def _stage_rerank_bundle(spec: RerankBundleSpec, dest: Path) -> Path:
     return dest
 
 
-def _ensure_bundle_staged(model_id: str, onnx_dir: Path) -> Path:
-    """Stage a known `daecore/` reranker bundle on first use. An unknown bundle
-    id passes through unchanged — `LoraOnnxReranker` errors clearly if the dir
-    is absent, preserving the bring-your-own-bundle contract."""
-    spec = RERANK_BUNDLE_SPECS.get(model_id)
-    if spec is None:
-        return Path(onnx_dir)
-    return _stage_rerank_bundle(spec, Path(onnx_dir))
+def _select_serving_realization(
+    primary: RerankBundleSpec,
+    providers,
+) -> RerankBundleSpec:
+    """Select one release-fixed realization for the requested provider."""
+
+    requested = list(providers or [])
+    if primary.required_provider is None or primary.required_provider in requested:
+        return primary
+    for realization in primary.serving_realizations:
+        if realization.required_provider in requested:
+            return realization
+    raise RerankerProviderUnavailable(
+        f"{primary.required_provider} is unavailable; the registered "
+        "reranker will be skipped"
+    )
+
+
+def _construct_registered(
+    model_id: str,
+    spec: RerankBundleSpec,
+    providers,
+) -> LoraOnnxReranker:
+    """Stage and construct one registered serving realization.
+
+    Verifies the pinned runtime, constructs the selected provider chain, then
+    stamps the ranking-contract and serving-realization identities.
+    """
+
+    try:
+        import onnxruntime as ort
+    except ImportError as exc:
+        raise RerankerProviderUnavailable(
+            f"{spec.required_provider} runtime is unavailable; the registered "
+            "reranker will be skipped"
+        ) from exc
+    if spec.runtime_requirement:
+        observed_version = str(getattr(ort, "__version__", "unknown"))
+        expected_version = spec.runtime_requirement.rsplit("==", 1)[-1]
+        if observed_version != expected_version:
+            provider_mode = {
+                "CUDAExecutionProvider": "cuda",
+                "DmlExecutionProvider": "dml",
+            }.get(spec.required_provider)
+            repair = (
+                f"daecore update --accelerator {provider_mode}"
+                if provider_mode is not None
+                else "daecore update"
+            )
+            raise RerankerProviderUnavailable(
+                f"{spec.required_provider} reranking is unavailable because the installed "
+                f"ONNX Runtime version is {observed_version}; the supported "
+                f"version is {expected_version}. Upgrade and verify it with:\n\n"
+                f"  {repair}"
+            )
+    if spec.required_provider == "CUDAExecutionProvider":
+        # One process-wide, lock-protected preload path owns CUDA DLL setup.
+        # Session construction below remains the authoritative failure surface.
+        from daecore.inference.providers import _ensure_cuda_ready
+        _ensure_cuda_ready(["CUDAExecutionProvider"])
+    onnx_dir = _stage_rerank_bundle(spec, _bundle_dir_for_model_id(model_id))
+    result = LoraOnnxReranker(
+        onnx_dir=onnx_dir,
+        providers=providers,
+        max_length=spec.max_seq_len,
+        sequence_profile=spec.sequence_profile,
+        expected_content_tokenizer_sha256=spec.content_tokenizer_sha256,
+        weights_name=spec.local_onnx_file,
+        required_provider=spec.required_provider,
+        include_cpu_control_provider=spec.include_cpu_control_provider,
+        batch_size=spec.batch_size,
+        length_sort=spec.length_sort,
+    )
+    required = spec.required_provider
+    realized = list(result.session.get_providers())
+    if required is not None and required not in realized:
+        raise RerankerProviderUnavailable(
+            f"{required} was requested but the ONNX session fell back to "
+            f"{realized}; the registered reranker will be skipped"
+        )
+    ranking_contract = spec.ranking_contract_identity()
+    serving_realization = spec.serving_identity()
+    if ranking_contract is None:
+        raise RuntimeError("registered reranker has no ranking contract identity")
+    result.ranking_contract_sha256 = str(ranking_contract["sha256"])
+    result.serving_realization_sha256 = str(serving_realization["sha256"])
+    return result
 
 
 def make_reranker(providers=None, model_id: str | None = None):
@@ -1109,8 +1270,9 @@ def make_reranker(providers=None, model_id: str | None = None):
     `<repo>/models/<bundle-name>/`; else falls back to
     fastembed.TextCrossEncoder.
 
-    The registered default requires and verifies CUDA, then uses its fixed
-    FP16 serving profile. Adaptive GPU-to-CPU routing remains available to
+    The registered default serves one release-fixed CUDA or DirectML
+    realization and verifies its pinned runtime, graph hash, and realized
+    provider. Adaptive GPU-to-CPU routing remains available to
     custom or unregistered rerankers when `providers` requests a GPU provider.
     `DAECORE_RERANK_GPU_THRESHOLD=0` disables the adaptive layer; the call
     routes straight to the GPU session every time.
@@ -1132,6 +1294,7 @@ def make_reranker(providers=None, model_id: str | None = None):
     storage._check_model_allowed(effective, storage.ALLOWED_RERANKER_MODELS, 'reranker')
     _emit_init('provider_check', (_time.perf_counter() - t) * 1000)
     branch = 'lora' if effective.startswith("daecore/") else 'fastembed'
+    bundle_spec = None
     if effective.startswith("daecore/"):
         env_dir = envconf.get('DAECORE_LORA_RERANKER_DIR')
         if env_dir:
@@ -1142,7 +1305,6 @@ def make_reranker(providers=None, model_id: str | None = None):
             # -- LoraOnnxReranker's own architecture-safe default applies;
             # the id alone must never imply ModernBERT.
             onnx_dir: Path | str = env_dir
-            bundle_spec = None
         else:
             # Auto-resolved bundle: stage a known off-the-shelf bundle on first
             # use (download-on-demand) so a fresh install can serve it without a
@@ -1152,65 +1314,21 @@ def make_reranker(providers=None, model_id: str | None = None):
             # shared ModernBERT dense budget instead of LoraOnnxReranker's
             # own conservative default.
             bundle_spec = RERANK_BUNDLE_SPECS.get(effective)
-            if (
-                bundle_spec is not None
-                and bundle_spec.required_provider is not None
-                and bundle_spec.required_provider not in list(providers or [])
-            ):
-                raise RerankerProviderUnavailable(
-                    f"{bundle_spec.required_provider} is unavailable; the "
-                    "registered reranker will be skipped"
-                )
-            if (
-                bundle_spec is not None
-                and bundle_spec.required_provider == "CUDAExecutionProvider"
-            ):
-                try:
-                    import onnxruntime as ort
-
-                    preload_dlls = getattr(ort, "preload_dlls", None)
-                    if not callable(preload_dlls):
-                        raise RerankerProviderUnavailable(
-                            "the installed ONNX Runtime cannot preload CUDA "
-                            "libraries; the registered reranker will be skipped"
-                        )
-                    # The managed CUDA extra installs NVIDIA libraries as
-                    # Python packages. Windows does not discover those DLL
-                    # directories automatically from their presence on
-                    # sys.path, so load them before constructing the session.
-                    with _contextlib.redirect_stdout(_sys.stderr):
-                        preload_dlls(directory="")
-                except RerankerProviderUnavailable:
-                    raise
-                except (ImportError, OSError, RuntimeError, TypeError) as exc:
-                    raise RerankerProviderUnavailable(
-                        "CUDA libraries could not be loaded; the registered "
-                        "reranker will be skipped"
-                    ) from exc
-            onnx_dir = _ensure_bundle_staged(
-                effective,
-                _bundle_dir_for_model_id(effective),
-            )
-
-        def factory(p):
-            # Only a staged, registered bundle receives an independent
-            # envelope. Unknown ids and BYO directories keep the constructor's
-            # conservative 512-token pair-wide default.
             if bundle_spec is not None:
-                return LoraOnnxReranker(
-                    onnx_dir=onnx_dir,
-                    providers=p,
-                    max_length=bundle_spec.max_seq_len,
-                    sequence_profile=bundle_spec.sequence_profile,
-                    expected_content_tokenizer_sha256=(
-                        bundle_spec.content_tokenizer_sha256
-                    ),
-                    weights_name=bundle_spec.local_onnx_file,
-                    required_provider=bundle_spec.required_provider,
-                    batch_size=bundle_spec.batch_size,
-                    length_sort=bundle_spec.length_sort,
+                # Admission first: the release-fixed realization selected for
+                # the requested provider is staged and constructed by
+                # `_construct_registered` on the registered fast path below.
+                bundle_spec = _select_serving_realization(
+                    bundle_spec, providers,
                 )
-            return LoraOnnxReranker(onnx_dir=onnx_dir, providers=p)
+            else:
+                onnx_dir = _bundle_dir_for_model_id(effective)
+
+        if bundle_spec is None:
+            def factory(p):
+                # Unknown ids and BYO directories keep the constructor's
+                # conservative 512-token pair-wide default.
+                return LoraOnnxReranker(onnx_dir=onnx_dir, providers=p)
     else:
         t = _time.perf_counter()
         from fastembed.rerank.cross_encoder import TextCrossEncoder
@@ -1227,25 +1345,12 @@ def make_reranker(providers=None, model_id: str | None = None):
     )
 
     if branch == 'lora' and bundle_spec is not None:
-        # The registered default is one measured CUDA serving profile. It must
-        # neither enter the adaptive CPU path nor accept ONNX Runtime's silent
-        # provider fallback.
+        # The registered default is one selected release-fixed profile. It must
+        # neither enter the adaptive CPU path nor accept a provider chain that
+        # is absent from its serving identity.
         t = _time.perf_counter()
-        result = factory(providers)
+        result = _construct_registered(effective, bundle_spec, providers)
         _emit_init('factory_call', (_time.perf_counter() - t) * 1000)
-        required = bundle_spec.required_provider
-        realized = list(result.session.get_providers())
-        if required is not None and required not in realized:
-            raise RerankerProviderUnavailable(
-                f"{required} was requested but the ONNX session fell back to "
-                f"{realized}; the registered reranker will be skipped"
-            )
-        ranking_contract = bundle_spec.ranking_contract_identity()
-        serving_realization = bundle_spec.serving_identity()
-        if ranking_contract is None:
-            raise RuntimeError("registered reranker has no ranking contract identity")
-        result.ranking_contract_sha256 = str(ranking_contract["sha256"])
-        result.serving_realization_sha256 = str(serving_realization["sha256"])
         _emit_init('total', (_time.perf_counter() - t_total) * 1000)
         return result
 

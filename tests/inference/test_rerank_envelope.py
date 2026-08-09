@@ -260,6 +260,7 @@ def test_registered_reranker_sorts_by_exact_length_and_restores_input_order() ->
     instance.sequence_profile = PRODUCTION_RERANK_SEQUENCE_PROFILE
     instance.batch_size = 2
     instance.length_sort = True
+    instance.required_provider = None
     instance.input_names = {"input_ids", "attention_mask"}
     instance._pad_id = 0
     instance._pad_type_id = 0

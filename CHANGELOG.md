@@ -22,6 +22,28 @@ Notable changes to Daecore are recorded here. The format follows
   so stored config remains valid. The unused package-root `Daecore` alias is
   also removed; programmatic store users import `MemoryStore` from its owner.
 
+- **Changed: the registered reranker now supports one verified DirectML path
+  as well as CUDA (2026-08-09).** CUDA uses the fixed upstream FP16 graph;
+  DirectML uses the fixed upstream FP32 graph under ONNX Runtime 1.24.4. Both
+  preserve original candidate order. CUDA disables CPU fallback. DirectML
+  explicitly binds DirectML first plus CPU for the fixed graph's shape/control
+  nodes; the required DirectML provider owns the substantive compute. DirectML
+  FP16 and dynamic INT8 remain rejected. Three consecutive slow 50-candidate
+  DirectML calls emit one advisory without disabling reranking. Wrong-version
+  or shadowed DirectML installs name the exact managed repair, `daecore update
+  --accelerator dml`. The local qualification command, receipts, portability
+  inventory, packaged panel, and isolated worker were one-time release
+  machinery with no production owner and are removed. The unsafe
+  `gpu-directml` and `gpu-cuda` package extras are removed too; managed update
+  is the one provider-install path because it verifies a fresh runtime before
+  activation.
+
+- **Fixed: runtime updates preserve the provider the active runtime actually
+  serves (2026-08-09).** Manual and background updates now use the same fixed
+  CPU/CUDA/DirectML plans and the same provider-execution gate before the
+  atomic switch. A healthy DirectML install is not automatically replaced by
+  CUDA; changing provider requires `daecore update --accelerator dml|cuda|cpu`.
+
 - **Added: per-workspace disable and enable (2026-08-07).** `daecore disable
   <workspace>` marks one registered workspace unavailable in the registry:
   recall selection, watcher routing, `refresh --all`, the install/update
@@ -51,11 +73,11 @@ Notable changes to Daecore are recorded here. The format follows
   including across a source-rebase adoption, where re-staging now preserves
   every already-classified row's stamp instead of erasing it.
 
-- **Fixed: `doctor --fix` now really offers the CUDA switch on NVIDIA
-  machines running DirectML (2026-08-07).** The repair planner decided to
-  offer it, but the apply step second-guessed the plan and reported "already
-  accelerated"; only a machine with no better runtime available reports that
-  now. Doctor also detects a shadowed accelerated runtime — a plain
+- **Fixed: `doctor --fix` preserves a working accelerated provider
+  (2026-08-09).** DirectML and CUDA are both valid serving runtimes, so the
+  automatic repair no longer treats a healthy DirectML provider on NVIDIA as
+  permission to switch it. Provider changes use the explicit managed update
+  command. Doctor also detects a shadowed accelerated runtime — a plain
   `onnxruntime` installed after `onnxruntime-directml`/`-gpu` silently drops
   indexing to CPU — and names the package and the fix.
 
@@ -70,25 +92,6 @@ Notable changes to Daecore are recorded here. The format follows
   Degraded-but-serving conditions (`tpm-unavailable-after-opt-in`,
   acknowledged filesystem-virtualization states) stay advisory WARNs.
   Remediation routing stays keyed by check name.
-
-- **Changed: the registered ModernBERT reranker now uses a verified CUDA FP16
-  serving profile (2026-08-04).** Passage input retains the dense model's full
-  1,024-token envelope while query content is bounded separately at 128 tokens;
-  exact-length sorting, batches of four, and original-order score restoration
-  keep the 1,153-token pair profile within the measured GPU latency envelope.
-  The staged artifact, provider, runtime requirement, schedule, and geometry are
-  hash-bound. NVIDIA installs use the pinned CUDA/cuDNN ONNX Runtime profile and
-  execute a real maximum-shape warmup. Hosts without usable CUDA preserve fusion
-  order and emit a warning instead of silently running an unqualified CPU or
-  DirectML fallback. The prior dynamic-int8 graph is no longer selected for the
-  registered model because its scores depended on padding and batch composition.
-  On NVIDIA hardware Doctor offers the switch to CUDA even over a working
-  DirectML runtime (the replacement remains operator-approved); non-NVIDIA
-  accelerated machines keep their runtime. If an
-  explicitly approved provider switch fails installation or provider
-  verification, the exact prior CPU or accelerated runtime is restored.
-  Rollback removes the failed distribution and verifies the restored provider
-  by executing a graph in a fresh process before reporting recovery.
 
 - **Fixed: malformed Markdown and extreme structural rows remain bounded and
   retrievable (2026-08-04).** One-or-more-hyphen GFM delimiters and other

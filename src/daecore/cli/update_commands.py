@@ -586,62 +586,6 @@ def _touch_lock(lock: Path) -> None:
         pass
 
 
-def _accelerated_gpu_package(python_exe: str) -> str | None:
-    """The accelerated ONNX Runtime flavor serving ``python_exe``'s venv, if any.
-
-    A fresh runtime venv installs the CPU ``onnxruntime`` (transitive via
-    fastembed); when the prior runtime ran an accelerated flavor it is
-    re-applied so the new runtime keeps GPU embedding rather than silently
-    dropping to CPU."""
-    # Keep the child program simple to inspect by using an explicit exception-
-    # tolerant distribution probe instead of importing packaging machinery in
-    # this runtime process.  Some environments retain accelerated distribution
-    # metadata while a newer CPU wheel owns the shared import namespace.
-    probe = (
-        "import importlib.metadata as m\n"
-        "import json\n"
-        "import sys\n"
-        "import onnxruntime\n"
-        "installed = []\n"
-        "for name in ('onnxruntime', 'onnxruntime-directml', 'onnxruntime-gpu'):\n"
-        "    try:\n"
-        "        m.version(name)\n"
-        "    except m.PackageNotFoundError:\n"
-        "        continue\n"
-        "    installed.append(name)\n"
-        "print(json.dumps({\n"
-        "    'providers': onnxruntime.get_available_providers(),\n"
-        "    'distributions': installed,\n"
-        "    'platform': sys.platform,\n"
-        "}))\n"
-    )
-    proc = subprocess.run(
-        [python_exe, '-c', probe],
-        capture_output=True, text=True, encoding='utf-8', errors='replace',
-        timeout=30,
-    )
-    if proc.returncode != 0:
-        return None
-    try:
-        payload = json.loads(proc.stdout)
-        providers = set(payload.get('providers') or ())
-        distributions = set(payload.get('distributions') or ())
-        platform = str(payload.get('platform') or sys.platform)
-    except (TypeError, ValueError):
-        return None
-    if 'DmlExecutionProvider' in providers:
-        return 'onnxruntime-directml'
-    if 'CUDAExecutionProvider' in providers:
-        return 'onnxruntime-gpu'
-    if 'onnxruntime-directml' in distributions and platform == 'win32':
-        return 'onnxruntime-directml'
-    if 'onnxruntime-gpu' in distributions:
-        return 'onnxruntime-gpu'
-    if 'onnxruntime-directml' in distributions:
-        return 'onnxruntime-directml'
-    return None
-
-
 def _gc_runtimes(runtime_root: Path, *, keep: set[Path]) -> list[str]:
     """Remove stale ``runtime/daecore-*`` dirs, keeping ``keep`` (current +
     rollback).
@@ -746,6 +690,7 @@ def _emit_update_json(
     templates_stale: bool,
     reconcile_pending: bool,
     seed_drift,
+    accelerator_pending: bool = False,
 ) -> int:
     """Machine-contract surface: the update-check assessment as a versioned
     JSON object for ``update --check --json``.
@@ -767,6 +712,10 @@ def _emit_update_json(
       workspace is registered.
     - ``update_pending`` (bool): ``not code_current`` -- a bare
       ``daecore update`` would install something.
+    - ``accelerator_pending`` (bool): the active runtime does not satisfy the
+      exact version, distribution, provider, and execution contract named by
+      ``--accelerator``, so the same command without ``--check`` would rebuild
+      it. Always ``False`` without ``--accelerator``.
     - ``seed_drift`` (``{"seed_version": str, "active_version": str}`` or
       ``None``): non-null only when an external ``pipx upgrade`` put a newer
       base version in the pipx seed than the active runtime.
@@ -778,12 +727,16 @@ def _emit_update_json(
     from daecore.cli import exit_codes, machine
 
     update_pending = not code_current
-    drift = update_pending or templates_stale or reconcile_pending or seed_drift is not None
+    drift = (
+        update_pending or templates_stale or reconcile_pending
+        or seed_drift is not None or accelerator_pending
+    )
     machine.emit_success({
         'code_current': code_current,
         'templates_stale': templates_stale,
         'reconcile_pending': reconcile_pending,
         'update_pending': update_pending,
+        'accelerator_pending': accelerator_pending,
         'seed_drift': (
             {'seed_version': seed_drift.seed_version, 'active_version': seed_drift.active_version}
             if seed_drift is not None else None
@@ -937,9 +890,9 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         else:
             term.step('info', label, detail=detail, stream=sys.stdout)
 
-    # --- Currency probes (before any install). Code currency alone decides
-    # whether to install; stale host templates and pending fingerprint
-    # migrations converge through their exact owners below —
+    # --- Currency probes (before any install). Code currency and an explicit
+    # accelerator contract decide whether to install; stale host templates and
+    # pending fingerprint migrations converge through their exact owners below —
     # reinstalling identical code never fixed either, it only looped installs.
     # The whole block is wrapped so a `--json` run reports a probe crash as a
     # versioned error envelope instead of a raw traceback; a non-json run
@@ -949,6 +902,20 @@ def _cmd_update(args, *, activate_flow=None) -> int:
     try:
         source_hash = source_tree_hash(plan.install_spec)
         full = bool(getattr(args, 'full', False))
+        accelerator = getattr(args, 'accelerator', None)
+        accelerator_pending = False
+        if accelerator:
+            from daecore.inference.accelerator import (
+                runtime_install_plan,
+                verify_runtime_provider,
+            )
+
+            pre_python = str(_exe(pre_venv, 'python'))
+            accelerator_satisfied, _ = verify_runtime_provider(
+                runtime_install_plan(accelerator),
+                python_executable=pre_python,
+            )
+            accelerator_pending = not accelerator_satisfied
         code_current = (not full) and _code_current(source_hash, current_rt)
         if source_hash is None and not full and not code_current:
             published_target_version = _published_pin(plan.install_spec)
@@ -997,6 +964,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             templates_stale=templates_stale,
             reconcile_pending=reconcile_pending,
             seed_drift=seed_drift,
+            accelerator_pending=accelerator_pending,
         )
 
     if getattr(args, 'check', False):
@@ -1028,11 +996,29 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                     detail=f'code is current — {pending_hint}',
                     stream=sys.stdout,
                 )
-            if not templates_stale and not reconcile_pending and seed_drift is None:
+            if accelerator_pending:
+                term.step(
+                    'warn', 'accelerator runtime update pending',
+                    detail=(
+                        f'runtime does not satisfy the fixed {accelerator} contract — '
+                        f'`daecore update --accelerator {accelerator}` rebuilds it'
+                    ),
+                    stream=sys.stdout,
+                )
+            if (
+                not templates_stale
+                and not reconcile_pending
+                and seed_drift is None
+                and not accelerator_pending
+            ):
                 term.summary('already up to date', stream=sys.stdout)
+        # `--check` answers the question the APPLY path acts on. Omitting
+        # `accelerator_pending` made `--check --accelerator cuda` report
+        # "already up to date" and exit 0 immediately before the same command
+        # without `--check` performed a full runtime rebuild.
         drift = (
             (not code_current) or templates_stale or reconcile_pending
-            or seed_drift is not None
+            or seed_drift is not None or accelerator_pending
         )
         if drift:
             term.summary(
@@ -1041,13 +1027,24 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             )
         return exit_codes.DRIFT if drift else exit_codes.OK
 
-    if code_current and not templates_stale and not reconcile_pending:
+    if (
+        code_current
+        and not templates_stale
+        and not reconcile_pending
+        and not accelerator_pending
+    ):
         term.summary('all up to date — nothing to install', stream=sys.stdout)
         return exit_codes.OK
 
     if activate_flow is not None:
         flow = activate_flow()
         mode = 'source tree' if os.path.isdir(plan.install_spec) else 'published package'
+        if not code_current:
+            convergence_detail = 'code update required'
+        elif accelerator_pending:
+            convergence_detail = 'accelerator runtime update required'
+        else:
+            convergence_detail = 'host or data convergence required'
         flow.stage(
             'resolved',
             'Resolving update plan',
@@ -1056,11 +1053,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         flow.stage(
             'preflight',
             'Assessing update currency',
-            detail=(
-                'code update required'
-                if not code_current
-                else 'host or data convergence required'
-            ),
+            detail=convergence_detail,
         )
         if not getattr(args, 'source', None) and os.path.isdir(plan.install_spec):
             term.step(
@@ -1070,7 +1063,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                 stream=sys.stdout,
             )
 
-    if code_current:
+    if code_current and not accelerator_pending:
         # Nothing to install. Converge stale templates through setup, surface
         # pending fingerprint drift as a hint (never run migration work here);
         # a run with nothing pending stays a one-line no-op.
@@ -1216,7 +1209,61 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                 return exit_codes.FAILED
         pip_install = None  # the default seam installs daecore==<version>
 
+    from daecore.inference.accelerator import (
+        detect_runtime_mode,
+        runtime_install_plan,
+    )
+
+    target_accelerator_mode = accelerator
+    if target_accelerator_mode is None:
+        try:
+            target_accelerator_mode = detect_runtime_mode(
+                str(_exe(pre_venv, 'python')),
+            )
+        except RuntimeError as exc:
+            term.step(
+                'fail',
+                'current accelerator could not be verified',
+                detail=f'{exc}; the active runtime is unchanged',
+                stream=sys.stderr,
+            )
+            term.fix_hint(
+                'daecore update --accelerator cuda',
+                stream=sys.stderr,
+            )
+            if sys.platform == 'win32':
+                term.fix_hint(
+                    'daecore update --accelerator dml',
+                    stream=sys.stderr,
+                )
+            return exit_codes.FAILED
+    target_runtime_plan = runtime_install_plan(
+        target_accelerator_mode,
+    )
+
+    # What pip is asked to resolve, fixed BEFORE any flavor suffix is added.
+    # The suffix names a directory, never a published distribution.
+    requirement_version = target_version
     runtime_root = auto_update.default_runtime_root()
+    if accelerator_pending:
+        # A same-source flavor switch must land in a distinct runtime dir:
+        # the active dir can never be rebuilt in place (see the --full guard
+        # below), and the flavor is part of what the dir contains. The flavor
+        # itself is installed afterwards by the provider step, so it must not
+        # reach the requirement — `daecore==1.2.3+cuda` resolves nowhere.
+        separator = '.' if '+' in target_version else '+'
+        target_version = f'{target_version}{separator}{accelerator}'
+        target_dir = runtime_root / f'daecore-{target_version}'
+        if target_dir.exists() or (
+            current_rt is not None
+            and target_dir.resolve() == current_rt.resolve()
+        ):
+            # Never reuse an occupied flavor target after the active runtime
+            # failed its contract: a complete stale candidate would only fail
+            # pre-activation again, while an active or dangling pointer target
+            # cannot be rebuilt safely in place.
+            target_version = f'{target_version}.repair{time.time_ns():x}'
+
     full_remove: Path | None = None
     # --full forces a fresh rebuild even when the target dir already exists
     # (install_side_by_side otherwise no-ops on a present dir).
@@ -1224,14 +1271,10 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         existing = runtime_root / f'daecore-{target_version}'
         current_resolved = current_rt.resolve() if current_rt is not None else None
         if existing.exists() and existing.resolve() == current_resolved:
-            # Never delete-then-rebuild the LIVE runtime to "force" a rebuild:
-            # that opens a BROKEN window (current -> deleted dir) and cannot
-            # replace the busy interpreter on Windows anyway. Side-by-side
-            # rebuilds happen beside the active runtime, never in place. Leave
-            # it; install_side_by_side no-ops on the already-current dir.
-            term.step('info', 'full rebuild skipped',
-                      detail='target is the active runtime — cannot rebuild in place',
-                      stream=sys.stdout)
+            # Rebuild beside the live runtime. Deleting or rewriting the
+            # active directory opens a broken window and fails on Windows;
+            # leaving the name unchanged makes install_side_by_side no-op.
+            target_version = f'{target_version}.rebuild{time.time_ns():x}'
         elif existing.exists():
             full_remove = existing
 
@@ -1307,49 +1350,35 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             f'Installing runtime daecore-{target_version}',
             'side-by-side install + readiness gate + atomic pointer flip',
         )
-        from daecore.inference.accelerator import (
-            CUDA_RUNTIME_PACKAGE,
-            CUDA_RUNTIME_REQUIREMENT,
-        )
-
-        gpu_package = _accelerated_gpu_package(str(_exe(pre_venv, 'python')))
+        from daecore.inference.accelerator import ensure_runtime_provider
 
         def _prepare_candidate(candidate: Path) -> None:
             candidate_python = str(_exe(candidate, 'python'))
-            if gpu_package and _accelerated_gpu_package(candidate_python) is None:
-                install_requirement = (
-                    CUDA_RUNTIME_REQUIREMENT
-                    if gpu_package == CUDA_RUNTIME_PACKAGE
-                    else gpu_package
-                )
-                _stage(
-                    'apply',
-                    f'Restoring {gpu_package}',
-                    'preserves the accelerator flavor and its dependencies',
-                )
-                restore_rc = _run(
-                    [
-                        candidate_python,
-                        '-m',
-                        'pip',
-                        'install',
-                        install_requirement,
-                    ],
+            _stage(
+                'apply',
+                f'Verifying {target_runtime_plan.label} runtime',
+                'fixed version + provider execution check',
+            )
+
+            def _install(requirement: str) -> int:
+                result = _run(
+                    [candidate_python, '-m', 'pip', 'install', requirement],
                     check=False,
                     quiet=True,
                 )
                 _touch_lock(lock)
-                if restore_rc != 0:
-                    term.step(
-                        'warn',
-                        f'{gpu_package} restore deferred',
-                        detail=f'exit {restore_rc}; runtime serves on CPU',
-                        stream=sys.stdout,
-                    )
+                return result
+
+            ensure_runtime_provider(
+                target_runtime_plan,
+                python_executable=candidate_python,
+                install=_install,
+            )
             auto_update.validate_runtime_candidate(candidate)
 
         outcome = auto_update.install_side_by_side(
             target_version=target_version,
+            requirement_version=requirement_version,
             runtime_root=runtime_root,
             pip_install=pip_install,
             pre_activate=_prepare_candidate,

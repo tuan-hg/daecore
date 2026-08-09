@@ -108,12 +108,11 @@ dependencies = [
     # so a default install actually ships the protection.
     "psutil>=5.9",
 ]
-# `onnxruntime` is intentionally NOT a base dependency. fastembed pulls
-# the CPU runtime transitively, and listing it here would conflict with
-# the GPU variants in `[gpu-directml]` / `[gpu-cuda]` (they all install
-# into the same `onnxruntime/` namespace). Users who need GPU
-# acceleration install the matching extras and accept the standard
-# ONNX Runtime "install only one runtime variant" rule — see README.
+# `onnxruntime` is intentionally NOT a base dependency. fastembed pulls the
+# CPU runtime transitively. Accelerated variants write the same import
+# namespace, so only `daecore update --accelerator <mode>` installs them: it
+# builds a fresh runtime, installs the fixed base then the provider overlay,
+# and proves the realized provider before activation.
 #
 # BM25 lives in SQLite FTS5 (no `bm25s` dep needed); scipy is only used
 # by the eval harness (bootstrap CIs), so it lives in the [eval] extras
@@ -181,14 +180,6 @@ ui = [
     "uvicorn[standard]>=0.27",
     "networkx>=3.2",
 ]
-# GPU acceleration for cold-rebuild path. Install at most ONE — the CPU
-# (`onnxruntime`, pulled transitively by fastembed) and GPU runtimes
-# all install into the `onnxruntime/` namespace and the LAST-installed
-# wins. `daecore doctor --fix --yes` keeps the CPU distribution metadata
-# installed for fastembed, then installs the accelerated runtime last so
-# its shared import namespace wins while its own dependencies remain complete.
-gpu-directml = ["onnxruntime-directml>=1.20.0"]
-gpu-cuda = ["onnxruntime-gpu[cuda,cudnn]==1.24.4"]
 # Dev / test extras.
 dev = [
     "pytest>=8",
@@ -268,9 +259,6 @@ packages = ["src/daecore"]
 # `daecore/data/admission_student.json` is the dependency-free selective
 # Stage-2 readout that admits only high-confidence knowledge; its adjacent
 # provenance manifest binds the exact model bytes to passing grouped evidence.
-# `daecore/data/reranker_golden_panel.json` is the public, license-clean
-# numerical conformance panel used to qualify optional reranker runtimes
-# without shipping private evaluation queries or requiring PyTorch on hosts.
 artifacts = [
     "src/daecore/ui/static/dist/**",
     "src/daecore/setup/canonical_source_paths.json",
@@ -279,7 +267,6 @@ artifacts = [
     "src/daecore/data/admission_prototypes.jsonl",
     "src/daecore/data/admission_student.json",
     "src/daecore/data/admission_student.provenance.json",
-    "src/daecore/data/reranker_golden_panel.json",
 ]
 
 [tool.hatch.build.targets.wheel.force-include]

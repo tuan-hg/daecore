@@ -10,15 +10,23 @@ human-facing remediation text so doctor, install, and refresh do not drift.
 from __future__ import annotations
 
 import functools
+import json
 import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 _CPU_PROVIDER = "CPUExecutionProvider"
-CUDA_RUNTIME_PACKAGE = "onnxruntime-gpu"
-CUDA_RUNTIME_REQUIREMENT = "onnxruntime-gpu[cuda,cudnn]==1.24.4"
+ONNX_RUNTIME_VERSION = "1.24.4"
+ONNX_RUNTIME_BASE_REQUIREMENT = f"onnxruntime=={ONNX_RUNTIME_VERSION}"
+CUDA_RUNTIME_REQUIREMENT = f"onnxruntime-gpu[cuda,cudnn]=={ONNX_RUNTIME_VERSION}"
+# The base wheel must match every accelerated overlay. These distributions
+# share the ``onnxruntime`` import namespace, so mixed versions leave the
+# realized native package dependent on install order alone.
+# Canonical DirectML runtime for the registered reranker serving realization
+DML_RUNTIME_REQUIREMENT = f"onnxruntime-directml=={ONNX_RUNTIME_VERSION}"
 _ACCEL_PROVIDER_LABELS = {
     "DmlExecutionProvider": "DirectML",
     "CUDAExecutionProvider": "CUDA",
@@ -60,16 +68,53 @@ class AcceleratorStatus:
 
 @dataclass(frozen=True)
 class RuntimeInstallPlan:
-    """The package/operator knobs needed to install a GPU ONNX runtime."""
+    """One fixed ONNX runtime provider contract."""
 
-    package: str
     provider_mode: str
     label: str
-    requirement: str | None = None
+    provider: str
+    runtime_version: str
+    install_requirements: tuple[str, ...]
 
-    @property
-    def install_requirement(self) -> str:
-        return self.requirement or self.package
+
+_RUNTIME_INSTALL_PLANS = {
+    "cpu": RuntimeInstallPlan(
+        provider_mode="cpu",
+        label="CPU",
+        provider=_CPU_PROVIDER,
+        runtime_version=ONNX_RUNTIME_VERSION,
+        install_requirements=(ONNX_RUNTIME_BASE_REQUIREMENT,),
+    ),
+    "cuda": RuntimeInstallPlan(
+        provider_mode="cuda",
+        label="CUDA",
+        provider="CUDAExecutionProvider",
+        runtime_version=ONNX_RUNTIME_VERSION,
+        install_requirements=(
+            ONNX_RUNTIME_BASE_REQUIREMENT,
+            CUDA_RUNTIME_REQUIREMENT,
+        ),
+    ),
+    "dml": RuntimeInstallPlan(
+        provider_mode="dml",
+        label="DirectML",
+        provider="DmlExecutionProvider",
+        runtime_version=ONNX_RUNTIME_VERSION,
+        install_requirements=(
+            ONNX_RUNTIME_BASE_REQUIREMENT,
+            DML_RUNTIME_REQUIREMENT,
+        ),
+    ),
+}
+
+
+def runtime_install_plan(mode: str) -> RuntimeInstallPlan:
+    """Return the sole fixed contract for an update accelerator mode."""
+
+    try:
+        return _RUNTIME_INSTALL_PLANS[mode]
+    except KeyError as exc:
+        raise ValueError(f"unsupported accelerator mode: {mode}") from exc
 
 
 @dataclass(frozen=True)
@@ -135,8 +180,6 @@ def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
                 check=False,
             )
             if probe.returncode == 0:
-                import json
-
                 return tuple(json.loads(probe.stdout.strip())), None
             err = (probe.stderr or probe.stdout).strip().splitlines()
             if err:
@@ -518,66 +561,213 @@ def detect_accelerator_status() -> AcceleratorStatus:
     )
 
 
+def detect_runtime_mode(python_executable: str) -> str:
+    """Return the provider mode a fresh process would actually select.
+
+    Distribution metadata is deliberately ignored. The ONNX packages share an
+    import namespace, so installed metadata can describe a wheel that a later
+    install has already shadowed. CUDA wins over DirectML, matching serving.
+    """
+
+    probe = (
+        "import json\n"
+        "import onnxruntime as ort\n"
+        "print(json.dumps({'providers': ort.get_available_providers()}))\n"
+    )
+    try:
+        completed = subprocess.run(
+            [python_executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"could not inspect the active ONNX runtime: {exc}") from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()[:500]
+        raise RuntimeError(
+            "could not inspect the active ONNX runtime"
+            + (f": {detail}" if detail else f" (exit {completed.returncode})")
+        )
+    try:
+        payload = json.loads(completed.stdout)
+        providers = payload["providers"]
+        if not isinstance(providers, list) or not all(
+            isinstance(provider, str) for provider in providers
+        ):
+            raise TypeError("providers must be a list of strings")
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise RuntimeError("active ONNX runtime returned an invalid provider list") from exc
+    if "CUDAExecutionProvider" in providers:
+        return "cuda"
+    if "DmlExecutionProvider" in providers:
+        return "dml"
+    if _CPU_PROVIDER in providers:
+        return "cpu"
+    raise RuntimeError(f"active ONNX runtime exposes no supported provider: {providers}")
+
+
 def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | None:
     """Return the recommended runtime install for this hardware/provider state.
 
-    NVIDIA hardware is offered the CUDA plan even when another accelerated
-    provider (DirectML) is already installed: the registered reranker serves
-    only on CUDA, so a legacy DML flavor on an NVIDIA box would otherwise
-    strand the operator with no offered path — doctor and install still gate
-    the actual switch behind their approval flows. A non-NVIDIA machine with
-    an accelerated provider is already on its best runtime and plans nothing.
+    A working accelerated provider is preserved. Choosing a different provider
+    is an explicit update action, not automatic remediation.
     """
 
-    if "CUDAExecutionProvider" in status.accelerated_providers:
+    if status.accelerated_providers:
         return None
     if not status.gpu_hardware_detected:
         return None
     detail = (status.gpu_hardware_detail or "").lower()
     if "nvidia" in detail or "geforce" in detail or "tesla" in detail or "quadro" in detail:
-        return RuntimeInstallPlan(
-            package=CUDA_RUNTIME_PACKAGE,
-            provider_mode="cuda",
-            label="CUDA",
-            requirement=CUDA_RUNTIME_REQUIREMENT,
-        )
-    if status.accelerated_providers:
-        return None
+        return runtime_install_plan("cuda")
     if status.platform == "win32":
-        return RuntimeInstallPlan(
-            package="onnxruntime-directml",
-            provider_mode="dml",
-            label="DirectML",
-        )
+        return runtime_install_plan("dml")
     # Non-Windows AMD/Intel detection is not portable enough to automate.
     return None
 
 
-def format_runtime_install_hint(
-    plan: RuntimeInstallPlan | None,
-    *,
-    python_executable: str | None = None,
-) -> str:
-    """Render the exact commands for switching ONNX Runtime providers."""
+def format_runtime_install_hint(plan: RuntimeInstallPlan | None) -> str:
+    """Render the one supported ONNX Runtime provider switch."""
 
     if plan is None:
         return "No accelerated ONNX Runtime install plan is available for this machine."
-    py = python_executable or sys.executable
-    quoted_py = f'"{py}"'
-    # Preferred path is the maintained auto-remediation; the manual fallback
-    # mirrors it exactly. Order matters: `onnxruntime` and the provider package share
-    # the `onnxruntime` import namespace, so whichever is installed LAST wins.
-    # Uninstall any stale accelerated build first (a newer plain `onnxruntime`
-    # pulled in by a later dep bump is what shadows DirectML/CUDA and silently
-    # drops back to CPU), install `onnxruntime` for the dist metadata `fastembed`
-    # pins, then overlay the accelerated wheel last so its provider binaries load.
-    return (
-        f"run `daecore doctor --fix --yes` (recommended), or manually: "
-        f"{quoted_py} -m pip uninstall -y onnxruntime-directml onnxruntime-gpu; "
-        f"{quoted_py} -m pip install onnxruntime; "
-        f"{quoted_py} -m pip install \"{plan.install_requirement}\"; "
-        f"set DAECORE_USE_GPU={plan.provider_mode} before cold refresh"
+    return f"run `daecore update --accelerator {plan.provider_mode}`"
+
+
+def verify_runtime_provider(
+    plan: RuntimeInstallPlan,
+    *,
+    python_executable: str | None = None,
+) -> tuple[bool, str]:
+    """Prove the fixed runtime can create a provider-only session and execute.
+
+    Runs in a fresh subprocess of ``python_executable`` (default: this
+    interpreter) so the probe sees the on-disk install state, not this
+    process's already-loaded DLLs. CUDA preloads the NVIDIA wheel DLL
+    directories first — the same step serving performs — so a green verdict
+    here matches what a daemon in that environment will actually realize.
+    """
+    expected_distributions = {}
+    for requirement in plan.install_requirements:
+        package_spec, version = requirement.rsplit("==", 1)
+        expected_distributions[package_spec.split("[", 1)[0]] = version
+    script = "\n".join((
+        "import contextlib",
+        "import importlib.metadata as metadata",
+        "import sys",
+        "import numpy as np",
+        "import onnxruntime as ort",
+        "from onnxruntime.datasets import get_example",
+        f"target_provider = {plan.provider!r}",
+        f"expected_runtime_version = {plan.runtime_version!r}",
+        f"expected_distributions = {expected_distributions!r}",
+        "assert ort.__version__ == expected_runtime_version, (",
+        "    ort.__version__, expected_runtime_version)",
+        "for package, expected in expected_distributions.items():",
+        "    actual = metadata.version(package)",
+        "    assert actual == expected, (package, actual, expected)",
+        "available = ort.get_available_providers()",
+        "selected = (",
+        "    'CUDAExecutionProvider' if 'CUDAExecutionProvider' in available",
+        "    else 'DmlExecutionProvider' if 'DmlExecutionProvider' in available",
+        "    else 'CPUExecutionProvider' if 'CPUExecutionProvider' in available",
+        "    else None",
+        ")",
+        "assert selected == target_provider, (available, target_provider)",
+        "preload = getattr(ort, 'preload_dlls', None)",
+        "if target_provider == 'CUDAExecutionProvider' and callable(preload):",
+        "    with contextlib.redirect_stdout(sys.stderr):",
+        "        preload(directory='')",
+        "options = ort.SessionOptions()",
+        "if target_provider != 'CPUExecutionProvider':",
+        "    options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')",
+        "session = ort.InferenceSession(",
+        "    get_example('sigmoid.onnx'),",
+        "    sess_options=options,",
+        "    providers=[target_provider],",
+        ")",
+        "providers = session.get_providers()",
+        "assert providers and providers[0] == target_provider, providers",
+        "input_name = session.get_inputs()[0].name",
+        "outputs = session.run(",
+        "    None,",
+        "    {input_name: np.zeros((3, 4, 5), dtype=np.float32)},",
+        ")",
+        "assert outputs and np.isfinite(outputs[0]).all()",
+    ))
+    try:
+        verified = subprocess.run(
+            [python_executable or sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=120.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    if verified.returncode == 0:
+        return True, ""
+    return False, (verified.stderr or verified.stdout).strip()[:500]
+
+
+def ensure_runtime_provider(
+    plan: RuntimeInstallPlan,
+    *,
+    python_executable: str,
+    install: Callable[[str], int | None] | None = None,
+) -> None:
+    """Install and prove ``plan`` in a candidate before it may be promoted."""
+
+    verified, _ = verify_runtime_provider(
+        plan,
+        python_executable=python_executable,
     )
+    if verified:
+        return
+
+    def _install(requirement: str) -> int | None:
+        if install is not None:
+            return install(requirement)
+        completed = subprocess.run(
+            [python_executable, "-m", "pip", "install", requirement],
+            capture_output=True,
+            text=True,
+            timeout=900.0,
+            check=False,
+        )
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout).strip()[-1000:]
+            raise RuntimeError(
+                f"{requirement} install failed"
+                + (f": {detail}" if detail else f" (exit {completed.returncode})")
+            )
+        return None
+
+    try:
+        for requirement in plan.install_requirements:
+            result = _install(requirement)
+            if result not in (None, 0):
+                raise RuntimeError(f"{requirement} install exited {result}")
+    except Exception as exc:
+        raise RuntimeError(
+            f"could not install the fixed {plan.label} runtime: {exc}; "
+            f"the active runtime is unchanged. Re-run "
+            f"`daecore update --accelerator {plan.provider_mode}`"
+        ) from exc
+
+    verified, error = verify_runtime_provider(
+        plan,
+        python_executable=python_executable,
+    )
+    if not verified:
+        raise RuntimeError(
+            f"{plan.provider} did not pass the candidate execution check: "
+            f"{error or 'unknown verification failure'}; the active runtime "
+            f"is unchanged. Re-run `daecore update --accelerator "
+            f"{plan.provider_mode}`"
+        )
 
 
 def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
@@ -586,35 +776,16 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
     status = status or detect_accelerator_status()
     plan = choose_runtime_install(status)
     if plan is not None:
-        if (
-            plan.provider_mode == "cuda"
-            and "DmlExecutionProvider" in status.accelerated_providers
-        ):
-            # On Windows/NVIDIA, DirectML is already the preferred bulk-index
-            # provider. A CUDA plan here exists only for the CUDA-only default
-            # reranker; presenting it as a missing indexing runtime falsely
-            # blames slow refreshes on CUDA.
-            return (
-                "Indexing acceleration ready (DirectML); CUDA is not installed, "
-                "but that only keeps the default reranker disabled and does not "
-                "slow refresh. Run `daecore doctor --fix` to switch to CUDA "
-                "only if you want the optional default reranker."
-            )
         detail = f" ({status.gpu_hardware_detail})" if status.gpu_hardware_detail else ""
         current = (
             f" Current providers: {list(status.accelerated_providers)}."
             if status.accelerated_providers
             else ""
         )
-        if plan.provider_mode == "cuda":
-            effect = (
-                "The default reranker will be skipped until it is installed."
-            )
-        else:
-            effect = (
-                "Indexing will use CPU until it is installed. The default "
-                "reranker requires CUDA and will remain skipped on this hardware."
-            )
+        effect = (
+            "Indexing will use CPU, and the default reranker will preserve "
+            "fusion order until it is installed."
+        )
         return (
             f"GPU hardware detected{detail}, but the required {plan.label} "
             f"runtime is unavailable.{current} {effect} "
@@ -625,19 +796,21 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
             _ACCEL_PROVIDER_LABELS.get(provider, provider)
             for provider in status.accelerated_providers
         ]
-        notice = f"GPU acceleration ready ({', '.join(labels)})"
-        if "CUDAExecutionProvider" not in status.accelerated_providers:
-            notice += "; the default reranker requires CUDA and will be skipped"
-        return notice
+        return f"GPU acceleration ready ({', '.join(labels)})"
     if status.import_error:
-        return f"ONNX Runtime not importable ({status.import_error}); refresh will fail."
+        return (
+            f"ONNX Runtime not importable ({status.import_error}); refresh will fail. "
+            f"{format_runtime_install_hint(runtime_install_plan('cpu'))}."
+        )
     return None
 
 
 __all__ = [
     "AcceleratorStatus",
-    "CUDA_RUNTIME_PACKAGE",
     "CUDA_RUNTIME_REQUIREMENT",
+    "DML_RUNTIME_REQUIREMENT",
+    "ONNX_RUNTIME_BASE_REQUIREMENT",
+    "ONNX_RUNTIME_VERSION",
     "MemorySnapshot",
     "RuntimeInstallPlan",
     "accelerator_notice",
@@ -645,6 +818,10 @@ __all__ = [
     "detect_accelerator_status",
     "detect_gpu_hardware",
     "detect_gpu_vram_gb",
+    "detect_runtime_mode",
+    "ensure_runtime_provider",
     "format_runtime_install_hint",
     "probe_memory_snapshot",
+    "runtime_install_plan",
+    "verify_runtime_provider",
 ]

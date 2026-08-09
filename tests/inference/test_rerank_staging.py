@@ -133,19 +133,6 @@ class RerankStagingTests(unittest.TestCase):
         self.assertTrue((self.dest / "model_fp16.onnx").is_file())
         self.assertFalse((self.dest / "model_int8.onnx").exists())
 
-    def test_unknown_bundle_passes_through_untouched(self):
-        d = self.tmp / "unknown"
-        out = L._ensure_bundle_staged("daecore/not-a-known-bundle", d)
-        self.assertEqual(Path(out), d)
-        self.assertFalse(d.exists())  # no staging attempted for an unknown id
-
-    def test_known_bundle_routes_to_staging(self):
-        with mock.patch.object(L, "_stage_rerank_bundle", return_value=self.dest) as m:
-            out = L._ensure_bundle_staged("daecore/gte-reranker-modernbert", self.dest)
-        m.assert_called_once()
-        self.assertEqual(out, self.dest)
-
-
 class SingleCopyStagingTests(unittest.TestCase):
     """Staging must leave ONE persistent copy of each artifact.
 
@@ -247,15 +234,11 @@ class SingleCopyStagingTests(unittest.TestCase):
         # bundle, so a typo-squat id can never reach the hub. (Local
         # `daecore/` ids are exempt by design — they resolve on disk.)
         with mock.patch.dict(os.environ, {}, clear=False), \
-             mock.patch("huggingface_hub.hf_hub_download") as download, \
-             mock.patch.object(L, "_ensure_bundle_staged") as staged:
+             mock.patch("huggingface_hub.hf_hub_download") as download:
             os.environ.pop("DAECORE_ALLOW_ARBITRARY_MODELS", None)
             with self.assertRaisesRegex(ValueError, "allow-list"):
                 L.make_reranker(model_id="evil/typosquat-reranker")
         download.assert_not_called()
-        staged.assert_not_called()
-
-
 # Synthetic unregistered id used to prove that bring-your-own bundles retain
 # LoraOnnxReranker's conservative 512-token pair-wide default.
 _UNREGISTERED_BERT_FAMILY_TEST_ID = "daecore/test-bert-family-reranker"
@@ -276,7 +259,7 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
                 )
 
         with mock.patch.object(L, "LoraOnnxReranker", _FakeReranker), \
-             mock.patch.object(L, "_ensure_bundle_staged", side_effect=lambda mid, d: Path(d)), \
+             mock.patch.object(L, "_stage_rerank_bundle", side_effect=lambda spec, d: Path(d)), \
              mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("DAECORE_LORA_RERANKER_DIR", None)
             if env_dir is not None:
@@ -312,8 +295,8 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
         self.assertNotIn("max_length", kwargs)
         self.assertNotIn("sequence_profile", kwargs)
 
-    def test_registered_bundle_refuses_non_cuda_provider_before_staging(self):
-        with mock.patch.object(L, "_ensure_bundle_staged") as staged:
+    def test_registered_bundle_refuses_cpu_before_staging(self):
+        with mock.patch.object(L, "_stage_rerank_bundle") as staged:
             with self.assertRaisesRegex(
                 L.RerankerProviderUnavailable,
                 "CUDAExecutionProvider",
@@ -327,6 +310,7 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
     def test_registered_cuda_runtime_is_preloaded_before_staging(self):
         events = []
         runtime = mock.Mock()
+        runtime.__version__ = "1.24.4"
         def _preload(**_kwargs):
             print("preload diagnostic")
             events.append("preload")
@@ -341,16 +325,16 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
             def __init__(self, **_kwargs):
                 self.session = _Session()
 
-        def _stage(_model_id, destination):
+        def _stage(_spec, destination):
             events.append("stage")
             return Path(destination)
 
-        stdout = io.StringIO()
-        stderr = io.StringIO()
+        stdout, stderr = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
              mock.patch.dict(sys.modules, {"onnxruntime": runtime}), \
+             mock.patch("daecore.inference.providers._cuda_dlls_preloaded", False), \
              mock.patch.object(L, "LoraOnnxReranker", _FakeReranker), \
-             mock.patch.object(L, "_ensure_bundle_staged", side_effect=_stage):
+             mock.patch.object(L, "_stage_rerank_bundle", side_effect=_stage):
             L.make_reranker(
                 providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
                 model_id="daecore/gte-reranker-modernbert",
@@ -374,7 +358,7 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
         with mock.patch.object(L, "LoraOnnxReranker", _FakeReranker), \
              mock.patch.object(
                  L,
-                 "_ensure_bundle_staged",
+                 "_stage_rerank_bundle",
                  return_value=Path("C:/staged-reranker"),
              ):
             with self.assertRaisesRegex(

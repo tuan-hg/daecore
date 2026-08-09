@@ -14,8 +14,10 @@ doesn't, [open an issue](https://github.com/tuan-hg/daecore/issues).
   runtime and can require several gigabytes
 
 GPU is optional for retrieval — Daecore works on CPU in fusion-only mode.
-DirectML or CUDA can accelerate large cold rebuilds; the registered default
-reranker runs only on NVIDIA CUDA and is skipped with a warning otherwise.
+DirectML or CUDA can accelerate large cold rebuilds and the registered
+reranker. CUDA uses its fixed FP16 graph; DirectML uses the correctness-checked
+FP32 graph and warns, without disabling itself, only after sustained slow
+full-window calls.
 
 ## Install
 
@@ -36,24 +38,29 @@ a newer major, the current runtime remains active and `daecore update` prints
 the explicit pinned command to run after the changelog is reviewed.
 
 If you have a compatible GPU, `daecore install` checks the installed ONNX
-Runtime before refresh starts and offers the matching provider runtime:
-CUDA on NVIDIA hardware — including machines currently carrying DirectML,
-which cannot serve the default reranker — and DirectML on supported Windows
-AMD/Intel hosts. For non-interactive installs, `--yes` gives the same
-affirmative answer to that resolved binary repair plan:
+Runtime before refresh starts and offers the matching provider runtime when no
+accelerated provider already works: CUDA on NVIDIA hardware and DirectML on
+supported Windows GPUs. A working DirectML or CUDA runtime is preserved. For
+non-interactive installs, `--yes` gives the same affirmative answer to that
+resolved binary repair plan:
 
 ```bash
 daecore install --host detected --yes
 ```
 
-The fixer keeps `fastembed`'s `onnxruntime` dependency metadata satisfied,
-then installs the provider runtime last. NVIDIA hosts receive the pinned CUDA
-profile required by the default reranker; supported Windows AMD/Intel hosts
-may receive DirectML for indexing. Existing installs can run the same
-remediation with `daecore doctor --fix --yes`.
-Automatic provider replacement is checked in a fresh process and restores the
-exact previous CPU or accelerated runtime if installation or provider
-verification fails.
+To choose or change the provider explicitly, use the managed update path:
+
+```bash
+daecore update --accelerator dml   # DirectML, including reranking
+daecore update --accelerator cuda  # NVIDIA CUDA
+```
+
+The fixer keeps `fastembed`'s `onnxruntime` dependency metadata satisfied and
+installs the provider runtime last. Existing installs can run the automatic
+repair with `daecore doctor --fix --yes`.
+Provider replacement is checked in a fresh process. If installation or
+verification fails, the previous CPU or accelerated runtime remains active and
+untouched.
 
 Keep Daecore's home on local storage. `daecore install` refuses network,
 cloud-tagged, unknown, and indeterminate filesystems. It also applies a

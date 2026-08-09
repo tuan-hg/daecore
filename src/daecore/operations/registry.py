@@ -44,7 +44,7 @@ _CLI_PATHS = (
     "report observability reset", "report inspect", "report info", "report explain",
     "report near-dup-shadow",
     "runtime rollback", "runtime versions", "runtime warm",
-    "runtime reranker-diagnostics", "runtime hosts",
+    "runtime hosts",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
     "verify anchor", "archon log", "archon breach", "archon acknowledge",
     "refresh", "absorb", "discover",
@@ -303,13 +303,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.RUNTIME, Effect.MUTATE),
         ),
-    },
-    "runtime reranker-diagnostics": {
-        "claims": _claims(
-            (Authority.CONFIGURATION, Effect.OBSERVE),
-            (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
-        ),
-        "resource": "model-heavy",
     },
     "verify events": _READ,
     "verify chain": _READ,

@@ -210,7 +210,7 @@ def rerank_contract_identity(
     Provider, precision, graph format, runtime, and scheduling deliberately do
     not enter this identity. This hash names intended ranking behavior; it is
     not proof that a particular serving realization preserves that behavior.
-    Portable realizations carry a separate identity and qualification report.
+    Serving realizations carry a separate identity and are qualified before release.
     """
 
     material: dict[str, object] = {

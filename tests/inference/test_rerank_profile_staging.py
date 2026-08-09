@@ -89,7 +89,6 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
             runtime_requirement="onnxruntime-openvino==1.24.0",
             batch_size=1,
             length_sort=False,
-            execution_mode="worker",
         )
 
         self.assertEqual(
@@ -121,10 +120,6 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
         self.assertEqual(
             identity["serving_realization"],
             spec.serving_identity(),
-        )
-        self.assertEqual(
-            identity["serving_realization"]["execution_mode"],
-            "in-process",
         )
 
     @staticmethod

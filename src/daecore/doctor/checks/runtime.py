@@ -136,60 +136,56 @@ def _check_scanner_flagged() -> DoctorFinding:
 
 def _check_gpu() -> DoctorFinding:
     """Heuristic GPU-provider detection — informational, never fails."""
-    # Accelerator probes resolve through the checks package at call time;
-    # tests patch `checks.detect_accelerator_status`.
-    from daecore.doctor import checks as _pkg
+    from daecore.inference import accelerator
 
-    status = _pkg.detect_accelerator_status()
+    status = accelerator.detect_accelerator_status()
     if status.import_error:
-        return DoctorFinding('gpu', 'WARN', f'onnxruntime not importable ({status.import_error})')
-    if 'CUDAExecutionProvider' in status.accelerated_providers:
-        return DoctorFinding('gpu', 'OK', f'available: {list(status.accelerated_providers)}')
-    if status.accelerated_providers:
-        labels = {
-            'DmlExecutionProvider': 'DirectML',
-            'ROCMExecutionProvider': 'ROCm',
-            'CoreMLExecutionProvider': 'CoreML',
-        }
-        provider_text = ', '.join(
-            labels.get(provider, provider)
-            for provider in status.accelerated_providers
+        plan = (
+            accelerator.choose_runtime_install(status)
+            or accelerator.runtime_install_plan('cpu')
         )
         return DoctorFinding(
             'gpu',
-            'INFO',
-            f'indexing uses {provider_text}; '
-            'CUDA is optional and only enables the default reranker — '
-            '`daecore doctor --fix` offers the switch on NVIDIA hardware',
+            'WARN',
+            f'onnxruntime not importable ({status.import_error}); '
+            f'{accelerator.format_runtime_install_hint(plan)}',
         )
+    if status.accelerated_providers:
+        return DoctorFinding('gpu', 'OK', f'available: {list(status.accelerated_providers)}')
     shadowed = status.shadowed_provider_package
     if shadowed is not None:
+        shadowed_mode = 'cuda' if shadowed == 'onnxruntime-gpu' else 'dml'
         return DoctorFinding(
             'gpu',
             'WARN',
             f'{shadowed} is installed but its provider did not load — a '
             'plain `onnxruntime` package installed after it owns the shared '
             'import namespace, silently dropping indexing to CPU. '
-            'Run `daecore doctor --fix` to reinstall the accelerated '
-            'runtime in the correct order.',
+            f'Run `daecore update --accelerator {shadowed_mode}` to rebuild '
+            'the runtime with a coherent accelerated install.',
         )
-    plan = _pkg.choose_runtime_install(status)
+    plan = accelerator.choose_runtime_install(status)
     if plan is not None:
+        # Hardware IS present and the install would change the outcome, so
+        # this stays a WARN: it names something the operator can act on.
         return DoctorFinding(
             'gpu',
             'WARN',
             'GPU hardware detected, but indexing is currently CPU-only and '
             'the default reranker is unavailable; '
-            f'{_pkg.format_runtime_install_hint(plan)}',
+            f'{accelerator.format_runtime_install_hint(plan)}',
         )
-    notice = _pkg.accelerator_notice(status)
+    notice = accelerator.accelerator_notice(status)
     if notice:
         return DoctorFinding('gpu', 'WARN', notice)
+    # No GPU at all: nothing the operator does on this machine clears it.
+    # WARN is reserved for states an action can change, so a permanent
+    # hardware fact reports as INFO instead of nagging on every run.
     return DoctorFinding(
         'gpu',
-        'WARN',
+        'INFO',
         'CPU-only ONNX Runtime. Dense retrieval remains available, but the '
-        'default reranker requires CUDA and will be skipped.',
+        'default reranker requires CUDA or DirectML and will be skipped.',
     )
 
 

@@ -188,7 +188,7 @@ class PyPIPollerTests:
         assert result.status == 'installed'
         assert captured == {
             'version': '1.5.0',
-            'pre_activate': auto_update_mod.validate_runtime_candidate,
+            'pre_activate': auto_update_mod._background_prepare_candidate,
         }
 
     def test_run_auto_update_check_poll_failure_logs_and_skips(self, monkeypatch, tmp_path):

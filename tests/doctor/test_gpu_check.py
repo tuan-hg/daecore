@@ -10,11 +10,12 @@ if str(SRC) not in sys.path:
 
 
 def test_gpu_check_warns_when_hardware_exists_but_runtime_is_cpu_only(monkeypatch):
-    from daecore.doctor import checks
+    from daecore.doctor.checks import runtime
+    from daecore.inference import accelerator
     from daecore.inference.accelerator import AcceleratorStatus
 
     monkeypatch.setattr(
-        checks,
+        accelerator,
         "detect_accelerator_status",
         lambda: AcceleratorStatus(
             providers=("CPUExecutionProvider",),
@@ -24,21 +25,46 @@ def test_gpu_check_warns_when_hardware_exists_but_runtime_is_cpu_only(monkeypatc
         ),
     )
 
-    _finding_1 = checks._check_gpu()
+    _finding_1 = runtime._check_gpu()
     name, status, message = _finding_1.name, _finding_1.status, _finding_1.message
     assert name == "gpu"
     assert status == "WARN"
     assert "GPU hardware detected" in message
-    assert "onnxruntime-gpu[cuda,cudnn]==1.24.4" in message
-    assert "DAECORE_USE_GPU=cuda" in message
+    assert "daecore update --accelerator cuda" in message
+    assert "DAECORE_USE_GPU" not in message
 
 
-def test_gpu_check_reports_directml_as_ready_without_cuda_remediation(monkeypatch):
-    from daecore.doctor import checks
+def test_gpu_check_names_managed_repair_when_runtime_cannot_import(monkeypatch):
+    from daecore.doctor.checks import runtime
+    from daecore.inference import accelerator
     from daecore.inference.accelerator import AcceleratorStatus
 
     monkeypatch.setattr(
-        checks,
+        accelerator,
+        "detect_accelerator_status",
+        lambda: AcceleratorStatus(
+            providers=(),
+            gpu_hardware_detected=True,
+            gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
+            platform="win32",
+            import_error="DLL load failed",
+        ),
+    )
+
+    finding = runtime._check_gpu()
+
+    assert finding.status == "WARN"
+    assert "DLL load failed" in finding.message
+    assert "daecore update --accelerator cuda" in finding.message
+
+
+def test_gpu_check_reports_directml_as_ready_without_cuda_remediation(monkeypatch):
+    from daecore.doctor.checks import runtime
+    from daecore.inference import accelerator
+    from daecore.inference.accelerator import AcceleratorStatus
+
+    monkeypatch.setattr(
+        accelerator,
         "detect_accelerator_status",
         lambda: AcceleratorStatus(
             providers=("DmlExecutionProvider", "CPUExecutionProvider"),
@@ -48,26 +74,21 @@ def test_gpu_check_reports_directml_as_ready_without_cuda_remediation(monkeypatc
         ),
     )
 
-    _finding_2 = checks._check_gpu()
+    _finding_2 = runtime._check_gpu()
     name, status, message = _finding_2.name, _finding_2.status, _finding_2.message
     assert name == "gpu"
-    assert status == "INFO"
-    assert "indexing uses DirectML" in message
-    assert "CUDA is optional" in message
-    assert "default reranker" in message
-    assert "DmlExecutionProvider" not in message
-    # The CUDA switch is a named opt-in (`doctor --fix`), never presented as a
-    # required remediation: no raw pip surgery in an INFO finding.
-    assert "`daecore doctor --fix` offers the switch" in message
-    assert "pip uninstall" not in message
+    assert status == "OK"
+    assert "DmlExecutionProvider" in message
+    assert "CUDA" not in message
 
 
 def test_gpu_check_is_ok_when_cuda_is_available(monkeypatch):
-    from daecore.doctor import checks
+    from daecore.doctor.checks import runtime
+    from daecore.inference import accelerator
     from daecore.inference.accelerator import AcceleratorStatus
 
     monkeypatch.setattr(
-        checks,
+        accelerator,
         "detect_accelerator_status",
         lambda: AcceleratorStatus(
             providers=("CUDAExecutionProvider", "CPUExecutionProvider"),
@@ -77,7 +98,7 @@ def test_gpu_check_is_ok_when_cuda_is_available(monkeypatch):
         ),
     )
 
-    finding = checks._check_gpu()
+    finding = runtime._check_gpu()
     assert finding.status == "OK"
     assert "CUDAExecutionProvider" in finding.message
 
@@ -87,11 +108,12 @@ def test_gpu_check_names_a_shadowed_provider_package_exactly(monkeypatch):
     # later plain `onnxruntime` owns the shared import namespace and the
     # provider never loads. The generic "CPU-only" warning cannot be acted
     # on; the shadowing diagnosis names the state and the repair.
-    from daecore.doctor import checks
+    from daecore.doctor.checks import runtime
+    from daecore.inference import accelerator
     from daecore.inference.accelerator import AcceleratorStatus
 
     monkeypatch.setattr(
-        checks,
+        accelerator,
         "detect_accelerator_status",
         lambda: AcceleratorStatus(
             providers=("CPUExecutionProvider",),
@@ -102,7 +124,7 @@ def test_gpu_check_names_a_shadowed_provider_package_exactly(monkeypatch):
         ),
     )
 
-    finding = checks._check_gpu()
+    finding = runtime._check_gpu()
     assert finding.status == "WARN"
     assert "onnxruntime-directml is installed but its provider did not load" in finding.message
-    assert "daecore doctor --fix" in finding.message
+    assert "daecore update --accelerator dml" in finding.message

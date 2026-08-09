@@ -439,7 +439,7 @@ def _wire_report(report_sub, _cli):
 
 
 def _wire_runtime(runtime_sub, _cli):
-    """Runtime group, internal order: rollback, versions, warm, diagnostics, hosts."""
+    """Runtime group, internal order: rollback, versions, warm, hosts."""
     # rollback + versions bind their handlers by direct module reference
     # (runtime_commands) rather than through the daecore.cli namespace — the
     # "runtime precedent" the report near-dup-shadow wiring cites.
@@ -469,29 +469,6 @@ def _wire_runtime(runtime_sub, _cli):
         help='Warm the local cache with the embedder + reranker model bundles',
     )
     warm_p.set_defaults(runtime_func=_cli.cmd_warm)
-    from daecore.cli.reranker_diagnostics import cmd_reranker_diagnostics
-
-    reranker_diagnostics_p = runtime_sub.add_parser(
-        'reranker-diagnostics',
-        help='Inspect local reranker backends and optionally run conformance checks',
-    )
-    reranker_diagnostics_p.add_argument(
-        '--qualify',
-        action='store_true',
-        help='Run the frozen numerical and latency gate; this does not activate '
-             'a profile or mint a qualification receipt',
-    )
-    reranker_diagnostics_p.add_argument(
-        '--format',
-        choices=['text', 'json'],
-        default='text',
-        help=_unstable_json_help(),
-    )
-    reranker_diagnostics_p.add_argument(
-        '--export',
-        help='Write the local diagnostics payload to a new JSON file',
-    )
-    reranker_diagnostics_p.set_defaults(runtime_func=cmd_reranker_diagnostics)
     hosts_p = runtime_sub.add_parser('hosts', help='Detect or repair Daecore MCP host config drift')
     hosts_p.add_argument(
         '--host-config', action='append', default=[], dest='host_configs',

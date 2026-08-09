@@ -110,6 +110,7 @@ def test_up_to_date_envelope_and_exit_zero():
         'templates_stale': False,
         'reconcile_pending': False,
         'update_pending': False,
+        'accelerator_pending': False,
         'seed_drift': None,
     }
 

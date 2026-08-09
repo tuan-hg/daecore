@@ -74,7 +74,7 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
             self._source('daecore/inference/lora_embedder.py'),
         )
         self.assertIn(
-            'sess_options=resident_session_options()',
+            'session_options = resident_session_options()',
             self._source('daecore/inference/lora_reranker.py'),
         )
 
@@ -121,14 +121,14 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
         self.assertEqual(captured['threads'], 3)
 
     def test_no_bare_session_options_remain_in_inference(self) -> None:
-        # A new `ort.SessionOptions()` outside providers.py is a smell: it
-        # will ship default spinning. Allowed only in providers (the factory).
         inference_dir = SRC / 'daecore' / 'inference'
         offenders = []
         for path in inference_dir.glob('*.py'):
             if path.name == 'providers.py':
                 continue
-            if 'SessionOptions()' in path.read_text(encoding='utf-8'):
+            text = path.read_text(encoding='utf-8')
+            expected = 1 if path.name == 'accelerator.py' else 0
+            if text.count('SessionOptions()') != expected:
                 offenders.append(path.name)
         self.assertEqual(offenders, [])
 

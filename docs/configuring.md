@@ -203,7 +203,7 @@ value.
 | `DAECORE_FUSION_MODE` | `rrf` or `tm2c2`. |
 | `DAECORE_FUSION_ALPHA` | Dense weight for tm2c2. |
 | `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK` | Permit the machine-derived development key when no strong key backend is available. |
-| `DAECORE_USE_GPU` | Provider override: `cuda`, `dml` / `directml`, or `cpu` / `off`. Bulk embedding follows the selected provider; single-query embedding stays on CPU. The registered default reranker runs only on CUDA. |
+| `DAECORE_USE_GPU` | Provider override: `cuda`, `dml` / `directml`, or `cpu` / `off`. Bulk embedding follows the selected provider; single-query embedding stays on CPU. The registered reranker uses its fixed CUDA FP16 or DirectML FP32 realization. CUDA is provider-only; DirectML explicitly permits the fixed graph's required CPU shape/control nodes. |
 | `DAECORE_EMBED_BATCH_SIZE` | Default 32. |
 | `DAECORE_ALLOW_OUTSIDE_REPO` | `1` to disable repo-root containment on `[[sources]]` paths. NOT recommended (anything indexed becomes recallable via MCP). |
 | `DAECORE_ALLOW_ARBITRARY_MODELS` | `1` to bypass the embedder/reranker model allow-list. Only do this if you trust the source. |

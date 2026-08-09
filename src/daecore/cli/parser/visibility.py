@@ -124,7 +124,6 @@ _RUNTIME_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'rollback': VisibilityClass.OPERATOR,
     'versions': VisibilityClass.OPERATOR,
     'warm': VisibilityClass.OPERATOR,
-    'reranker-diagnostics': VisibilityClass.OPERATOR,
     'hosts': VisibilityClass.OPERATOR,
 }
 

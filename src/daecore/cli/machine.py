@@ -106,7 +106,7 @@ CONTRACTED: frozenset[str] = frozenset({
 UNSTABLE: frozenset[str] = frozenset({
     'store relocate',
     'report inspect', 'report explain',
-    'runtime hosts', 'runtime reranker-diagnostics',
+    'runtime hosts',
     'verify events', 'verify chain', 'verify inclusion',
     'verify checkpoint', 'verify anchor',
     'archon log', 'archon breach', 'archon acknowledge',

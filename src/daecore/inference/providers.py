@@ -6,22 +6,64 @@ both depend on it and importing one from the other inverts the layering.
 
 ``_embedder_providers`` is GPU-first (bulk inference dominates).
 ``query_path_providers`` is always CPU (single-query dispatch overhead
-outweighs GPU compute). ``rerank_providers`` prefers CUDA because the default
-FP16 reranker is CUDA-bound; the embedder keeps its broader DirectML-first
-policy.
+outweighs GPU compute). Embedding and reranking share the same
+CUDA-before-DirectML auto-selection; registered models validate their exact
+serving realization separately.
 """
 from __future__ import annotations
 
+import threading
+
 from daecore import envconf
+
+_cuda_dlls_preloaded = False
+_cuda_preload_lock = threading.Lock()
+
+
+def _ensure_cuda_ready(providers: list[str]) -> list[str]:
+    """Register the NVIDIA pip wheels' DLL directories before CUDA session use.
+
+    ``onnxruntime-gpu`` resolves cuBLAS/cuDNN from the ``nvidia-*`` pip
+    packages only after ``onnxruntime.preload_dlls()`` adds their directories
+    to the process DLL search path; without it, CUDA session creation fails
+    on Windows with a missing ``cublasLt64_12.dll`` even though every wheel
+    is installed. Runs once per process; CPU/DirectML wheels do not expose
+    the hook and need no preload. Failures stay silent here — session
+    creation surfaces the real error to its caller.
+    """
+    global _cuda_dlls_preloaded
+    if 'CUDAExecutionProvider' not in providers or _cuda_dlls_preloaded:
+        return providers
+    with _cuda_preload_lock:
+        if _cuda_dlls_preloaded:
+            return providers
+        try:
+            import contextlib
+            import sys
+
+            import onnxruntime as ort
+
+            preload = getattr(ort, 'preload_dlls', None)
+            if callable(preload):
+                # preload_dlls prints discovery lines; stdout may be an MCP
+                # stdio channel, so route them to stderr.
+                with contextlib.redirect_stdout(sys.stderr):
+                    preload(directory='')
+        except Exception:  # noqa: BLE001 - session creation reports the error
+            return providers
+        _cuda_dlls_preloaded = True
+    return providers
 
 
 def _detect_best_providers() -> list[str]:
     """Auto-detect the best available ONNX Runtime execution provider.
 
-    Preference order: DML > CUDA > CPU. DML wins on Windows because it
-    works on any DX12 GPU (NVIDIA, AMD, Intel) and ships a single wheel
-    with no driver-version coupling. CUDA only matters on Linux/NVIDIA
-    where DML is unavailable.
+    Preference order: CUDA > DML > CPU. The CUDA runtime is only ever
+    present deliberately (the accelerator switch installs it), so its
+    presence outranks DirectML; DML remains the broad Windows option because
+    it works on any DX12 GPU (NVIDIA, AMD, Intel) with no driver-version
+    coupling. CUDA-first also prevents a second installed ONNX distribution
+    from shadowing an explicit CUDA selection.
 
     Trusts ``ort.get_available_providers()`` — if the runtime advertises
     a provider, the corresponding wheel was installed deliberately and
@@ -34,27 +76,8 @@ def _detect_best_providers() -> list[str]:
         available = set(ort.get_available_providers())
     except ImportError:
         return ['CPUExecutionProvider']
-    if 'DmlExecutionProvider' in available:
-        return ['DmlExecutionProvider', 'CPUExecutionProvider']
     if 'CUDAExecutionProvider' in available:
-        return ['CUDAExecutionProvider', 'CPUExecutionProvider']
-    return ['CPUExecutionProvider']
-
-
-def _detect_best_rerank_providers() -> list[str]:
-    """Auto-detect reranker providers, preferring CUDA over DirectML.
-
-    DirectML remains a valid explicit provider for custom rerankers, but the
-    registered default FP16 artifact is admitted only on CUDA.
-    """
-
-    try:
-        import onnxruntime as ort
-        available = set(ort.get_available_providers())
-    except ImportError:
-        return ['CPUExecutionProvider']
-    if 'CUDAExecutionProvider' in available:
-        return ['CUDAExecutionProvider', 'CPUExecutionProvider']
+        return _ensure_cuda_ready(['CUDAExecutionProvider', 'CPUExecutionProvider'])
     if 'DmlExecutionProvider' in available:
         return ['DmlExecutionProvider', 'CPUExecutionProvider']
     return ['CPUExecutionProvider']
@@ -64,7 +87,7 @@ def _embedder_providers() -> list[str]:
     """ONNX execution providers for the indexer (bulk) path.
 
     **Default is GPU** — when ``DAECORE_USE_GPU`` is unset, picks the best
-    available provider (DML > CUDA > CPU) via ``_detect_best_providers()``.
+    available provider (CUDA > DML > CPU) via ``_detect_best_providers()``.
     Indexer uses GPU because it embeds 1000+ chunks at once; bulk
     inference is where GPU dominates. Query path stays on CPU.
 
@@ -85,7 +108,7 @@ def _embedder_providers() -> list[str]:
     if mode in ('dml', 'directml'):
         return ['DmlExecutionProvider', 'CPUExecutionProvider']
     if mode == 'cuda':
-        return ['CUDAExecutionProvider', 'CPUExecutionProvider']
+        return _ensure_cuda_ready(['CUDAExecutionProvider', 'CPUExecutionProvider'])
     return _detect_best_providers()
 
 
@@ -104,19 +127,11 @@ def rerank_providers() -> list[str]:
     Distinct from ``query_path_providers()``: the embedder runs one query,
     while the reranker cross-encodes as many as 50 long query/passage pairs.
 
-    Auto-detects CUDA > DML > CPU. Honors ``DAECORE_USE_GPU`` for explicit
-    overrides (same env-var semantics as ``_embedder_providers()``). The
-    registered default validates the realized provider and never accepts a
+    Provider selection is identical to the bulk embedder path; the registered
+    reranker then validates the exact realized provider and never accepts a
     silent CPU fallback.
     """
-    mode = envconf.get('DAECORE_USE_GPU').lower()
-    if mode in ('cpu', '0', 'off', 'false', 'no'):
-        return ['CPUExecutionProvider']
-    if mode in ('dml', 'directml'):
-        return ['DmlExecutionProvider', 'CPUExecutionProvider']
-    if mode == 'cuda':
-        return ['CUDAExecutionProvider', 'CPUExecutionProvider']
-    return _detect_best_rerank_providers()
+    return _embedder_providers()
 
 
 def _configured_intra_op_threads() -> int | None:
@@ -212,7 +227,6 @@ def resident_session_options(
 
 __all__ = [
     '_detect_best_providers',
-    '_detect_best_rerank_providers',
     '_embedder_providers',
     'admission_intra_op_threads',
     'query_path_providers',

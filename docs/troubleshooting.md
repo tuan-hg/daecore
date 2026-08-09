@@ -60,21 +60,21 @@ the GPU provider work but leaves Python package metadata broken.
 daecore doctor --fix --yes
 ```
 
-Manual equivalent:
+To select the provider explicitly, use the managed update path:
 
 ```bash
-python -m pip uninstall -y onnxruntime-directml onnxruntime-gpu
-python -m pip install onnxruntime
-python -m pip install "onnxruntime-gpu[cuda,cudnn]==1.24.4"  # NVIDIA + default reranker
-# Windows AMD/Intel indexing only: use onnxruntime-directml for the final command.
+daecore update --accelerator dml   # Windows DirectML
+daecore update --accelerator cuda  # NVIDIA CUDA
 ```
 
-Verify with `daecore doctor`. The default reranker is ready only when the
-`gpu` line reports `CUDAExecutionProvider`. With CPU or DirectML alone,
-retrieval remains available but reranking is skipped with a warning.
-The automatic fixer verifies a replacement runtime in a fresh interpreter and
-restores the exact previous CPU or accelerated provider when that verification
-fails.
+Verify with `daecore doctor`. The registered reranker is ready when the `gpu`
+line reports `CUDAExecutionProvider` or `DmlExecutionProvider`; CPU-only
+retrieval remains available but preserves fused order without reranking.
+DirectML uses the fixed FP32 graph and warns only after sustained slow
+full-window calls; it is not disabled by that warning.
+The automatic fixer verifies a replacement runtime in a fresh interpreter. If
+verification fails, the previous CPU or accelerated runtime remains active and
+untouched.
 
 ### `daecore runtime warm` fails: `ERROR: model 'foo/bar' is not in the allow-list`
 
