@@ -218,7 +218,21 @@ def test_relay_disabled_recovery_fails_back_without_probe(monkeypatch, tmp_path)
     response = json.loads(out.getvalue())
     assert response["id"] == 17
     assert response["error"]["code"] == -32000
+    assert "daecore enable" in response["error"]["message"]
+    assert "retry it" not in response["error"]["message"]
     assert 17 not in state.pending
+
+
+def test_retry_error_does_not_claim_disabled_when_sentinel_is_indeterminate(
+    monkeypatch,
+):
+    relay = _load_relay()
+    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "indeterminate")
+
+    response = relay._retry_me_error(17)
+
+    assert "retry it" in response["error"]["message"]
+    assert "disabled" not in response["error"]["message"]
 
 
 # --------------------------------------------------------------------------- #

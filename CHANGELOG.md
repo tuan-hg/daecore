@@ -6,6 +6,11 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: MCP recovery now reports a deliberate disable fence accurately
+  (2026-08-09).** An unconfirmed call stopped by an operator disable sentinel
+  names `daecore enable` as the recovery action. Transient reconnect failures
+  still advise a retry, so agents no longer loop against an intentional fence.
+
 - **Added: per-workspace disable and enable (2026-08-07).** `daecore disable
   <workspace>` marks one registered workspace unavailable in the registry:
   recall selection, watcher routing, `refresh --all`, the install/update

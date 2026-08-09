@@ -1648,6 +1648,20 @@ async def _resume_after_reconnect(state, up_write, down_write, init_response) ->
         await down_write.send(SessionMessage(message=rewritten))
 
     replayable, fail_back = state.split_pending()
+    # A positively-present disable sentinel changes the honest advice: no
+    # retry can succeed against the fence, so the error names it instead of
+    # looping the agent. Indeterminate keeps the retry wording — a transient
+    # sentinel-read blip should be retried.
+    if _lifecycle_state() == 'disabled':
+        fail_back_message = (
+            "Daecore is disabled; tool calls are fenced until the operator "
+            "runs `daecore enable`."
+        )
+    else:
+        fail_back_message = (
+            "daecore daemon was slow or unreachable; the call is "
+            "unconfirmed -- retry it"
+        )
     for message in fail_back:
         request_id = _session_message_root(message).id
         state.pending.pop(request_id, None)
@@ -1656,8 +1670,7 @@ async def _resume_after_reconnect(state, up_write, down_write, init_response) ->
             id=request_id,
             error=ErrorData(
                 code=-32000,
-                message="daecore daemon was slow or unreachable; the call is "
-                        "unconfirmed -- retry it",
+                message=fail_back_message,
             ),
         )
         await down_write.send(SessionMessage(message=error))

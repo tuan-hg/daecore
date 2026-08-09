@@ -771,15 +771,21 @@ class _RelayState:
 
 def _retry_me_error(request_id) -> dict:
     """A JSON-RPC error telling the host to retry a write that a daemon swap
-    left unconfirmed (mirrors mcp_launcher._resume_after_reconnect)."""
+    left unconfirmed, or to enable an installation deliberately disabled."""
+    if _native_lifecycle_state() == "disabled":
+        message = (
+            "Daecore is disabled; tool calls are fenced until the operator "
+            "runs `daecore enable`."
+        )
+    else:
+        message = (
+            "daecore daemon was slow or unreachable; the call is "
+            "unconfirmed -- retry it"
+        )
     return {
         "jsonrpc": "2.0",
         "id": request_id,
-        "error": {
-            "code": -32000,
-            "message": "daecore daemon was slow or unreachable; the call is "
-                       "unconfirmed -- retry it",
-        },
+        "error": {"code": -32000, "message": message},
     }
 
 

@@ -143,6 +143,33 @@ class TestResumeAfterReconnect:
         assert getattr(roots[2], "method", None) == "notifications/tools/list_changed"
         assert 2 not in state.pending and 3 not in state.pending
 
+    def test_fail_back_names_the_disable_fence_when_sentinel_present(
+        self, monkeypatch, tmp_path,
+    ):
+        launcher = load_launcher(monkeypatch, tmp_path)
+        monkeypatch.setattr(launcher, "_lifecycle_state", lambda: "disabled")
+        state = launcher._RelayState()
+        state.observe_downstream(_request(0, method="initialize"))
+        state.mark_delivered(_response(0))
+        state.observe_downstream(_request(2, name="recall_history"))
+
+        async def _drive():
+            up_write, _up_recv = anyio.create_memory_object_stream(16)
+            down_write, down_recv = anyio.create_memory_object_stream(16)
+            await launcher._resume_after_reconnect(
+                state, up_write, down_write, None,
+            )
+            up_write.close()
+            down_write.close()
+            return [message async for message in down_recv]
+
+        downstream = anyio.run(_drive)
+
+        error = downstream[0].message
+        assert error.id == 2
+        assert "daecore enable" in error.error.message
+        assert "retry it" not in error.error.message
+
     def test_unanswered_initialize_is_answered_from_the_replay_response(
         self, monkeypatch, tmp_path,
     ):
