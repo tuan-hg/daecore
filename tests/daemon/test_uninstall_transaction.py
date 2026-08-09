@@ -23,6 +23,7 @@ from daecore.daemon.uninstall_transaction import (
     uninstall_journal_path,
 )
 from daecore.setup.uninstall import UninstallItem, resolve_uninstall_plan
+from tests._helpers.processes import kill_process_tree
 
 
 def _resolved_markdown_item(path: Path) -> UninstallItem:
@@ -380,8 +381,7 @@ time.sleep(60)
         assert proc.stdout is not None
         assert proc.stdout.readline().strip() == 'READY'
     finally:
-        proc.kill()
-        proc.wait(timeout=10)
+        kill_process_tree(proc)
 
     result = recover_uninstall_transaction(
         executor=lambda _record, _checkpoint: (0, 'verified'),
@@ -477,8 +477,7 @@ time.sleep(60)
         assert proc.stdout is not None
         assert proc.stdout.readline().strip() == 'READY'
     finally:
-        proc.kill()
-        proc.wait(timeout=10)
+        kill_process_tree(proc)
 
     observed: list[tuple[str, ...]] = []
 

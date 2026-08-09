@@ -14,6 +14,7 @@ from daecore.daemon.maintenance.intent import read_maintenance_intent
 from daecore.daemon.maintenance.manifest import read_maintenance_manifest
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.daemon.spawn_guard import daemon_spawn_refusal
+from tests._helpers.processes import kill_process_tree
 
 _CRASH_OWNER = textwrap.dedent(
     """
@@ -152,8 +153,7 @@ def _kill_owner(phase: str, ready: Path) -> None:
             f"crash-drill owner did not arm state: exit={process.returncode}; "
             f"stdout={stdout!r}; stderr={stderr!r}"
         )
-    process.kill()
-    process.wait(timeout=10)
+    kill_process_tree(process)
 
 
 @pytest.mark.parametrize(

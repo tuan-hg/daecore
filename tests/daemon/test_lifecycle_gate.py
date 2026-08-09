@@ -26,6 +26,7 @@ from daecore.daemon.lifecycle_gate import (
 )
 from daecore.daemon.lock import LockHeldError, acquire_exclusive
 from daecore.daemon.uninstall_transaction import uninstall_journal_path
+from tests._helpers.processes import kill_process_tree
 
 
 @pytest.fixture
@@ -277,8 +278,7 @@ def test_killed_owner_releases_os_lease_and_next_process_recovers(
         assert proc.stdout.readline().strip() == 'READY'
         assert read_lifecycle_decision().active is True
     finally:
-        proc.kill()
-        proc.wait(timeout=10)
+        kill_process_tree(proc)
 
     recovered = acquire_lifecycle_lease(
         LifecycleMode.STARTUP,
@@ -324,8 +324,7 @@ def test_real_startup_owner_wins_before_destructive_maintenance(
         assert contender.decision.mode is LifecycleMode.STARTUP
         assert contender.decision.operation == 'serve'
     finally:
-        proc.kill()
-        proc.wait(timeout=10)
+        kill_process_tree(proc)
 
     retry = acquire_lifecycle_lease(
         LifecycleMode.MAINTENANCE,
