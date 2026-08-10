@@ -1,7 +1,7 @@
 """Doctor event-log error check: recovery-aware suppression policy.
 
-Latching faults (watcher_failed, update.install_failed) stay visible until a
-matching recovery event clears them, with no age cutoff. Transient faults
+The latching watcher fault stays visible until a matching recovery event clears
+it, with no age cutoff. Transient faults
 (mcp_tool_*, mcp_connection_failed, reindex ``error``) age out of the default
 view via the recency window. Unrecognised error kinds always stay visible.
 """
@@ -148,7 +148,7 @@ def test_action_hint_round_trip(tmp_path, monkeypatch):
     _write_events(tmp_path / "daemon_events.jsonl", [
         {
             "timestamp": _now_iso(),
-            "kind": "update.install_failed",
+            "kind": "some_unmapped_fault",
             "level": "error",
             "action_hint": "run daecore doctor --fix and retry daecore update",
         },
@@ -217,36 +217,6 @@ def test_latching_watcher_refailure_after_recovery_surfaces(tmp_path, monkeypatc
     assert "watcher_failed" in finding.message
 
 
-def test_latching_update_install_failed_without_recovery_stays_visible(tmp_path, monkeypatch):
-    """An old install failure with no later update.installed stays visible."""
-    path = tmp_path / "daemon_events.jsonl"
-    _write_events(path, [
-        {"timestamp": _old_iso(), "kind": "update.install_failed", "level": "error",
-         "current_version": "1.0.0", "target_version": "1.1.0", "detail": "boom"},
-    ])
-    _age_file(path)
-
-    finding = _check(tmp_path, monkeypatch)
-    assert finding.status == "WARN"
-    assert "update.install_failed" in finding.message or "1 error" in finding.message
-
-
-def test_latching_update_install_failed_cleared_by_installed(tmp_path, monkeypatch):
-    """A legacy-spelling `upgrade.install_failed` followed by a NEW
-    `update.installed` is resolved → silent — pins the cross-spelling recovery
-    map in doctor/checks/__init__.py (a pre-rename failure must still be
-    clearable by a post-rename success)."""
-    _write_events(tmp_path / "daemon_events.jsonl", [
-        {"timestamp": _old_iso(), "kind": "upgrade.install_failed", "level": "error",
-         "current_version": "1.0.0", "target_version": "1.1.0", "detail": "boom"},
-        {"timestamp": _now_iso(), "kind": "update.installed", "level": "info",
-         "target_version": "1.1.0", "target_dir": "/opt/daecore/1.1.0"},
-    ])
-
-    finding = _check(tmp_path, monkeypatch)
-    assert finding.status == "OK"
-
-
 def test_end_to_end_watcher_recovery_through_real_emit(tmp_path, monkeypatch):
     """Recovery clears through the real emit path, not just hand-built fixtures.
 
@@ -270,30 +240,6 @@ def test_end_to_end_watcher_recovery_through_real_emit(tmp_path, monkeypatch):
     assert _check_event_log_errors().status == "WARN"
 
     _append_reindex_event({"kind": "watcher_started"})
-    assert _check_event_log_errors().status == "OK"
-
-
-def test_end_to_end_update_recovery_through_real_emit(tmp_path, monkeypatch):
-    """update.install_failed → update.installed through the real daemon emit path.
-
-    ``append_daemon_event`` validates and returns False on a dropped event, so the
-    asserts pin both that the events survive validation and that the doctor pairs
-    them.
-    """
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    from daecore.doctor.checks import _check_event_log_errors
-    from daecore.observability.event_log import append_daemon_event
-
-    assert append_daemon_event(
-        "update.install_failed", "error",
-        current_version="1.0.0", target_version="1.1.0", detail="boom",
-    )
-    assert _check_event_log_errors().status == "WARN"
-
-    assert append_daemon_event(
-        "update.installed", "info",
-        target_version="1.1.0", target_dir=str(tmp_path / "1.1.0"),
-    )
     assert _check_event_log_errors().status == "OK"
 
 

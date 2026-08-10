@@ -307,7 +307,7 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
             age
             for section in ('corpus', 'native_memory')
             for age in [(live.get(section) or {}).get('oldest_deferred_age_seconds')]
-            if isinstance(age, (int, float)) and age > _DEFERRED_BACKLOG_WARN_SECONDS
+            if isinstance(age, int | float) and age > _DEFERRED_BACKLOG_WARN_SECONDS
         ]
         if deferred_ages:
             payload['live_updates'] = live
@@ -349,7 +349,7 @@ def _check_live_reindex(config) -> DoctorFinding:
             'WARN',
             '[live_reindex].enabled=true but the active runtime is missing '
             'its `watchdog` dependency; live reindex is disabled. Repair the '
-            'managed runtime with `daecore update --full`.',
+            'managed runtime with `daecore update`.',
         )
     quiet = getattr(config.live_reindex, 'quiet_window_ms', '?')
     max_wait = getattr(config.live_reindex, 'max_wait_ms', '?')

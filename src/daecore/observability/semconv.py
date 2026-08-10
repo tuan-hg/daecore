@@ -12,10 +12,6 @@ from daecore.time_utils import parse_time
 
 SEMCONV_VERSION = 1
 
-# The update vocabulary became the only valid emission surface at this instant.
-# Older persisted rows remain readable without allowing the retired names back
-# onto the live write path.
-LEGACY_UPGRADE_HISTORY_CUTOFF = datetime(2026, 7, 9, 1, 17, 57, tzinfo=UTC)
 LEGACY_NATIVE_PRUNE_HISTORY_CUTOFF = datetime(
     2026, 7, 24, 14, 26, 22, tzinfo=UTC,
 )
@@ -196,26 +192,6 @@ _MCP_EVENTS = {
 }
 
 _DAEMON_EVENTS = {
-    'update.poll_failed': _schema({
-        'current_version': STR,
-        'detail': STR,
-    }),
-    'update.refused': _schema({
-        'current_version': STR,
-        'target_version': STR,
-        'detail': STR,
-    }),
-    'update.pending_restart': _schema({
-        'current_version': STR,
-        'target_version': STR,
-    }, {
-        'target_dir': NULLABLE_STR,
-    }),
-    'update.install_failed': _schema({
-        'current_version': STR,
-        'target_version': STR,
-        'detail': STR,
-    }),
     'update.installed': _schema({
         'target_version': STR,
         'target_dir': STR,
@@ -331,14 +307,6 @@ _DAEMON_EVENTS = {
         'outcome': STR,
         'served_identity_digest': STR,
     }),
-}
-
-_LEGACY_UPGRADE_EVENT_ALIASES = {
-    'upgrade.poll_failed': 'update.poll_failed',
-    'upgrade.refused': 'update.refused',
-    'upgrade.pending_restart': 'update.pending_restart',
-    'upgrade.install_failed': 'update.install_failed',
-    'upgrade.installed': 'update.installed',
 }
 
 _REINDEX_FILE_EVENT = _schema({
@@ -817,34 +785,14 @@ def _validate_persisted_event_record(
     file: str | None,
     line: int | None,
 ) -> list[EventValidationIssue]:
-    schema_event_name = _legacy_upgrade_schema_name(log_name, record)
     schema_event_override = _legacy_event_schema(log_name, record)
     return _validate_event_record(
         log_name,
         record,
         file=file,
         line=line,
-        schema_event_name=schema_event_name,
         schema_event_override=schema_event_override,
     )
-
-
-def _legacy_upgrade_schema_name(
-    log_name: str,
-    record: dict[str, Any],
-) -> str | None:
-    if log_name != 'daemon_events':
-        return None
-    event_name = record.get('kind')
-    if not isinstance(event_name, str):
-        return None
-    schema_event_name = _LEGACY_UPGRADE_EVENT_ALIASES.get(event_name)
-    if schema_event_name is None:
-        return None
-    event_time = parse_time(record.get('timestamp'))
-    if event_time is None or event_time >= LEGACY_UPGRADE_HISTORY_CUTOFF:
-        return None
-    return schema_event_name
 
 
 def _legacy_event_schema(
@@ -1129,7 +1077,6 @@ def _issue(
 __all__ = [
     'EventValidationIssue',
     'EventVerificationReport',
-    'LEGACY_UPGRADE_HISTORY_CUTOFF',
     'SEMCONV_VERSION',
     'is_known_event',
     'known_event_names',

@@ -17,7 +17,7 @@ def cmd_version(args):
     surface is the explicit "what happened recently" view.
     """
     import daecore.cli.daemon_commands as _pkg
-    from daecore.daemon.auto_update import read_update_history
+    from daecore.daemon.update import read_update_history
 
     version = _pkg._daecore_version()
     term.header('Version', stream=sys.stdout)

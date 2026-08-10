@@ -186,7 +186,7 @@ def _read_update_lock_state() -> dict | None:
     """Return parsed `update.lock` JSON state, or None if absent/corrupt.
 
     Never mutates or removes the file -- the OS-held lock
-    (`auto_update.acquire_update_lock`) is the only party allowed to
+    (`update.acquire_update_lock`) is the only party allowed to
     release it; a reader that unlinked on a parse miss could let a second
     updater create+lock a NEW inode while the first is still mid-install.
     """
@@ -199,13 +199,13 @@ def _read_update_lock_state() -> dict | None:
 def _update_lock_pid_is_alive(pid: int) -> bool:
     """Liveness probe for the pid recorded in `update.lock`'s JSON state.
 
-    Mirrors `daecore.daemon.auto_update._update_lock_pid_is_alive` --
+    Mirrors `daecore.daemon.filelock.pid_is_alive` --
     duplicated rather than imported. This launcher is a thin, stdlib-only
     script that must never import daemon modules, and the daemon-side
     reader must not import this launcher script either, so each side
     keeps its own copy; keep the two bodies in sync if either changes.
 
-    Deliberately separate from `_process_alive` (used for daemon-pidfile
+    Deliberately separate from `_process_alive` (used for the daemon pidfile arm
     trust, below): that helper requests PROCESS_QUERY_LIMITED_INFORMATION
     and treats a Windows ACCESS_DENIED as "alive" -- a carve-out for
     daemons a sandboxed MCP host cannot inspect. An update-lock holder is
@@ -259,7 +259,7 @@ def _update_in_progress() -> bool:
     leaves `state: active` behind with a pid that no longer runs -- the OS
     already released the file lock when that process died, so this reads
     False, and the file is NEVER unlinked here: the lock's own acquire/
-    release protocol (`auto_update.acquire_update_lock`/`UpdateLock`) owns
+    release protocol (`update.acquire_update_lock`/`HeldFileLock`) owns
     its lifecycle end to end, and a reader that deleted it could let a
     second updater create+lock a NEW inode while the first is still
     installing -- the exact race an OS-held lock exists to prevent. An
@@ -363,7 +363,7 @@ def _paths_match(left: str | Path, right: str | Path) -> bool:
 def _same_python_environment(executable: str) -> bool:
     """Return true when a daemon Python belongs to the expected runtime.
 
-    When auto-update flips ``runtime/current`` to a side-by-side venv, that
+    When an update flips ``runtime/current`` to a side-by-side venv, that
     runtime becomes the expected daemon owner. Falling back to the launcher's
     own interpreter in that state would keep an old daemon trusted forever.
     """
@@ -695,7 +695,7 @@ def _daemon_python_executable() -> str:
     """Resolve the interpreter the spawned daemon should run under.
 
     Resolution order:
-      1. ``runtime.current_target()`` — when ``auto_update.flip_to`` has
+      1. ``runtime.current_target()`` — when ``update.install_side_by_side`` has
          pointed ``runtime/current`` at a freshly installed side-by-side
          venv, that venv's interpreter wins. Both the interpreter file
          and an importable ``daecore`` are validated before returning;
@@ -704,7 +704,7 @@ def _daemon_python_executable() -> str:
       2. Launcher's own ``sys.executable``, with the Windows ``pythonw.exe``
          swap for detached daemons.
 
-    Without step 1, auto-update can flip ``runtime/current`` to a new venv
+    Without step 1, an update can flip ``runtime/current`` to a new venv
     while every subsequent daemon spawn keeps using the launcher's
     interpreter — update reports success but the live daemon never
     actually changes version.

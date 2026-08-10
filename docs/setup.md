@@ -48,8 +48,9 @@ ownership-proven stale daemon before its readiness proof; an identical rerun
 keeps the current daemon and unchanged durable state. The `daecore update` step is required after an external
 `pipx upgrade --install` run;
 changing the seed alone does not switch the runtime used by configured hosts.
-Bare managed updates remain same-major; a new major stays inactive until its
-printed `daecore update --source daecore==<version>` command is run explicitly.
+The explicit update command checks PyPI for the newest stable release and may
+cross a major-version boundary. To install a reviewed local checkout instead,
+run `daecore update --source <local-tree>`.
 
 When install needs to refresh the corpus, its approval covers the exact
 registered workspace set, resolved source membership, workspace configuration,

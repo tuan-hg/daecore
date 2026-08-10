@@ -18,7 +18,7 @@ import sys
 from daecore import term
 from daecore.cli import exit_codes, machine, update_commands
 from daecore.daemon import runtime
-from daecore.daemon.auto_update import default_runtime_root, read_update_history
+from daecore.daemon.update import default_runtime_root, read_update_history
 
 
 def cmd_runtime(args) -> int:

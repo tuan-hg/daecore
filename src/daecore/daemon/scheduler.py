@@ -1,10 +1,10 @@
 """Durable per-task scheduler for the daecore daemon.
 
-Background tasks (auto-update poll, decay sweep, future cognitive-layer
+Background tasks (release-notice refresh, decay sweep, future cognitive-layer
 meta-learner) need to fire on a logical interval even when the daemon
 idle-shuts overnight and respawns the next morning.  Without durable
 state the in-memory "last run" timestamp resets on every spawn, and the
-auto-update poll silently starves on workstations whose daemons are
+release check silently starves on workstations whose daemons are
 short-lived.
 
 Contract: each registered task has a name + interval + callback.  On
@@ -135,7 +135,7 @@ class Scheduler:
                 last = tasks_state.get(name)
                 # No persisted last_run means the task has never fired in
                 # any prior daemon lifecycle — treat as guaranteed overdue
-                # so the auto-update poll fires once on first install.
+                # so a newly registered task fires once on first install.
                 if last is None or (now - float(last)) >= interval:
                     tasks_state[name] = now
                     to_fire.append((name, callback))

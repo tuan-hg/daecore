@@ -590,11 +590,11 @@ class DoctorProblemsFirstTests(unittest.TestCase):
         from daecore.doctor.signals import DoctorFinding
         rc, out = self._run([
             DoctorFinding(name='python', status='OK', message='ok'),
-            DoctorFinding(name='update-available', status='INFO',
-                          message='daecore 1.3.0 is available; run `daecore update`'),
+            DoctorFinding(name='discovery-cascade-notice', status='INFO',
+                          message='source discovery expanded beyond declared sources'),
         ])
         self.assertEqual(rc, 0)
-        self.assertIn('update available', out)
+        self.assertIn('discovery cascade notice', out)
         self.assertIn('1 of 1 checks passed', out)
         # INFO carries its own remediation; no collective doctor --fix pointer.
         self.assertNotIn('doctor --fix', out)

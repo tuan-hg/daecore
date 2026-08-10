@@ -11,6 +11,7 @@ from unittest import mock
 import pytest
 
 from daecore.cli import update_commands as up
+from daecore.daemon import update
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 
@@ -75,7 +76,7 @@ class UvResolutionTests(unittest.TestCase):
 
 class ResolveSourceTests(unittest.TestCase):
     def test_default_is_published_package(self):
-        with mock.patch.object(up, "_read_update_marker", return_value={}):
+        with mock.patch.object(update, "read_update_state", return_value=None):
             self.assertEqual(up.resolve_source(None), "daecore")
 
     def test_local_tree_with_pyproject_resolves_absolute(self):
@@ -83,8 +84,9 @@ class ResolveSourceTests(unittest.TestCase):
             (Path(tmp) / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
             self.assertEqual(up.resolve_source(tmp), str(Path(tmp).resolve()))
 
-    def test_pinned_published_spec_is_explicit_override(self):
-        self.assertEqual(up.resolve_source("daecore==2.0.0"), "daecore==2.0.0")
+    def test_published_version_pin_is_not_a_source_tree(self):
+        with self.assertRaisesRegex(ValueError, "local source tree"):
+            up.resolve_source("daecore==2.0.0")
 
     def test_local_tree_without_pyproject_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -94,13 +96,28 @@ class ResolveSourceTests(unittest.TestCase):
     def test_no_source_reuses_recorded_local_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-            with mock.patch.object(up, "_read_update_marker", return_value={"source": tmp}):
+            state = update.UpdateState(
+                source_kind="local",
+                installed_version="1.0.0",
+                runtime_target="C:/runtime",
+                source_path=tmp,
+                source_hash="a" * 64,
+            )
+            with mock.patch.object(update, "read_update_state", return_value=state):
                 self.assertEqual(up.resolve_source(None), str(Path(tmp).resolve()))
 
-    def test_no_source_ignores_stale_recorded_source(self):
+    def test_no_source_refuses_a_missing_recorded_local_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(up, "_read_update_marker", return_value={"source": tmp}):
-                self.assertEqual(up.resolve_source(None), "daecore")
+            state = update.UpdateState(
+                source_kind="local",
+                installed_version="1.0.0",
+                runtime_target="C:/runtime",
+                source_path=str(Path(tmp) / "missing"),
+                source_hash="a" * 64,
+            )
+            with mock.patch.object(update, "read_update_state", return_value=state):
+                with self.assertRaisesRegex(ValueError, "recorded local update source"):
+                    up.resolve_source(None)
 
 
 class ReconcilePendingConfigThreadingTests(unittest.TestCase):
@@ -158,7 +175,7 @@ class CwdWorkspaceLabelTests(unittest.TestCase):
         self.assertIn("daecore doctor", err.getvalue())
 
 
-class SourceHashAndMarkerTests(unittest.TestCase):
+class SourceHashTests(unittest.TestCase):
     def test_source_hash_none_for_published_spec(self):
         self.assertIsNone(up.source_tree_hash("daecore"))
 
@@ -178,24 +195,6 @@ class SourceHashAndMarkerTests(unittest.TestCase):
             self.assertEqual(h1, restored)
             leaf.rename(root / "src" / "daecore" / "b.py")
             self.assertNotEqual(restored, up.source_tree_hash(str(root)))
-
-    def test_marker_round_trip_and_none_never_writes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            marker = Path(tmp) / "update-state.json"
-            with mock.patch.object(up, "_update_marker_path", return_value=marker):
-                up._write_update_marker("abc123", "0.2.0", "C:/v/daecore-0.2.0")
-                self.assertEqual(
-                    up._read_update_marker(),
-                    {
-                        "source_hash": "abc123",
-                        "version": "0.2.0",
-                        "runtime_target": "C:/v/daecore-0.2.0",
-                    },
-                )
-                marker.unlink()
-                up._write_update_marker(None, "0.3.0", "C:/v/daecore-0.2.0")
-                self.assertFalse(marker.exists())
-                self.assertEqual(up._read_update_marker(), {})
 
     def test_source_hash_covers_non_python_package_data(self):
         with tempfile.TemporaryDirectory() as tmp:

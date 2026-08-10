@@ -14,7 +14,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.daemon import auto_update  # noqa: E402
+from daecore.daemon import update  # noqa: E402
 from daecore.doctor import checks  # noqa: E402
 
 
@@ -26,15 +26,15 @@ def _seed_venv(tmp_path: Path, version: str) -> Path:
 
 
 def test_not_stub_launched_is_skip(monkeypatch):
-    monkeypatch.delenv(auto_update.SEED_ENV_VAR, raising=False)
+    monkeypatch.delenv(update.SEED_ENV_VAR, raising=False)
     finding = checks._check_seed_drift()
     assert finding.status == 'SKIP'
     assert 'seed unknown' in finding.message
 
 
 def test_drift_is_warn_with_versions_and_fix(monkeypatch, tmp_path):
-    monkeypatch.setenv(auto_update.SEED_ENV_VAR, str(_seed_venv(tmp_path, '2.0.0')))
-    with patch.object(auto_update, '_current_package_version', return_value='1.0.0'):
+    monkeypatch.setenv(update.SEED_ENV_VAR, str(_seed_venv(tmp_path, '2.0.0')))
+    with patch.object(update, '_current_package_version', return_value='1.0.0'):
         finding = checks._check_seed_drift()
     assert finding.status == 'WARN'
     assert '2.0.0' in finding.message
@@ -47,24 +47,24 @@ def test_older_seed_is_ok_steady_state(monkeypatch, tmp_path):
     # A seed trailing the runtime is the designed steady state of
     # side-by-side updates (the updater never touches the seed venv) —
     # it must read OK, never a permanent unresolvable WARN.
-    monkeypatch.setenv(auto_update.SEED_ENV_VAR, str(_seed_venv(tmp_path, '0.9.0')))
-    with patch.object(auto_update, '_current_package_version', return_value='1.0.0'):
+    monkeypatch.setenv(update.SEED_ENV_VAR, str(_seed_venv(tmp_path, '0.9.0')))
+    with patch.object(update, '_current_package_version', return_value='1.0.0'):
         finding = checks._check_seed_drift()
     assert finding.status == 'OK'
 
 
 def test_matching_seed_is_ok(monkeypatch, tmp_path):
-    monkeypatch.setenv(auto_update.SEED_ENV_VAR, str(_seed_venv(tmp_path, '1.0.0')))
-    with patch.object(auto_update, '_current_package_version', return_value='1.0.0'):
+    monkeypatch.setenv(update.SEED_ENV_VAR, str(_seed_venv(tmp_path, '1.0.0')))
+    with patch.object(update, '_current_package_version', return_value='1.0.0'):
         finding = checks._check_seed_drift()
     assert finding.status == 'OK'
 
 
 def test_source_build_of_same_release_is_ok(monkeypatch, tmp_path):
     # `+src<hash>` local label = a variant of the same release, not drift.
-    monkeypatch.setenv(auto_update.SEED_ENV_VAR, str(_seed_venv(tmp_path, '1.0.0')))
+    monkeypatch.setenv(update.SEED_ENV_VAR, str(_seed_venv(tmp_path, '1.0.0')))
     with patch.object(
-        auto_update, '_current_package_version', return_value='1.0.0+srcdeadbeef',
+        update, '_current_package_version', return_value='1.0.0+srcdeadbeef',
     ):
         finding = checks._check_seed_drift()
     assert finding.status == 'OK'
@@ -73,7 +73,7 @@ def test_source_build_of_same_release_is_ok(monkeypatch, tmp_path):
 def test_unreadable_seed_is_skip(monkeypatch, tmp_path):
     venv = tmp_path / 'seed'
     (venv / 'Lib' / 'site-packages').mkdir(parents=True)
-    monkeypatch.setenv(auto_update.SEED_ENV_VAR, str(venv))
+    monkeypatch.setenv(update.SEED_ENV_VAR, str(venv))
     finding = checks._check_seed_drift()
     assert finding.status == 'SKIP'
     assert 'could not read' in finding.message

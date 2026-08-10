@@ -394,79 +394,7 @@ def test_runtime_validation_rejects_retired_upgrade_name_even_before_cutover() -
     ]
 
 
-def test_verify_event_logs_tolerates_only_pre_cutover_upgrade_history(tmp_path) -> None:
-    from daecore.observability.semconv import verify_event_logs
-
-    rows = [
-        {
-            'timestamp': '2026-07-09T01:17:56Z',
-            'kind': 'upgrade.installed',
-            'level': 'info',
-            'target_version': '0.1.0',
-            'target_dir': '/opt/daecore/0.1.0',
-        },
-        {
-            'timestamp': '2026-07-09T01:17:57Z',
-            'kind': 'upgrade.installed',
-            'level': 'info',
-            'target_version': '0.1.0',
-            'target_dir': '/opt/daecore/0.1.0',
-        },
-        {
-            'timestamp': '2026-07-09T01:17:58Z',
-            'kind': 'upgrade.installed',
-            'level': 'info',
-            'target_version': '0.1.0',
-            'target_dir': '/opt/daecore/0.1.0',
-        },
-    ]
-    (tmp_path / 'daemon_events.jsonl').write_text(
-        ''.join(json.dumps(row) + '\n' for row in rows),
-        encoding='utf-8',
-    )
-
-    report = verify_event_logs(tmp_path)
-
-    assert report.verified_at is not None
-    assert [issue.event_timestamp for issue in report.issues] == [
-        '2026-07-09T01:17:57Z',
-        '2026-07-09T01:17:58Z',
-    ]
-    assert all(issue.code == 'unknown_event_name' for issue in report.issues)
-    assert report.to_dict()['verified_at'] == report.verified_at
-
-
-def test_verify_event_logs_does_not_tolerate_unprovable_upgrade_history(tmp_path) -> None:
-    from daecore.observability.semconv import verify_event_logs
-
-    rows = [
-        {
-            'kind': 'upgrade.installed',
-            'level': 'info',
-            'target_version': '0.1.0',
-            'target_dir': '/opt/daecore/0.1.0',
-        },
-        {
-            'timestamp': 'not-a-timestamp',
-            'kind': 'upgrade.installed',
-            'level': 'info',
-            'target_version': '0.1.0',
-            'target_dir': '/opt/daecore/0.1.0',
-        },
-    ]
-    (tmp_path / 'daemon_events.jsonl').write_text(
-        ''.join(json.dumps(row) + '\n' for row in rows),
-        encoding='utf-8',
-    )
-
-    report = verify_event_logs(tmp_path)
-
-    assert [issue.code for issue in report.issues].count('unknown_event_name') == 2
-    unknowns = [issue for issue in report.issues if issue.code == 'unknown_event_name']
-    assert [issue.event_timestamp for issue in unknowns] == [None, 'not-a-timestamp']
-
-
-def test_pre_cutover_upgrade_history_still_validates_payload(tmp_path) -> None:
+def test_verify_event_logs_rejects_retired_upgrade_history(tmp_path) -> None:
     from daecore.observability.semconv import verify_event_logs
 
     (tmp_path / 'daemon_events.jsonl').write_text(
@@ -475,12 +403,13 @@ def test_pre_cutover_upgrade_history_still_validates_payload(tmp_path) -> None:
             'kind': 'upgrade.installed',
             'level': 'info',
             'target_version': '0.1.0',
+            'target_dir': '/opt/daecore/0.1.0',
         }) + '\n',
         encoding='utf-8',
     )
 
     report = verify_event_logs(tmp_path)
 
-    assert [(issue.code, issue.field, issue.event_name) for issue in report.issues] == [
-        ('missing_field', 'target_dir', 'upgrade.installed'),
+    assert [(issue.code, issue.event_name) for issue in report.issues] == [
+        ('unknown_event_name', 'upgrade.installed'),
     ]

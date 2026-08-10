@@ -55,11 +55,11 @@ class TimestampPersistenceTests:
         """A fresh Scheduler reads the prior instance's last_run from disk."""
         state = tmp_path / 'scheduler_state.json'
         s1 = Scheduler(state)
-        s1.mark_run('auto_update_poll', ts=1000.0)
+        s1.mark_run('release_notice_refresh', ts=1000.0)
 
         # Simulate daemon restart — drop the instance, build a new one.
         s2 = Scheduler(state)
-        assert s2.last_run('auto_update_poll') == 1000.0
+        assert s2.last_run('release_notice_refresh') == 1000.0
 
     def test_state_file_format_is_versioned(self, tmp_path):
         state = tmp_path / 'scheduler_state.json'
@@ -74,7 +74,7 @@ class TimestampPersistenceTests:
         """last_run shares the same lock discipline as mark_run."""
         state = tmp_path / 'scheduler_state.json'
         s = Scheduler(state)
-        s.mark_run('auto_update_poll', ts=1000.0)
+        s.mark_run('release_notice_refresh', ts=1000.0)
 
         original = s._read_state_locked
         observed_lock = []
@@ -85,7 +85,7 @@ class TimestampPersistenceTests:
 
         s._read_state_locked = wrapped_read_state
 
-        assert s.last_run('auto_update_poll') == 1000.0
+        assert s.last_run('release_notice_refresh') == 1000.0
         assert observed_lock == [True]
 
 
@@ -95,10 +95,10 @@ class BootstrapReplayTests:
         state = tmp_path / 'scheduler_state.json'
         s = Scheduler(state)
         fired: list[str] = []
-        s.register('auto_update_poll', interval_sec=3600.0, callback=lambda: fired.append('hit'))
+        s.register('release_notice_refresh', interval_sec=3600.0, callback=lambda: fired.append('hit'))
         # No prior last_run; treated as last_run=0 → guaranteed overdue.
         result = s.replay_overdue(now=1000.0)
-        assert result == ['auto_update_poll']
+        assert result == ['release_notice_refresh']
         assert fired == ['hit']
 
     def test_replay_does_not_fire_recent_task(self, tmp_path):
@@ -116,14 +116,14 @@ class BootstrapReplayTests:
         """Simulates: daemon ran task, idle-shut for >interval, fresh daemon respawns."""
         state = tmp_path / 'scheduler_state.json'
         s1 = Scheduler(state)
-        s1.mark_run('auto_update_poll', ts=0.0)
+        s1.mark_run('release_notice_refresh', ts=0.0)
         # Daemon spins down, new daemon spins up after 8 h idle-timeout +
         # an additional minute past the 1 h poll interval.
         s2 = Scheduler(state)
         fired: list[str] = []
-        s2.register('auto_update_poll', interval_sec=3600.0, callback=lambda: fired.append('hit'))
+        s2.register('release_notice_refresh', interval_sec=3600.0, callback=lambda: fired.append('hit'))
         result = s2.replay_overdue(now=8 * 3600 + 60)
-        assert result == ['auto_update_poll']
+        assert result == ['release_notice_refresh']
         assert fired == ['hit']
 
     def test_replay_records_now_on_fire_so_next_call_is_quiet(self, tmp_path):
@@ -131,7 +131,7 @@ class BootstrapReplayTests:
         state = tmp_path / 'scheduler_state.json'
         s = Scheduler(state)
         fired: list[str] = []
-        s.register('auto_update_poll', interval_sec=3600.0, callback=lambda: fired.append('hit'))
+        s.register('release_notice_refresh', interval_sec=3600.0, callback=lambda: fired.append('hit'))
         s.replay_overdue(now=1000.0)
         # Immediately re-running replay must NOT fire again.
         s.replay_overdue(now=1001.0)
@@ -152,7 +152,7 @@ class ConcurrentBootstrapTests:
             with fire_lock:
                 fire_count[0] += 1
 
-        s.register('auto_update_poll', interval_sec=3600.0, callback=callback)
+        s.register('release_notice_refresh', interval_sec=3600.0, callback=callback)
 
         results: list[list[str]] = [[], []]
 
@@ -172,7 +172,7 @@ class ConcurrentBootstrapTests:
         assert fire_count[0] == 1
         fired_lists = [r for r in results if r]
         assert len(fired_lists) == 1
-        assert fired_lists[0] == ['auto_update_poll']
+        assert fired_lists[0] == ['release_notice_refresh']
 
     def test_last_run_is_safe_during_concurrent_mark_run(self, tmp_path):
         """Concurrent readers must not observe torn state or propagate I/O errors."""
@@ -184,7 +184,7 @@ class ConcurrentBootstrapTests:
             try:
                 def write_all():
                     for idx in range(100):
-                        s.mark_run('auto_update_poll', ts=float(idx))
+                        s.mark_run('release_notice_refresh', ts=float(idx))
 
                 _under_scheduler_authority(write_all)
             except BaseException as exc:  # pragma: no cover - asserted via errors
@@ -193,7 +193,7 @@ class ConcurrentBootstrapTests:
         def reader():
             try:
                 for _ in range(100):
-                    ts = s.last_run('auto_update_poll')
+                    ts = s.last_run('release_notice_refresh')
                     assert ts is None or isinstance(ts, float)
             except BaseException as exc:  # pragma: no cover - asserted via errors
                 errors.append(exc)
@@ -209,7 +209,7 @@ class ConcurrentBootstrapTests:
             thread.join()
 
         assert errors == []
-        assert s.last_run('auto_update_poll') == 99.0
+        assert s.last_run('release_notice_refresh') == 99.0
 
 
 class StateFileCorruptionTests:
@@ -247,13 +247,13 @@ class CallbackErrorTests:
         def raising_callback():
             raise RuntimeError('intentional')
 
-        s.register('auto_update_poll', interval_sec=3600.0, callback=raising_callback)
+        s.register('release_notice_refresh', interval_sec=3600.0, callback=raising_callback)
         result = s.replay_overdue(now=1000.0)
-        assert result == ['auto_update_poll']
+        assert result == ['release_notice_refresh']
         # last_run is set to now - interval + RETRY_SEC so the next replay fires
         # after RETRY_SEC, not after a full interval.
         expected = 1000.0 - 3600.0 + Scheduler.RETRY_SEC
-        assert s.last_run('auto_update_poll') == expected
+        assert s.last_run('release_notice_refresh') == expected
 
     def test_failed_callback_schedules_near_term_retry(self, tmp_path):
         """Retry-timing math: last_run = now - interval + RETRY_SEC."""
@@ -263,7 +263,7 @@ class CallbackErrorTests:
         def raising_callback():
             raise ValueError('network error')
 
-        # Use a 24-hour interval (auto-update poll default) so the math is meaningful.
+        # Use a 24-hour interval (release-notice refresh default) so the math is meaningful.
         s.register('bad-task', interval_sec=86400.0, callback=raising_callback)
         s.replay_overdue(now=1000.0)
         # After failure, next retry should fire in RETRY_SEC seconds, not 86400.
@@ -302,35 +302,49 @@ class DaemonCommandSchedulerWiringTests:
 
         assert _replay_scheduler_if_due(scheduler) == []
 
-    def test_start_scheduler_skips_when_auto_update_disabled(self, monkeypatch, tmp_path):
+    def test_start_scheduler_skips_when_all_background_tasks_are_disabled(
+        self, monkeypatch, tmp_path,
+    ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
+        monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
         from daecore.cli import daemon_commands
 
-        cfg = SimpleNamespace(update=SimpleNamespace(auto=False))
+        cfg = SimpleNamespace(maintenance=SimpleNamespace(
+            decay_enabled=False,
+            synthesis_enabled=False,
+        ))
 
         assert daemon_commands._start_scheduler(config=cfg) is None
         assert not (tmp_path / 'scheduler_state.json').exists()
 
-    def test_start_scheduler_registers_and_replays_auto_update(self, monkeypatch, tmp_path):
+    def test_start_scheduler_registers_passive_release_refresh(
+        self, monkeypatch, tmp_path,
+    ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        import daecore.daemon.auto_update as auto_update
+        monkeypatch.delenv('DAECORE_UPDATE_CHECK', raising=False)
+        monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
+        import daecore.daemon.update as update
         from daecore.cli import daemon_commands
 
-        cfg = SimpleNamespace(update=SimpleNamespace(auto=True))
+        cfg = SimpleNamespace(maintenance=SimpleNamespace(
+            decay_enabled=False,
+            synthesis_enabled=False,
+        ))
         calls = []
         stop = threading.Event()
 
         from daecore.operations.context import current_operation_context
         from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
-        def record_auto_update(*, config):
+        def record_release_refresh():
             current = current_operation_context()
-            calls.append((config, current.descriptor.operation_type if current else None))
+            calls.append(current.descriptor.operation_type if current else None)
 
         monkeypatch.setattr(
-            auto_update,
-            'run_auto_update_check',
-            record_auto_update,
+            update,
+            'start_release_notice_refresh',
+            record_release_refresh,
         )
 
         scheduler = daemon_commands._start_scheduler(
@@ -341,16 +355,14 @@ class DaemonCommandSchedulerWiringTests:
         stop.set()
 
         assert scheduler is not None
-        assert calls == [(
-            cfg,
-            BACKGROUND_ENTRYPOINT_OPERATION_TYPES['auto-update'],
-        )]
-        assert scheduler.last_run('auto_update_poll') is not None
+        assert calls == [BACKGROUND_ENTRYPOINT_OPERATION_TYPES['release-notice']]
+        assert scheduler.last_run('release_notice_refresh') is not None
 
     def test_artifact_prune_runs_under_its_registered_operation(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
         monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
-        import daecore.daemon.auto_update as auto_update
+        import daecore.daemon.update as update
         import daecore.storage.janitor as janitor
         from daecore.cli import daemon_commands
         from daecore.operations.context import current_operation_context
@@ -358,7 +370,7 @@ class DaemonCommandSchedulerWiringTests:
 
         observed = []
         stop = threading.Event()
-        monkeypatch.setattr(auto_update, 'run_auto_update_check', lambda **_kwargs: None)
+        monkeypatch.setattr(update, 'start_release_notice_refresh', lambda: None)
         monkeypatch.setattr(janitor, 'plan_prune', lambda _home: [])
 
         def execute_prune(_actions):
@@ -368,7 +380,10 @@ class DaemonCommandSchedulerWiringTests:
 
         monkeypatch.setattr(janitor, 'execute_prune', execute_prune)
         scheduler = daemon_commands._start_scheduler(
-            config=SimpleNamespace(update=SimpleNamespace(auto=True)),
+            config=SimpleNamespace(maintenance=SimpleNamespace(
+                decay_enabled=False,
+                synthesis_enabled=False,
+            )),
             stop_event=stop,
             wake_sec=9999.0,
         )

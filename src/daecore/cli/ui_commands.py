@@ -113,7 +113,7 @@ def cmd_ui(args):
             detail=f'expected {static_dist}; the API will serve but the dashboard will not',
             stream=sys.stderr,
         )
-        term.fix_hint('daecore update --full', stream=sys.stderr)
+        term.fix_hint('daecore update', stream=sys.stderr)
         term.step(
             'info', 'development build',
             detail='pnpm --prefix ui/console install && pnpm --prefix ui/console build',

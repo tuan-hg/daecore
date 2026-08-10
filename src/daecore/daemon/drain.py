@@ -1,7 +1,7 @@
 """Graceful drain state machine for the daecore HTTP daemon.
 
-The auto-update layer (PyPI poller and side-by-side venv install) drives
-a replacement cycle by POSTing to `/admin/replace`;
+The explicit updater drives a replacement cycle by POSTing to
+`/admin/replace`;
 this module owns the state machine that endpoint flips, the gate that
 rejects new requests once draining has begun, and the wait loop that
 either completes naturally (every in-flight request finished) or fires
@@ -15,7 +15,7 @@ Replacement state transitions are one-way and reset only by process restart:
 
 `ACTIVE` is the only state in which the request-gate middleware allows
 new traffic.  Once `DRAINING` (or later) the gate returns 503, so the
-auto-update layer's PyPI poller never points clients at a daemon that
+updater never points clients at a daemon that
 is about to vanish.
 
 Shutdown itself is intentionally NOT triggered from this module.  The
@@ -238,7 +238,7 @@ def _is_downgrade(target: str, current: str) -> bool:
     suffixes (e.g. `0.1.0a1`) are treated as their leading numeric
     portion to keep the protocol forgiving when callers send a PEP 440
     release-candidate string.  Equal versions are NOT a downgrade (the
-    auto-update layer would never trigger a replace in that case, so
+    explicit updater would not trigger a replace in that case, so
     the endpoint should not flag it as one).
     """
     return _parse(target) < _parse(current)

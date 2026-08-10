@@ -34,7 +34,7 @@ _DOCTOR_SECTIONS: dict[str, tuple[str, ...]] = {
     'Environment & runtime': (
         'python', 'runtime-install', 'runtime-current', 'sqlite-vec',
         'daecore-on-path', 'env-vars', 'env-shadow', 'config',
-        'fs-virtualization', 'uninstall-recovery', 'update-available',
+        'fs-virtualization', 'uninstall-recovery',
     ),
     'Models & acceleration': (
         'embedder', 'reranker', 'classifier', 'admission-prototypes', 'gpu',

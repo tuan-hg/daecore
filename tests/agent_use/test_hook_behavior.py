@@ -263,6 +263,43 @@ def test_context_hook_binds_host_session_and_delivers_capsule(
     }
 
 
+@pytest.mark.parametrize(
+    ("release_notice", "notice_delivered"),
+    [
+        ("Daecore 1.2.0 is available; run `daecore update`.", True),
+        ("x" * 1025, False),
+    ],
+)
+def test_context_hook_notice_is_optional_and_cannot_suppress_orientation(
+    tmp_path, release_notice, notice_delivered,
+):
+    hook = _render_context_hook(tmp_path / "context-notice.js", "claude-code")
+    env = _clean_env(tmp_path)
+    capsule = "[DAECORE ORIENTATION]\nreceipt_id=ccr_public\n"
+    bind_result = {
+        "schema_version": "conversation-bind.result.v1",
+        "ok": True,
+        "receipt_id": "ccr_public",
+        "orientation_digest": "a" * 64,
+        "handoff_token": "b" * 64,
+        "capsule": capsule,
+        "release_notice": release_notice,
+    }
+
+    result = _run_context_hook_with_spawn_result(
+        hook,
+        tmp_path,
+        env,
+        {"status": 0, "stdout": json.dumps(bind_result), "error": None},
+        {"session_id": "private-session", "cwd": str(tmp_path), "source": "startup"},
+    )
+
+    assert result.returncode == 0
+    context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert context.startswith(capsule)
+    assert (release_notice in context) is notice_delivered
+
+
 def test_cursor_context_hook_uses_cursor_identity_and_output_contract(tmp_path):
     hook = _render_context_hook(tmp_path / "cursor-context.js", "cursor-agent")
     env = _clean_env(tmp_path)

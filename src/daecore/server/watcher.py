@@ -1783,7 +1783,7 @@ def _start_file_watcher() -> None:
             print(
                 "daecore: live reindex requested but the active runtime is "
                 "unable to load its `watchdog` dependency. Repair it with "
-                "`daecore update --full`. "
+                "`daecore update`. "
                 "Falling back to manual `daecore refresh --all` until then.",
                 file=sys.stderr,
             )

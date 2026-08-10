@@ -1,7 +1,7 @@
 """Runtime target lifecycle — ``runtime/current`` + rollback + state machine.
 
 Owns the persisted state of which runtime venv is active. Three readers
-(launcher, doctor, daemon) and two writer surfaces (auto_update,
+(launcher, doctor, daemon) and two writer surfaces (explicit update,
 drain) all go through this module instead of duplicating the
 symlink-vs-text-marker, drain-sentinel, and current.rollback machinery.
 

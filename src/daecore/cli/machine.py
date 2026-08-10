@@ -95,7 +95,6 @@ def guard_json_call(
 CONTRACTED: frozenset[str] = frozenset({
     'status',
     'doctor',
-    'update',             # update --check --json
     'runtime versions',
     'discover',
     'report info',

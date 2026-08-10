@@ -604,9 +604,10 @@ _REGISTRY: dict[str, EnvVar] = {
         'Idle seconds before daemon auto-shutdown (default 28800 = 8h, matching '
         'the CLI/hook default); 0 disables', OwnerCategory.DAEMON,
     ),
-    'DAECORE_AUTO_UPDATE': EnvVar(
-        'DAECORE_AUTO_UPDATE', bool, False,
-        'Opt in to auto-update polling', OwnerCategory.DAEMON,
+    'DAECORE_UPDATE_CHECK': EnvVar(
+        'DAECORE_UPDATE_CHECK', bool, True,
+        'Allow passive stable-release checks and notices; set to 0 to disable. '
+        'Explicit daecore update always checks live.', OwnerCategory.DAEMON,
     ),
 
     # === Salience ===

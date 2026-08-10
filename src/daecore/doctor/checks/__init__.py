@@ -62,7 +62,6 @@ from daecore.doctor.checks.convergence import (  # noqa: F401
     _check_pending_migrations,
     _check_seed_drift,
     _check_uninstall_recovery,
-    _check_update_available,
 )
 from daecore.doctor.checks.daemon_health import (  # noqa: F401
     _check_daemon_http_health,
@@ -276,7 +275,6 @@ for _n in (
     '_check_pending_migrations',
     '_check_seed_drift',
     '_check_uninstall_recovery',
-    '_check_update_available',
     '_codex_config_mentions_daecore',
     '_codex_config_transport_finding',
     '_event_log_errors',
@@ -473,7 +471,6 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('projection-outbox-lag', _check_projection_outbox_lag, ARG_CONFIG),
     # Slotted before read-audit-rate so the registry order pin keeps holding.
     ('setup-template-drift', _check_setup_template_drift, ARG_PROJECT_ROOT),
-    ('update-available', _check_update_available, ARG_CONFIG),
     ('seed-drift', _check_seed_drift, ARG_NONE),
     ('pending-migrations', _check_pending_migrations, ARG_CONFIG),
     # Slotted before read-audit-rate so the registry order pin keeps holding.
@@ -508,7 +505,6 @@ _SLOW_CHECK_SPINNERS: dict[str, str] = {
     'codex-cli-config-home': 'checking codex MCP config',
     'page-checksum-mismatch': 'verifying encrypted-store integrity',
     'setup-template-drift': 'checking installed host templates',
-    'update-available': 'checking for a newer release',
 }
 
 

@@ -415,7 +415,7 @@ def test_cmd_uninstall_foreign_home_fails_and_preserves_everything(
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
 
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
@@ -482,7 +482,7 @@ def test_cmd_uninstall_purge_refused_home_is_not_wiped(tmp_path, monkeypatch):
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     import daecore.security.keychain_common as _kc
     keychain_calls = []
@@ -896,7 +896,7 @@ def test_cmd_uninstall_default_reduces_and_writes_manifest(tmp_path, monkeypatch
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
     assert rc == 0
@@ -1011,7 +1011,7 @@ def test_cmd_uninstall_interactive_yes_and_flag_yes_apply_equivalent_plan(
     monkeypatch.setattr('daecore.paths.home', lambda: active['home'])
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
     monkeypatch.setattr(
-        'daecore.daemon.auto_update._current_package_version',
+        'daecore.daemon.update._current_package_version',
         lambda: '1.2.3',
     )
     stop_calls: list[Path] = []
@@ -1087,7 +1087,7 @@ def test_cmd_uninstall_purge_removes_bundle_and_keychain(tmp_path, monkeypatch):
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     calls = {'n': 0}
 
@@ -1155,7 +1155,7 @@ def test_cmd_uninstall_purge_reports_retained_legacy_shared_entry(
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     import daecore.security.keychain_common as _kc
     monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
@@ -1194,7 +1194,7 @@ def test_cmd_uninstall_purge_linked_store_residue_fails_run(tmp_path, monkeypatc
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     import daecore.security.keychain_common as _kc
     monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
@@ -1266,7 +1266,7 @@ def test_cmd_uninstall_refuses_mutation_when_daemon_stop_is_not_proven(
         'apply_uninstall',
         lambda _items, *, dry_run: applied.append('host-unwired') or [],
     )
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
 
     rc = setup_commands.cmd_uninstall(
@@ -1310,7 +1310,7 @@ def test_cmd_uninstall_scope_user_unwires_only(tmp_path, monkeypatch, capsys):
     stop_calls = []
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: stop_calls.append(1) or True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
 
     rc = setup_commands.cmd_uninstall(
@@ -1393,7 +1393,7 @@ def test_cmd_uninstall_purge_midrun_backend_loss_fails_run(tmp_path, monkeypatch
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     import daecore.security.keychain_common as _kc
     monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
@@ -1441,7 +1441,7 @@ def test_cmd_uninstall_purge_keychain_failure_fails_run(tmp_path, monkeypatch, c
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     import daecore.security.keychain_common as _kc
     monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
@@ -1494,7 +1494,7 @@ def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     # Uninstall (default) leaves the bundle + manifest.
     setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
@@ -1620,7 +1620,7 @@ def test_cmd_uninstall_manifest_write_failure_fails_run_store_preserved(
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     monkeypatch.setattr(uninstall, 'write_orphaned_manifest', lambda *a, **kw: (False, 'disk full'))
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
@@ -1642,7 +1642,7 @@ def test_cmd_uninstall_renders_sentinel_skip_line(tmp_path, monkeypatch, capsys)
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     orphan = tmp_path / 'stray-hook.js'
     orphan.write_text('user content without any ownership marker', encoding='utf-8')
@@ -1695,7 +1695,7 @@ def test_cmd_uninstall_purge_split_home_purges_external_store_precisely(
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     import daecore.security.keychain_common as _kc
     monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
@@ -1732,7 +1732,7 @@ def test_cmd_uninstall_purge_non_split_home_behaves_as_before(
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     import daecore.security.keychain_common as _kc
     monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
@@ -1763,7 +1763,7 @@ def test_cmd_uninstall_default_split_home_preserves_external_store_and_counts_it
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, 'count_bundle_records', lambda *_args, **_kwargs: 2)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
 
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
@@ -1820,7 +1820,7 @@ def test_cmd_uninstall_purge_split_home_preserves_foreign_keystore_and_manifest(
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     import daecore.security.keychain_common as _kc
     monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
@@ -1867,7 +1867,7 @@ def test_cmd_uninstall_purge_non_relocated_home_unaffected_by_store_only(
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.auto_update as _au
+    import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     import daecore.security.keychain_common as _kc
     monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)

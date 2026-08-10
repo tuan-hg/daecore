@@ -154,8 +154,8 @@ def test_capture_emits_write_failed_event_when_drift_persist_fails(home, monkeyp
     # observable (the executor above independently re-plans, so drift still
     # converges).
     from daecore.cli import drift_commands, drift_planner
-    from daecore.daemon import auto_update
     from daecore.daemon import drift_state as ds
+    from daecore.daemon import update
 
     fake = ReconcileRule(
         name='schema', meta_key='schema_version',
@@ -169,7 +169,7 @@ def test_capture_emits_write_failed_event_when_drift_persist_fails(home, monkeyp
     )
     monkeypatch.setattr(drift_commands, '_package_fingerprints', lambda _r, _c=None: {})
     monkeypatch.setattr(drift_planner, 'plan_reconciliations', lambda a, p, *, rules: rules)
-    monkeypatch.setattr(auto_update, 'detect_seed_drift', lambda environ=None: None)
+    monkeypatch.setattr(update, 'detect_seed_drift', lambda environ=None: None)
     # The persist fails — the exact fault the finding is about.
     monkeypatch.setattr(ds, 'write_snapshot', lambda snapshot, path=None: False)
 

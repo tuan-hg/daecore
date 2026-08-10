@@ -173,7 +173,8 @@ def test_shared_session_hook_renders_context_bind_adapter():
     assert "policy_id: 'agent-use.v3'" in text
     assert "['_context-bind']" in text
     assert "hookEventName: 'SessionStart'" in text
-    assert 'additionalContext: bound.value.capsule' in text
+    assert 'additionalContext: context' in text
+    assert 'Buffer.byteLength(value.release_notice' in text
     assert 'raw_host_session_id: sessionId' in text
 
 
@@ -251,6 +252,7 @@ def test_session_daemon_template_defaults_autostart_off(monkeypatch, tmp_path):
 
     monkeypatch.setattr(render_mod.sys, 'platform', 'win32')
     monkeypatch.setattr(render_mod.sys, 'executable', str(python))
+    monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
     monkeypatch.setattr(
         render_mod,
         '_console_script',
@@ -372,6 +374,7 @@ def test_claude_mcp_template_renders_relay_and_daecore_cli(monkeypatch, tmp_path
     daecore_cli = (tmp_path / 'daecore.exe').as_posix()
     monkeypatch.setattr(render_mod, '_base_python_executable', lambda: base_python)
     monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: relay_script)
+    monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
     monkeypatch.setattr(
         render_mod, '_console_script',
         lambda name: daecore_cli if name == 'daecore' else None,

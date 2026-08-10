@@ -176,11 +176,7 @@ class DaemonConfig:
 
 @dataclass(frozen=True)
 class UpdateConfig:
-    """`[update]` table — daemon auto-update policy.
-
-    `auto = None` means unset in daecore.toml. The daemon then follows
-    the default opt-in policy: no network poll or install unless either
-    this value or `DAECORE_AUTO_UPDATE` is explicitly truthy.
+    """`[update]` table — package-data convergence policy.
 
     `auto_reconcile` gates the daemon's boot-time convergence executor. Package
     data migrations are currently all expensive, so detection is automatic but
@@ -188,7 +184,6 @@ class UpdateConfig:
     `daecore memory reclassify --all` owns stored facets. False also disables
     any future cheap background convergence rules.
     """
-    auto: bool | None = None
     auto_reconcile: bool = True
 
 

@@ -239,7 +239,7 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
     the arg baked into the config is always the stable path. ``daecore setup``
     provisions that stable copy (``daecore.setup.execute.provision_stable_relay``)
     and ``daecore update`` re-provisions it after every runtime flip
-    (``daecore.daemon.auto_update._refresh_stable_relay``), so the file is in
+    (``daecore.daemon.update._refresh_stable_relay``), so the file is in
     place before any host actually launches the relay.
 
     Fallback (non-venv install, or base interpreter unresolvable): the installed
@@ -267,37 +267,82 @@ def _daecore_cli_command() -> str:
     """Return the installed Daecore CLI command rendered into daemon hooks
     (``DAECORE_CLI``).
 
-    Prefers the pipx seed venv's own ``daecore`` console script over the
-    active runtime's when this process is running INSIDE a versioned
-    ``runtime/daecore-<ver>/`` venv -- the plain venv-relative lookup
-    (``_console_script``) would otherwise bake exactly that versioned path
-    into host configs, which the side-by-side updater's keep-2 GC can later
-    sweep. The seed's own script re-resolves ``runtime/current`` on every
-    invocation (see ``_daecore_entry.py``), so it survives every future flip.
-    See ``_stable_daecore_console_script`` for how the seed is found; falls
-    back to the existing venv-relative resolution when it cannot be resolved
-    (installs before their first managed update, dev/editable runtimes).
+    The rendered value is baked into host configs and compared against them
+    on every later plan, so it must be a single spelling that is stable
+    across runtime promotions AND across the contexts that can render it
+    (pipx-stub CLI, daemon-side refreshes, source checkouts). Resolution:
+
+    1. The pipx seed venv's ``daecore`` script — exact via the stub's
+       ``DAECORE_SEED_VENV`` breadcrumb, else derived from the pipx layout
+       around ``daecore`` on PATH. The seed script re-resolves
+       ``runtime/current`` on every invocation (``_daecore_entry.py``), so
+       it survives every flip, and canonicalising every context onto it
+       keeps renders from flip-flopping between equivalent spellings.
+    2. Venv-relative resolution — only when this process is NOT running
+       under the managed ``runtime/`` root: a plain venv install's own
+       script is stable, but a versioned ``runtime/daecore-<ver>/`` script
+       is exactly what the side-by-side updater's keep-2 GC later sweeps.
+    3. The bare name, resolved by PATH at hook runtime.
     """
-    return _stable_daecore_console_script() or _console_script('daecore') or 'daecore'
+    stable = _stable_daecore_console_script()
+    if stable:
+        return stable
+    if not _under_managed_runtime_root(Path(sys.executable)):
+        venv_relative = _console_script('daecore')
+        if venv_relative:
+            return venv_relative
+    return 'daecore'
 
 
 def _stable_daecore_console_script() -> str | None:
     """Resolve ``DAECORE_CLI`` to the pipx seed's ``daecore`` script, if resolvable.
 
     ``DAECORE_SEED_VENV`` is set by the pipx entry stub (``_daecore_entry.py``)
-    only when it re-execs into a DIFFERENT, versioned runtime -- its mere
-    presence proves this process is running under exactly the kind of
-    versioned, GC-able venv ``_daecore_cli_command`` must not bake into host
-    configs (mirrors how ``daecore.daemon.auto_update.detect_seed_drift``
-    trusts the same env var for a related purpose). Absent (fresh installs
-    that predate the first ``daecore update``, dev/editable runs) or
-    unresolvable (the seed lacks its own console script), returns None so the
-    caller falls back to the existing behavior.
+    when it re-execs into a versioned runtime and is the exact answer. It is
+    absent in every process the stub did not launch — the daemon (spawned
+    with the runtime python directly), source checkouts, tests — so those
+    contexts derive the same script structurally: ``daecore`` on PATH is the
+    pipx bin shim, and pipx's documented layout puts the seed venv at
+    ``<PIPX_HOME>/venvs/daecore`` beside ``<PIPX_HOME>/bin``. Both routes
+    return the SAME path on a pipx-managed install; a PATH hit that lies
+    under the managed ``runtime/`` root is rejected rather than baked.
+    Returns None when no route resolves (non-pipx installs).
     """
     seed = os.environ.get('DAECORE_SEED_VENV', '').strip()
-    if not seed:
+    if seed:
+        script = _console_script_at(Path(seed), 'daecore')
+        if script:
+            return script
+    on_path = shutil.which('daecore')
+    if not on_path:
         return None
-    return _console_script_at(Path(seed), 'daecore')
+    shim = Path(on_path)
+    if _under_managed_runtime_root(shim):
+        return None
+    # PIPX_HOME and PIPX_BIN_DIR are independent. Prefer the authoritative
+    # home; the layout guess is harmless because the script must exist.
+    pipx_home = os.environ.get('PIPX_HOME', '').strip()
+    seed_root = (
+        Path(pipx_home).expanduser() / 'venvs' / 'daecore'
+        if pipx_home
+        else shim.parent.parent / 'venvs' / 'daecore'
+    )
+    seed_script = _console_script_at(seed_root, 'daecore')
+    return seed_script or str(shim)
+
+
+def _under_managed_runtime_root(path: Path) -> bool:
+    """True when ``path`` lives inside the side-by-side ``runtime/`` root.
+
+    Anything under it is a versioned, GC-able venv that must never be baked
+    into a host config.
+    """
+    from daecore.paths import home
+
+    try:
+        return path.resolve().is_relative_to((home() / 'runtime').resolve())
+    except OSError:
+        return False
 
 
 def _console_script_at(venv_root: Path, name: str) -> str | None:

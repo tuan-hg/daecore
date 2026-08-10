@@ -373,28 +373,40 @@ def bind_payload(payload: bytes, *, stdout: TextIO | None = None) -> int:
             exit_code=exit_codes.OK,
         )
 
+    release_notice = None
+    if result.status == "fresh":
+        try:
+            from daecore.daemon.update import agent_release_notice
+
+            release_notice = agent_release_notice()
+        except Exception:  # noqa: BLE001 - host context binding stays fail-soft
+            release_notice = None
+
+    payload = {
+        "schema_version": RESULT_SCHEMA_VERSION,
+        "ok": True,
+        "status": result.status,
+        "receipt_id": result.receipt.receipt_id,
+        "workspace_ref": result.receipt.workspace_ref,
+        "served_generation": result.receipt.served_generation,
+        "generation_token": result.receipt.generation_token,
+        "orientation_digest": result.receipt.orientation_digest,
+        "delivery_mode": result.receipt.delivery_mode,
+        "degradation_codes": list(result.receipt.degradation_codes),
+        "capsule": capsule.rendered,
+        "handoff_token": conversation_handoff_token(
+            result.receipt.receipt_id,
+            result.receipt.orientation_digest,
+            result.receipt.host_adapter_id,
+            key,
+        ),
+        "retained_receipts": result.retained_receipts,
+    }
+    if release_notice is not None:
+        payload["release_notice"] = release_notice
     return _emit_result(
         stream,
-        {
-            "schema_version": RESULT_SCHEMA_VERSION,
-            "ok": True,
-            "status": result.status,
-            "receipt_id": result.receipt.receipt_id,
-            "workspace_ref": result.receipt.workspace_ref,
-            "served_generation": result.receipt.served_generation,
-            "generation_token": result.receipt.generation_token,
-            "orientation_digest": result.receipt.orientation_digest,
-            "delivery_mode": result.receipt.delivery_mode,
-            "degradation_codes": list(result.receipt.degradation_codes),
-            "capsule": capsule.rendered,
-            "handoff_token": conversation_handoff_token(
-                result.receipt.receipt_id,
-                result.receipt.orientation_digest,
-                result.receipt.host_adapter_id,
-                key,
-            ),
-            "retained_receipts": result.retained_receipts,
-        },
+        payload,
         exit_code=exit_codes.OK,
     )
 

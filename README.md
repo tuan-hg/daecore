@@ -90,9 +90,10 @@ managed runtime used by Daecore hosts changes only through the side-by-side
 updater. If an in-place package refresh has already replaced the runtime files,
 install safely replaces an ownership-proven stale daemon before proving MCP
 readiness. Re-running the same installed artifact leaves the serving daemon and
-unchanged durable state alone. Bare updates stay within the installed major version; after reviewing
-a new major's changelog, select it explicitly with
-`daecore update --source daecore==<version>`.
+unchanged durable state alone. A bare `daecore update` checks PyPI for the newest
+stable release and may cross a major-version boundary because the command itself
+is the operator's approval. To install from a reviewed local checkout instead,
+run `daecore update --source <local-tree>`.
 
 `--yes` approves the same already-resolved binary install plan as an
 interactive yes. It does not select newly detected Claude/Codex memory

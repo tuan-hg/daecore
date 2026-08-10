@@ -22,7 +22,7 @@ from daecore.doctor.checks._common import (
 # Error-event suppression policy for default ``daecore doctor`` output.
 #
 # Latching faults fire once and never re-emit on their own (the watcher thread
-# dies and stays dead; an auto-update install fails and the daemon stays on the
+# dies and stays dead; an explicit update fails and the daemon stays on the
 # old version). An unresolved one therefore means "still broken" and must stay
 # visible until a matching recovery event proves it resolved — with no age
 # cutoff. Recovery is matched within the same log by append order: a recovery
@@ -36,10 +36,6 @@ from daecore.doctor.checks._common import (
 # silently aged out before it is classified here.
 _LATCHING_RECOVERY: dict[str, frozenset[str]] = {
     'watcher_failed': frozenset({'watcher_started'}),
-    # Persisted logs may carry the retired `upgrade.` spelling; both map to
-    # the same recovery set so an old failure still resolves on a new install.
-    'update.install_failed': frozenset({'update.installed', 'upgrade.installed'}),
-    'upgrade.install_failed': frozenset({'update.installed', 'upgrade.installed'}),
 }
 _RECOVERY_KINDS: frozenset[str] = frozenset(
     kind for kinds in _LATCHING_RECOVERY.values() for kind in kinds
@@ -129,7 +125,7 @@ def _event_log_errors(n_lines: int = 500) -> list[dict]:
 def _unresolved_latching(lines: list[str], fname: str, file_mtime: datetime | None) -> list[dict]:
     """Latching faults from the FULL log, kept until a later recovery clears them.
 
-    A latching fault (watcher death, failed auto-update install) fires once and
+    A latching fault (watcher death) fires once and
     never re-emits, so its record can sit arbitrarily far back; truncating to the
     tail before resolving latch state would drop a still-unresolved fault and
     report a false OK. The substring pre-filter keeps the full scan from

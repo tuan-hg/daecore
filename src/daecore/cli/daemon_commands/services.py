@@ -29,12 +29,13 @@ def _start_scheduler(
 ):
     """Start daemon background task scheduling.
 
-    Registers up to three background tasks behind independent enablement
-    flags; starts the loop thread when at least one task is registered.
+    Registers passive release awareness plus optional maintenance work; starts
+    the loop thread when at least one task is registered.
 
     Tasks:
-      ``auto_update_poll``        — gated on ``update.auto``; interval from
-                                    ``DEFAULT_POLL_INTERVAL_SEC``.
+      ``release_notice_refresh``  — stable-release/source-revision awareness;
+                                    never installs code and returns immediately
+                                    after starting its worker thread.
       ``memory_decay``            — gated on ``maintenance.decay_enabled``
                                     (DEFAULT-OFF); calls ``apply_decay``.
       ``coactivation_synthesis``  — gated on ``maintenance.synthesis_enabled``
@@ -53,25 +54,27 @@ def _start_scheduler(
     import time as _time
 
     import daecore.cli.daemon_commands as _pkg
-    from daecore.daemon.auto_update import (
-        DEFAULT_POLL_INTERVAL_SEC,
-        auto_update_enabled,
-        run_auto_update_check,
-    )
     from daecore.daemon.maintenance.quiescence import background_mutation_unit
     from daecore.daemon.scheduler import Scheduler, default_state_path
+    from daecore.daemon.update import (
+        DEFAULT_POLL_INTERVAL_SEC,
+        passive_update_checks_enabled,
+        start_release_notice_refresh,
+    )
 
     if config is None:
-        config = _pkg._load_config(None)
+        # Singleton-daemon scheduler: policy comes from the global daemon
+        # config, never from the launch cwd's daecore.toml.
+        config = _pkg._load_daemon_config()
 
-    _au_enabled = auto_update_enabled(config=config)
+    _release_checks_enabled = passive_update_checks_enabled()
     _maint = getattr(config, 'maintenance', None)
     _decay_enabled = getattr(_maint, 'decay_enabled', False)
     _synthesis_enabled = getattr(_maint, 'synthesis_enabled', False)
     _interval_sec = getattr(_maint, 'interval_sec', 86400)
 
     # Nothing to do — return None, no thread started.
-    if not (_au_enabled or _decay_enabled or _synthesis_enabled):
+    if not (_release_checks_enabled or _decay_enabled or _synthesis_enabled):
         return None
 
     _log = _logging.getLogger(__name__)
@@ -88,13 +91,13 @@ def _start_scheduler(
 
         return _run
 
-    if _au_enabled:
+    if _release_checks_enabled:
         scheduler.register(
-            'auto_update_poll',
+            'release_notice_refresh',
             DEFAULT_POLL_INTERVAL_SEC,
             _admitted_task(
-                'auto-update',
-                lambda: run_auto_update_check(config=config),
+                'release-notice',
+                start_release_notice_refresh,
             ),
         )
 

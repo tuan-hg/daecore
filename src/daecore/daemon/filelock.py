@@ -6,7 +6,7 @@ is decided from the JSON body's recorded pid, not the file mtime, so a crashed
 holder reads as stale regardless of age (no TTL). A non-blocking acquire
 returns ``None`` on contention — the caller defers, it never queues.
 
-Mirrors the semantics of ``daecore.daemon.auto_update``'s update lock (the
+Mirrors the semantics of ``daecore.daemon.update``'s update lock (the
 shipped side-by-side-update primitive) so reconcile-side callers reuse the
 platform dance rather than re-deriving it.
 """

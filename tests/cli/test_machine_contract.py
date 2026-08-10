@@ -23,8 +23,6 @@ from daecore.cli import exit_codes, machine
 from daecore.cli import parser as parser_module
 from daecore.cli.daemon_commands import cmd_doctor, cmd_status
 from daecore.cli.parser import build_parser
-from daecore.cli.update_commands import cmd_update
-from daecore.daemon import update_config
 from daecore.doctor import checks as doctor_checks
 from daecore.doctor import live_status
 
@@ -81,7 +79,7 @@ def test_contracted_and_unstable_are_disjoint():
 
 def test_all_operational_surfaces_are_contracted():
     assert machine.CONTRACTED == {
-        'status', 'doctor', 'update',
+        'status', 'doctor',
         'runtime versions', 'discover', 'report info', 'report ingestion',
     }
 
@@ -180,8 +178,8 @@ def test_memory_map_and_clear_flag_json_help_declares_unstable_not_versioned():
 # --- --json mutual exclusivity with mutating/interactive mode flags ---------
 #
 # `--json` promises exactly one machine-readable envelope on stdout and no
-# side effects (canon § 8). `update --auto`, `status --live`, and
-# `doctor --fix` each mutate state or enter an interactive loop; the mode
+# side effects (canon § 8). `status --live` and `doctor --fix` each mutate
+# state or enter an interactive loop; the mode
 # flag used to be checked BEFORE the `--json` guard, so the mutating/
 # interactive path ran anyway and the machine contract was silently
 # discarded. Each combination must now be rejected with a versioned error
@@ -192,11 +190,6 @@ def _tripwire(label):
     def _raise(*_a, **_kw):
         raise AssertionError(f'{label} must not run once --json rejects the combination')
     return _raise
-
-
-def _update_auto_json_case(monkeypatch):
-    monkeypatch.setattr(update_config, 'set_auto_update', _tripwire('set_auto_update'))
-    return cmd_update, argparse.Namespace(auto='on', json=True)
 
 
 def _status_live_json_case(monkeypatch):
@@ -218,8 +211,8 @@ def _doctor_fix_json_case(monkeypatch):
 
 
 @pytest.mark.parametrize('build_case', [
-    _update_auto_json_case, _status_live_json_case, _doctor_fix_json_case,
-], ids=['update --auto+--json', 'status --live+--json', 'doctor --fix+--json'])
+    _status_live_json_case, _doctor_fix_json_case,
+], ids=['status --live+--json', 'doctor --fix+--json'])
 def test_json_rejects_mutating_or_interactive_mode_flags(build_case, monkeypatch):
     fn, args = build_case(monkeypatch)
 

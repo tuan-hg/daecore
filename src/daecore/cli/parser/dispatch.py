@@ -107,6 +107,38 @@ def _machine_output_requested(args) -> bool:
     return bool(getattr(args, 'json', False)) or getattr(args, 'format', None) == 'json'
 
 
+def _maybe_release_notice(args) -> None:
+    """Show a state-only release notice on eligible interactive commands.
+
+    Network refresh belongs to the daemon worker. Dispatch only reads and
+    atomically claims a notice that was already recorded, so command latency
+    never depends on PyPI or Git. Machine output, pipes, internal host calls,
+    daemon startup, and the update command itself remain silent.
+    """
+    command = getattr(args, 'cmd', None)
+    if (
+        command in {None, 'update', 'serve', '_context-bind', '_drift-plan'}
+        or _machine_output_requested(args)
+        or not sys.stdout.isatty()
+    ):
+        return
+    try:
+        from daecore import term
+        from daecore.daemon.update import claim_human_release_notice
+
+        message = claim_human_release_notice()
+        if message:
+            term.state_notice(
+                'Daecore update available',
+                detail=message,
+                action_label='update',
+                action='daecore update',
+                stream=sys.stderr,
+            )
+    except Exception:  # noqa: BLE001 - passive awareness never blocks a command
+        return
+
+
 def _disabled_blocked_leaf(args) -> str | None:
     """The mutating leaf under an otherwise-allowlisted verb, or None.
 
@@ -288,6 +320,7 @@ def _dispatch() -> int:
         refusal = _refuse_disabled_command(delegated_args, override=while_disabled)
         if refusal is not None:
             return refusal
+        _maybe_release_notice(delegated_args)
         # setup/install are daecore activities too: fire the same due-forget
         # sweep the generic path runs below, so a forget that came due while the
         # daemon was down executes on the next invocation of ANY kind (the
@@ -304,6 +337,11 @@ def _dispatch() -> int:
     if bare_rc is not None:
         return bare_rc
     args = parser.parse_args()
+    if args.cmd == 'update' and getattr(args, 'config', None):
+        parser.error(
+            'update does not accept --config; use --source <local-tree> to '
+            'install local code, or run bare `daecore update` for PyPI'
+        )
     if (
         args.cmd == 'refresh'
         and bool(getattr(args, 'cold', False))
@@ -321,6 +359,7 @@ def _dispatch() -> int:
     )
     if refusal is not None:
         return refusal
+    _maybe_release_notice(args)
     operation_type = operation_type_for_cli(args)
     # Resolve automatic offline escalation BEFORE the scope opens: a
     # resource-heavy refresh that must run offline has to be admitted under the

@@ -193,10 +193,10 @@ def _wire_versioning_verbs(sub):
 
     update_p = sub.add_parser(
         'update',
-        help=('Converge the managed Daecore runtime; no-op when current '
-              '(--auto on|off toggles auto-update)'),
+        help='Install, repair, or confirm the managed Daecore runtime',
         description=(
-            'Install and activate the newest runtime side-by-side, refresh '
+            'Check live for the newest stable release, or use an explicit local '
+            'source tree. Install or repair the runtime side-by-side, refresh '
             'host templates, and restart the daemon. Pending data '
             'migration (schema/embedder/classifier fingerprint drift) is '
             'detected with its owning command. Update never rebuilds the index '
@@ -206,22 +206,6 @@ def _wire_versioning_verbs(sub):
     update_p.add_argument(
         '--source',
         help='Install from a local source tree instead of the published package',
-    )
-    update_p.add_argument(
-        '--check', action='store_true',
-        help='Report what an update would do without changing anything',
-    )
-    update_p.add_argument(
-        '--json', action='store_true',
-        help='With --check, emit the update assessment as a versioned JSON '
-             'object and exit (implies --check; never installs). Exit 0 when '
-             'up to date, 3 when an update or data migration is pending.',
-    )
-    update_p.add_argument(
-        '--full', action='store_true', dest='full',
-        help='Rebuild the runtime even when the code is already current, '
-             'replacing an existing non-active target of the same version. '
-             'Every update builds a fresh side-by-side venv either way.',
     )
     update_p.add_argument(
         '--accelerator', choices=('cuda', 'dml', 'cpu'),
@@ -249,16 +233,6 @@ def _wire_versioning_verbs(sub):
              'The default flows the phases through one live line and closes '
              'with the receipt.',
     )
-    update_p.add_argument(
-        '--auto',
-        choices=['on', 'off'],
-        help='Turn background auto-update on or off, then exit.',
-    )
-    update_p.add_argument(
-        '--project-root',
-        help='Project root holding daecore.toml (defaults to CWD; used by --auto).',
-    )
-
     sub.add_parser(
         'restart',
         help='Restart the daemon in place',

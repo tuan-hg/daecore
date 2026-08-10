@@ -1,7 +1,7 @@
-"""Update, seed, reconcile, and uninstall convergence doctor checks.
+"""Seed, reconcile, and uninstall convergence doctor checks.
 
-These compare the installed package against published releases, the pipx
-seed, stored fingerprints, and the uninstall journal — the lifecycle states
+These compare the active runtime against the pipx seed, stored fingerprints,
+and the uninstall journal — the lifecycle states
 where new code has landed but the runtime, index, or store has not yet
 converged on it.
 """
@@ -11,96 +11,6 @@ import os
 from pathlib import Path
 
 from daecore.doctor.checks._common import DoctorFinding
-
-# doctor runs foreground/interactively, so its PyPI poll uses a tighter timeout
-# than the daemon-bootstrap default (auto_update.POLL_TIMEOUT_SEC): a slow or
-# black-holed network must never stall a health run for the full bootstrap budget.
-# (urlopen's timeout does not bound DNS resolution, so a DNS black-hole is a
-# residual worst case — the check is fail-soft to SKIP regardless.)
-_DOCTOR_UPDATE_POLL_TIMEOUT_SEC = 3.0
-
-
-def _check_update_available(config) -> DoctorFinding:
-    """INFO when a newer daecore release is published on PyPI.
-
-    Gated on the same opt-in the daemon's background updater uses
-    (``auto_update.auto_update_enabled``): a plain ``daecore doctor`` run must
-    stay local by default, so with update polling disabled — the out-of-the-box
-    state — this returns SKIP before touching the network at all. Enabling
-    polling (``daecore update --auto on``, ``[update] auto = true`` in
-    daecore.toml, or the ``DAECORE_AUTO_UPDATE`` operator override) restores
-    the poll below.
-
-    Pure version comparison — NEVER the currency/template-drift probe that
-    ``update --check`` runs: that probe's host-template-drift arm reports
-    "update available" forever once any host config drifts, independent of the
-    published version. This check compares only the installed version against
-    the PyPI latest, so it is quiet unless a genuinely newer package exists.
-
-    One compatibility policy, shared with the updater: a newer COMPATIBLE
-    release (same major, and same minor under 0.x) is "available" with the
-    plain ``daecore update`` next-action (which installs it); a newer release
-    that crosses a breaking boundary (cross-major, or cross-minor under 0.x) is
-    reported with the explicit ``--source daecore==X`` next-action, because the
-    bare verb refuses to cross that boundary on its own — never silently claimed
-    "current", never a next-action that would not work. The network poll is fail-soft with a
-    short timeout: offline, an unreachable index, or an unparseable version
-    all resolve to SKIP. The status is only ever INFO / SKIP / OK, so this
-    check can never move the doctor exit code either way.
-    """
-    from daecore.daemon import auto_update
-
-    if not auto_update.auto_update_enabled(config=config):
-        return DoctorFinding(
-            'update-available', 'SKIP',
-            'update polling disabled (enable with `daecore update --auto on`)',
-        )
-
-    installed = auto_update._current_package_version()
-    try:
-        poll = auto_update.poll_pypi_latest(timeout_sec=_DOCTOR_UPDATE_POLL_TIMEOUT_SEC)
-    except Exception as exc:  # noqa: BLE001 — a network poll is best-effort
-        return DoctorFinding(
-            'update-available', 'SKIP',
-            f'could not reach PyPI ({type(exc).__name__})',
-        )
-    if poll.error or not poll.latest_version:
-        return DoctorFinding(
-            'update-available', 'SKIP',
-            f'could not resolve the latest version ({poll.error or "no version returned"})',
-        )
-    latest = poll.latest_version
-    try:
-        newer = (
-            auto_update.parse_version_tuple(latest)
-            > auto_update.parse_version_tuple(installed)
-        )
-        same_major = auto_update.is_same_major(latest, installed)
-    except Exception:  # noqa: BLE001 — an unparseable version is not a failure
-        return DoctorFinding(
-            'update-available', 'SKIP',
-            f'could not compare versions (installed {installed}, latest {latest})',
-        )
-    if newer and same_major:
-        return DoctorFinding(
-            'update-available', 'INFO',
-            f'a newer daecore {latest} is published on PyPI (installed {installed}); '
-            'run `daecore update`. This compares version numbers only — `daecore '
-            'update` may report you are already current if your installed code '
-            'already matches this release (a source-promoted runtime can leave '
-            'the version string behind).',
-        )
-    if newer:
-        return DoctorFinding(
-            'update-available', 'INFO',
-            f'daecore {latest} crosses a breaking version boundary '
-            f'(installed {installed}; under 0.x a minor bump is breaking); '
-            'review the changelog, then update explicitly with '
-            f'`daecore update --source daecore=={latest}`',
-        )
-    return DoctorFinding(
-        'update-available', 'OK', f'daecore {installed} is current',
-    )
 
 
 def _check_pending_migrations(config) -> DoctorFinding:
@@ -231,15 +141,15 @@ def _check_seed_drift() -> DoctorFinding:
     filesystem probe: the seed's version is read from its dist-info directory
     name, never by importing from the foreign venv, and no network is touched.
     """
-    from daecore.daemon import auto_update
+    from daecore.daemon import update
 
-    seed_path = (os.environ.get(auto_update.SEED_ENV_VAR) or '').strip()
+    seed_path = (os.environ.get(update.SEED_ENV_VAR) or '').strip()
     if not seed_path:
         return DoctorFinding(
             'seed-drift', 'SKIP',
             'not launched through the pipx entry; seed unknown',
         )
-    drift = auto_update.detect_seed_drift()
+    drift = update.detect_seed_drift()
     if drift is not None:
         return DoctorFinding(
             'seed-drift', 'WARN',
@@ -247,7 +157,7 @@ def _check_seed_drift() -> DoctorFinding:
             f'the active runtime {drift.active_version} — an external install '
             'changed the seed; run `daecore update` to converge',
         )
-    if auto_update._seed_dist_version(Path(seed_path)) is None:
+    if update._seed_dist_version(Path(seed_path)) is None:
         return DoctorFinding(
             'seed-drift', 'SKIP',
             f'could not read the seed version at {seed_path}',

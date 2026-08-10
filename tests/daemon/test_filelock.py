@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from daecore.daemon import auto_update, filelock
+from daecore.daemon import filelock, update
 
 
 def test_acquire_then_contention_then_reacquire(tmp_path):
@@ -51,6 +51,6 @@ def test_pid_probe_treats_unclassified_oserror_as_not_alive(monkeypatch):
 
 
 def test_update_lock_reuses_the_shared_held_handle_primitive(tmp_path):
-    lock = auto_update.acquire_update_lock(tmp_path / 'update.lock')
+    lock = update.acquire_update_lock(tmp_path / 'update.lock')
     assert isinstance(lock, filelock.HeldFileLock)
     lock.release()

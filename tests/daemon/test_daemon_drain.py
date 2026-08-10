@@ -4,7 +4,7 @@ State machine: ACTIVE -> DRAINING -> {DRAINED | FORCED}, one-way per process.
 Gate semantics: only ACTIVE accepts new traffic; everything else returns 503.
 Replace endpoint: triggers drain, blocks until terminal, returns final state.
 Downgrade refusal: target version older than current is rejected at the
-boundary so the auto-update poller cannot install a regression by accident.
+runtime-replacement boundary so an explicit update cannot install a regression.
 """
 from __future__ import annotations
 

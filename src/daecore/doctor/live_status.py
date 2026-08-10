@@ -228,8 +228,7 @@ def _read_last_update(home: Path) -> dict | None:
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
-        # Retired `upgrade.` spelling accepted: persisted logs are never rewritten.
-        if isinstance(record, dict) and str(record.get('kind', '')).startswith(('update.', 'upgrade.')):
+        if isinstance(record, dict) and str(record.get('kind', '')).startswith('update.'):
             last = record
     return last
 
@@ -368,7 +367,7 @@ def render_snapshot(snapshot: dict) -> Any:
         rows.append(('health', f'[yellow]{term.escape_markup(health_error)}[/yellow]'))
 
     update = snapshot.get('last_update') or {}
-    rows.append(('last auto-update', _fmt_update(update)))
+    rows.append(('last update', _fmt_update(update)))
 
     rows.append(('mcp clients', _fmt_mcp_connections(snapshot.get('mcp_connections'))))
     rows.append(('recent events', _fmt_event_summary(snapshot.get('event_summary'))))

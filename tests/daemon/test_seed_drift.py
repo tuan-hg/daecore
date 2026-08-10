@@ -16,7 +16,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.daemon import auto_update  # noqa: E402
+from daecore.daemon import update  # noqa: E402
 
 
 def _seed_venv(tmp_path: Path, version: str, *, layout: str = 'nt') -> Path:
@@ -29,15 +29,15 @@ def _seed_venv(tmp_path: Path, version: str, *, layout: str = 'nt') -> Path:
 
 
 def _detect(seed_venv: Path, *, active: str = '1.0.0'):
-    env = {auto_update.SEED_ENV_VAR: str(seed_venv)}
-    with patch.object(auto_update, '_current_package_version', return_value=active):
-        return auto_update.detect_seed_drift(env)
+    env = {update.SEED_ENV_VAR: str(seed_venv)}
+    with patch.object(update, '_current_package_version', return_value=active):
+        return update.detect_seed_drift(env)
 
 
 def test_env_unset_is_none():
     # Not launched through the stub (direct venv run, python -m, tests):
     # there is no seed identity to compare against.
-    assert auto_update.detect_seed_drift({}) is None
+    assert update.detect_seed_drift({}) is None
 
 
 def test_newer_seed_detected(tmp_path):

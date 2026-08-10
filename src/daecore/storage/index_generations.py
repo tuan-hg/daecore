@@ -12,7 +12,7 @@ leaves the old sidecars on disk; the next open pairs the NEW database with the
 STALE sidecars and replays foreign WAL frames into it — "database disk image
 is malformed" with no error at swap time. Distinct generation filenames give
 each database its own sidecars, so that failure class cannot occur. The same
-side-by-side + atomic-flip shape is already daecore's auto-update model for
+side-by-side + atomic-flip shape is already daecore's explicit update model for
 runtime venvs.
 
 Before the first generation is committed, a missing pointer resolves to the

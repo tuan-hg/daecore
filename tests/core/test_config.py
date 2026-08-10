@@ -237,16 +237,26 @@ class LoadConfigTests(unittest.TestCase):
         f = self._write(
             'schema_version = 1\n'
             '[update]\n'
-            'auto = true\n'
+            'auto_reconcile = false\n'
             '[mcp]\n'
             'rate_limit_per_min = 7\n'
             'tool_timeout_sec = 12.5\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         cfg = config.load_config(f)
-        self.assertIs(cfg.update.auto, True)
+        self.assertIs(cfg.update.auto_reconcile, False)
         self.assertEqual(cfg.mcp.rate_limit_per_min, 7)
         self.assertEqual(cfg.mcp.tool_timeout_sec, 12.5)
+
+    def test_retired_update_auto_is_rejected(self):
+        f = self._write(
+            'schema_version = 1\n'
+            '[update]\n'
+            'auto = true\n'
+            '[[sources]]\nname = "x"\npath = "x"\n'
+        )
+        with self.assertRaisesRegex(config.ConfigError, r'update\.auto is retired'):
+            config.load_config(f)
 
     def test_retired_security_table_is_rejected(self):
         # Encryption is mandatory; the [security] opt-in table is retired and

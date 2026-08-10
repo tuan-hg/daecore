@@ -21,7 +21,6 @@ applies.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `DAECORE_ARTIFACT_PRUNE_DISABLED` | bool | `False` | Disable the daily artifact-hygiene prune scheduler task |
-| `DAECORE_AUTO_UPDATE` | bool | `False` | Opt in to auto-update polling |
 | `DAECORE_CLI` | Path | _(unset)_ | Absolute path to the venv `daecore` console script. Rendered into the MCP host env so the native-free relay (which imports no daecore and cannot resolve the venv interpreter) can cold-start the daemon via `daecore serve` without importing the package |
 | `DAECORE_DAEMON_MODE` | str | `auto` | Daemon mode: auto \| off \| force |
 | `DAECORE_DAEMON_PORT` | int | `7424` | Daemon HTTP port |
@@ -30,6 +29,7 @@ applies.
 | `DAECORE_INSTALL_TRANSACTION_ID` | str | _(unset)_ | Exact completed full-uninstall transaction temporarily passed by an approved install to its readiness daemon child; consumed before the daemon enters its long-lived environment (process plumbing, not an operator knob) |
 | `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC` | float | `30.0` | Overall daemon auto-spawn budget before the launcher gives up |
 | `DAECORE_REEXEC` | str | _(unset)_ | Set by the entry stub on the redirected child so it runs the CLI directly instead of redirecting again (loop breaker; process plumbing, not an operator knob) |
+| `DAECORE_UPDATE_CHECK` | bool | `True` | Allow passive stable-release checks and notices; set to `0` to disable. Explicit `daecore update` always checks live. |
 | `DAECORE_SEED_VENV` | Path | _(unset)_ | Set by the entry stub on the redirected child: the pipx seed venv this invocation came through, read by seed-drift detection (process plumbing, not an operator knob) |
 | `DAECORE_SPAWN_TIMEOUT` | int | `60` | Daemon spawn /health probe timeout (sec); ONNX cold start can take 30-60s on first daemon spawn, so 15s was insufficient |
 

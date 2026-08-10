@@ -522,7 +522,7 @@ def test_runtime_relay_refresh_requires_host_authority(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.daemon.auto_update import _refresh_stable_relay
+    from daecore.daemon.update import _refresh_stable_relay
 
     with pytest.raises(OperationAuthorityError, match="admitted operation context"):
         _refresh_stable_relay(tmp_path / "missing-runtime")
@@ -679,21 +679,37 @@ def test_drift_control_state_write_requires_control_plane_authority(
         write_rule_failures({}, state_dir / "reconcile-failures.json")
 
 
-def test_update_marker_write_requires_configuration_authority(
+def test_update_state_writer_uses_configuration_coordinator(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from daecore.cli import update_commands
+    from daecore.daemon import update
 
     marker = tmp_path / "update-state.json"
-    monkeypatch.setattr(update_commands, "_update_marker_path", lambda: marker)
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        update_commands._write_update_marker(
-            "a" * 64,
-            "1.0.0",
-            "C:/runtime/daecore-1.0.0",
-        )
+    observed_operation_types: list[str] = []
+
+    def _capture_write(path: Path, payload: bytes) -> bool:
+        context = current_operation_context()
+        assert context is not None
+        context.require(Authority.CONFIGURATION, Effect.MUTATE)
+        observed_operation_types.append(context.descriptor.operation_type)
+        assert path == marker
+        assert payload.endswith(b"\n")
+        return True
+
+    monkeypatch.setattr(update, "atomic_write_bytes", _capture_write)
+    update.write_update_state(
+        update.UpdateState(
+            source_kind="published",
+            installed_version="1.0.0",
+            runtime_target="C:/runtime/daecore-1.0.0",
+        ),
+        marker,
+    )
+    assert observed_operation_types == [
+        INTERNAL_OPERATION_TYPES["configuration-mutation"]
+    ]
     assert not marker.exists()
 
 

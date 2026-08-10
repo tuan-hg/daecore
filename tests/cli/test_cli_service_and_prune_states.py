@@ -300,10 +300,10 @@ def test_version_reports_optional_update_history(
     monkeypatch, capsys, history, expected,
 ):
     from daecore.cli import daemon_commands
-    from daecore.daemon import auto_update
+    from daecore.daemon import update
 
     monkeypatch.setattr(daemon_commands, "_daecore_version", lambda: "0.1.0")
-    monkeypatch.setattr(auto_update, "read_update_history", lambda limit: history)
+    monkeypatch.setattr(update, "read_update_history", lambda limit: history)
 
     assert daemon_commands.cmd_version(SimpleNamespace(limit=5)) == exit_codes.OK
     assert expected in capsys.readouterr().out
@@ -317,11 +317,11 @@ def test_version_history_failure_reaches_shared_dispatch_boundary(
     monkeypatch, failure,
 ):
     from daecore.cli import daemon_commands
-    from daecore.daemon import auto_update
+    from daecore.daemon import update
 
     monkeypatch.setattr(daemon_commands, "_daecore_version", lambda: "0.1.0")
     monkeypatch.setattr(
-        auto_update,
+        update,
         "read_update_history",
         lambda limit: (_ for _ in ()).throw(failure),
     )

@@ -1,40 +1,34 @@
-"""Auto-update layer: PyPI version poller and side-by-side venv install primitive.
+"""Explicit runtime updates and passive release awareness.
 
-The poller runs from the scheduler on a daily cadence and once at daemon
-startup.  When a newer version exists and the configured policy allows it,
-the install primitive provisions a side-by-side venv under
-``~/.daecore/runtime/daecore-<version>/`` and atomically flips the
-``~/.daecore/runtime/current`` symlink so the next launcher invocation
-picks up the new venv without touching the running daemon's on-disk
-modules.
+Only ``daecore update`` may install code. The daemon may refresh a bounded
+release notice in the background, but that path can only update
+``~/.daecore/update-state.json``; it cannot build, flip, restart, or otherwise
+change a runtime. The same module owns the side-by-side install primitive used
+by the explicit command so runtime replacement still has one implementation.
 
 In-place ``pipx upgrade`` would overwrite the running venv on disk;
 Python's lazy module loading means the running daemon would hit
 ``ModuleNotFoundError`` on any not-yet-imported module (drainer,
 cognitive layer, error paths) and crash instead of draining cleanly.
-Side-by-side is the only safe pattern.
-
-Config:
-  ``DAECORE_AUTO_UPDATE`` env: ``'1'``/``'true'``/``'yes'``/``'on'``
-    enables auto-update. Anything else disables it. The env override is
-    the operator's emergency lever — it wins over the config file when
-    both are set.
-  ``[update].auto`` in ``daecore.toml``: boolean override.
+Side-by-side is the only safe install pattern. ``DAECORE_UPDATE_CHECK=0``
+disables passive release checks and notices only; it never changes the
+behavior of an explicit update.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
 import sys
+import threading
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from daecore._atomic_file import atomic_copy_file
+from daecore._atomic_file import atomic_copy_file, atomic_write_bytes
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.daemon.filelock import (
     HeldFileLock,
@@ -53,67 +47,47 @@ POLL_TIMEOUT_SEC: float = 10.0
 not stall the daemon's bootstrap path."""
 
 DEFAULT_POLL_INTERVAL_SEC: float = 24 * 3600
-"""Daily cadence for background version checks."""
+"""Minimum interval between passive release checks and human notices."""
 
-MINIMUM_RELEASE_AGE_SEC: float = 24 * 3600
-"""Release must be at least this old before auto-update considers it.
-Buys 24 hours for the PyPI release to receive obvious-bug reports
-before any opted-in daemon installs it."""
+UPDATE_STATE_SCHEMA_VERSION = 1
+CHANGELOG_URL = 'https://github.com/tuan-hg/daecore/blob/main/CHANGELOG.md'
 
 
-_TRUE_TOKENS = frozenset({'1', 'true', 'yes', 'on'})
+class UpdateStateError(ValueError):
+    """The sole persisted update-state record is malformed or unsupported."""
 
 
-def auto_update_enabled(*, config: Any | None = None) -> bool:
-    """Resolve whether auto-update is enabled for this daemon.
+@dataclass(frozen=True)
+class UpdateState:
+    """Installed-source provenance plus passive notice timing.
 
-    Order of precedence (highest first):
-      1. ``DAECORE_AUTO_UPDATE`` env var — explicit operator override.
-      2. ``[update].auto`` from the loaded config object.
-      3. Default ``False`` until the operator opts in.
-
-    The config argument is `Any` because the loaded config is a
-    structured object whose shape this module doesn't import (avoids
-    a circular dependency with ``daecore.config``).  Reading the
-    nested ``update.auto`` attribute via ``getattr`` keeps the
-    contract loose.
+    ``source_hash`` includes dirty local-tree bytes and is used only by an
+    explicit update's exact no-op check. ``source_revision`` is the committed
+    Git revision used by passive notices, so uncommitted edits are never
+    advertised as a release.
     """
-    # Env presence (set to anything, including empty) wins over config
-    # so an operator can force-disable without editing daecore.toml.
-    if 'DAECORE_AUTO_UPDATE' in os.environ:
-        raw = os.environ['DAECORE_AUTO_UPDATE']
-        return raw.strip().lower() in _TRUE_TOKENS
-    if config is not None:
-        update_section = getattr(config, 'update', None)
-        if update_section is not None:
-            cfg_value = getattr(update_section, 'auto', None)
-            if cfg_value is not None:
-                return bool(cfg_value)
-    return False
 
-
-@dataclass
-class AutoUpdateCheckResult:
-    """Outcome of one scheduler-driven auto-update check."""
-
-    status: str  # deferred | disabled | current | refused | installed | noop | poll_failed | error
-    current_version: str
+    source_kind: str
+    installed_version: str
+    runtime_target: str
+    source_path: str | None = None
+    source_hash: str | None = None
+    source_revision: str | None = None
+    checked_at: float | None = None
     latest_version: str | None = None
-    detail: str = ''
-    install_outcome: InstallOutcome | None = None
+    latest_revision: str | None = None
+    check_error: str | None = None
+    human_notified_at: float | None = None
+    human_notified_target: str | None = None
 
 
-UpdateLock = HeldFileLock
-"""Compatibility name for the shared process-held file-lock primitive."""
-
-
-def acquire_update_lock(lock_path: Path) -> UpdateLock | None:
+def acquire_update_lock(lock_path: Path) -> HeldFileLock | None:
     """Acquire the persistent update lock without blocking.
 
     The file is never removed: OS-held ownership prevents concurrent
     updates. The written JSON state (``{"pid": ..., "state": "active"}``)
     is the authoritative signal readers key on -- `mcp_launcher.
-    _update_in_progress` and `_manual_update_lock_is_fresh` both check the
+    _update_in_progress` and :func:`update_in_progress` both check the
     recorded pid's liveness, never the file's mtime. The mtime touch below
     remains only as a best-effort freshness hint for any reader that
     predates the pid-liveness protocol.
@@ -124,46 +98,65 @@ def acquire_update_lock(lock_path: Path) -> UpdateLock | None:
     return lock
 
 
-@dataclass
+@dataclass(frozen=True)
 class VersionPollResult:
-    """Outcome of a single PyPI poll.
-
-    ``latest_version`` is None when the poll failed (network, parse,
-    or PyPI 404) — the install primitive must treat None as "stay
-    on the current version and try again next cycle".
-
-    ``release_age_sec`` is the gap between now and the PyPI upload
-    timestamp for ``latest_version``.  Used by the release-age policy
-    gate: refuse install when the release is younger than
-    ``MINIMUM_RELEASE_AGE_SEC``.
-    """
+    """Latest stable PyPI release, or a fail-soft poll error."""
 
     latest_version: str | None
-    release_age_sec: float | None = None
     error: str | None = None
+
+
+_STABLE_RELEASE_RE = re.compile(
+    r'^(?:(?P<epoch>[0-9]+)!)?'
+    r'(?P<release>[0-9]+(?:\.[0-9]+)*)'
+    r'(?:\.post(?P<post>[0-9]+))?$',
+    re.IGNORECASE,
+)
+
+
+def _stable_release_key(version: str) -> tuple[int, tuple[int, ...], int] | None:
+    """Comparable key for Daecore's stable numeric PyPI versions.
+
+    Pre/dev/rc/local versions intentionally return ``None``. Daecore publishes
+    numeric releases (with an optional PEP 440 post release); accepting a wider
+    grammar here would risk presenting a prerelease as the normal update.
+    """
+    match = _STABLE_RELEASE_RE.fullmatch(version.strip())
+    if match is None:
+        return None
+    release = [int(part) for part in match.group('release').split('.')]
+    while len(release) > 1 and release[-1] == 0:
+        release.pop()
+    return (
+        int(match.group('epoch') or 0),
+        tuple(release),
+        int(match.group('post')) if match.group('post') is not None else -1,
+    )
 
 
 def poll_pypi_latest(
     *,
     url: str = PYPI_JSON_URL,
     timeout_sec: float = POLL_TIMEOUT_SEC,
-    now: float | None = None,
     urlopen: Callable[..., Any] | None = None,
 ) -> VersionPollResult:
-    """Query PyPI for the latest daecore release.
+    """Query PyPI for the newest non-yanked stable Daecore release.
 
-    Returns a VersionPollResult.  Network errors degrade silently into
-    ``error="..."`` so a transient outage cannot crash the daemon's
-    background poller.
+    Network and shape errors are data, not exceptions, so a passive check can
+    never crash daemon startup. ``urllib`` stays function-local: ordinary CLI
+    commands may read notice state and must not pay the HTTP stack's import cost.
 
     ``urlopen`` is injectable for tests — production code uses
     ``urllib.request.urlopen`` from the stdlib (zero extra deps).
     """
+    import urllib.error
+    import urllib.request
+
     opener = urlopen if urlopen is not None else urllib.request.urlopen
     try:
         req = urllib.request.Request(
             url,
-            headers={'User-Agent': 'daecore-auto-update/1'},
+            headers={'User-Agent': 'daecore-release-check/1'},
         )
         with opener(req, timeout=timeout_sec) as resp:
             body = resp.read()
@@ -175,134 +168,437 @@ def poll_pypi_latest(
     except (json.JSONDecodeError, TypeError) as exc:
         return VersionPollResult(latest_version=None, error=f'pypi-parse: {exc}')
 
-    info = data.get('info') if isinstance(data, dict) else None
-    if not isinstance(info, dict):
-        return VersionPollResult(latest_version=None, error='pypi-shape: missing info')
-    latest = info.get('version')
-    if not isinstance(latest, str) or not latest:
-        return VersionPollResult(latest_version=None, error='pypi-shape: missing version')
+    if not isinstance(data, dict):
+        return VersionPollResult(latest_version=None, error='pypi-shape: expected object')
+    releases = data.get('releases')
+    candidates: list[tuple[tuple[int, tuple[int, ...], int], str]] = []
+    if isinstance(releases, dict):
+        for version, files in releases.items():
+            key = _stable_release_key(version) if isinstance(version, str) else None
+            if key is None or not isinstance(files, list) or not files:
+                continue
+            if not any(isinstance(row, dict) and not bool(row.get('yanked')) for row in files):
+                continue
+            candidates.append((key, version))
+    if not candidates and (not isinstance(releases, dict) or not releases):
+        info = data.get('info')
+        latest = info.get('version') if isinstance(info, dict) else None
+        key = _stable_release_key(latest) if isinstance(latest, str) else None
+        if key is not None:
+            candidates.append((key, latest))
+    if not candidates:
+        return VersionPollResult(
+            latest_version=None,
+            error='pypi-shape: no stable release',
+        )
+    return VersionPollResult(latest_version=max(candidates)[1])
 
-    age = _release_age_from_response(data, latest, now=now)
-    return VersionPollResult(latest_version=latest, release_age_sec=age)
+
+_UPDATE_STATE_FIELDS = frozenset({
+    'schema_version',
+    'source_kind',
+    'installed_version',
+    'runtime_target',
+    'source_path',
+    'source_hash',
+    'source_revision',
+    'checked_at',
+    'latest_version',
+    'latest_revision',
+    'check_error',
+    'human_notified_at',
+    'human_notified_target',
+})
 
 
-def _release_age_from_response(
-    data: dict,
-    latest_version: str,
+def update_state_path() -> Path:
+    from daecore.paths import home
+    return home() / 'update-state.json'
+
+
+def _optional_string(value: object, *, field: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise UpdateStateError(f'update state {field} must be a non-empty string or null')
+    return value
+
+
+def _optional_timestamp(value: object, *, field: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+        raise UpdateStateError(f'update state {field} must be a non-negative number or null')
+    return float(value)
+
+
+def _state_from_mapping(value: object) -> UpdateState:
+    if not isinstance(value, dict) or set(value) != _UPDATE_STATE_FIELDS:
+        raise UpdateStateError('update state has an unsupported shape')
+    if value.get('schema_version') != UPDATE_STATE_SCHEMA_VERSION:
+        raise UpdateStateError('update state schema is unsupported')
+    source_kind = value.get('source_kind')
+    if source_kind not in {'published', 'local'}:
+        raise UpdateStateError('update state source_kind must be published or local')
+    installed_version = _optional_string(
+        value.get('installed_version'), field='installed_version',
+    )
+    runtime_target = _optional_string(value.get('runtime_target'), field='runtime_target')
+    if installed_version is None or runtime_target is None:
+        raise UpdateStateError(
+            'update state installed_version and runtime_target are required'
+        )
+    state = UpdateState(
+        source_kind=source_kind,
+        installed_version=installed_version,
+        runtime_target=runtime_target,
+        source_path=_optional_string(value.get('source_path'), field='source_path'),
+        source_hash=_optional_string(value.get('source_hash'), field='source_hash'),
+        source_revision=_optional_string(
+            value.get('source_revision'), field='source_revision',
+        ),
+        checked_at=_optional_timestamp(value.get('checked_at'), field='checked_at'),
+        latest_version=_optional_string(
+            value.get('latest_version'), field='latest_version',
+        ),
+        latest_revision=_optional_string(
+            value.get('latest_revision'), field='latest_revision',
+        ),
+        check_error=_optional_string(value.get('check_error'), field='check_error'),
+        human_notified_at=_optional_timestamp(
+            value.get('human_notified_at'), field='human_notified_at',
+        ),
+        human_notified_target=_optional_string(
+            value.get('human_notified_target'), field='human_notified_target',
+        ),
+    )
+    if source_kind == 'local':
+        if state.source_path is None or state.source_hash is None:
+            raise UpdateStateError('local update state requires source_path and source_hash')
+        if state.latest_version is not None:
+            raise UpdateStateError('local update state cannot carry latest_version')
+    elif any((state.source_path, state.source_hash, state.source_revision, state.latest_revision)):
+        raise UpdateStateError('published update state cannot carry local-source fields')
+    return state
+
+
+def _state_mapping(state: UpdateState) -> dict[str, object]:
+    return {
+        'schema_version': UPDATE_STATE_SCHEMA_VERSION,
+        'source_kind': state.source_kind,
+        'installed_version': state.installed_version,
+        'runtime_target': state.runtime_target,
+        'source_path': state.source_path,
+        'source_hash': state.source_hash,
+        'source_revision': state.source_revision,
+        'checked_at': state.checked_at,
+        'latest_version': state.latest_version,
+        'latest_revision': state.latest_revision,
+        'check_error': state.check_error,
+        'human_notified_at': state.human_notified_at,
+        'human_notified_target': state.human_notified_target,
+    }
+
+
+def read_update_state(path: Path | None = None) -> UpdateState | None:
+    target = path or update_state_path()
+    try:
+        raw = target.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise UpdateStateError(f'update state is unreadable: {exc}') from exc
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise UpdateStateError(f'update state is invalid JSON: {exc}') from exc
+    return _state_from_mapping(value)
+
+
+def write_update_state(state: UpdateState, path: Path | None = None) -> None:
+    """Atomically publish the one update-state record under config authority."""
+    # Validate caller-constructed values through the same strict reader path.
+    payload = _state_mapping(state)
+    _state_from_mapping(payload)
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
+        target = path or update_state_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        encoded = (
+            json.dumps(payload, sort_keys=True, separators=(',', ':')) + '\n'
+        ).encode('utf-8')
+        if not atomic_write_bytes(target, encoded):
+            raise OSError(f'could not atomically publish {target}')
+
+
+def committed_revision(source_path: str | Path) -> str | None:
+    """Return a local source tree's committed Git revision, never dirty bytes."""
+    try:
+        proc = subprocess.run(
+            ['git', '-C', str(Path(source_path)), 'rev-parse', 'HEAD'],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    revision = proc.stdout.strip()
+    return revision if proc.returncode == 0 and re.fullmatch(r'[0-9a-fA-F]{40,64}', revision) else None
+
+
+def passive_update_checks_enabled() -> bool:
+    from daecore import envconf
+    return bool(envconf.get('DAECORE_UPDATE_CHECK'))
+
+
+def version_is_newer(target: str, current: str) -> bool:
+    target_key = _stable_release_key(target)
+    current_key = _stable_release_key(current)
+    if target_key is not None and current_key is not None:
+        return target_key > current_key
+    try:
+        return parse_version_tuple(target) > parse_version_tuple(current)
+    except Exception:  # noqa: BLE001 - malformed external metadata cannot claim an update
+        return False
+
+
+def _provenance_key(state: UpdateState | None) -> tuple[object, ...] | None:
+    if state is None:
+        return None
+    return (
+        state.source_kind,
+        state.installed_version,
+        state.runtime_target,
+        state.source_path,
+        state.source_hash,
+        state.source_revision,
+    )
+
+
+def _newer_committed_revision(
+    source_path: str | Path,
+    installed_revision: str | None,
+) -> tuple[str | None, str | None]:
+    """Return HEAD only when it descends from the installed local revision."""
+    latest = committed_revision(source_path)
+    if latest is None:
+        return None, 'local source revision unavailable'
+    if installed_revision is None:
+        return None, 'installed local source revision unavailable'
+    if latest == installed_revision:
+        return None, None
+    try:
+        probe = subprocess.run(
+            [
+                'git', '-C', str(Path(source_path)),
+                'merge-base', '--is-ancestor', installed_revision, latest,
+            ],
+            capture_output=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None, 'local source ancestry unavailable'
+    if probe.returncode == 0:
+        return latest, None
+    if probe.returncode == 1:
+        return None, None
+    return None, 'installed local source revision is unavailable in the source tree'
+
+
+def _initial_published_state() -> UpdateState:
+    from daecore.daemon import runtime
+
+    target = runtime.current_target() or Path(sys.executable).resolve().parent.parent
+    return UpdateState(
+        source_kind='published',
+        installed_version=_current_package_version(),
+        runtime_target=str(target),
+    )
+
+
+def refresh_release_notice(
     *,
     now: float | None = None,
-) -> float | None:
-    """Best-effort release-age computation from the PyPI response shape.
+    urlopen: Callable[..., Any] | None = None,
+) -> bool:
+    """Refresh passive notice state without ever installing code.
 
-    PyPI's ``releases[version]`` is a list of file records; each has an
-    ``upload_time_iso_8601`` field.  Earliest record gives the release
-    moment.  Returns None when the field is missing or unparseable; the
-    age policy gate treats None as "unknown release age" and refuses.
+    The network/Git probe runs before taking ``update.lock``. Publication then
+    re-reads provenance under the lock and drops a stale result if an explicit
+    update changed the active source while the probe was in flight.
     """
-    releases = data.get('releases')
-    if not isinstance(releases, dict):
-        return None
-    files = releases.get(latest_version)
-    if not isinstance(files, list) or not files:
-        return None
-    timestamps: list[float] = []
-    for entry in files:
-        if not isinstance(entry, dict):
-            continue
-        upload_iso = entry.get('upload_time_iso_8601')
-        if not isinstance(upload_iso, str):
-            continue
+    if not passive_update_checks_enabled():
+        return False
+    observed_at = time.time() if now is None else float(now)
+    try:
+        prior = read_update_state()
+    except UpdateStateError:
+        return False
+    state = prior or _initial_published_state()
+    if state.checked_at is not None and observed_at - state.checked_at < DEFAULT_POLL_INTERVAL_SEC:
+        return False
+
+    if state.source_kind == 'local':
+        latest_revision, check_error = _newer_committed_revision(
+            state.source_path or '',
+            state.source_revision,
+        )
+        candidate = replace(
+            state,
+            checked_at=observed_at,
+            latest_revision=latest_revision,
+            check_error=check_error,
+        )
+    else:
+        poll = poll_pypi_latest(urlopen=urlopen)
+        candidate = replace(
+            state,
+            checked_at=observed_at,
+            latest_version=(
+                poll.latest_version
+                if poll.latest_version is not None
+                and version_is_newer(poll.latest_version, state.installed_version)
+                else None
+            ),
+            check_error=poll.error,
+        )
+
+    from daecore.paths import home
+    lock = acquire_update_lock(home() / 'update.lock')
+    if lock is None:
+        return False
+    try:
         try:
-            from datetime import datetime
-            iso = upload_iso.replace('Z', '+00:00')
-            timestamps.append(datetime.fromisoformat(iso).timestamp())
-        except (ValueError, TypeError):
-            continue
-    if not timestamps:
+            current = read_update_state()
+        except UpdateStateError:
+            return False
+        if _provenance_key(current) != _provenance_key(prior):
+            return False
+        write_update_state(candidate)
+        return True
+    finally:
+        lock.release()
+
+
+def _notice_target(state: UpdateState) -> str | None:
+    return state.latest_revision if state.source_kind == 'local' else state.latest_version
+
+
+def _release_notice_text(state: UpdateState, *, agent: bool) -> str | None:
+    target = _notice_target(state)
+    if target is None:
         return None
-    earliest = min(timestamps)
-    return (now if now is not None else time.time()) - earliest
-
-
-def is_same_major(target: str, current: str) -> bool:
-    """Compatibility pin: refuse auto-updates across a breaking boundary.
-
-    Mismatched major versions imply breaking changes the operator should
-    review before installing; auto-update never crosses the boundary on
-    its own. Under 0.x, semver treats a minor bump as breaking too, so
-    while either version is on the 0.x line the pin compares major AND
-    minor — 0.1 → 0.2 is refused just like 1.x → 2.x.
-    """
-    target_tuple = parse_version_tuple(target)
-    current_tuple = parse_version_tuple(current)
-    zero_series = target_tuple[0] == 0 or current_tuple[0] == 0
-    depth = 2 if zero_series else 1
-    return target_tuple[:depth] == current_tuple[:depth]
-
-
-@dataclass
-class InstallPolicyResult:
-    """Outcome of the install policy gate stack."""
-
-    allowed: bool
-    reason: str | None = None
-
-
-def evaluate_install_policy(
-    *,
-    current_version: str,
-    target_version: str,
-    release_age_sec: float | None,
-    target_schema_version: int | None = None,
-    current_schema_version: int | None = None,
-    minimum_release_age_sec: float = MINIMUM_RELEASE_AGE_SEC,
-) -> InstallPolicyResult:
-    """Run the three policy gates over a candidate install.
-
-    Evaluation order:
-      1. Compatibility pin — refuse updates across a breaking boundary
-         (cross-major, or cross-minor under 0.x).
-      2. Release-age — refuse releases younger than the minimum.
-      3. Schema-incompat — refuse when the new version's storage
-         schema differs from the current's (the daemon's schema
-         migration framework is forward-only; downgrade across
-         schemas would corrupt the store).
-    """
-    if not is_same_major(target_version, current_version):
-        return InstallPolicyResult(
-            allowed=False,
-            reason=(
-                f'compat-pin: target {target_version} crosses a breaking '
-                f'boundary from current {current_version} '
-                '(under 0.x a minor bump is breaking); auto-update refuses'
-            ),
+    if state.source_kind == 'local':
+        summary = (
+            'The recorded Daecore source tree has a newer committed revision '
+            f'({target[:12]}).'
         )
-    if release_age_sec is None:
-        return InstallPolicyResult(
-            allowed=False,
-            reason='release-age-unknown: PyPI metadata missing upload timestamp',
+    else:
+        summary = (
+            f'Daecore {target} is available; this runtime is '
+            f'{state.installed_version}.'
         )
-    if release_age_sec < minimum_release_age_sec:
-        return InstallPolicyResult(
-            allowed=False,
-            reason=(
-                f'release-age: {release_age_sec:.0f}s younger than '
-                f'minimum {minimum_release_age_sec:.0f}s'
-            ),
+    if agent:
+        return (
+            f'{summary} Inform the operator; do not install it without an '
+            f'explicit request. The update command is `daecore update`. '
+            f'Release notes: {CHANGELOG_URL}'
         )
+    return f'{summary} Release notes: {CHANGELOG_URL}'
+
+
+def claim_human_release_notice(*, now: float | None = None) -> str | None:
+    """Claim and return at most one interactive release notice per day."""
+    if not passive_update_checks_enabled():
+        return None
+    observed_at = time.time() if now is None else float(now)
+    try:
+        state = read_update_state()
+    except UpdateStateError:
+        return None
+    if state is None or _notice_target(state) is None:
+        return None
     if (
-        target_schema_version is not None
-        and current_schema_version is not None
-        and target_schema_version != current_schema_version
+        state.human_notified_at is not None
+        and observed_at - state.human_notified_at < DEFAULT_POLL_INTERVAL_SEC
     ):
-        return InstallPolicyResult(
-            allowed=False,
-            reason=(
-                f'schema-incompat: target schema_version='
-                f'{target_schema_version}, current={current_schema_version}'
-            ),
-        )
-    return InstallPolicyResult(allowed=True)
+        return None
+
+    from daecore.paths import home
+    lock = acquire_update_lock(home() / 'update.lock')
+    if lock is None:
+        return None
+    try:
+        try:
+            current = read_update_state()
+        except UpdateStateError:
+            return None
+        if current is None or _provenance_key(current) != _provenance_key(state):
+            return None
+        target = _notice_target(current)
+        if target is None:
+            return None
+        if (
+            current.human_notified_at is not None
+            and observed_at - current.human_notified_at < DEFAULT_POLL_INTERVAL_SEC
+        ):
+            return None
+        message = _release_notice_text(current, agent=False)
+        write_update_state(replace(
+            current,
+            human_notified_at=observed_at,
+            human_notified_target=target,
+        ))
+        return message
+    finally:
+        lock.release()
+
+
+def agent_release_notice() -> str | None:
+    """Read the current release notice for one host-bound agent session."""
+    if not passive_update_checks_enabled():
+        return None
+    try:
+        state = read_update_state()
+    except UpdateStateError:
+        return None
+    return _release_notice_text(state, agent=True) if state is not None else None
+
+
+_NOTICE_REFRESH_LOCK = threading.Lock()
+
+
+def start_release_notice_refresh():
+    """Start one fail-soft passive refresh thread and return immediately."""
+    if not passive_update_checks_enabled():
+        return None
+
+    def _run() -> None:
+        if not _NOTICE_REFRESH_LOCK.acquire(blocking=False):
+            return
+        try:
+            refresh_release_notice()
+        except Exception:  # noqa: BLE001 - passive awareness never affects daemon health
+            pass
+        finally:
+            _NOTICE_REFRESH_LOCK.release()
+
+    thread = threading.Thread(
+        target=_run,
+        name='daecore-release-check',
+        daemon=True,
+    )
+    thread.start()
+    return thread
 
 
 def default_runtime_root() -> Path:
@@ -453,24 +749,6 @@ def _pre_activation_error(
     return None
 
 
-def _background_prepare_candidate(candidate: Path) -> None:
-    """Preserve and prove the running provider, then validate the candidate."""
-    from daecore.inference.accelerator import (
-        detect_runtime_mode,
-        ensure_runtime_provider,
-        runtime_install_plan,
-    )
-
-    sub = 'Scripts' if sys.platform == 'win32' else 'bin'
-    python_name = 'python.exe' if sys.platform == 'win32' else 'python'
-    plan = runtime_install_plan(detect_runtime_mode(sys.executable))
-    ensure_runtime_provider(
-        plan,
-        python_executable=str(candidate / sub / python_name),
-    )
-    validate_runtime_candidate(candidate)
-
-
 def validate_runtime_candidate(venv_dir: Path) -> None:
     """Fail unless a candidate imports the real MCP v2 server and has a clean
     installed dependency graph.
@@ -599,12 +877,8 @@ def _refresh_stable_relay(target_dir: Path) -> None:
     """Re-copy the just-flipped runtime's ``mcp_relay.py`` to the stable,
     GC-immune path host MCP configs point at (``daecore.paths.relay_script_path``).
 
-    Runs on EVERY successful flip -- the interactive ``daecore update`` CLI
-    path and the scheduler-driven background auto-update alike, since both
-    share this tail (``install_side_by_side`` -> ``_flip_and_emit``) -- so a
-    relay-code change ships and stays protocol-compatible with the swapped
-    daemon even when no ``daecore setup`` subprocess runs afterward (the
-    background auto-update path never runs one).
+    Runs on every successful explicit update flip, so a relay-code change ships
+    and stays protocol-compatible with the swapped daemon.
 
     Located by path arithmetic under ``target_dir``, never by import: this
     process may still have an OLDER runtime's modules loaded, so ``import
@@ -643,180 +917,17 @@ def _refresh_stable_relay(target_dir: Path) -> None:
     atomic_copy_file(source, dest)
 
 
-def run_auto_update_check(
-    *,
-    config: Any | None = None,
-    current_version: str | None = None,
-    urlopen: Callable[..., Any] | None = None,
-    install: Callable[..., InstallOutcome] | None = None,
-    now: float | None = None,
-) -> AutoUpdateCheckResult:
-    """Poll PyPI and install a side-by-side runtime when policy allows.
-
-    The scheduler calls this function. It is intentionally self-contained
-    and injection-friendly so tests never touch the network or spawn pip.
-    An `update.lock` actively held by a live manual `daecore update` --
-    checked by pid liveness, never by mtime -- short-circuits to
-    `status='deferred'` before any network poll, so a background check
-    can never race the venv replacement a manual update is in the middle
-    of.
-    """
-    resolved_current = current_version or _current_package_version()
-    if _manual_update_lock_is_fresh():
-        return AutoUpdateCheckResult(
-            status='deferred',
-            current_version=resolved_current,
-            detail='a manual update holds update.lock',
-        )
-    if not auto_update_enabled(config=config):
-        return AutoUpdateCheckResult(
-            status='disabled',
-            current_version=resolved_current,
-            detail='auto-update disabled',
-        )
-
-    poll = poll_pypi_latest(urlopen=urlopen, now=now)
-    if poll.error:
-        _emit_update_event(
-            'update.poll_failed',
-            'warn',
-            current_version=resolved_current,
-            detail=poll.error,
-            action_hint='check network access; the daemon will retry on the next scheduler cycle',
-        )
-        return AutoUpdateCheckResult(
-            status='poll_failed',
-            current_version=resolved_current,
-            latest_version=poll.latest_version,
-            detail=poll.error,
-        )
-    latest = poll.latest_version
-    if latest is None:
-        return AutoUpdateCheckResult(
-            status='current',
-            current_version=resolved_current,
-            detail='no version returned by PyPI',
-        )
-    if parse_version_tuple(latest) <= parse_version_tuple(resolved_current):
-        return AutoUpdateCheckResult(
-            status='current',
-            current_version=resolved_current,
-            latest_version=latest,
-            detail='already current',
-        )
-
-    policy = evaluate_install_policy(
-        current_version=resolved_current,
-        target_version=latest,
-        release_age_sec=poll.release_age_sec,
-    )
-    if not policy.allowed:
-        _emit_update_event(
-            'update.refused',
-            'info',
-            current_version=resolved_current,
-            target_version=latest,
-            detail=policy.reason or 'install policy refused target',
-        )
-        return AutoUpdateCheckResult(
-            status='refused',
-            current_version=resolved_current,
-            latest_version=latest,
-            detail=policy.reason or '',
-        )
-
+def update_in_progress() -> bool:
+    """Whether a live explicit updater currently owns ``update.lock``."""
     from daecore.paths import home
-    update_lock = acquire_update_lock(home() / 'update.lock')
-    if update_lock is None:
-        return AutoUpdateCheckResult(
-            status='deferred',
-            current_version=resolved_current,
-            latest_version=latest,
-            detail='update lock held',
-        )
-    try:
-        update_lock.touch()
-        if install is None:
-            outcome = install_side_by_side(
-                target_version=latest,
-                pre_activate=_background_prepare_candidate,
-            )
-        else:
-            outcome = install(target_version=latest)
-    finally:
-        update_lock.release()
-    if outcome.status == 'installed':
-        _emit_update_event(
-            'update.pending_restart',
-            'info',
-            current_version=resolved_current,
-            target_version=latest,
-            target_dir=str(outcome.target_dir) if outcome.target_dir is not None else None,
-            action_hint='restart or reconnect the MCP client to attach through the new runtime',
-        )
-    elif outcome.status == 'error':
-        _emit_update_event(
-            'update.install_failed',
-            'error',
-            current_version=resolved_current,
-            target_version=latest,
-            detail=outcome.detail,
-            action_hint='run daecore doctor --fix and retry daecore update',
-        )
-    return AutoUpdateCheckResult(
-        status=outcome.status,
-        current_version=resolved_current,
-        latest_version=latest,
-        detail=outcome.detail,
-        install_outcome=outcome,
-    )
-
-
-def _update_lock_pid_is_alive(pid: int) -> bool:
-    """Compatibility wrapper around the shared held-lock liveness probe."""
-    return pid_is_alive(pid)
-
-
-def _read_update_lock_state(lock_path: Path) -> dict | None:
-    """Parse `update.lock`'s JSON payload, or None if absent/corrupt.
-
-    Never mutates or removes the file -- `acquire_update_lock`/`UpdateLock`
-    own the lock's lifecycle end to end; a reader that unlinked on a parse
-    miss could let a second updater create+lock a NEW inode while the
-    first is still mid-install.
-    """
-    return read_lock_state(lock_path)
-
-
-def _manual_update_lock_is_fresh() -> bool:
-    """True while a manual `daecore update` appears to be actively in flight.
-
-    Despite the name (kept for call-site and test-monkeypatch
-    compatibility), this is no longer an mtime-freshness check -- it is a
-    pid-liveness check. Reads `~/.daecore/update.lock`'s JSON state
-    without mutating or unlinking it: reaping a lock left behind by a
-    crashed updater is `mcp_launcher._update_in_progress`'s job on its own
-    read path, not this guard's, and it too never unlinks -- the OS
-    already released a dead holder's lock, so the inode is harmless.
-
-    A lock reads as held by a live update IFF its JSON ``state`` is
-    ``"active"`` AND the recorded pid is still alive
-    (`_update_lock_pid_is_alive`). A crashed updater leaves `state:
-    active` behind with a pid that no longer runs -- that reads False
-    here regardless of how old the file's mtime is, so a fresh
-    `acquire_update_lock` right after this check succeeds immediately
-    instead of waiting out a fixed age window. An idle, absent, or
-    unparseable lock also reads False.
-    """
-    from daecore.paths import home
-    state = _read_update_lock_state(home() / 'update.lock')
+    state = read_lock_state(home() / 'update.lock')
     if not isinstance(state, dict) or state.get('state') != 'active':
         return False
     try:
         pid = int(state.get('pid'))
     except (TypeError, ValueError):
         return False
-    return _update_lock_pid_is_alive(pid)
+    return pid_is_alive(pid)
 
 
 def _current_package_version() -> str:
@@ -923,14 +1034,6 @@ def detect_seed_drift(environ: dict | None = None) -> SeedDrift | None:
     return SeedDrift(seed_version=seed_version, active_version=active)
 
 
-def _emit_update_event(kind: str, level: str, **fields) -> None:
-    try:
-        from daecore.observability.event_log import append_daemon_event
-        append_daemon_event(kind, level, **fields)
-    except Exception:  # noqa: BLE001
-        pass
-
-
 def _emit_install_event(
     *,
     target_version: str,
@@ -967,12 +1070,12 @@ def read_update_history(
     """Return the most recent update events (newest first).
 
     Reads ``~/.daecore/daemon_events.jsonl`` (or the override path) and
-    returns up to ``limit`` records whose ``kind`` starts with
-    ``update.`` — or the retired ``upgrade.`` spelling, accepted at read
-    time because persisted history predating the rename is never
-    rewritten.  Malformed lines are skipped silently — the history
-    surface must never crash ``daecore version`` for a corrupt log.
+    returns up to ``limit`` records whose ``kind`` starts with ``update.``.
+    Malformed or unrelated lines are skipped so a corrupt event cannot crash
+    ``daecore version``. Retired event spellings are not a second contract.
     """
+    if limit < 1:
+        raise ValueError(f'limit must be 1 or more, got {limit}')
     if events_path is None:
         from daecore.paths import home
         events_path = home() / 'daemon_events.jsonl'
@@ -988,7 +1091,7 @@ def read_update_history(
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if isinstance(record, dict) and str(record.get('kind', '')).startswith(('update.', 'upgrade.')):
+            if isinstance(record, dict) and str(record.get('kind', '')).startswith('update.'):
                 records.append(record)
     except OSError:
         return []
@@ -1041,21 +1144,31 @@ def _safe_remove_tree(path: Path) -> None:
 
 
 __all__ = [
+    'CHANGELOG_URL',
     'DEFAULT_POLL_INTERVAL_SEC',
-    'AutoUpdateCheckResult',
     'InstallOutcome',
-    'InstallPolicyResult',
-    'MINIMUM_RELEASE_AGE_SEC',
     'POLL_TIMEOUT_SEC',
     'PYPI_JSON_URL',
+    'UPDATE_STATE_SCHEMA_VERSION',
+    'UpdateState',
+    'UpdateStateError',
     'VersionPollResult',
-    'auto_update_enabled',
+    'acquire_update_lock',
+    'agent_release_notice',
+    'claim_human_release_notice',
+    'committed_revision',
     'default_runtime_root',
-    'evaluate_install_policy',
     'install_side_by_side',
-    'is_same_major',
     'parse_version_tuple',
+    'passive_update_checks_enabled',
     'poll_pypi_latest',
+    'read_update_state',
     'read_update_history',
-    'run_auto_update_check',
+    'refresh_release_notice',
+    'start_release_notice_refresh',
+    'update_in_progress',
+    'update_state_path',
+    'validate_runtime_candidate',
+    'version_is_newer',
+    'write_update_state',
 ]

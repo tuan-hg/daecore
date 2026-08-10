@@ -47,7 +47,7 @@ def _render_flat(stream: io.StringIO) -> str:
         mock.patch.object(daemon_commands.sys, "stdout", stream),
         mock.patch.object(daemon_commands, "_daecore_version", return_value="1.2.3"),
         mock.patch(
-            "daecore.daemon.auto_update.read_update_history",
+            "daecore.daemon.update.read_update_history",
             return_value=[],
         ),
     ):

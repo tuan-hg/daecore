@@ -962,10 +962,10 @@ def _build_config(
     )
 
     update_section = data.get("update") or {}
-    raw_update_auto = update_section.get("auto")
-    if raw_update_auto is not None and not isinstance(raw_update_auto, bool):
+    if "auto" in update_section:
         raise ConfigError(
-            f"update.auto must be a boolean (got {raw_update_auto!r})"
+            "update.auto is retired because Daecore never installs code "
+            "unattended; remove it and run `daecore update` explicitly"
         )
     raw_auto_reconcile = update_section.get("auto_reconcile")
     if raw_auto_reconcile is not None and not isinstance(raw_auto_reconcile, bool):
@@ -973,7 +973,6 @@ def _build_config(
             f"update.auto_reconcile must be a boolean (got {raw_auto_reconcile!r})"
         )
     update_cfg = UpdateConfig(
-        auto=raw_update_auto if raw_update_auto is not None else None,
         auto_reconcile=raw_auto_reconcile if raw_auto_reconcile is not None else True,
     )
 

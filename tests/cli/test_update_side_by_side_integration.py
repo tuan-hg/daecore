@@ -1,6 +1,6 @@
 """Integration coverage for `daecore update`'s side-by-side install.
 
-Unlike test_update_command.py (which mocks `auto_update.install_side_by_side`
+Unlike test_update_command.py (which mocks `update.install_side_by_side`
 wholesale to exercise cmd_update's orchestration), this file lets the REAL
 `install_side_by_side` -> `runtime.flip_to` chain run under an isolated
 DAECORE_HOME. Only the network/subprocess seams (wheel build, pip install,
@@ -21,12 +21,12 @@ from unittest import mock
 import pytest
 
 from daecore.cli import update_commands as up
-from daecore.daemon import auto_update, runtime
+from daecore.daemon import runtime, update
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
 def _fake_create_venv(target_dir: Path) -> None:
-    """Stand-in for `auto_update._default_create_venv`: no real venv, just a
+    """Stand-in for `update._default_create_venv`: no real venv, just a
     placeholder dir plus the two exe paths `cmd_update` resolves post-install
     (new_exe / new_python). Lets the REAL `install_side_by_side` run its REAL
     flip (`runtime.flip_to`, writing `runtime/current`)."""
@@ -77,7 +77,7 @@ class _Harness:
             **lifecycle_env,
         }, clear=False))
         expected_runtime_root = self.home / 'runtime'
-        assert auto_update.default_runtime_root().resolve() == expected_runtime_root.resolve()
+        assert update.default_runtime_root().resolve() == expected_runtime_root.resolve()
         assert not expected_runtime_root.exists()
 
         self.source_hash = 'abcd1234ef'
@@ -96,7 +96,7 @@ class _Harness:
         self._stack.enter_context(mock.patch.object(
             up, '_runtime_pip_install', return_value=(lambda venv_dir, ver: None)))
         self._stack.enter_context(mock.patch(
-            'daecore.daemon.auto_update._default_create_venv',
+            'daecore.daemon.update._default_create_venv',
             side_effect=_fake_create_venv))
         self._stack.enter_context(mock.patch.object(up, '_run', side_effect=_record_run))
         self._stack.enter_context(mock.patch.object(up, '_stop_daemon', return_value=True))
@@ -107,7 +107,7 @@ class _Harness:
             'daecore.inference.accelerator.verify_runtime_provider',
             return_value=(True, '')))
         self._stack.enter_context(mock.patch(
-            'daecore.daemon.auto_update.validate_runtime_candidate',
+            'daecore.daemon.update.validate_runtime_candidate',
         ))
         self._stack.enter_context(mock.patch.object(
             up, '_installed_version', return_value='9.9.9'))
@@ -120,6 +120,8 @@ class _Harness:
         # recorded so ordering/exe assertions still hold.
         self._stack.enter_context(mock.patch.object(
             up, '_reconcile_pending', return_value=False))
+        self._stack.enter_context(mock.patch.object(
+            up, '_templates_current', return_value=True))
         self.reconcile_probes: list[tuple] = []
 
         def _record_probe(new_exe, config, cwd):
@@ -138,9 +140,9 @@ class _Harness:
 
     def update(self, **kw) -> int:
         base = dict(
-            source=str(self.source), check=False,
-            no_restart=True, full=False, skip_warm=False,
-            config=None, project_root=None, enable=False, disable=False,
+            source=str(self.source),
+            no_restart=True, skip_warm=False,
+            config=None, enable=False, disable=False,
         )
         base.update(kw)
         return up.cmd_update(Namespace(**base))
@@ -154,7 +156,7 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
 
             target = runtime.current_target()
             self.assertIsNotNone(target)
-            self.assertEqual(target.name, 'daecore-9.9.9+srcabcd1234')
+            self.assertEqual(target.name, 'daecore-9.9.9+srcabcd1234ef')
 
             self.assertTrue(any(c[-1] == 'warm' for c in h.calls), h.calls)
             # Decoupled: no reconcile subprocess ever spawns; only the
@@ -181,7 +183,7 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
 
             second = runtime.current_target()
             self.assertNotEqual(second, first)
-            self.assertEqual(second.name, 'daecore-9.9.9+srcffff0000')
+            self.assertEqual(second.name, 'daecore-9.9.9+srcffff00002a')
 
             health = runtime.health()
             self.assertEqual(health.current_target, second)
@@ -276,31 +278,22 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             }
             self.assertEqual(remaining, {second.name, third.name})
 
-    def test_full_flag_does_not_delete_the_live_runtime(self):
-        """Regression (adversarial review): `daecore update --full` on the ACTIVE
-        version must NOT delete the live `current` dir (which would open a
-        BROKEN window before rebuild). The pre-removal is skipped when the
-        target dir resolves to the active runtime. The rebuild must land in a
-        fresh sibling and flip only after that candidate passes.
-
-        Deterministic guard via a sentinel file: pre-fix, `--full`'s
-        `_safe_remove_tree(existing)` deletes the live dir (and the sentinel),
-        then rebuilds a fresh one WITHOUT the sentinel."""
+    def test_same_source_noop_does_not_touch_the_live_runtime(self):
+        """A current source tree is a true no-op, not a forced rebuild."""
         with _Harness() as h:
             h.update()
             first = runtime.current_target()
             sentinel = first / 'sentinel-live-runtime.txt'
             sentinel.write_text('do-not-delete', encoding='utf-8')
 
-            # Re-run with --full and the SAME source: target_version collides
-            # with the active runtime's dir name.
-            rc = h.update(full=True)
+            rc = h.update()
+
             self.assertEqual(rc, 0)
             self.assertTrue(first.exists())
-            self.assertNotEqual(runtime.current_target(), first)
+            self.assertEqual(runtime.current_target(), first)
             self.assertTrue(
                 sentinel.exists(),
-                'the live runtime dir was deleted by --full (F2 regression)')
+                'the live runtime dir was changed by a no-op update')
 
     def test_failed_gpu_restore_renders_fail_not_a_false_ok(self):
         with _Harness() as h:

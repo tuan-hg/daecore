@@ -428,7 +428,7 @@ daecore status --live
 The live status view reads daemon `/health`, MCP connection state, and
 recent event summaries. It shows runtime fingerprint, in-flight request
 count, drain state, connected MCP clients, last index duration, and the
-last auto-update/check signal without requiring direct log inspection
+last runtime-update signal without direct log inspection
 for the common case.
 
 ## Installation maintenance

@@ -14,7 +14,7 @@ def test_live_reindex_missing_watchdog_is_actionable_warning(monkeypatch):
     name, status, message = _finding_1.name, _finding_1.status, _finding_1.message
     assert name == "live-reindex"
     assert status == "WARN"
-    assert "daecore update --full" in message
+    assert "daecore update" in message
     assert "daecore[live]" not in message
 
 

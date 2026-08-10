@@ -152,14 +152,27 @@ if (disabledForWorkspace(request.request_cwd)) process.exit(0);
 const bound = bind(request);
 if (!bound) process.exit(0);
 
+function deliveredContext(value) {
+  if (
+    typeof value.release_notice !== 'string' ||
+    !value.release_notice ||
+    Buffer.byteLength(value.release_notice, 'utf8') > 1024
+  ) {
+    return value.capsule;
+  }
+  const combined = `${value.capsule}\n\n${value.release_notice}`;
+  return Buffer.byteLength(combined, 'utf8') <= 8192 ? combined : value.capsule;
+}
+
 let handoffStatus = 'failed';
 try {
+  const context = deliveredContext(bound.value);
   const hostOutput = HOST_ADAPTER_ID === 'cursor-agent'
-    ? {additional_context: bound.value.capsule}
+    ? {additional_context: context}
     : {
         hookSpecificOutput: {
           hookEventName: 'SessionStart',
-          additionalContext: bound.value.capsule,
+          additionalContext: context,
         },
       };
   fs.writeSync(1, JSON.stringify(hostOutput) + '\n');

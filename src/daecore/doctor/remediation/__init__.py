@@ -309,12 +309,6 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     '.daecoreignore, or set [discovery] cascade = true to accept and silence '
                     'this notice.',
     ),
-    'update-available': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Run `daecore update` to install the newer release; doctor '
-                    'never self-updates as part of --fix.',
-    ),
     'seed-drift': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,

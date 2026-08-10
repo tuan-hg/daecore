@@ -722,7 +722,7 @@ def _register_admin_routes_once() -> None:
     last-added middleware first) so requests blocked during DRAINING
     never bump the in-flight counter.  The `/admin/*` prefix bypasses
     the gate; the replace endpoint must remain reachable mid-drain to
-    serve idempotent retries from the auto-update poller.
+    serve idempotent retries from the explicit updater.
     """
     mod = _server_mod()
     if mod._admin_routes_registered:
@@ -755,7 +755,7 @@ def _register_admin_routes_once() -> None:
                 controller = get_controller()
                 path = request.url.path
                 # /admin/* and /health bypass the drain gate so the
-                # auto-update poller and monitoring tools stay reachable
+                # explicit updater and monitoring tools stay reachable
                 # while the daemon is shutting down.
                 if path.startswith('/admin/') or path == '/health':
                     return await call_next(request)
@@ -1047,7 +1047,7 @@ def _build_health_snapshot() -> dict:
 
     Pulls live tracking state under the idle-track lock, drain
     controller state from the singleton, and the last update event
-    via the auto_update reader.  Failure-tolerant: optional
+    via the update-history reader.  Failure-tolerant: optional
     sub-components that raise degrade to ``None`` so /health stays
     serializable even when one subsystem is broken.
     """
@@ -1075,7 +1075,7 @@ def _build_health_snapshot() -> dict:
 
     last_update: dict | None
     try:
-        from daecore.daemon.auto_update import read_update_history
+        from daecore.daemon.update import read_update_history
         history = read_update_history(limit=1)
         last_update = history[0] if history else None
     except Exception:  # noqa: BLE001

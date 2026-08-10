@@ -111,7 +111,7 @@ def _remove_runtime_root(runtime_root: Path, *, dry_run: bool):
         return UninstallReport(
             item=item, status='removed', detail=f'dry-run: would remove {runtime_root}',
         )
-    from daecore.daemon.auto_update import _safe_remove_tree
+    from daecore.daemon.update import _safe_remove_tree
     _safe_remove_tree(runtime_root)
     if not runtime_root.exists():
         return UninstallReport(item=item, status='removed', detail=f'removed {runtime_root}')
@@ -427,7 +427,7 @@ def _cmd_uninstall(args, *, flow):
     # Freeze every recovery-relevant value before approval. This is an
     # in-memory intent only: the external journal is not written until after
     # approval, revalidation, and lease acquisition.
-    from daecore.daemon import auto_update
+    from daecore.daemon import update
     from daecore.daemon.uninstall_transaction import build_uninstall_intent
     from daecore.security.home_identity import load_home_id
     from daecore.setup.uninstall import count_bundle_records
@@ -440,7 +440,7 @@ def _cmd_uninstall(args, *, flow):
     frozen_record_count = (
         count_bundle_records(store_home) if system_removal else None
     )
-    frozen_manifest_version = auto_update._current_package_version()
+    frozen_manifest_version = update._current_package_version()
     frozen_manifest_created_at = utc_now().isoformat()
     transaction_intent = build_uninstall_intent(
         items=items,

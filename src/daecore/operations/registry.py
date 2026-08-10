@@ -107,7 +107,7 @@ BACKGROUND_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
         "archon-bus-drain", "automatic-index-build", "due-forget-sweep",
         "mcp-tool-execution", "live-reindex-watcher", "native-memory-sync",
         "projection-outbox", "cli-activation-drift-capture",
-        "auto-update", "memory-decay", "artifact-prune",
+        "release-notice", "memory-decay", "artifact-prune",
         "coactivation-synthesis", "memory-store-initialize",
     )
 }
@@ -622,12 +622,9 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             )
             if name == "daemon-scheduler"
             else _claims(
-                (Authority.CONTROL_PLANE, Effect.MUTATE),
                 (Authority.CONFIGURATION, Effect.MUTATE),
-                (Authority.RUNTIME, Effect.REPLACE),
-                (Authority.HOST_INTEGRATION, Effect.MUTATE),
             )
-            if name == "auto-update"
+            if name == "release-notice"
             else _claims(
                 (Authority.CONFIGURATION, Effect.OBSERVE),
                 (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),

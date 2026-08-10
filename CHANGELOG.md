@@ -39,10 +39,22 @@ Notable changes to Daecore are recorded here. The format follows
   activation.
 
 - **Fixed: runtime updates preserve the provider the active runtime actually
-  serves (2026-08-09).** Manual and background updates now use the same fixed
-  CPU/CUDA/DirectML plans and the same provider-execution gate before the
-  atomic switch. A healthy DirectML install is not automatically replaced by
-  CUDA; changing provider requires `daecore update --accelerator dml|cuda|cpu`.
+  serves (2026-08-09).** Explicit updates use the fixed CPU/CUDA/DirectML
+  plans and one provider-execution gate before the atomic switch. A healthy
+  DirectML install is not replaced by CUDA unless the operator requests a
+  provider change with `daecore update --accelerator dml|cuda|cpu`.
+
+- **Changed: runtime installation is explicit and passive update awareness
+  cannot install code (2026-08-09).** `daecore update` is the single public
+  update, repair, and provider-switch command. A bare run checks the newest
+  stable PyPI release and may cross a major-version boundary; `--source` now
+  accepts only a local checkout. The `--auto`, `--check`, `--json`, `--full`,
+  and `--project-root` paths, the background installer, and Doctor's duplicate
+  update check are removed. The daemon may refresh one small release-notice
+  record without blocking startup, but only an explicit update may build,
+  verify, flip, restart, or repair a runtime. Interactive users see at most one
+  notice per day, newly bound agent sessions receive an inform-only notice,
+  and `DAECORE_UPDATE_CHECK=0` disables both passive surfaces.
 
 - **Added: per-workspace disable and enable (2026-08-07).** `daecore disable
   <workspace>` marks one registered workspace unavailable in the registry:

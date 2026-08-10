@@ -376,7 +376,7 @@ class TestUpdateLockGate:
         # A crashed updater leaves `state: active` behind with a pid that no
         # longer runs. That must read as NOT in progress (no mtime-age check
         # exists any more) AND the lock file must be left untouched -- only
-        # `auto_update.acquire_update_lock`/`UpdateLock` may mutate it; a
+        # `update.acquire_update_lock`/`HeldFileLock` may mutate it; a
         # reader that unlinked it could let a second updater create+lock a
         # NEW inode while the first is still mid-install.
         import json

@@ -230,7 +230,7 @@ def capture(
         _store_classifier_version,
     )
     from daecore.cli.drift_planner import plan_reconciliations
-    from daecore.daemon.auto_update import detect_seed_drift
+    from daecore.daemon.update import detect_seed_drift
 
     eligible = _eligible_rules(config)
     if not include_store_axis:

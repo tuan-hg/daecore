@@ -1,14 +1,8 @@
-"""Shared version-string parser for the daemon package.
+"""Shared version-string parser for runtime version comparisons.
 
-Prior to this module, ``auto_update.parse_version_tuple`` and the inner
-``drain._is_downgrade._parse`` were byte-identical copies kept in sync by
-convention.  A single shared definition guarantees the install policy
-(``auto_update.is_same_major``) and the ``/admin/replace`` downgrade gate
-(``drain._is_downgrade``) always agree on what "older" means.
-
-Callers that already exposed ``parse_version_tuple`` via their own
-``__all__`` can simply re-import from here without touching their public
-surface.
+The explicit updater and the ``/admin/replace`` downgrade guard must agree on
+what "older" means. Keeping the numeric parsing here gives those two policy
+owners one comparison primitive without exposing an updater compatibility API.
 """
 from __future__ import annotations
 

@@ -119,8 +119,8 @@ def _default_run_rule(rule, args, config) -> int:
 
 
 def _default_update_in_flight() -> bool:
-    from daecore.daemon.auto_update import _manual_update_lock_is_fresh
-    return _manual_update_lock_is_fresh()
+    from daecore.daemon.update import update_in_progress
+    return update_in_progress()
 
 
 def _default_drain_active() -> bool:

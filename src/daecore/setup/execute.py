@@ -254,7 +254,7 @@ def provision_stable_relay(
     later sweep (see ``relay_script_path``'s own docstring for the full
     rationale). ``daecore setup`` calls this on every real (non-check,
     non-dry-run) run so the copy exists before any host tries to launch it;
-    ``daecore.daemon.auto_update`` re-provisions it after every runtime flip
+    ``daecore.daemon.update`` re-provisions it after every runtime flip
     so a relay-code change ships.
 
     ``source`` is the file to copy; defaults to the CURRENTLY IMPORTABLE

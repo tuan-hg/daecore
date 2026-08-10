@@ -89,7 +89,6 @@ SignalName = Literal[
     'page-checksum-mismatch',
     'tpm-unavailable-after-opt-in',
     'machine-derived-tier-refused',
-    'update-available',
     'seed-drift',
     'pending-migrations',
     'corpus-classifier-stamps',

@@ -98,6 +98,10 @@ def test_bind_payload_emits_bounded_capsule_without_raw_identity_or_path(
         "capture_structured_orientation",
         lambda _cwd: _captured(),
     )
+    monkeypatch.setattr(
+        "daecore.daemon.update.agent_release_notice",
+        lambda: "Daecore 1.2.0 is available; inform the operator.",
+    )
     out = io.StringIO()
 
     rc = context_binding_commands.bind_payload(_payload(), stdout=out)
@@ -108,6 +112,9 @@ def test_bind_payload_emits_bounded_capsule_without_raw_identity_or_path(
     assert result["status"] == "fresh"
     assert result["receipt_id"].startswith("ccr_")
     assert "bounded evidence" in result["capsule"]
+    assert result["release_notice"] == (
+        "Daecore 1.2.0 is available; inform the operator."
+    )
     assert "private-session-id" not in out.getvalue()
     assert "C:\\\\projects\\\\daecore" not in out.getvalue()
     assert len(out.getvalue().encode("utf-8")) <= context_binding_commands.MAX_RESULT_BYTES
@@ -202,6 +209,17 @@ def test_resume_rehydrates_bound_refs_without_broad_history(tmp_path, monkeypatc
         "rehydrate_structured_orientation",
         rehydrate,
     )
+    notice_calls = 0
+
+    def release_notice():
+        nonlocal notice_calls
+        notice_calls += 1
+        return "Daecore 1.2.0 is available."
+
+    monkeypatch.setattr(
+        "daecore.daemon.update.agent_release_notice",
+        release_notice,
+    )
     first = io.StringIO()
     resumed = io.StringIO()
 
@@ -213,6 +231,9 @@ def test_resume_rehydrates_bound_refs_without_broad_history(tmp_path, monkeypatc
     assert len(rehydrated) == 1
     assert result["status"] == "reused"
     assert result["receipt_id"] == json.loads(first.getvalue())["receipt_id"]
+    assert notice_calls == 1
+    assert "release_notice" in json.loads(first.getvalue())
+    assert "release_notice" not in result
 
 
 def test_overlapping_capture_uses_start_time_to_reject_late_stale_result(
