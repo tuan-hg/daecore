@@ -61,13 +61,10 @@ class ApplyReport:
 def apply_plans(
     plans: list[HostPlan],
     *,
-    dry_run: bool = False,
     skip_customized: bool = True,
     sidecar_customized: bool = False,
 ) -> ApplyReport:
     """Walk `plans` and write any items whose action requires it.
-
-    `dry_run=True` records what would happen without touching disk.
 
     `sidecar_customized=True` writes the rendered template next to the
     customized file as `<target>.new` and refuses to overwrite the
@@ -80,7 +77,7 @@ def apply_plans(
     """
     require_operation_authority(
         Authority.HOST_INTEGRATION,
-        Effect.OBSERVE if dry_run else Effect.MUTATE,
+        Effect.MUTATE,
     )
     report = ApplyReport()
     for host_plan in plans:
@@ -114,7 +111,7 @@ def apply_plans(
                             ApplyOutcome(item=item, status='failed', error=stale)
                         )
                         continue
-                    outcome = _write_sidecar(item, dry_run=dry_run)
+                    outcome = _write_sidecar(item)
                     report.outcomes.append(outcome)
                     continue
                 if skip_customized:
@@ -134,9 +131,6 @@ def apply_plans(
                 report.outcomes.append(
                     ApplyOutcome(item=item, status='failed', error=stale)
                 )
-                continue
-            if dry_run:
-                report.outcomes.append(ApplyOutcome(item=item, status='written'))
                 continue
             try:
                 _ensure_writable(item.target_path)
@@ -197,7 +191,7 @@ def _preimage_mismatch(item: PlanItem) -> str | None:
     return None
 
 
-def _write_sidecar(item: PlanItem, *, dry_run: bool) -> ApplyOutcome:
+def _write_sidecar(item: PlanItem) -> ApplyOutcome:
     """Write ``<target>.new`` next to a CUSTOMIZED file.
 
     The sidecar carries the rendered template the engine would have
@@ -214,8 +208,6 @@ def _write_sidecar(item: PlanItem, *, dry_run: bool) -> ApplyOutcome:
             error='CUSTOMIZED plan carried no payload; cannot write sidecar',
         )
     sidecar_path = item.target_path.with_name(item.target_path.name + '.new')
-    if dry_run:
-        return ApplyOutcome(item=item, status='sidecar')
     try:
         sidecar_path.parent.mkdir(parents=True, exist_ok=True)
         sidecar_path.write_text(payload, encoding='utf-8', newline='\n')

@@ -316,7 +316,7 @@ def _atomic_write(path: Path, content: str) -> None:
 
 
 def _unified_diff(before: str, after: str) -> str:
-    """Compact unified diff (3-line context) for `--dry-run` rendering."""
+    """Compact unified diff (3-line context) for setup review output."""
     diff = difflib.unified_diff(
         before.splitlines(keepends=False),
         after.splitlines(keepends=False),

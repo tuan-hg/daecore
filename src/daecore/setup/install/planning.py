@@ -110,7 +110,6 @@ def _resolve_setup_plan(opts: InstallOptions) -> tuple[Any | None, str | None]:
             CliOptions(
                 hosts=opts.host,
                 plan_file=opts.plan_file,
-                dry_run=False,
                 yes=True,
                 force=False,
                 refresh_templates=opts.refresh_templates,

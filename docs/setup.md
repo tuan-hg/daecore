@@ -24,7 +24,7 @@ daecore setup
 # Non-interactive: explicitly select detected hosts and approve their plan
 daecore setup --host detected --yes
 
-# Just check whether installed artefacts are current
+# The one write-free inspection: check whether installed artefacts are current
 daecore setup --check         # exit 0 if current, 1 if stale
 
 # Refresh stale templates after `daecore update`
@@ -145,7 +145,7 @@ agent discipline — install once per machine) and **project-scope**
 | Claude Code | `~/.claude/hooks/lib/daecore-*.js` | **user** | wholly owned shared helpers |
 | Claude Code | `~/.claude/settings.json` | **user** | sentinel-aware JSON patch |
 | Claude Code | `~/.claude/CLAUDE.md` | **user** | section-marker merge |
-| Codex CLI | `~/.codex/config.toml` | user | sentinel-aware TOML block |
+| Codex CLI | `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) | user | sentinel-aware TOML block |
 | Cursor | `~/.cursor/rules/00-daecore-memory-layer.mdc` | **user** | whole-file (frontmatter-owned) |
 | Cursor | `~/.cursor/mcp.json` | **user** | sentinel-aware JSON patch |
 | Copilot | `.github/copilot-instructions.md` | project | section-marker merge |
@@ -242,7 +242,10 @@ choice.
 For unattended refresh, `--yes` has exactly the same replacement semantics as
 interactive `[a]ll`: every displayed customized replacement in the resolved
 plan is applied. It does not switch customized files to sidecars. A dry-run
-computes the same plan without writing and does not require approval.
+mode is intentionally not retained: `daecore setup --check` is the single
+write-free inspection, while every setup command that can publish a relay,
+migrate legacy hooks, or update host files follows the normal approval and
+writer-lock path.
 
 Customisation detection compares an on-disk content hash against the
 hash recorded at install. If you edited a Daecore-owned section, the

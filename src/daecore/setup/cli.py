@@ -73,7 +73,6 @@ class CliOptions:
 
     hosts: tuple[str, ...]
     plan_file: Path | None
-    dry_run: bool
     yes: bool
     force: bool
     refresh_templates: bool
@@ -156,7 +155,6 @@ def build_parser() -> argparse.ArgumentParser:
         '--plan', type=Path, help='Path to a YAML plan file (`-` for stdin).',
     )
     p.add_argument('--emit-plan', action='store_true', help='Print a sample plan YAML to stdout.')
-    p.add_argument('--dry-run', action='store_true', help='Compute writes; never touch disk.')
     p.add_argument(
         '--yes',
         action='store_true',
@@ -212,7 +210,6 @@ def main(argv: list[str] | None = None) -> int:
     options = CliOptions(
         hosts=tuple(args.host or ()),
         plan_file=args.plan,
-        dry_run=bool(args.dry_run),
         yes=bool(args.yes),
         force=bool(args.force),
         refresh_templates=bool(args.refresh_templates),
@@ -391,7 +388,12 @@ def resolve_setup_plan(
                 host_plan.enabled = False
                 host_plan.skip_reason = 'no Daecore-owned host artifact found'
 
-    _validate_runtime_isolation(enabled, opts)
+    # `--check` never writes host config, so the accidental-wiring refusal has
+    # nothing to protect there — a read-only drift check from a source
+    # checkout must report drift, not refuse. Every writing path below still
+    # passes through the guard.
+    if not opts.check:
+        _validate_runtime_isolation(enabled, opts)
     if flow is not None:
         flow.stage(
             'preflight',
@@ -495,9 +497,9 @@ def resolve_setup_plan(
     elif project_artefacts and opts.migrate:
         for p in project_artefacts:
             term.step(
-                'skip' if opts.dry_run else 'warn',
+                'warn',
                 'legacy artifact',
-                detail=f'{"dry-run: would remove" if opts.dry_run else "remove"}: {p}',
+                detail=f'remove: {p}',
                 stream=sys.stdout,
             )
 
@@ -576,7 +578,6 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
     if (
         opts.refresh_templates
         and opts.prompt_on_tty
-        and not opts.dry_run
         and _has_writes(plans)
     ):
         _interactive_refresh_templates_prompt(plans)
@@ -591,13 +592,9 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
 
         if flow is not None:
             flow.stage(
-                'preflight' if opts.dry_run else 'approval',
+                'approval',
                 'Approval',
-                detail=(
-                    'dry-run; destructive approval not required'
-                    if opts.dry_run
-                    else '--yes' if opts.yes else 'interactive confirmation'
-                ),
+                detail='--yes' if opts.yes else 'interactive confirmation',
             )
         decision = approve_binary(
             prompt=(
@@ -606,7 +603,7 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
                 else 'Apply this resolved setup plan?'
             ),
             assume_yes=opts.yes,
-            dry_run=opts.dry_run,
+            dry_run=False,
             stream=sys.stderr,
         )
         if not decision.approved:
@@ -622,7 +619,7 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
                     detail='setup plan was not approved',
                 )
             return 2 if decision.status.value == 'refused' else 1
-        if flow is not None and not opts.dry_run:
+        if flow is not None:
             flow.approval_granted(
                 detail=(
                     '--yes approval recorded'
@@ -685,15 +682,10 @@ def apply_setup_plan(
     """
     from daecore.daemon.uninstall_transaction import (
         RecoveryStatus,
-        inspect_uninstall_transaction,
         recover_uninstall_transaction,
     )
 
-    recovery = (
-        inspect_uninstall_transaction()
-        if plan.options.dry_run
-        else recover_uninstall_transaction()
-    )
+    recovery = recover_uninstall_transaction()
     blocked = recovery.status in {
         RecoveryStatus.FAILED,
         RecoveryStatus.PENDING,
@@ -713,9 +705,6 @@ def apply_setup_plan(
             stream=sys.stderr,
         )
         return 1
-    if plan.options.dry_run:
-        return _apply_setup_plan_locked(plan, flow=flow, connected=connected)
-
     from daecore.daemon.lifecycle_gate import acquire_host_config_lease
 
     try:
@@ -773,26 +762,21 @@ def _apply_setup_plan_locked(
         flow.stage(
             'apply',
             'Applying setup plan',
-            detail='dry-run' if opts.dry_run else 'publishing relay and host configuration',
+            detail='publishing relay and host configuration',
         )
     relay_failed = False
     if relay_plan.needs_write:
-        if opts.dry_run:
-            term.step(
-                'skip', 'stable relay', detail='dry-run; would publish', stream=sys.stdout,
-            )
-        else:
-            relay_failed = provision_stable_relay(
-                payload=relay_plan.payload,
-                expected_exists=relay_plan.destination_exists,
-                expected_hash=relay_plan.destination_hash,
-            ) is None
-            term.step(
-                'fail' if relay_failed else 'ok',
-                'stable relay',
-                detail=(relay_plan.error if relay_failed else str(relay_plan.destination)),
-                stream=sys.stdout,
-            )
+        relay_failed = provision_stable_relay(
+            payload=relay_plan.payload,
+            expected_exists=relay_plan.destination_exists,
+            expected_hash=relay_plan.destination_hash,
+        ) is None
+        term.step(
+            'fail' if relay_failed else 'ok',
+            'stable relay',
+            detail=(relay_plan.error if relay_failed else str(relay_plan.destination)),
+            stream=sys.stdout,
+        )
     elif relay_plan.error:
         term.step('warn', 'stable relay', detail=relay_plan.error, stream=sys.stdout)
 
@@ -807,10 +791,7 @@ def _apply_setup_plan_locked(
         )
 
     if plan.has_migration:
-        migration_ok = _apply_project_artifact_migration(
-            plan.migration,
-            dry_run=opts.dry_run,
-        )
+        migration_ok = _apply_project_artifact_migration(plan.migration)
         if not migration_ok:
             if flow is not None:
                 flow.finish(
@@ -844,14 +825,12 @@ def _apply_setup_plan_locked(
             for host_plan in plans
         ]
 
-    # Disk writes (or dry-run accounting) for every planned host action. The
-    # interactive refresh/confirm prompts already ran above, so this region is
+    # Disk writes for every planned host action. The interactive
+    # refresh/confirm prompts already ran above, so this region is
     # prompt-free and the spinner is guaranteed to reach .stop().
-    apply_label = 'compute writes (dry-run)' if opts.dry_run else 'apply host configs'
-    with term.task(apply_label, stream=sys.stdout) as _t:
+    with term.task('apply host configs', stream=sys.stdout) as _t:
         report = apply_plans(
             plans_to_apply,
-            dry_run=opts.dry_run,
             skip_customized=skip_customized,
             sidecar_customized=sidecar_customized,
         )
@@ -866,38 +845,32 @@ def _apply_setup_plan_locked(
                     ),
                 )
             )
-        count_label = 'would_write' if opts.dry_run else 'written'
         _t.stop(
             'fail' if report.failed else 'ok',
             detail=(
-                f'{count_label}={report.written} '
+                f'written={report.written} '
                 f'noop={report.noop} failed={report.failed}'
             ),
         )
     _print_apply_report(
         report,
-        dry_run=opts.dry_run,
         render_verdict=not connected,
     )
     rc = 0 if report.all_ok and not relay_failed else 1
     if flow is not None:
         flow.stage(
             'verify',
-            'Verifying setup plan' if opts.dry_run else 'Verifying host configuration',
+            'Verifying host configuration',
             detail=(
-                f'{"would_write" if opts.dry_run else "written"}={report.written}; '
+                f'written={report.written}; '
                 f'noop={report.noop}; failed={report.failed}'
             ),
         )
         flow.finish(
             'ready' if rc == 0 else 'failed',
             detail=(
-                'dry-run verified; no changes applied'
-                if rc == 0 and opts.dry_run
-                else (
-                    f'host configuration verified; written={report.written}; '
-                    f'unchanged={report.noop}'
-                )
+                f'host configuration verified; written={report.written}; '
+                f'unchanged={report.noop}'
                 if rc == 0
                 else 'required host actions remain unresolved'
             ),
@@ -912,11 +885,10 @@ def _run(opts: CliOptions, *, flow=None) -> int:
         recover_uninstall_transaction,
     )
 
-    recovery = (
-        inspect_uninstall_transaction()
-        if opts.dry_run or opts.check
-        else recover_uninstall_transaction()
-    )
+    if opts.check:
+        recovery = inspect_uninstall_transaction()
+    else:
+        recovery = recover_uninstall_transaction()
     if recovery.status in {
         RecoveryStatus.FAILED,
         RecoveryStatus.PENDING,
@@ -1092,11 +1064,9 @@ def _print_dependency_plan(
 
 def _apply_project_artifact_migration(
     migration: ProjectArtifactMigrationPlan | None,
-    *,
-    dry_run: bool,
 ) -> bool:
     """Apply the already-resolved legacy artifact migration after approval."""
-    if dry_run or migration is None:
+    if migration is None:
         return True
     try:
         removed, _scrubbed = apply_project_artifact_migration(migration)
@@ -1434,12 +1404,10 @@ def _print_plan_summary(
 def _print_apply_report(
     report,
     *,
-    dry_run: bool,
     render_verdict: bool = True,
 ) -> None:
     from daecore import term
 
-    label = 'DRY-RUN' if dry_run else 'APPLY'
     if report.failed:
         term.report(
             [
@@ -1449,11 +1417,9 @@ def _print_apply_report(
             stream=sys.stdout,
         )
     if render_verdict:
-        writes_label = 'would_write' if dry_run else 'written'
-        sidecars_label = 'would_sidecar' if dry_run else 'sidecars'
         term.summary(
-            f'{label} summary: {writes_label}={report.written} '
-            f'{sidecars_label}={report.sidecars} '
+            f'APPLY summary: written={report.written} '
+            f'sidecars={report.sidecars} '
             f'noop={report.noop} failed={report.failed}',
             ok=not report.failed,
             stream=sys.stdout,

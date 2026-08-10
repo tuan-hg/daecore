@@ -56,6 +56,23 @@ Notable changes to Daecore are recorded here. The format follows
   notice per day, newly bound agent sessions receive an inform-only notice,
   and `DAECORE_UPDATE_CHECK=0` disables both passive surfaces.
 
+- **Changed: setup host discovery trusts one repository and has one read-only
+  path (2026-08-10).** Reading a workspace's `CLAUDE.md` files runs `git ls-files`,
+  which refuses a repository whose directory owner differs from the current
+  user — routine on Windows for a repo created from an elevated shell, and
+  the reason the probe carries its own `safe.directory` grant. That grant was
+  `*`, which trusted every repository on the machine for the life of those
+  commands. It now names the repository Git will discover, resolved by
+  walking up to the enclosing `.git` rather than trusting the directory
+  passed in, so the grant still matches when the probe is rooted at a
+  subdirectory. The filesystem fallback now follows the same boundary as Git:
+  it enters registered submodules but stops at independent nested repositories
+  and linked worktrees. Codex setup and Doctor use one whitespace-tolerant
+  `CODEX_HOME` resolver. `daecore setup --check` is the sole write-free setup
+  path and works from a source checkout; the parallel setup `--dry-run` mode is
+  removed. Running setup from the user home no longer mistakes user-scope host
+  files for project-scope copies.
+
 - **Added: per-workspace disable and enable (2026-08-07).** `daecore disable
   <workspace>` marks one registered workspace unavailable in the registry:
   recall selection, watcher routing, `refresh --all`, the install/update

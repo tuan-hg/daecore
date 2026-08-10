@@ -40,6 +40,25 @@ def models_home() -> Path:
     return home() / "models"
 
 
+def codex_config_home() -> Path:
+    """The user-scope Codex config directory Codex itself would read.
+
+    ``CODEX_HOME`` when set, else ``~/.codex``. Lives here for the same
+    reason :func:`home` does: several surfaces need this answer, and one that
+    hardcodes ``~/.codex`` looks past the file on a custom-home install.
+    Doctor's host-templates scan did exactly that, so a broken config under
+    a custom ``CODEX_HOME`` produced no finding at all — the live-wiring
+    check detected it and deferred to a scan that never read that path.
+
+    Not for project-scope ``<root>/.codex``: that is a different directory
+    with a different fallback, and callers resolve it from their own root.
+    """
+    override = os.environ.get("CODEX_HOME", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".codex"
+
+
 def effective_home(config=None) -> Path:
     """The home that actually holds the store, honoring a relocated memory root.
 
@@ -223,6 +242,7 @@ def store_on_disk(config=None) -> bool:
 
 __all__ = [
     "home",
+    "codex_config_home",
     "effective_home",
     "relay_script_path",
     "paths_equal",

@@ -55,18 +55,109 @@ def detect_all(project_root: Path | None = None) -> dict[str, HostSignal]:
     """Run every host probe and return a dict keyed by host id.
 
     `project_root` defaults to CWD. User-home paths are derived from
-    `Path.home()` regardless of the project root.
+    `Path.home()` regardless of the project root, except Codex, whose
+    user-scope directory is resolved from ``CODEX_HOME`` when present.
     """
     root = (project_root or Path.cwd()).resolve()
-    home = Path.home()
     return {
         'agents_md': _detect_agents_md(root),
         'claude': _detect_claude(root),
         'claude_md': _detect_claude_md(root),
-        'codex': _detect_codex(home, root),
+        'codex': _detect_codex(root),
         'cursor': _detect_cursor(root),
         'copilot': _detect_copilot(root),
     }
+
+
+def _repository_root(root: Path) -> Path | None:
+    """Return the repository Git discovers by walking up from ``root``."""
+    for candidate in (root, *root.parents):
+        try:
+            if (candidate / '.git').exists():
+                return candidate
+        except OSError:
+            return None
+    return None
+
+
+def _repository_grant(root: Path) -> str:
+    """The single path to grant `safe.directory`, for a probe rooted at `root`.
+
+    Git resolves a repository by walking UP from its working directory until
+    it finds `.git`, and matches `safe.directory` against that discovered
+    root. So the same walk happens here: granting `root` itself would silently
+    match nothing whenever `root` is a subdirectory of the repository, and the
+    probe would fall back to the slow filesystem crawl on exactly the
+    foreign-owned repositories the grant exists for.
+
+    Posix form because that is how Git reports and compares the path on
+    Windows (`fatal: detected dubious ownership in repository at
+    'C:/projects/daecore'`). When `root` is in no repository at all, Git fails
+    for an unrelated reason and the caller falls back regardless; granting
+    `root` there is inert.
+    """
+    repository = _repository_root(root)
+    return (repository or root).as_posix()
+
+
+def _resolved_git_dir(marker: Path) -> Path | None:
+    """Resolve a directory or ``gitdir:`` file without invoking Git."""
+    try:
+        if marker.is_dir():
+            return marker.resolve()
+        if not marker.is_file():
+            return None
+        key, separator, value = marker.read_text(encoding='utf-8').partition(':')
+        if not separator or key.strip().lower() != 'gitdir' or not value.strip():
+            return None
+        target = Path(value.strip())
+        if not target.is_absolute():
+            target = marker.parent / target
+        return target.resolve()
+    except OSError:
+        return None
+
+
+def _repository_common_git_dir(repository: Path | None) -> Path | None:
+    """Return the common Git metadata directory for one repository root."""
+    if repository is None:
+        return None
+    git_dir = _resolved_git_dir(repository / '.git')
+    if git_dir is None:
+        return None
+    commondir = git_dir / 'commondir'
+    try:
+        if not commondir.is_file():
+            return git_dir
+        value = commondir.read_text(encoding='utf-8').strip()
+        if not value:
+            return None
+        common = Path(value)
+        if not common.is_absolute():
+            common = git_dir / common
+        return common.resolve()
+    except OSError:
+        return None
+
+
+def _is_registered_submodule(directory: Path, common_git_dir: Path | None) -> bool:
+    """Whether ``directory`` is backed by this repository's module store."""
+    if common_git_dir is None:
+        return False
+    marker = directory / '.git'
+    try:
+        if marker.is_dir():
+            return False
+    except OSError:
+        return False
+    nested_git_dir = _resolved_git_dir(marker)
+    if nested_git_dir is None:
+        return False
+    modules = (common_git_dir / 'modules').resolve()
+    try:
+        return nested_git_dir.is_relative_to(modules)
+    except (OSError, ValueError):
+        return False
 
 
 def _git_visible_claude_md_paths(root: Path) -> list[Path] | None:
@@ -84,14 +175,36 @@ def _git_visible_claude_md_paths(root: Path) -> list[Path] | None:
     ``None`` deliberately means "Git was unavailable", distinct from an
     authoritative empty result.
     """
+    # Git refuses repositories whose directory owner differs from the current
+    # user unless a safe.directory grant is visible — common on Windows, where
+    # a repo created from an elevated shell is owned by BUILTIN\Administrators
+    # and any global grant lives in a config an isolated HOME hides. The
+    # operator designated this root, and losing Git here does not protect it:
+    # the non-Git fallback reads the same tree, only without Git's ability to
+    # collapse multi-gigabyte ignored corpora, turning a bounded probe into a
+    # minutes-long crawl. Command scope is protected configuration, so Git
+    # honors the grant; `core.fsmonitor=false` overrides the one repo-config
+    # key these enumeration commands would otherwise execute, keeping the
+    # queries strictly read-only even on a foreign-owned repository.
+    #
+    # The grant names ONE repository, never `*`. A wildcard told Git to trust
+    # every repository on the machine for the life of these commands, which is
+    # far more than reading one designated tree needs. It must name the
+    # repository Git will DISCOVER, not the directory passed to `-C`: Git
+    # walks up from there to find `.git`, and a grant for a subdirectory of
+    # the repository matches nothing.
+    git = [
+        'git', '-c', f'safe.directory={_repository_grant(root)}',
+        '-c', 'core.fsmonitor=false',
+    ]
     commands = (
         [
-            'git', '-C', str(root), 'ls-files', '-z',
+            *git, '-C', str(root), 'ls-files', '-z',
             '--cached', '--others', '--exclude-standard', '--',
             'CLAUDE.md', ':(glob)**/CLAUDE.md',
         ],
         [
-            'git', '-C', str(root), 'ls-files', '-z',
+            *git, '-C', str(root), 'ls-files', '-z',
             '--others', '--ignored', '--exclude-standard', '--directory', '--',
             'CLAUDE.md', ':(glob)**/CLAUDE.md',
         ],
@@ -127,12 +240,11 @@ def _git_visible_claude_md_paths(root: Path) -> list[Path] | None:
     # separate cached-only pass — and it is best-effort: it fails on git
     # versions predating the flag, and losing it must not discard the two
     # authoritative queries above. Informal nested repositories (a `.git`
-    # directory Git does not track) remain outside Git's visibility; only
-    # their root-level CLAUDE.md is found, via the collapsed-directory probe.
+    # directory Git does not track) remain outside Git's visibility.
     try:
         result = subprocess.run(
             [
-                'git', '-C', str(root), 'ls-files', '-z',
+                *git, '-C', str(root), 'ls-files', '-z',
                 '--recurse-submodules', '--cached', '--',
                 'CLAUDE.md', ':(glob)**/CLAUDE.md',
             ],
@@ -181,6 +293,8 @@ def iter_claude_md_paths(root: Path) -> list[Path]:
     git_paths = _git_visible_claude_md_paths(root)
     if git_paths is not None:
         return git_paths
+    repository = _repository_root(root)
+    common_git_dir = _repository_common_git_dir(repository)
     matches: list[Path] = []
     stack: list[Path] = [root]
     while stack:
@@ -197,7 +311,16 @@ def iter_claude_md_paths(root: Path) -> list[Path]:
                     if entry.is_dir(follow_symlinks=False):
                         if entry.name in _CLAUDE_MD_SKIP_DIRS:
                             continue
-                        stack.append(Path(entry.path))
+                        directory = Path(entry.path)
+                        marker = directory / '.git'
+                        if marker.exists() and not _is_registered_submodule(
+                            directory, common_git_dir,
+                        ):
+                            # Match `git ls-files --recurse-submodules`: descend
+                            # into a registered submodule, but stop at an
+                            # independent nested checkout or linked worktree.
+                            continue
+                        stack.append(directory)
                     elif entry.name == 'CLAUDE.md':
                         matches.append(Path(entry.path))
                 except OSError:
@@ -271,21 +394,22 @@ def _detect_claude(root: Path) -> HostSignal:
     )
 
 
-def _detect_codex(home: Path, root: Path) -> HostSignal:
-    """Codex CLI uses `~/.codex/config.toml`; absence still allows install.
+def _detect_codex(root: Path) -> HostSignal:
+    """Codex CLI uses `$CODEX_HOME` (default `~/.codex`) for `config.toml`.
 
     Some workspaces also carry a project-local `.codex/config.toml`.
     Setup does not create that file, but it does surface an existing one
     so the planner can repair stale Daecore MCP blocks that would shadow
     the user-scope install.
+
+    Takes no `home`: the Codex home is not the user home with a suffix, it
+    is whatever `CODEX_HOME` names, and `daecore.paths` owns that answer.
     """
-    codex_dir = home / '.codex'
+    from daecore.paths import codex_config_home
+
+    codex_dir = codex_config_home()
     config_path = codex_dir / 'config.toml'
     project_config = root / '.codex' / 'config.toml'
-    override = os.environ.get('CODEX_HOME')
-    if override:
-        codex_dir = Path(override).expanduser()
-        config_path = codex_dir / 'config.toml'
     project_paths = (project_config,) if project_config.exists() else ()
 
     if codex_dir.is_dir() or config_path.exists():
@@ -358,7 +482,17 @@ def detect_project_scope_artefacts(project_root: Path) -> list[Path]:
     Under the user-scope default, project-scope copies sit alongside the
     new user-scope install — hosts read both and fire hooks twice per
     turn. The hidden legacy auto-repair path removes the project-scope copies.
+
+    A ``project_root`` that IS the user home matches nothing by definition:
+    the user-scope install itself lives under ``~/.claude``, so claiming its
+    files as "project-scope copies" would mark the real install for removal
+    whenever setup runs from the home directory.
     """
+    try:
+        if Path(project_root).resolve() == Path.home().resolve():
+            return []
+    except OSError:
+        return []
     candidates = [
         project_root / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js',
         project_root / '.claude' / 'hooks' / 'session' / 'session-start-daecore-daemon.js',

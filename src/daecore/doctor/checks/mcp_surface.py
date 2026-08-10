@@ -153,8 +153,10 @@ def _check_codex_cli_config_home(project_root: Path) -> DoctorFinding:
     """
     import os as _os
 
-    codex_home_env = _os.environ.get('CODEX_HOME')
-    codex_home = Path(codex_home_env).expanduser() if codex_home_env else Path.home() / '.codex'
+    from daecore.paths import codex_config_home
+
+    codex_home_env = _os.environ.get('CODEX_HOME', '').strip()
+    codex_home = codex_config_home()
     codex_config = codex_home / 'config.toml'
     project_config = project_root / '.codex' / 'config.toml'
 

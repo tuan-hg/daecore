@@ -7,7 +7,6 @@ Covers the apply_plans sidecar contract:
   - sidecar_customized=True → CUSTOMIZED writes <target>.new, target untouched
   - sidecar overrides skip when both flags set
   - missing payload on CUSTOMIZED plan → failed outcome (defensive)
-  - dry_run path records 'sidecar' status without touching disk
 """
 from __future__ import annotations
 
@@ -161,21 +160,6 @@ class SidecarBehaviorTests:
         assert target.read_text(encoding='utf-8') == 'daecore template block'
         assert report.outcomes[0].status == 'written'
 
-    def test_dry_run_records_sidecar_without_touching_disk(self, tmp_path):
-        target = tmp_path / 'config.json'
-        target.write_text('old', encoding='utf-8')
-        item = _customized_item(target, 'new')
-
-        report = apply_plans(
-            _host_plan([item]),
-            sidecar_customized=True,
-            dry_run=True,
-        )
-        assert report.sidecars == 1
-        # Dry-run must NOT touch the filesystem.
-        assert not (target.with_name(target.name + '.new')).exists()
-        assert target.read_text(encoding='utf-8') == 'old'
-
     def test_missing_payload_yields_failed_outcome(self, tmp_path):
         target = tmp_path / 'config.json'
         target.write_text('old', encoding='utf-8')
@@ -226,11 +210,10 @@ class ApplyReportSidecarsAccessorTests:
         report = apply_plans(
             _host_plan([_customized_item(target, 'template')]),
             sidecar_customized=True,
-            dry_run=True,
         )
 
-        _print_apply_report(report, dry_run=True)
+        _print_apply_report(report)
 
         out = capsys.readouterr().out
-        assert 'DRY-RUN summary:' in out
-        assert 'would_sidecar=1' in out
+        assert 'APPLY summary:' in out
+        assert 'sidecars=1' in out

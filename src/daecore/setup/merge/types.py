@@ -1,8 +1,8 @@
 """Shared types for `daecore setup` merge engines.
 
 Engines never write to disk during planning; `MergePlan` carries the
-fully-resolved write payload so the CLI can `--dry-run` against any
-engine uniformly. `apply` is the only side-effectful step.
+fully-resolved write payload so approval and apply share one frozen answer.
+`apply` is the only side-effectful step.
 """
 from __future__ import annotations
 

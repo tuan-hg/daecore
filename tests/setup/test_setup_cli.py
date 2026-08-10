@@ -1,6 +1,6 @@
 """Integration coverage for the `daecore setup` CLI surface.
 
-Covers: detection, plan-file parsing, dry-run, full apply, --check
+Covers: detection, plan-file parsing, full apply, --check
 round-trip, and the AGENT(s).md singular/plural disambiguation.
 """
 from __future__ import annotations
@@ -204,6 +204,43 @@ class DetectionTests:
         assert signals['claude'].detected is True
         assert 'will create' in signals['claude'].notes[0]
 
+    def test_codex_home_uses_one_whitespace_tolerant_resolver(
+        self, tmp_path, monkeypatch,
+    ):
+        from daecore.paths import codex_config_home
+        from daecore.setup.detection import detect_all
+
+        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: tmp_path / 'home'))
+        monkeypatch.setenv('CODEX_HOME', '   ')
+        default_home = tmp_path / 'home' / '.codex'
+        default_home.mkdir(parents=True)
+
+        assert codex_config_home() == default_home
+        assert detect_all(tmp_path)['codex'].user_paths == (default_home / 'config.toml',)
+
+        custom_home = tmp_path / 'custom-codex'
+        custom_home.mkdir()
+        monkeypatch.setenv('CODEX_HOME', f'  {custom_home}  ')
+
+        assert codex_config_home() == custom_home
+        assert detect_all(tmp_path)['codex'].user_paths == (custom_home / 'config.toml',)
+
+    def test_project_scope_detection_never_claims_the_user_home(
+        self, tmp_path, monkeypatch,
+    ):
+        from daecore.setup.detection import detect_project_scope_artefacts
+
+        fake_home = tmp_path / 'home'
+        hook = (
+            fake_home / '.claude' / 'hooks' / 'session'
+            / 'session-start-daecore-daemon.js'
+        )
+        hook.parent.mkdir(parents=True)
+        hook.write_text('// user-scope hook\n', encoding='utf-8')
+        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: fake_home))
+
+        assert detect_project_scope_artefacts(fake_home) == []
+
 
 class CliTests:
     """End-to-end `daecore setup` invocation against a scaffolded tempdir."""
@@ -221,6 +258,13 @@ class CliTests:
 
         with pytest.raises(SystemExit) as exc:
             cli.build_parser().parse_args(['--host', 'all'])
+        assert exc.value.code == 2
+
+    def test_retired_dry_run_is_rejected(self):
+        from daecore.setup import cli
+
+        with pytest.raises(SystemExit) as exc:
+            cli.build_parser().parse_args(['--dry-run'])
         assert exc.value.code == 2
 
     def test_host_and_plan_selectors_are_mutually_exclusive(self, tmp_path):
@@ -283,22 +327,6 @@ class CliTests:
                        '--project-root', str(scaffolded)])
 
         assert rc == 0
-
-    def test_dry_run_writes_no_files(self, scaffolded, capsys):
-        from daecore.setup import cli
-        rc = cli.main(['--host', 'detected', '--dry-run', '--yes',
-                       '--project-root', str(scaffolded)])
-        assert rc == 0
-        # No host files were materialised — only the pre-existing
-        # AGENTS.md is still around with its original content.
-        assert (scaffolded / 'AGENTS.md').read_text(encoding='utf-8').startswith('# Project')
-        assert not (scaffolded / '.claude' / 'settings.json').exists()
-        out = capsys.readouterr().out
-        assert out.count('lifecycle: daecore setup') == 1
-        assert out.count('  Ready —') == 1
-        assert 'would_write=' in out
-        assert 'dry-run verified; no changes applied' in out
-        assert 'setup plan applied' not in out
 
     def test_apply_then_check_is_idempotent(self, scaffolded, capsys):
         from daecore.setup import cli
@@ -674,36 +702,6 @@ class CliTests:
         # Files unchanged when no orphans to scrub.
         assert dispatcher.read_text(encoding='utf-8') == original_content
         assert json.loads(settings_path.read_text(encoding='utf-8')) == original_settings
-
-    def test_dry_run_migrate_does_not_delete_project_artefacts(self, scaffolded, capsys):
-        """Dry-run must report project-scope auto-repair without mutating disk."""
-        from daecore.setup import cli
-        artefact = scaffolded / '.claude' / 'hooks' / 'prompt' / 'prompt-salience-relay.js'
-        artefact.parent.mkdir(parents=True, exist_ok=True)
-        artefact.write_text('// project-scope\n', encoding='utf-8')
-        settings_path = scaffolded / '.claude' / 'settings.json'
-        original_settings = json.dumps({
-            'hooks': {
-                'UserPromptSubmit': [
-                    {
-                        'hooks': [
-                            {'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt/prompt-salience-relay.js"',
-                             'timeout': 5, 'type': 'command'},
-                        ],
-                    },
-                ],
-            },
-        }, indent=2)
-        settings_path.write_text(original_settings, encoding='utf-8')
-
-        rc = cli.main(['--host', 'detected', '--yes', '--migrate', '--dry-run',
-                       '--project-root', str(scaffolded)])
-        assert rc == 0
-
-        out = capsys.readouterr().out
-        assert 'dry-run: would remove' in out
-        assert artefact.exists()
-        assert settings_path.read_text(encoding='utf-8') == original_settings
 
     def test_scope_project_override_writes_everything_in_repo(self, scaffolded, capsys):
         from daecore.setup import cli
@@ -1127,7 +1125,6 @@ class ScopeAndDelegationRegressionTests:
         opts = cli.CliOptions(
             hosts=('detected',),
             plan_file=None,
-            dry_run=False,
             yes=True,
             force=False,
             refresh_templates=False,
@@ -1189,7 +1186,7 @@ class ScopeAndDelegationRegressionTests:
             '_apply_setup_plan_locked',
             lambda plan, **_kwargs: applied.append(plan) or 0,
         )
-        plan = SimpleNamespace(options=SimpleNamespace(dry_run=False))
+        plan = SimpleNamespace(options=SimpleNamespace())
 
         assert cli.apply_setup_plan(plan) == 1
         assert applied == []
@@ -1211,7 +1208,7 @@ class ScopeAndDelegationRegressionTests:
             '--host', 'agents_md', '--yes', '--project-root', str(scaffolded),
         ]) == 0
         opts = cli.CliOptions(
-            hosts=('agents_md',), plan_file=None, dry_run=False, yes=True,
+            hosts=('agents_md',), plan_file=None, yes=True,
             force=False, refresh_templates=False, check=False,
             emit_plan=False, scope=None, project_root=scaffolded,
             config_path=None, interactive=False,
@@ -1241,7 +1238,7 @@ class ScopeAndDelegationRegressionTests:
         from daecore.setup import cli
 
         opts = cli.CliOptions(
-            hosts=('agents_md',), plan_file=None, dry_run=False, yes=True,
+            hosts=('agents_md',), plan_file=None, yes=True,
             force=False, refresh_templates=False, check=False,
             emit_plan=False, scope=None, project_root=scaffolded,
             config_path=None, interactive=False,
@@ -1306,7 +1303,7 @@ class ScopeAndDelegationRegressionTests:
             }]},
         }), encoding='utf-8')
         opts = cli.CliOptions(
-            hosts=('agents_md',), plan_file=None, dry_run=False, yes=True,
+            hosts=('agents_md',), plan_file=None, yes=True,
             force=False, refresh_templates=False, check=False,
             emit_plan=False, scope=None, project_root=scaffolded,
             config_path=None, interactive=False, migrate=True,
@@ -1334,7 +1331,7 @@ class ScopeAndDelegationRegressionTests:
         source = tmp_path / 'mcp_relay.py'
         source.write_bytes(b'approved relay bytes\n')
         opts = cli.CliOptions(
-            hosts=(), plan_file=None, dry_run=False, yes=True, force=False,
+            hosts=(), plan_file=None, yes=True, force=False,
             refresh_templates=False, check=False, emit_plan=False, scope=None,
             project_root=tmp_path, config_path=None, interactive=False,
         )
@@ -1495,11 +1492,6 @@ class ScopeAndDelegationRegressionTests:
         assert not any('daecore-risk-domains.json' in p for p in target_paths)
         assert not any('prompt-daecore-intent-hint.js' in p for p in target_paths)
 
-        from daecore.setup import cli
-        rc = cli.main(['--dry-run', '--host', 'claude', '--yes',
-                       '--project-root', str(scaffolded)])
-        assert rc == 0
-
     def test_agents_md_all_strategy_plans_every_existing_file(self, scaffolded):
         # `on_singular_conflict: all` writes the managed section to BOTH
         # AGENT.md and AGENTS.md when both exist — one PlanItem per file.
@@ -1604,7 +1596,7 @@ def test_recovery_receipt_survives_standalone_setup_lifecycle(
         return 0
 
     monkeypatch.setattr(cli, 'apply_setup_plan', apply_setup_plan)
-    opts = SimpleNamespace(dry_run=False, check=False)
+    opts = SimpleNamespace(check=False)
 
     with term.lifecycle('daecore setup') as flow:
         rc = cli._run(opts, flow=flow)

@@ -165,14 +165,14 @@ class SetupCliProvisionsStableRelayEndToEndTests:
         assert stable.is_file(), 'daecore setup must provision the stable relay copy'
         assert stable.read_bytes() == Path(real_relay.__file__).read_bytes()
 
-    def test_dry_run_does_not_provision_the_stable_relay_copy(self, monkeypatch, tmp_path):
+    def test_check_does_not_provision_the_stable_relay_copy(self, monkeypatch, tmp_path):
         from daecore.setup import cli
 
         self._wire_fake_home(monkeypatch, tmp_path)
 
-        rc = cli.main(['--host', 'codex', '--yes', '--dry-run', '--project-root', str(tmp_path)])
+        rc = cli.main(['--host', 'codex', '--check', '--project-root', str(tmp_path)])
 
-        assert rc == 0
+        assert rc == 1
         assert not relay_script_path().exists()
 
 

@@ -33,7 +33,6 @@ def _resolve_setup_plan(
     options = CliOptions(
         hosts=hosts,
         plan_file=None,
-        dry_run=ctx.dry_run,
         yes=True,
         force=False,
         refresh_templates=False,
@@ -45,9 +44,9 @@ def _resolve_setup_plan(
         interactive=False,
         prompt_on_tty=False,
         migrate=True,
-        # A dry-run cannot publish source-backed wiring, so it is safe to show
-        # the exact plan from a development checkout. Real repairs retain the
-        # normal setup isolation gate.
+        # Doctor dry-run stops after validating the resolved plan, so it is
+        # safe to inspect source-backed wiring. Real repairs retain setup's
+        # normal isolation gate.
         allow_editable_runtime=ctx.dry_run,
         owned_only=owned_only,
     )
@@ -71,8 +70,6 @@ def _remediate_setup_drift(ctx: RemediationContext) -> RemediationOutcome:
     merge, or refresh sentinel-owned non-customized content, but CUSTOMIZED
     regions remain untouched for an operator-directed repair.
     """
-    from daecore.setup.cli import apply_setup_plan
-
     try:
         plan = _resolve_setup_plan(ctx)
     except Exception as exc:  # noqa: BLE001 - remediation planning fails closed
@@ -85,16 +82,22 @@ def _remediate_setup_drift(ctx: RemediationContext) -> RemediationOutcome:
             status='error',
             detail=f'setup repair planning exited with code {plan}',
         )
-    rc = apply_setup_plan(plan)
-    if rc == 0:
+    if ctx.dry_run:
         return RemediationOutcome(
             status='fixed',
             detail=(
                 'dry-run: would refresh setup and remove stale project-scope '
                 'Daecore hook refs'
-                if ctx.dry_run
-                else 'setup re-render succeeded'
             ),
+        )
+
+    from daecore.setup.cli import apply_setup_plan
+
+    rc = apply_setup_plan(plan)
+    if rc == 0:
+        return RemediationOutcome(
+            status='fixed',
+            detail='setup re-render succeeded',
         )
     return RemediationOutcome(
         status='error',
@@ -219,7 +222,7 @@ def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOut
                     status='error', detail=f'could not publish orphan backup: {backup.backup}',
                 )
 
-    rc = apply_setup_plan(setup_plan)
+    rc = 0 if ctx.dry_run else apply_setup_plan(setup_plan)
     if rc != 0:
         return RemediationOutcome(
             status='error', detail=f'setup re-render exited with code {rc}',
