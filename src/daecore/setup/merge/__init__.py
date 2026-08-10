@@ -16,7 +16,6 @@ from .markdown_section import MarkdownSectionEngine
 from .mdc import MdcEngine
 from .toml_block import TomlBlockEngine
 from .types import (
-    DetectionResult,
     MergeAction,
     MergeEngine,
     MergePlan,
@@ -25,7 +24,6 @@ from .types import (
 from .whole_file_sentinel import SUFFIX_COMMENT_PREFIX, WholeFileSentinelEngine
 
 __all__ = [
-    'DetectionResult',
     'JsonPatchEngine',
     'MarkdownSectionEngine',
     'MdcEngine',

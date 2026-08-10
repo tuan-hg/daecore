@@ -21,7 +21,7 @@ def require_setup_write_authority() -> None:
 
 
 class SetupError(Exception):
-    """Surface failure during detect / plan / apply.
+    """Surface failure during plan / apply.
 
     Carries `host` so the CLI can keep going across the other hosts
     when one engine aborts.
@@ -68,22 +68,6 @@ class MergeAction(str, enum.Enum):
     """
 
 
-@dataclass(frozen=True)
-class DetectionResult:
-    """What `detect(path)` reports about a candidate target.
-
-    `present` means the host's signature file exists. `installed_version`
-    + `installed_hash` are populated only when a Daecore marker is found.
-    """
-
-    present: bool
-    installed_version: str | None = None
-    installed_hash: str | None = None
-    template_hash_recorded: str | None = None
-    """Template hash the marker claims was installed; used to spot template refreshes."""
-    notes: tuple[str, ...] = field(default_factory=tuple)
-
-
 @dataclass
 class MergePlan:
     """What `apply` will do, fully resolved at plan time.
@@ -115,14 +99,12 @@ class MergePlan:
 class MergeEngine(Protocol):
     """Protocol every format-specific engine satisfies.
 
-    All three methods may raise `SetupError`; the CLI converts the
+    Both methods may raise `SetupError`; the CLI converts the
     exception into a per-host skip + report line.
     """
 
     name: str
     """Human-friendly engine identifier surfaced in CLI output."""
-
-    def detect(self, path: Path) -> DetectionResult: ...
 
     def plan(
         self,

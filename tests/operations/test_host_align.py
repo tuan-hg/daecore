@@ -47,6 +47,7 @@ def test_host_alignment_restamps_mcp_json_content_hash(tmp_path):
         json.dumps(
             {
                 "_daecore_setup_content_hash": "old",
+                "_daecore_setup_hash_basis": 2,
                 "_daecore_setup_template_hash": "template",
                 "mcpServers": {
                     "daecore": {
@@ -74,6 +75,7 @@ def test_host_alignment_restamps_aligned_mcp_json_content_hash(tmp_path):
         json.dumps(
             {
                 "_daecore_setup_content_hash": "old",
+                "_daecore_setup_hash_basis": 2,
                 "_daecore_setup_template_hash": "template",
                 "mcpServers": {
                     "daecore": {

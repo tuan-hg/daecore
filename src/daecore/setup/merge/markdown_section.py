@@ -24,7 +24,6 @@ from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.sentinel.marker import parse_marker
 
 from .types import (
-    DetectionResult,
     MergeAction,
     MergePlan,
     SetupError,
@@ -85,31 +84,6 @@ class MarkdownSectionEngine:
 
     def __init__(self, section: str = SECTION_NAME) -> None:
         self.section = section
-
-    def detect(self, path: Path) -> DetectionResult:
-        if not path.exists():
-            return DetectionResult(present=False)
-        text = normalise_newlines(path.read_text(encoding='utf-8'))
-        span = _find_section_span(text, self.section)
-        if span is None:
-            # File present, no Daecore section — engine still owns the upsert.
-            return DetectionResult(present=True)
-
-        # Section present — extract installed hash + version marker.
-        inner = text[span[1]:span[2]].strip('\n')
-        installed_hash = compute_content_hash(inner)
-        marker_match = TEMPLATE_MARKER_RE.search(text[: span[0]])
-        if marker_match is None:
-            # Search for template marker AFTER the end too (some files
-            # carry it inside or below the section). Falls back to None.
-            marker_match = TEMPLATE_MARKER_RE.search(text)
-        marker = parse_marker(marker_match.group('body')) if marker_match else None
-        return DetectionResult(
-            present=True,
-            installed_version=marker.version if marker else None,
-            installed_hash=installed_hash,
-            template_hash_recorded=marker.template_hash if marker else None,
-        )
 
     def plan(
         self,

@@ -42,6 +42,7 @@ from daecore.setup.merge import (
     JsonPatchEngine,
     MarkdownSectionEngine,
     MergeAction,
+    SetupError,
     TomlBlockEngine,
 )
 
@@ -76,6 +77,8 @@ class UninstallItem:
     sentinels: list[str] = field(default_factory=list)
     # For JSON ops: pointer path(s) the sentinel lives at.
     json_paths: list[str] = field(default_factory=list)
+    # Exact current entries for hosts that strip the in-band sentinel.
+    json_values: list[dict[str, Any] | None] = field(default_factory=list)
     # For markdown: the section name in `MarkdownSectionEngine(section=...)`.
     md_section: str | None = None
     # For delete-file: the expected sentinel substring (verify before unlink).
@@ -118,11 +121,25 @@ def build_uninstall_plan(
     if scope not in ('user', 'project', 'all'):
         raise ValueError(f'unknown scope {scope!r}; expected user/project/all')
     project_root = Path(project_root).resolve()
+    if scope == 'project' and project_root == Path.home().resolve():
+        # `<home>/.claude`, `<home>/.codex`, ... ARE the user-scope install.
+        # A project-scoped plan rooted there would dismantle the user-scope
+        # integration while claiming to leave it untouched.
+        raise SetupError(
+            'the user home directory is not a project root; a project-scoped '
+            'plan there would remove the user-scope install while reporting it '
+            'as project cleanup. Run from the project root, or use '
+            '--scope user to remove the home-directory integration'
+        )
     items: list[UninstallItem] = []
 
     if scope in ('user', 'all'):
         items.extend(_user_scope_targets())
-    if scope in ('project', 'all'):
+    # At the user home, the would-be project targets are the same paths as the
+    # user targets. A full uninstall therefore omits that duplicate half and
+    # still performs the requested user/system removal. Only an explicitly
+    # requested project-only scope is refused above.
+    if scope in ('project', 'all') and project_root != Path.home().resolve():
         items.extend(_project_scope_targets(project_root))
 
     return resolve_uninstall_plan(items)
@@ -240,21 +257,55 @@ def _plan_json_remove(
     remove_op = (
         'remove-by-sentinel' if op == 'upsert-by-sentinel' else 'remove-by-key'
     )
-    patches = [
-        {'op': remove_op, 'path': path, 'sentinel': sentinel}
-        for path, sentinel in zip(item.json_paths, item.sentinels, strict=False)
-    ]
+    patches = []
+    for index, (path, sentinel) in enumerate(zip(
+        item.json_paths, item.sentinels, strict=False,
+    )):
+        patch: dict[str, Any] = {
+            'op': remove_op,
+            'path': path,
+            'sentinel': sentinel,
+        }
+        if index < len(item.json_values) and item.json_values[index] is not None:
+            patch['value'] = item.json_values[index]
+        patches.append(patch)
+
     patch_doc = json.dumps({
         '_daecore_setup_version': '0',
         'patches': patches,
     })
+    try:
+        before_doc = json.loads(existing)
+    except ValueError:
+        return None, False, 'removal produced unreadable JSON'
     merge_plan = eng.plan(existing, patch_doc, '0', template_hash='uninstall')
     if merge_plan.action == MergeAction.NOOP or merge_plan.payload is None:
         return None, False, 'already unwound'
+    payload_text = merge_plan.payload
+    try:
+        result = json.loads(payload_text)
+    except ValueError:
+        return None, False, 'removal produced unreadable JSON'
+    setup_stamp_keys = {
+        '_daecore_setup_version',
+        '_daecore_setup_template_hash',
+        '_daecore_setup_content_hash',
+        '_daecore_setup_hash_basis',
+    }
+    before_payload = {
+        key: value for key, value in before_doc.items()
+        if key not in setup_stamp_keys
+    }
+    result_payload = {
+        key: value for key, value in result.items()
+        if key not in setup_stamp_keys
+    }
+    if before_payload == result_payload:
+        return None, False, 'no daecore entries found'
     return (
-        merge_plan.payload.encode('utf-8'),
+        payload_text.encode('utf-8'),
         True,
-        f'stripped {len(patches)} sentinel(s)',
+        'removed Daecore-owned entries',
     )
 
 
@@ -271,6 +322,44 @@ _DAECORE_HOOK_FILES: tuple[tuple[str, str], ...] = (
     ('pre', 'pre-daecore-subagent-reminder.js'),
     ('precompact', 'precompact-salience-budget-reset.js'),
 )
+
+_CLAUDE_SETTINGS_HOOKS: tuple[tuple[str, str, str, str], ...] = (
+    ('session', 'session-daecore-first-banner.js',
+     'claude.hooks.session-start-banner@1', '/hooks/SessionStart'),
+    ('session', 'session-start-daecore-daemon.js',
+     'claude.hooks.session-daemon-autostart@1', '/hooks/SessionStart'),
+    ('prompt', 'prompt-salience-relay.js',
+     'claude.hooks.user-prompt-salience@1', '/hooks/UserPromptSubmit'),
+    ('post', 'post-tooluse-salience-relay.js',
+     'claude.hooks.posttooluse-salience@1', '/hooks/PostToolUse'),
+    ('pre', 'pre-daecore-subagent-reminder.js',
+     'claude.hooks.pre-agent-daecore-reminder@1', '/hooks/PreToolUse'),
+    ('stop', 'stop-daecore-write-nudge.js',
+     'claude.hooks.stop-write-nudge@1', '/hooks/Stop'),
+    ('precompact', 'precompact-salience-budget-reset.js',
+     'claude.hooks.salience-budget-reset@1', '/hooks/PreCompact'),
+)
+
+
+def _claude_settings_removal(root: str | Path) -> tuple[
+    list[str], list[str], list[dict[str, Any]],
+]:
+    """Exact current hook identities paired with their declared event arrays."""
+
+    root_text = str(root).replace('\\', '/')
+    sentinels: list[str] = []
+    paths: list[str] = []
+    values: list[dict[str, Any]] = []
+    for subdir, name, sentinel, path in _CLAUDE_SETTINGS_HOOKS:
+        sentinels.append(sentinel)
+        paths.append(path)
+        values.append({
+            'hooks': [{
+                'type': 'command',
+                'command': f'node "{root_text}/{subdir}/{name}"',
+            }],
+        })
+    return sentinels, paths, values
 
 
 def daecore_hook_prefixes() -> tuple[str, ...]:
@@ -293,6 +382,9 @@ def _user_scope_targets() -> list[UninstallItem]:
     user_cursor = Path.home() / '.cursor'
     user_codex = Path.home() / '.codex'
     out: list[UninstallItem] = []
+    settings_sentinels, settings_paths, settings_values = (
+        _claude_settings_removal(user_claude / 'hooks')
+    )
 
     hook_targets = [
         ('session', 'session-daecore-first-banner.js', 'claude.hooks.session-start-banner@1'),
@@ -320,26 +412,9 @@ def _user_scope_targets() -> list[UninstallItem]:
     out.append(UninstallItem(
         target_path=user_claude / 'settings.json',
         kind='json-remove-by-sentinel',
-        sentinels=[
-            'claude.hooks.session-start-banner@1',
-            'claude.hooks.session-daemon-autostart@1',
-            'claude.hooks.user-prompt-salience@1',
-            'claude.hooks.posttooluse-salience@1',
-            'claude.hooks.pre-agent-daecore-reminder@1',
-            'claude.hooks.stop-write-nudge@1',
-            'claude.hooks.salience-budget-reset@1',
-        ],
-        # Positionally zipped with `sentinels` (one path per sentinel) — both
-        # SessionStart hooks map to /hooks/SessionStart, so this list repeats it.
-        json_paths=[
-            '/hooks/SessionStart',   # session-start-banner
-            '/hooks/SessionStart',   # session-daemon-autostart
-            '/hooks/UserPromptSubmit',
-            '/hooks/PostToolUse',
-            '/hooks/PreToolUse',
-            '/hooks/Stop',
-            '/hooks/PreCompact',
-        ],
+        sentinels=settings_sentinels,
+        json_paths=settings_paths,
+        json_values=settings_values,
         rationale='Daecore hook entries in Claude settings.json',
     ))
     out.append(UninstallItem(
@@ -398,6 +473,9 @@ def _user_scope_targets() -> list[UninstallItem]:
 
 def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
     out: list[UninstallItem] = []
+    settings_sentinels, settings_paths, settings_values = (
+        _claude_settings_removal('${CLAUDE_PROJECT_DIR}/.claude/hooks')
+    )
     # Project hook surface (if a project-scope install was used).
     hook_targets = [
         ('session', 'session-daecore-first-banner.js'),
@@ -424,26 +502,9 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
     out.append(UninstallItem(
         target_path=project_root / '.claude' / 'settings.json',
         kind='json-remove-by-sentinel',
-        sentinels=[
-            'claude.hooks.session-start-banner@1',
-            'claude.hooks.session-daemon-autostart@1',
-            'claude.hooks.user-prompt-salience@1',
-            'claude.hooks.posttooluse-salience@1',
-            'claude.hooks.pre-agent-daecore-reminder@1',
-            'claude.hooks.stop-write-nudge@1',
-            'claude.hooks.salience-budget-reset@1',
-        ],
-        # Positionally zipped with `sentinels` (one path per sentinel) — both
-        # SessionStart hooks map to /hooks/SessionStart, so this list repeats it.
-        json_paths=[
-            '/hooks/SessionStart',   # session-start-banner
-            '/hooks/SessionStart',   # session-daemon-autostart
-            '/hooks/UserPromptSubmit',
-            '/hooks/PostToolUse',
-            '/hooks/PreToolUse',
-            '/hooks/Stop',
-            '/hooks/PreCompact',
-        ],
+        sentinels=settings_sentinels,
+        json_paths=settings_paths,
+        json_values=settings_values,
         rationale='Daecore hook entries in project Claude settings.json',
     ))
 

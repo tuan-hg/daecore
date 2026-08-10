@@ -235,6 +235,7 @@ def _cmd_uninstall(args, *, flow):
     from daecore.security.keychain_common import (
         keychain_backend_available,
     )
+    from daecore.setup.merge import SetupError
     from daecore.setup.uninstall import (
         build_uninstall_plan,
         freeze_home_safety,
@@ -324,7 +325,12 @@ def _cmd_uninstall(args, *, flow):
             stream=sys.stdout,
         )
 
-    items = resolve_uninstall_plan(build_uninstall_plan(project_root, scope=scope))
+    try:
+        items = resolve_uninstall_plan(build_uninstall_plan(project_root, scope=scope))
+    except (SetupError, ValueError) as exc:
+        term.step('fail', 'uninstall refused', detail=str(exc), stream=sys.stderr)
+        flow.finish('failed', detail='uninstall plan refused; nothing changed')
+        return exit_codes.FAILED
     flow.stage(
         'resolved',
         'Resolved uninstall plan',

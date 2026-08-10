@@ -469,11 +469,17 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
 
     def test_content_hash_drift_returns_warn(self):
         """Template hash matches but content hash drifted (hand-edit) → WARN."""
+        from daecore.setup.merge.json_patch import (
+            SETUP_HASH_BASIS,
+            SETUP_HASH_BASIS_KEY,
+        )
+
         expected_tmpl = self._current_template_hash()
         # Build a doc with a daecore-owned sentinel entry so the content hash matters.
         data = {
             '_daecore_setup_template_hash': expected_tmpl,
             '_daecore_setup_content_hash': 'stale0000',  # intentionally wrong
+            SETUP_HASH_BASIS_KEY: SETUP_HASH_BASIS,
             'mcpServers': {
                 'daecore': {
                     '_daecore_owned': 'claude.mcp.daecore@1',
@@ -488,6 +494,25 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
         self.assertEqual(name, 'mcp-json-template-hash')
         self.assertEqual(status, 'WARN')
         self.assertIn('hand-edited', msg)
+
+    def test_legacy_hash_basis_is_not_misreported_as_a_hand_edit(self):
+        expected_tmpl = self._current_template_hash()
+        data = {
+            '_daecore_setup_template_hash': expected_tmpl,
+            '_daecore_setup_content_hash': 'legacy-basis',
+            'mcpServers': {
+                'daecore': {
+                    '_daecore_owned': 'claude.mcp.daecore@1',
+                    'command': 'python',
+                    'args': [],
+                }
+            },
+        }
+        _write_mcp_json(self.tmp, data)
+
+        finding = _check_mcp_json_template_hash(self.tmp)
+        self.assertEqual(finding.status, 'OK')
+        self.assertNotIn('hand-edited', finding.message)
 
 
 class CheckCodexCliConfigHomeTests(unittest.TestCase):

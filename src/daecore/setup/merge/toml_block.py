@@ -17,7 +17,6 @@ from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.sentinel.marker import parse_marker
 
 from .types import (
-    DetectionResult,
     MergeAction,
     MergePlan,
     SetupError,
@@ -65,29 +64,6 @@ class TomlBlockEngine:
     """TOML engine — sentinel-comment-anchored block upsert; preserves user tables."""
 
     name = 'toml-block'
-
-    def detect(self, path: Path) -> DetectionResult:
-        if not path.exists():
-            return DetectionResult(present=False)
-        text = normalise_newlines(path.read_text(encoding='utf-8'))
-        try:
-            _try_import_tomlkit().parse(text)
-        except Exception as exc:  # tomlkit raises various subclasses
-            raise SetupError(
-                f'Failed to parse TOML at {path}: {exc}',
-            ) from exc
-
-        blocks = _scan_sentinel_blocks(text)
-        marker = _scan_template_marker(text)
-        if not blocks:
-            return DetectionResult(present=True)
-        owned_text = ''.join(block.text for block in blocks)
-        return DetectionResult(
-            present=True,
-            installed_version=marker.version if marker else None,
-            installed_hash=compute_content_hash(owned_text),
-            template_hash_recorded=marker.template_hash if marker else None,
-        )
 
     def plan(
         self,

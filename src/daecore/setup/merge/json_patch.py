@@ -3,10 +3,18 @@
 Target: `.claude/settings.json` (and any future JSON-shaped host config
 that adopts the sentinel-key convention).
 
-Ownership model: each Daecore-owned object
-carries a `_daecore_owned` sentinel string. The engine upserts by that
-sentinel rather than by array index — adjacent user-authored entries
-are never reordered or dropped.
+Ownership model: each Daecore-owned object is written with a
+`_daecore_owned` sentinel string, and the engine upserts by that sentinel
+rather than by array index — adjacent user-authored entries are never
+reordered or dropped. The sentinel is a breadcrumb, not the source of
+truth: hosts that re-serialize their config through a typed schema
+(Claude Code does this to `settings.json`) strip unknown keys from array
+entries, so every plan-time judgement — no-op detection, the owned
+content hash, customization verdicts — is made on the sentinel-less
+canonical form, locating entries by sentinel when it survived and by
+structural identity against the template otherwise. A host rewrite that
+only removed the markers therefore changes no verdict and triggers no
+rewrite-war with the host.
 
 Patch file shape:
 
@@ -28,13 +36,13 @@ import copy
 import difflib
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 from daecore.sentinel.hashing import compute_content_hash
 
 from .types import (
-    DetectionResult,
     MergeAction,
     MergePlan,
     SetupError,
@@ -45,6 +53,10 @@ SENTINEL_KEY = '_daecore_owned'
 SETUP_VERSION_KEY = '_daecore_setup_version'
 SETUP_TEMPLATE_HASH_KEY = '_daecore_setup_template_hash'
 SETUP_CONTENT_HASH_KEY = '_daecore_setup_content_hash'
+SETUP_HASH_BASIS_KEY = '_daecore_setup_hash_basis'
+SETUP_HASH_BASIS = 2
+
+_MISSING = object()
 
 VALID_OPS = frozenset({
     'upsert-by-sentinel',
@@ -66,27 +78,6 @@ class JsonPatchEngine:
 
     name = 'json-patch'
 
-    def detect(self, path: Path) -> DetectionResult:
-        if not path.exists():
-            return DetectionResult(present=False)
-        try:
-            data = json.loads(path.read_text(encoding='utf-8'))
-        except json.JSONDecodeError as exc:
-            raise SetupError(
-                f'Failed to parse JSON at {path}: {exc.msg} (line {exc.lineno})',
-            ) from exc
-
-        installed_version = data.get(SETUP_VERSION_KEY) if isinstance(data, dict) else None
-        owned_payload = _collect_owned_payload(data) if isinstance(data, dict) else {}
-        content_hash = compute_content_hash(_canonical_json(owned_payload)) if owned_payload else None
-        recorded_template_hash = data.get(SETUP_TEMPLATE_HASH_KEY) if isinstance(data, dict) else None
-        return DetectionResult(
-            present=True,
-            installed_version=installed_version,
-            installed_hash=content_hash,
-            template_hash_recorded=recorded_template_hash,
-        )
-
     def plan(
         self,
         existing: str | None,
@@ -95,13 +86,7 @@ class JsonPatchEngine:
         *,
         template_hash: str,
     ) -> MergePlan:
-        try:
-            patch_doc = json.loads(template)
-        except json.JSONDecodeError as exc:
-            raise SetupError(f'Patch template is not valid JSON: {exc.msg}') from exc
-        patches = patch_doc.get('patches', [])
-        if not isinstance(patches, list):
-            raise SetupError('Patch template is missing a top-level `patches` array.')
+        patches = _parse_patch_template(template)
 
         if existing is None:
             base: dict[str, Any] = {}
@@ -113,30 +98,45 @@ class JsonPatchEngine:
             if not isinstance(base, dict):
                 raise SetupError('Existing settings.json must be a JSON object at root.')
 
-        # Hash the CURRENT on-disk owned payload before re-applying the
+        # Judge the CURRENT on-disk owned surface before re-applying the
         # patch. Customisation detection needs the pre-patch state —
         # otherwise reapplying the patch silently undoes the user edit.
-        current_owned_payload = _collect_owned_payload(base)
-        current_owned_hash = (
-            compute_content_hash(_canonical_json(current_owned_payload)) if current_owned_payload else None
-        )
+        # The projection is template-driven and sentinel-less so a host
+        # that stripped the in-band markers still reads as unmodified.
+        current_owned_projection = _template_owned_projection(base, patches)
 
         expected_doc: dict[str, Any] = {}
         self._apply_patches(expected_doc, patches)
-        expected_owned_payload = _collect_owned_payload(expected_doc)
+        expected_owned_projection = _template_owned_projection(expected_doc, patches)
+        comparison_projection = _projection_with_repairable_nulls(
+            current_owned_projection,
+            base,
+            patches,
+            expected_owned_projection,
+        )
+        current_owned_hash = (
+            compute_content_hash(_canonical_json(comparison_projection))
+            if comparison_projection else None
+        )
 
         new_doc = copy.deepcopy(base)
         self._apply_patches(new_doc, patches)
 
         new_doc[SETUP_VERSION_KEY] = version
         new_doc[SETUP_TEMPLATE_HASH_KEY] = template_hash
-        owned_payload = _collect_owned_payload(new_doc)
-        installed_hash = compute_content_hash(_canonical_json(owned_payload))
+        new_doc[SETUP_HASH_BASIS_KEY] = SETUP_HASH_BASIS
+        installed_hash = recorded_content_hash(new_doc, patches)
         new_doc[SETUP_CONTENT_HASH_KEY] = installed_hash
 
         new_text = _canonical_json(new_doc, indent=2) + '\n'
         existing_text = '' if existing is None else existing
-        if existing is not None and _canonical_json(base) == _canonical_json(new_doc):
+        # Sentinel-less equality: `new_doc` always carries in-band markers
+        # (the upsert re-adds them), but the host may have stripped them
+        # from `base`. Comparing the marked forms would make every plan a
+        # rewrite on such hosts — write, host strips, write again, forever.
+        if existing is not None and _canonical_json(
+            _strip_owned_sentinels(base)
+        ) == _canonical_json(_strip_owned_sentinels(new_doc)):
             return MergePlan(
                 action=MergeAction.NOOP,
                 target_path=Path('<unbound>'),
@@ -144,24 +144,50 @@ class JsonPatchEngine:
                 rationale='settings.json already carries the current Daecore patches.',
             )
 
-        recorded_content_hash = base.get(SETUP_CONTENT_HASH_KEY)
+        stamped_content_hash = base.get(SETUP_CONTENT_HASH_KEY)
         recorded_template_hash = base.get(SETUP_TEMPLATE_HASH_KEY)
+        recorded_hash_basis = base.get(SETUP_HASH_BASIS_KEY)
 
         if existing is None:
             action = MergeAction.CREATE
             rationale = 'No settings.json present; creating with Daecore patches.'
-        elif (
-            recorded_content_hash is not None
-            and recorded_content_hash != current_owned_hash
-            and recorded_template_hash == template_hash
-        ):
-            if current_owned_payload != expected_owned_payload:
-                # The template itself is unchanged, and the semantic owned
-                # projection differs from what that template declares.
+        elif base.get(SETUP_VERSION_KEY) is None:
+            action = MergeAction.MERGE_KEYS
+            rationale = 'Daecore patches absent; inserting alongside existing entries.'
+        elif recorded_hash_basis != SETUP_HASH_BASIS:
+            if current_owned_projection == expected_owned_projection:
+                action = MergeAction.STALE_REFRESH
+                rationale = (
+                    'Daecore ownership metadata uses an older hash format, '
+                    'but the owned entries match the current template; '
+                    'refreshing metadata without treating the file as edited.'
+                )
+            else:
                 action = MergeAction.CUSTOMIZED
                 rationale = (
-                    'Daecore-owned settings.json entries have been edited since install. '
-                    'Run `daecore setup --refresh-templates` to resolve (prompts first).'
+                    'Daecore ownership metadata predates the comparable hash '
+                    'format and the owned entries differ from the current '
+                    'template. Review the diff before approving a refresh; '
+                    'setup cannot safely infer whether the difference is an '
+                    'operator edit or an older rendered path.'
+                )
+        elif (
+            stamped_content_hash is not None
+            and stamped_content_hash != current_owned_hash
+            and recorded_template_hash == template_hash
+        ):
+            if current_owned_projection != expected_owned_projection:
+                # The template itself is unchanged, and the semantic owned
+                # projection differs from what that template declares. The
+                # engine cannot tell a user edit from a value an older
+                # Daecore render baked differently, so the rationale claims
+                # neither.
+                action = MergeAction.CUSTOMIZED
+                rationale = (
+                    'Daecore-owned entries differ from the current template '
+                    'render (a user edit, or values baked by an older '
+                    'install). `daecore setup --refresh-templates` shows the '
+                    'diff and prompts before changing anything.'
                 )
             else:
                 action = MergeAction.STALE_REFRESH
@@ -169,9 +195,6 @@ class JsonPatchEngine:
                     'Daecore-owned entries match the current template; refreshing '
                     'ownership hash metadata.'
                 )
-        elif base.get(SETUP_VERSION_KEY) is None:
-            action = MergeAction.MERGE_KEYS
-            rationale = 'Daecore patches absent; inserting alongside existing entries.'
         else:
             action = MergeAction.STALE_REFRESH
             rationale = 'Older Daecore template recorded; refreshing patches in place.'
@@ -234,7 +257,10 @@ class JsonPatchEngine:
             return
 
         parent, leaf = _resolve_pointer(doc, pointer, create_missing=True)
-        array = parent.setdefault(leaf, [])
+        array = parent.get(leaf, _MISSING)
+        if array is _MISSING or array is None:
+            array = []
+            parent[leaf] = array
         if not isinstance(array, list):
             raise SetupError(f'JSON pointer {pointer} does not resolve to an array.')
 
@@ -272,6 +298,17 @@ class JsonPatchEngine:
             existing_idx = _find_by_sentinel(array, sentinel)
             if existing_idx is not None:
                 array.pop(existing_idx)
+            else:
+                value = patch.get('value')
+                if isinstance(value, dict):
+                    matches, canonical = _find_legacy_equivalent_entries(
+                        array, value,
+                    )
+                    if canonical:
+                        for idx in reversed(matches):
+                            array.pop(idx)
+                    elif len(matches) == 1:
+                        array.pop(matches[0])
 
     def _apply_key_op(
         self,
@@ -284,7 +321,7 @@ class JsonPatchEngine:
         """Object-key upsert/remove for paths like `/mcpServers/daecore`.
 
         The leaf is a dict KEY, not an array slot. Sentinel still travels
-        inside the value's `_daecore_owned` field so `_collect_owned_payload`
+        inside the value's `_daecore_owned` field so `_template_owned_projection`
         picks it up for drift hashing. On upsert, the leaf key is set
         directly. On remove, the leaf key is dropped only when its value
         carries the expected sentinel — never blind-deletes a peer entry.
@@ -554,16 +591,13 @@ def _canonical_hook_invocation(cmd: dict[str, Any]) -> tuple[str, str, tuple[str
 def _canonical_script_path(path: str) -> str:
     """Normalise a hook script path for cross-encoding identity comparison.
 
-    Unifies `/` and `\\` separators, collapses `.`/`..` segments via
-    `os.path.normpath`, and case-folds the result — a forward-slash path
-    from one setup generation then compares equal to a backslash path
-    (any drive-letter case) from another. Folding is explicit rather than
-    left to `os.path.normcase` so the comparison is deterministic
-    regardless of the host OS (`normcase` only folds case on Windows).
+    Unifies `/` and `\\` separators and collapses `.`/`..` segments via
+    `os.path.normpath`. Windows paths are case-insensitive, so they are folded;
+    POSIX paths retain case because two spellings can name different files.
     """
     unified = path.replace('\\', '/')
     normalized = os.path.normpath(unified).replace('\\', '/')
-    return normalized.casefold()
+    return normalized.casefold() if os.name == 'nt' else normalized
 
 
 def _tokenize_command_string(command: str) -> list[str]:
@@ -596,36 +630,230 @@ def _tokenize_command_string(command: str) -> list[str]:
     return tokens
 
 
-def _collect_owned_payload(doc: dict[str, Any]) -> dict[str, Any]:
-    """Return the semantic tree containing every sentinel-owned object.
+def _strip_owned_sentinels(node: Any) -> Any:
+    """Deep copy with every in-band `_daecore_owned` marker removed.
 
-    Dictionary placement and owned-array order remain significant. Unowned
-    branches are pruned, so user or plugin array peers never enter the hash.
+    The normalisation basis for every plan-time comparison: hosts that
+    re-serialize their config through a typed schema drop the marker keys,
+    so two documents that differ only in markers must compare equal.
     """
-    contains_owned, projection = _project_owned_subtree(doc)
-    if contains_owned and isinstance(projection, dict):
-        return projection
-    return {}
-
-
-def _project_owned_subtree(node: Any) -> tuple[bool, Any]:
     if isinstance(node, dict):
-        if SENTINEL_KEY in node:
-            return True, node  # Don't double-count nested owned entries; outer wins.
-        projected_dict: dict[str, Any] = {}
-        for key, value in node.items():
-            contains_owned, projected = _project_owned_subtree(value)
-            if contains_owned:
-                projected_dict[key] = projected
-        return bool(projected_dict), projected_dict
+        return {
+            key: _strip_owned_sentinels(value)
+            for key, value in node.items()
+            if key != SENTINEL_KEY
+        }
     if isinstance(node, list):
-        projected_list: list[Any] = []
-        for value in node:
-            contains_owned, projected = _project_owned_subtree(value)
-            if contains_owned:
-                projected_list.append(projected)
-        return bool(projected_list), projected_list
-    return False, None
+        return [_strip_owned_sentinels(value) for value in node]
+    return node
+
+
+def _peek_pointer_value(doc: dict[str, Any], pointer: str) -> Any:
+    """Resolve a JSON pointer without mutation; ``_MISSING`` when absent."""
+    current: Any = doc
+    for part in [_unescape_pointer(p) for p in pointer.split('/')[1:]]:
+        if not isinstance(current, dict) or part not in current:
+            return _MISSING
+        current = current[part]
+    return current
+
+
+def _projection_with_repairable_nulls(
+    current: dict[str, Any],
+    doc: dict[str, Any],
+    patches: list[dict[str, Any]],
+    expected: dict[str, Any],
+) -> dict[str, Any]:
+    """Treat an explicit null owned array as repairable host serialization.
+
+    Some typed-schema hosts serialize an empty hook array as ``null``. That
+    state is distinct from an absent pointer: null is a malformed rendering
+    of a declared container that setup can safely restore, while absence may
+    mean the operator removed the owned entry. Only the null pointer is
+    substituted for comparison, so an edit to any other owned pointer still
+    produces a customization verdict.
+    """
+    comparable = copy.deepcopy(current)
+    for patch in patches:
+        if patch.get('op') != 'upsert-by-sentinel':
+            continue
+        pointer = patch.get('path')
+        if (
+            isinstance(pointer, str)
+            and _peek_pointer_value(doc, pointer) is None
+            and pointer in expected
+        ):
+            comparable[pointer] = copy.deepcopy(expected[pointer])
+    return comparable
+
+
+def _template_owned_projection(
+    doc: dict[str, Any],
+    patches: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """The owned surface of `doc` as declared by the template's patches.
+
+    Keyed by JSON pointer. Array pointers map to the ordered list of every
+    entry the template's upserts own there — matched by surviving sentinel,
+    by hook structural identity, or by raw structural equality against the
+    template value, mirroring the adoption rules in `_apply_patch`. Key
+    pointers map to the leaf value when it is unowned or carries the
+    declared sentinel. All collected values are sentinel-stripped, so the
+    projection (and the content hash derived from it) is identical whether
+    or not the host stripped the in-band markers. Distinct entry order and
+    marked duplicates remain significant. Markerless duplicates at one
+    canonical hook identity collapse because they are a repairable host
+    serialization state that the next apply already converges to one entry.
+    """
+    array_upserts: dict[str, list[dict[str, Any]]] = {}
+    key_upserts: list[dict[str, Any]] = []
+    for patch in patches:
+        if not isinstance(patch, dict):
+            continue
+        op = patch.get('op')
+        pointer = patch.get('path')
+        sentinel = patch.get('sentinel')
+        # Malformed patches are skipped here, not rejected: `_apply_patches`
+        # is the validator and raises the descriptive SetupError.
+        if not isinstance(pointer, str) or not isinstance(sentinel, str):
+            continue
+        if op == 'upsert-by-sentinel' and isinstance(patch.get('value'), dict):
+            array_upserts.setdefault(pointer, []).append(patch)
+        elif op == 'upsert-by-key' and isinstance(patch.get('value'), dict):
+            key_upserts.append(patch)
+
+    projection: dict[str, Any] = {}
+    for pointer, pointer_patches in array_upserts.items():
+        array = _peek_pointer_value(doc, pointer)
+        if not isinstance(array, list):
+            continue
+        sentinels = {patch['sentinel'] for patch in pointer_patches}
+        identities: set[tuple[Any, ...]] = set()
+        raw_values: list[dict[str, Any]] = []
+        for patch in pointer_patches:
+            comparable = _without_sentinel(patch['value'])
+            identity = _hook_group_identity(comparable)
+            if identity is not None:
+                identities.add(identity)
+            else:
+                raw_values.append(comparable)
+        owned_entries: list[Any] = []
+        claimed_keys: set[tuple[Any, ...]] = set()
+        for item in array:
+            if not isinstance(item, dict):
+                continue
+            marker = item.get(SENTINEL_KEY)
+            identity = _hook_group_identity(item)
+            raw_index = next(
+                (index for index, raw in enumerate(raw_values) if item == raw),
+                None,
+            )
+            claim_key = (
+                ('identity', *identity)
+                if identity is not None and identity in identities
+                else ('raw', raw_index) if raw_index is not None
+                else None
+            )
+            if marker is not None:
+                if marker in sentinels:
+                    owned_entries.append(_strip_owned_sentinels(item))
+                    if claim_key is not None:
+                        claimed_keys.add(claim_key)
+                continue  # A foreign marker is never claimed.
+            if claim_key is not None and claim_key not in claimed_keys:
+                owned_entries.append(_strip_owned_sentinels(item))
+                claimed_keys.add(claim_key)
+        if owned_entries:
+            projection[pointer] = owned_entries
+    for patch in key_upserts:
+        pointer = patch['path']
+        value = _peek_pointer_value(doc, pointer)
+        if value is _MISSING or not isinstance(value, dict):
+            continue
+        marker = value.get(SENTINEL_KEY)
+        if marker is None or marker == patch.get('sentinel'):
+            projection[pointer] = _strip_owned_sentinels(value)
+    return projection
+
+
+def recorded_content_hash(
+    doc: dict[str, Any],
+    patches: list[dict[str, Any]],
+) -> str | None:
+    """The `_daecore_setup_content_hash` value for `doc` under `patches`.
+
+    THE single derivation of that stamp. `plan()` writes what this returns,
+    and every surface that later asks "has the owned section been edited?"
+    — `operations.host_align`, doctor's mcp-surface arm — must recompute it
+    through this same function, passing the same host template's patches.
+    A second implementation cannot agree except by coincidence: the
+    projection is template-anchored, so a document alone does not determine
+    the answer.
+
+    `None` when the template owns nothing in this document, which callers
+    read as "no comparable stamp" rather than as a hash of emptiness.
+    """
+    projection = _template_owned_projection(doc, patches)
+    if not projection:
+        return None
+    return compute_content_hash(_canonical_json(projection))
+
+
+def mcp_json_patches() -> list[dict[str, Any]]:
+    """Load the ownership declarations for the bundled `.mcp.json` template.
+
+    The content hash is template-anchored, so Doctor and host alignment must
+    pass the same patch declarations that setup uses. The shared parser used
+    by ``plan`` validates the template. Unrendered values are normalized to
+    JSON null because key ownership uses only the operation, path, and
+    sentinel; a missing or malformed packaged template is a loud SetupError.
+    """
+    from daecore.setup import template_root
+
+    try:
+        raw = template_root().joinpath(
+            'claude-code', 'mcp.json.patch'
+        ).read_text(encoding='utf-8')
+    except OSError as exc:
+        raise SetupError(
+            f'Could not read bundled .mcp.json ownership template: {exc}'
+        ) from exc
+    patches = _parse_patch_template(raw, allow_unrendered=True)
+    declarations = [
+        patch for patch in patches
+        if isinstance(patch, dict)
+        and patch.get('op') == 'upsert-by-key'
+        and isinstance(patch.get('path'), str)
+        and isinstance(patch.get('sentinel'), str)
+    ]
+    if not declarations:
+        raise SetupError(
+            'Bundled .mcp.json template declares no owned key patches.'
+        )
+    return declarations
+
+
+def _parse_patch_template(
+    template: str,
+    *,
+    allow_unrendered: bool = False,
+) -> list[dict[str, Any]]:
+    """Parse and validate one JSON patch template through the shared path."""
+    source = (
+        re.sub(r'\{\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\}', 'null', template)
+        if allow_unrendered
+        else template
+    )
+    try:
+        patch_doc = json.loads(source)
+    except json.JSONDecodeError as exc:
+        raise SetupError(f'Patch template is not valid JSON: {exc.msg}') from exc
+    if not isinstance(patch_doc, dict):
+        raise SetupError('Patch template must be a JSON object at root.')
+    patches = patch_doc.get('patches')
+    if not isinstance(patches, list):
+        raise SetupError('Patch template is missing a top-level `patches` array.')
+    return patches
 
 
 def _canonical_json(data: Any, *, indent: int | None = None) -> str:

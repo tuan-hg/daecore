@@ -16,7 +16,6 @@ from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.sentinel.marker import parse_marker
 
 from .types import (
-    DetectionResult,
     MergeAction,
     MergePlan,
     SetupError,
@@ -44,30 +43,6 @@ class MdcEngine:
     """Cursor `.mdc` engine — owns the whole file when the sentinel field is present."""
 
     name = 'cursor-mdc'
-
-    def detect(self, path: Path) -> DetectionResult:
-        if not path.exists():
-            return DetectionResult(present=False)
-        text = normalise_newlines(path.read_text(encoding='utf-8'))
-        frontmatter = _extract_frontmatter(text)
-        if not frontmatter or OWNED_FIELD not in frontmatter:
-            # File exists but is not owned by Daecore — refuse to take over.
-            return DetectionResult(
-                present=True,
-                notes=(
-                    f'{path.name} exists without `{OWNED_FIELD}` frontmatter field; '
-                    'leaving untouched.',
-                ),
-            )
-        marker_match = TEMPLATE_MARKER_RE.search(text)
-        marker = parse_marker(marker_match.group('body')) if marker_match else None
-        installed_hash = compute_content_hash(_canonical_body(text))
-        return DetectionResult(
-            present=True,
-            installed_version=marker.version if marker else frontmatter.get(VERSION_FIELD),
-            installed_hash=installed_hash,
-            template_hash_recorded=marker.template_hash if marker else None,
-        )
 
     def plan(
         self,

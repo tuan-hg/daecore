@@ -204,11 +204,26 @@ def _align_hosts_locked(
 
 def default_host_config_paths(project_root: Path) -> list[Path]:
     home = Path.home()
-    return [
+    candidates = [
         project_root / ".mcp.json",
         project_root / ".codex" / "config.toml",
         home / ".codex" / "config.toml",
     ]
+    # Deduplicate on resolved identity: with project_root == home (running
+    # from the home directory) the project and user Codex configs are the
+    # same file, and counting it twice inflates checked/drifted and applies
+    # twice.
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            key = str(candidate.resolve())
+        except OSError:
+            key = str(candidate)
+        if key not in seen:
+            seen.add(key)
+            unique.append(candidate)
+    return unique
 
 
 def _canonical_mcp_invocation() -> tuple[str, list[str]]:
@@ -379,7 +394,40 @@ def _align_mcp_json(
         return HostConfigResult(str(path), True, False, False, "no daecore MCP entry")
     old_command = str(entry.get("command") or "")
     old_args = list(entry.get("args") or [])
-    content_hash_stale = _json_content_hash_stale(data)
+    current_content_hash = None
+    patches = None
+    setup_hash_basis = None
+    setup_hash_basis_key = None
+    hash_is_comparable = False
+    if '_daecore_setup_content_hash' in data:
+        try:
+            from daecore.setup.merge.json_patch import (
+                SETUP_HASH_BASIS,
+                SETUP_HASH_BASIS_KEY,
+                mcp_json_patches,
+                recorded_content_hash,
+            )
+
+            patches = mcp_json_patches()
+            current_content_hash = recorded_content_hash(data, patches)
+            setup_hash_basis = SETUP_HASH_BASIS
+            setup_hash_basis_key = SETUP_HASH_BASIS_KEY
+            hash_is_comparable = (
+                data.get(SETUP_HASH_BASIS_KEY) == SETUP_HASH_BASIS
+            )
+        except Exception as exc:  # noqa: BLE001 - broken package must be visible
+            return HostConfigResult(
+                str(path),
+                True,
+                True,
+                False,
+                f'ownership contract unavailable: {type(exc).__name__}: {exc}',
+            )
+    content_hash_stale = (
+        current_content_hash is not None
+        and hash_is_comparable
+        and data['_daecore_setup_content_hash'] != current_content_hash
+    )
     drift = (
         old_command != canonical_command
         or old_args != canonical_args
@@ -390,7 +438,22 @@ def _align_mcp_json(
     if apply:
         entry["command"] = canonical_command
         entry["args"] = canonical_args
-        _restamp_json_content_hash(data)
+        if (
+            patches is not None
+            and setup_hash_basis_key is not None
+            and hash_is_comparable
+        ):
+            # Recompute AFTER the transport mutation. Stamping the pre-rewrite
+            # projection makes the file disagree with itself and forces a
+            # second alignment pass.
+            refreshed_content_hash = recorded_content_hash(data, patches)
+            if refreshed_content_hash is None:
+                return HostConfigResult(
+                    str(path), True, True, False,
+                    'owned MCP entry could not be projected for restamping',
+                )
+            data['_daecore_setup_content_hash'] = refreshed_content_hash
+            data[setup_hash_basis_key] = setup_hash_basis
         path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return HostConfigResult(
         str(path),
@@ -415,40 +478,6 @@ def _mcp_json_entry(data: dict[str, Any]) -> dict[str, Any] | None:
     if isinstance(servers, dict) and isinstance(servers.get("daecore"), dict):
         return servers["daecore"]
     return None
-
-
-def _restamp_json_content_hash(data: dict[str, Any]) -> bool:
-    if "_daecore_setup_content_hash" not in data:
-        return False
-    try:
-        from daecore.sentinel.hashing import compute_content_hash
-        from daecore.setup.merge.json_patch import _canonical_json, _collect_owned_payload
-    except Exception:  # noqa: BLE001
-        return False
-    owned = _collect_owned_payload(data)
-    if owned:
-        current = compute_content_hash(_canonical_json(owned))
-        if data["_daecore_setup_content_hash"] != current:
-            data["_daecore_setup_content_hash"] = current
-            return True
-    return False
-
-
-def _json_content_hash_stale(data: dict[str, Any]) -> bool:
-    """Check a managed JSON host preimage without mutating the plan."""
-    if "_daecore_setup_content_hash" not in data:
-        return False
-    try:
-        from daecore.sentinel.hashing import compute_content_hash
-        from daecore.setup.merge.json_patch import _canonical_json, _collect_owned_payload
-    except Exception:  # noqa: BLE001
-        return False
-    owned = _collect_owned_payload(data)
-    return bool(
-        owned
-        and data["_daecore_setup_content_hash"]
-        != compute_content_hash(_canonical_json(owned))
-    )
 
 
 def _align_codex_toml(

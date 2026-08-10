@@ -112,29 +112,60 @@ def _check_mcp_json_template_hash(project_root: Path) -> DoctorFinding:
             'Run `daecore setup --refresh-templates` to refresh the daecore env block.',
         )
 
-    # Template hash matches. Now check whether the daecore-owned section
-    # has been hand-edited since install (content hash drift).
-    recorded_content_hash = data.get('_daecore_setup_content_hash')
-    if recorded_content_hash is not None:
-        try:
-            from daecore.setup.merge.json_patch import (
-                _canonical_json,
-                _collect_owned_payload,
-            )
-            owned = _collect_owned_payload(data)
-            current_content_hash = compute_content_hash(_canonical_json(owned)) if owned else None
-        except Exception:  # noqa: BLE001
-            current_content_hash = None
+    # Template hash matches. Only a stamp written under the current basis is
+    # comparable. Older installs are migration metadata, not evidence that
+    # the operator edited the owned section.
+    stamped_content_hash = data.get('_daecore_setup_content_hash')
+    if stamped_content_hash is None:
+        return DoctorFinding(
+            'mcp-json-template-hash', 'OK',
+            f'.mcp.json matches current daecore setup template '
+            f'(hash={recorded_template_hash})',
+        )
+    try:
+        from daecore.setup.merge.json_patch import (
+            SETUP_HASH_BASIS,
+            SETUP_HASH_BASIS_KEY,
+            mcp_json_patches,
+            recorded_content_hash,
+        )
+    except Exception as exc:  # noqa: BLE001 - a broken install must be visible
+        return DoctorFinding(
+            'mcp-json-template-hash', 'WARN',
+            f'.mcp.json ownership contract is unavailable '
+            f'({type(exc).__name__}: {exc}). Reinstall Daecore, then run '
+            '`daecore setup --refresh-templates`.',
+        )
+    if data.get(SETUP_HASH_BASIS_KEY) != SETUP_HASH_BASIS:
+        return DoctorFinding(
+            'mcp-json-template-hash', 'OK',
+            '.mcp.json carries legacy ownership metadata; no content edit '
+            'comparison was made. The next setup refresh will migrate it.',
+        )
 
-        if current_content_hash is not None and recorded_content_hash != current_content_hash:
-            return DoctorFinding(
-                'mcp-json-template-hash', 'WARN',
-                '.mcp.json daecore-owned section has been hand-edited since install '
-                '(content hash drift). Run `daecore setup --check` to review the diff, '
-                'then `--refresh-templates` to reset to the template or '
-                '`--refresh-templates --force` to '
-                're-stamp the hash while keeping your edits.',
-            )
+    # Check whether the daecore-owned section has been hand-edited since
+    # install (content hash drift).
+    try:
+        current_content_hash = recorded_content_hash(
+            data, mcp_json_patches(),
+        )
+    except Exception as exc:  # noqa: BLE001 - never fail open on ownership
+        return DoctorFinding(
+            'mcp-json-template-hash', 'WARN',
+            f'.mcp.json ownership contract could not be evaluated '
+            f'({type(exc).__name__}: {exc}). Reinstall Daecore, then run '
+            '`daecore setup --refresh-templates`.',
+        )
+
+    if current_content_hash is not None and stamped_content_hash != current_content_hash:
+        return DoctorFinding(
+            'mcp-json-template-hash', 'WARN',
+            '.mcp.json daecore-owned section has been hand-edited since install '
+            '(content hash drift). Run `daecore setup --check` to review the diff, '
+            'then `--refresh-templates` to reset to the template or '
+            '`--refresh-templates --force` to '
+            're-stamp the hash while keeping your edits.',
+        )
 
     return DoctorFinding(
         'mcp-json-template-hash', 'OK',

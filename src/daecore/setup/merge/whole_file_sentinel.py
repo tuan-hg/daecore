@@ -40,7 +40,6 @@ from daecore.sentinel.ownership import parse_ownership_line
 from daecore.sentinel.types import SentinelKey
 
 from .types import (
-    DetectionResult,
     MergeAction,
     MergePlan,
     SetupError,
@@ -90,26 +89,6 @@ class WholeFileSentinelEngine:
         # canonical-body hashing stays stable across re-stamps.
         self._marker_line_re = re.compile(
             rf'\n?[ \t]*{escaped}[ \t]*daecore-setup-template:[^\n]*\n?',
-        )
-
-    def detect(self, path: Path) -> DetectionResult:
-        if not path.exists():
-            return DetectionResult(present=False)
-        text = normalise_newlines(path.read_text(encoding='utf-8'))
-        if parse_ownership_line(text, comment_prefix=self._prefix) is None:
-            return DetectionResult(
-                present=True,
-                notes=(
-                    f'{path.name} exists without `_daecore_owned` sentinel — leaving untouched.',
-                ),
-            )
-        marker_match = self._marker_re.search(text)
-        marker = parse_marker(marker_match.group('body')) if marker_match else None
-        return DetectionResult(
-            present=True,
-            installed_version=marker.version if marker else None,
-            installed_hash=compute_content_hash(self._canonical_body(text)),
-            template_hash_recorded=marker.template_hash if marker else None,
         )
 
     def plan(
@@ -178,6 +157,28 @@ class WholeFileSentinelEngine:
             and marker.matches_template(template_hash)
             and marker.installed_hash == current_body_hash
         ):
+            # Same template AND an unedited body still is not "current": the
+            # RENDER can have moved under it. A runtime promotion changes the
+            # interpreter and script paths baked into these files, and neither
+            # the template hash nor the body hash notices, so the installed
+            # copy kept pointing at the old runtime and no re-run could fix
+            # it. The JSON and TOML engines already refresh on this; the
+            # whole-file engine was the one that did not.
+            # `body_hash` IS this render's canonical body hash — the same
+            # value the marker would carry after a refresh — so comparing it
+            # here cannot disagree with what a subsequent plan reads back.
+            if body_hash != current_body_hash:
+                return MergePlan(
+                    action=MergeAction.STALE_REFRESH,
+                    target_path=Path('<unbound>'),
+                    payload=rendered,
+                    diff_preview=_unified_diff(existing_text, rendered),
+                    rationale=(
+                        'Installed render carries stale environment facts '
+                        '(runtime or interpreter paths changed); refreshing '
+                        'the file.'
+                    ),
+                )
             return MergePlan(
                 action=MergeAction.NOOP,
                 target_path=Path('<unbound>'),

@@ -73,6 +73,21 @@ Notable changes to Daecore are recorded here. The format follows
   removed. Running setup from the user home no longer mistakes user-scope host
   files for project-scope copies.
 
+- **Fixed: host-configuration ownership survives host rewrites
+  (2026-08-10).** Some hosts re-serialize their JSON configuration and remove
+  Daecore's in-band ownership markers. Setup, host alignment, Doctor, and
+  uninstall now use the same template-anchored identity and content-hash
+  derivation, so marker removal alone starts no rewrite loop and a real edit
+  remains protected. Hash basis 2 distinguishes this projection from older
+  stamps. Matching legacy content refreshes as metadata; divergent content
+  requires review without being labelled an operator edit. Alignment stamps
+  the document after rewriting it, explicit
+  null hook arrays and markerless duplicates converge in one pass, and a
+  missing ownership template fails visibly. Uninstall removes markerless hooks
+  only when their event, command, and owned script path match, preserves
+  foreign peers, and a full uninstall run from the user home omits the
+  impossible duplicate project half instead of crashing.
+
 - **Added: per-workspace disable and enable (2026-08-07).** `daecore disable
   <workspace>` marks one registered workspace unavailable in the registry:
   recall selection, watcher routing, `refresh --all`, the install/update
