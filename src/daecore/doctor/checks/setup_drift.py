@@ -410,7 +410,7 @@ def _check_bi_temporal_skew(config) -> DoctorFinding:
             'no memory store on disk -- nothing to check',
         )
     try:
-        from daecore.memory import MemoryStore
+        from daecore.memory.store import MemoryStore
         store = MemoryStore(config)
     except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
         return DoctorFinding(

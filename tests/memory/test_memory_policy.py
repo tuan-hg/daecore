@@ -5,9 +5,10 @@ import types
 
 import pytest
 
-from daecore.memory import MemoryEventType, MemoryStore, MemoryTier, search_memory
+from daecore.memory import MemoryEventType, MemoryTier, search_memory
 from daecore.memory.coordinates import Attention, Origin
 from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS, tier_for_content_types
+from daecore.memory.store import MemoryStore
 
 
 def _stamped(store: MemoryStore, content: str, content_types: list[str], **kwargs):

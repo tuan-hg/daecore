@@ -1,11 +1,15 @@
 """Standalone top-level verb wiring, in top-level registration-order segments."""
 from __future__ import annotations
 
-from daecore.cli.parser.visibility import _help_for, _unstable_json_help
+from daecore.cli.parser.visibility import (
+    _dev_flag_help,
+    _help_for,
+    _unstable_json_help,
+)
 
 
 def _wire_workspace_verbs(sub):
-    """Indexing & workspace intake: refresh, absorb, discover, use."""
+    """Indexing & workspace intake: refresh, absorb, use."""
     refresh_p = sub.add_parser(
         'refresh',
         help='Re-index source files',
@@ -41,7 +45,7 @@ def _wire_workspace_verbs(sub):
         ),
     )
     refresh_p.add_argument(
-        '--all', '--global', '--rebuild-global',
+        '--all', '--global',
         dest='rebuild_global',
         action='store_true',
         help=(
@@ -64,20 +68,6 @@ def _wire_workspace_verbs(sub):
         '--yes',
         action='store_true',
         help='Approve the displayed registration-and-index plan without prompting',
-    )
-    discover_p = sub.add_parser(
-        'discover',
-        help='Preview what a workspace would admit, without registering or indexing',
-    )
-    discover_p.add_argument(
-        'path',
-        nargs='?',
-        help='Workspace root to preview (default: the current directory)',
-    )
-    discover_p.add_argument(
-        '--json',
-        action='store_true',
-        help='Emit a machine-readable admission report',
     )
     use_p = sub.add_parser(
         'use',
@@ -177,15 +167,9 @@ def _wire_lifecycle_verbs(sub):
 def _wire_versioning_verbs(sub):
     """Versioning, update, daemon restart & diagnostics: version, update,
     restart, enable, status, doctor."""
-    version_p = sub.add_parser(
+    sub.add_parser(
         'version',
-        help='Print the installed version and recent update history',
-    )
-    version_p.add_argument(
-        '--limit',
-        type=int,
-        default=5,
-        help='Maximum update entries to show (default: 5).',
+        help='Print the installed version',
     )
 
     update_p = sub.add_parser(
@@ -407,7 +391,7 @@ def _wire_daemon_verbs(sub):
     console_p.add_argument(
         '--demo',
         action='store_true',
-        help=(
+        help=_dev_flag_help(
             'Seed a screenshot-grade queries.jsonl with 30 entries '
             'spread over 7d (deterministic; index required). '
             'For animation GIFs run live recalls instead.'
@@ -417,7 +401,7 @@ def _wire_daemon_verbs(sub):
     console_p.add_argument(
         '--dev',
         action='store_true',
-        help=(
+        help=_dev_flag_help(
             'Spawn the Vite frontend dev server (HMR) alongside the '
             'backend; both processes share lifetime — Ctrl+C kills the '
             'whole tree. Requires pnpm + a checkout of ui/console/. '

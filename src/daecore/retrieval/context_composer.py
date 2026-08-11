@@ -6,11 +6,11 @@ from datetime import datetime
 from html import escape
 from typing import Any
 
-from daecore.memory import MemoryStore
 from daecore.memory.coordinates import governance, standing
 from daecore.memory.correction import annotation_summary, correction_summary
 from daecore.memory.policy import is_scanner_flagged, memory_context_filter_reason
 from daecore.memory.search import MemorySearchHit, score_memory, search_memory
+from daecore.memory.store import MemoryStore
 
 CONTEXT_SCHEMA_VERSION = 2
 

@@ -5,14 +5,9 @@ import threading
 import time
 
 
-def _load_heartbeat():
-    import daecore.cli as cli
-    return cli._start_heartbeat
-
-
 def test_heartbeat_advances(tmp_path):
     """Heartbeat must update last_seen file at least once within cadence window."""
-    from daecore.cli import _start_heartbeat
+    from daecore.cli.daemon_commands.serve import _start_heartbeat
 
     last_seen = tmp_path / "daemon.last_seen"
     stop = threading.Event()
@@ -44,7 +39,7 @@ def test_heartbeat_advances(tmp_path):
 
 def test_heartbeat_stale_at_startup(tmp_path):
     """Heartbeat must overwrite (not append to) a stale last_seen file."""
-    from daecore.cli import _start_heartbeat
+    from daecore.cli.daemon_commands.serve import _start_heartbeat
 
     last_seen = tmp_path / "daemon.last_seen"
     stale_ts = time.time() - 300  # 5 minutes ago

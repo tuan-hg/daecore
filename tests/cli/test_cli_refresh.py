@@ -170,9 +170,8 @@ def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkey
     out = capsys.readouterr().out
     assert "15,548 more chunks than the served corpus" in out
     assert "scripts/kaggle/classifier-refit/dataset/train.jsonl (7,868)" in out
-    # A >25% jump names the actual review command instead of a bare
-    # "review admission" instruction with no verb to run.
-    assert "daecore discover" in out
+    assert "review the largest prepared sources below" in out
+    assert "press Ctrl-C now if they are unexpected" in out
 
 
 def test_refresh_cold_preflight_never_promises_reuse(monkeypatch, capsys):
@@ -396,7 +395,7 @@ def test_refresh_proceeds_to_global_when_registered(monkeypatch, tmp_path):
 def test_refresh_rebuild_global_bypasses_cwd_gate_when_registry_nonempty(
     monkeypatch, tmp_path
 ):
-    # `--rebuild-global` (set by update/import/install, which mean "rebuild the
+    # The `--all` path (also set by update/import/install, which mean "rebuild the
     # index" not "intake cwd") skips the per-workspace CWD gate even in an
     # unregistered cwd — but only when the registry is non-empty (there is
     # something to rebuild). A populated registry makes is_global True, so the
@@ -740,7 +739,7 @@ def test_refresh_reembed_only_bypasses_cwd_gate_when_registry_nonempty(
     monkeypatch, tmp_path
 ):
     # `--reembed-only` (embedder swap) re-vectors EXISTING rows in the resolved
-    # global index and intakes nothing, so -- like `--rebuild-global` -- it skips
+    # global index and intakes nothing, so -- like `--all` -- it skips
     # the per-workspace CWD gate and needs only a non-empty registry. It must run
     # from ~ or any unregistered cwd (the natural place for an index-maintenance
     # op such as migrating to a new embedder).
@@ -782,7 +781,7 @@ def test_refresh_reembed_only_bypasses_cwd_gate_when_registry_nonempty(
 def test_refresh_rebuild_global_refuses_when_registry_empty(
     monkeypatch, tmp_path, capsys
 ):
-    # `--rebuild-global` skips the per-workspace CWD gate but NOT the empty
+    # `--all` skips the per-workspace CWD gate but NOT the empty
     # registry check: with nothing absorbed, there is no index to rebuild, so
     # even the maintenance rebuild path refuses + hints (matches the bare path).
     repo = tmp_path / "fresh-repo"

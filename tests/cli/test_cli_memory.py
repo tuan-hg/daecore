@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import sys
 import types
 from pathlib import Path
@@ -19,12 +20,20 @@ def _stub_deps() -> None:
 
 _stub_deps()
 from daecore import cli  # noqa: E402
-from daecore.cli.parser import build_parser  # noqa: E402
+from daecore.cli.parser import _build_command_handlers, build_parser  # noqa: E402
+from daecore.cli.parser.handlers import LazyHandler  # noqa: E402
 from daecore.memory.schema import MemoryTier  # noqa: E402
 
 # Direct handler invocations reach guarded store writers without the parser's
 # admission step; run the module under the registered internal coordinator.
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def _selected_handler(args) -> LazyHandler:
+    for name, value in vars(args).items():
+        if name.endswith('_func') and isinstance(value, LazyHandler):
+            return value
+    return _build_command_handlers()[args.cmd]
 
 
 @pytest.mark.parametrize('argv', [
@@ -139,11 +148,6 @@ def test_delegated_subcommand_config_overrides_global_config(
             ['daecore', 'memory', 'decay', '--apply'],
             'cmd_memory_decay',
             {'memory_cmd': 'decay', 'apply': True},
-        ),
-        (
-            ['daecore', 'memory', 'compact'],
-            'cmd_memory_compact',
-            {'memory_cmd': 'compact', 'apply': False},
         ),
         (
             ['daecore', 'memory', 'sync-native', '--confirm-detected', '--format', 'json'],
@@ -301,7 +305,11 @@ def test_cli_commands_dispatch_to_expected_handler(
         seen.append(args)
         return 0
 
-    monkeypatch.setattr(cli, handler_name, _handler)
+    parsed = build_parser().parse_args(argv[1:])
+    selected = _selected_handler(parsed)
+    assert selected.name == handler_name
+    owner = importlib.import_module(f'daecore.cli.{selected.module}')
+    monkeypatch.setattr(owner, handler_name, _handler)
     monkeypatch.setattr(sys, 'argv', argv)
 
     with pytest.raises(SystemExit) as exc:
@@ -316,26 +324,18 @@ def test_cli_commands_dispatch_to_expected_handler(
 
 # --- memory map ---------------------------------------------------------
 #
-# `cmd_memory_map` is bound in parser.py via a direct import from
-# daecore.cli.memory_commands, NOT via `_cli.cmd_memory_map` like every
-# sibling memory verb (daecore/cli/__init__.py's explicit cmd_memory_*
-# import list is out of scope for this change), so it cannot join the
-# `test_cli_commands_dispatch_to_expected_handler` table above: that table
-# dispatches through `cli.main()` and monkeypatches the handler as an
-# attribute of the `daecore.cli` package, which `cmd_memory_map` is not.
-# These tests check the same wiring directly against the parsed Namespace.
+# These tests check the deferred target without importing its command owner.
 
 
 def test_memory_map_wires_handler_and_parses_flags() -> None:
-    from daecore.cli.memory_commands import cmd_memory_map
-
     ns = build_parser().parse_args([
         'memory', 'map', '--type', 'trap', '--tier', 'long',
         '--attention', 'established', '--workspace', 'daecore',
         '--flagged', '--limit', '5', '--all', '--json',
     ])
 
-    assert ns.memory_func is cmd_memory_map
+    assert ns.memory_func.module == 'memory_commands.inventory'
+    assert ns.memory_func.name == 'cmd_memory_map'
     assert ns.memory_cmd == 'map'
     assert ns.type == 'trap'
     assert ns.tier == 'long'
@@ -348,11 +348,10 @@ def test_memory_map_wires_handler_and_parses_flags() -> None:
 
 
 def test_memory_map_defaults_have_no_filters_and_json_off() -> None:
-    from daecore.cli.memory_commands import cmd_memory_map
-
     ns = build_parser().parse_args(['memory', 'map'])
 
-    assert ns.memory_func is cmd_memory_map
+    assert ns.memory_func.module == 'memory_commands.inventory'
+    assert ns.memory_func.name == 'cmd_memory_map'
     assert ns.memory_cmd == 'map'
     for attr in ('type', 'tier', 'attention', 'workspace'):
         assert getattr(ns, attr) is None
@@ -377,8 +376,9 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
 
     from daecore.cli.common import _load_config
     from daecore.cli.memory_commands import cmd_memory_map
-    from daecore.memory import MemoryStore, MemoryTier
+    from daecore.memory import MemoryTier
     from daecore.memory.schema import MemoryRecord
+    from daecore.memory.store import MemoryStore
 
     cfg = tmp_path / 'daecore.toml'
     cfg.write_text(
@@ -429,30 +429,24 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
 
 # --- memory clear-flag --------------------------------------------------
 #
-# `cmd_memory_clear_flag` is bound in parser.py the same way as `cmd_memory_map`
-# (a direct import from daecore.cli.memory_commands, not `_cli.cmd_memory_*`),
-# so it cannot join the dispatch table above either. These tests check the
-# wiring directly against the parsed Namespace and exercise the real handler
-# against a real store, mirroring the `memory map` section above.
+# The parsed namespace carries the exact deferred owner and function.
 
 
 def test_memory_clear_flag_wires_handler_and_parses_flags() -> None:
-    from daecore.cli.memory_commands import cmd_memory_clear_flag
-
     ns = build_parser().parse_args(['memory', 'clear-flag', 'mem_123', '--json'])
 
-    assert ns.memory_func is cmd_memory_clear_flag
+    assert ns.memory_func.module == 'memory_commands.verbs'
+    assert ns.memory_func.name == 'cmd_memory_clear_flag'
     assert ns.memory_cmd == 'clear-flag'
     assert ns.memory_id == 'mem_123'
     assert ns.json is True
 
 
 def test_memory_clear_flag_defaults_json_off() -> None:
-    from daecore.cli.memory_commands import cmd_memory_clear_flag
-
     ns = build_parser().parse_args(['memory', 'clear-flag', 'mem_123'])
 
-    assert ns.memory_func is cmd_memory_clear_flag
+    assert ns.memory_func.module == 'memory_commands.verbs'
+    assert ns.memory_func.name == 'cmd_memory_clear_flag'
     assert ns.memory_cmd == 'clear-flag'
     assert ns.memory_id == 'mem_123'
     assert ns.json is False
@@ -464,7 +458,7 @@ def test_memory_clear_flag_requires_memory_id() -> None:
 
 
 def _clear_flag_store(tmp_path: Path):
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
 
     return MemoryStore(
         types.SimpleNamespace(repo_root=tmp_path, memory_root=tmp_path / 'memory')
@@ -628,7 +622,7 @@ def test_cmd_memory_clear_flag_restores_direct_read_visibility(
     import daecore.server as server
     from daecore.cli import exit_codes
     from daecore.cli import memory_commands as memory
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
     from daecore.server.search import _recent_memory_items
 
     # The memory store is installation-global, not config/project-routed. Pin

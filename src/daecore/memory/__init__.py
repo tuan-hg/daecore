@@ -1,10 +1,14 @@
 """Three-layer adaptive memory lifecycle for Daecore.
 
-Deliberately does NOT import ``daecore.eval`` — eval's golden-set harness
-imports memory's submodules back, so an eager re-export here creates a
-cross-package import cycle (latent partially-initialized ImportError) and
-charges eval's import cost to every consumer of the core package. Eval-harness
-entry points live at ``daecore.eval.memory``; import them from there.
+Store classes deliberately live at ``daecore.memory.store``. Keeping them
+out of this package facade lets lightweight modules such as
+``daecore.memory.forget`` load without importing SQLCipher, sqlite-vec, or
+NumPy.
+
+This package also does not import ``daecore.eval``: doing so creates a
+cross-package cycle that can expose partially initialized modules. Evaluation
+entry points live under ``daecore.eval`` and in the repository's ``eval/``
+tooling.
 """
 from __future__ import annotations
 
@@ -21,7 +25,6 @@ from daecore.memory.schema import (
     MemoryTier,
 )
 from daecore.memory.search import MemorySearchHit, search_memory
-from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout, MemoryStoreWriteError
 from daecore.memory.synthesis import synthesize_coactivations
 from daecore.memory.training import build_training_dataset, build_training_examples
 
@@ -33,9 +36,6 @@ __all__ = [
     'MemoryEventType',
     'MemoryRecord',
     'MemorySearchHit',
-    'MemoryStore',
-    'MemoryStoreLockTimeout',
-    'MemoryStoreWriteError',
     'MemoryTier',
     'Origin',
     'apply_decay',

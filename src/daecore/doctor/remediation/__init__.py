@@ -221,8 +221,8 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'admission-prototypes': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Run `daecore refresh` (or `daecore discover`) on a workspace '
-                    'using the discovery cascade to warm the prototype-vector cache; '
+        description='Run `daecore refresh` on a registered workspace to warm the '
+                    'prototype-vector cache through the discovery cascade; '
                     'if the in-wheel prototype set itself fails to load or reports '
                     'an empty class, reinstall daecore.',
     ),

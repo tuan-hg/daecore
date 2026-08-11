@@ -30,8 +30,8 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.memory import MemoryStore  # noqa: E402
 from daecore.memory.coordinates import Attention  # noqa: E402
+from daecore.memory.store import MemoryStore  # noqa: E402
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 

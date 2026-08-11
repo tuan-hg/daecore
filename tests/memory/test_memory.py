@@ -11,12 +11,11 @@ import pytest
 from daecore.memory import (
     Attention,
     MemoryEventType,
-    MemoryStore,
-    MemoryStoreLockTimeout,
     MemoryTier,
     apply_decay,
 )
 from daecore.memory.schema import memory_id
+from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout
 
 
 @contextmanager

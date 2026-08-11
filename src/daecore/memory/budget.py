@@ -16,15 +16,14 @@ DEFAULT_WORKING_CAPS = {
 }
 
 def memory_budget_report(
-    store,
+    records,
+    edges,
     *,
     working_caps: dict[MemoryTier, int] | None = None,
     now=None,
     dormancy_candidate_limit: int = 10,
 ) -> dict[str, Any]:
     working_caps = working_caps or DEFAULT_WORKING_CAPS
-    records = store.list_records(include_inactive=True)
-    edges = store.list_edges()
     total_bytes = 0
     tiers: dict[str, dict[str, Any]] = {}
     candidates: list[dict[str, Any]] = []
@@ -111,7 +110,8 @@ def memory_compaction_plan(
 ) -> dict[str, Any]:
     now = now or utc_now()
     budget = memory_budget_report(
-        store,
+        store.list_records(include_inactive=True),
+        store.list_edges(),
         working_caps=working_caps,
         now=now,
         dormancy_candidate_limit=dormancy_candidate_limit,

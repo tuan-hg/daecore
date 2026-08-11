@@ -49,10 +49,8 @@ BASELINE_COMPONENTS = (
         'daecore.cli.daemon_commands.lifecycle',
         'daecore.cli.daemon_commands.serve',
         'daecore.cli.daemon_commands.status',
-        'daecore.cli.discover_commands',
         'daecore.cli.event_commands',
         'daecore.cli.forget_commands',
-        'daecore.cli.info_commands',
         'daecore.cli.inspect_commands',
         'daecore.cli.maintenance_commands',
         'daecore.cli.memory_commands',
@@ -61,7 +59,6 @@ BASELINE_COMPONENTS = (
         # daecore.cli (data/exit_codes/machine/common; golden also imports
         # retrieval_commands for _query_variant_pairs).
         'daecore.cli.memory_commands.common',
-        'daecore.cli.memory_commands.golden',
         'daecore.cli.memory_commands.inventory',
         'daecore.cli.memory_commands.reclassify',
         'daecore.cli.memory_commands.verbs',

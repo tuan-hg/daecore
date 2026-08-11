@@ -142,7 +142,7 @@ class RecallMemoryTests(unittest.TestCase):
         # tool runs without touching the real memory SQL store.
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=fake_context), \
-             patch('daecore.memory.MemoryStore', autospec=True) as fake_store:
+             patch('daecore.memory.store.MemoryStore', autospec=True) as fake_store:
             fake_store.return_value = types.SimpleNamespace(
                 backend=_InertStoreBackend(),
             )
@@ -168,7 +168,7 @@ class RecallMemoryTests(unittest.TestCase):
                          'filtered_reasons': {}}
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_context), \
-             patch('daecore.memory.MemoryStore', autospec=True):
+             patch('daecore.memory.store.MemoryStore', autospec=True):
             body = server.recall_memory('topic with no memory')
         # Zero-result body must point the agent at canonical fallbacks
         # instead of leaving them stranded — and only at tools that exist
@@ -198,7 +198,7 @@ class RecallMemoryTests(unittest.TestCase):
             def list_records(self, *, include_inactive=False):
                 return [pending]
 
-        with patch('daecore.memory.MemoryStore', return_value=FakeStore()), \
+        with patch('daecore.memory.store.MemoryStore', return_value=FakeStore()), \
              patch.object(server, '_get_searcher', side_effect=RuntimeError('no index')), \
              patch.object(server, '_embed', side_effect=RuntimeError('no model')):
             body = server.recall_memory('topic10')
@@ -241,7 +241,7 @@ class RecallMemoryTests(unittest.TestCase):
                  }), \
                  patch('daecore.retrieval.context_composer.retrieve_memory_context',
                        return_value=fake_context), \
-                 patch('daecore.memory.MemoryStore', autospec=True):
+                 patch('daecore.memory.store.MemoryStore', autospec=True):
                 server.recall_memory('rank disposition probe')
             lines = [
                 json.loads(line)
@@ -294,7 +294,7 @@ class RecallMemoryTests(unittest.TestCase):
                  }), \
                  patch('daecore.retrieval.context_composer.retrieve_memory_context',
                        return_value=fake_context), \
-                 patch('daecore.memory.MemoryStore', autospec=True), \
+                 patch('daecore.memory.store.MemoryStore', autospec=True), \
                  patch.object(server, '_get_searcher', return_value=object()), \
                  patch.object(
                      server, '_embed',
@@ -330,7 +330,7 @@ class RecallMemoryTests(unittest.TestCase):
 
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_context), \
-             patch('daecore.memory.MemoryStore', return_value=FakeStore()), \
+             patch('daecore.memory.store.MemoryStore', return_value=FakeStore()), \
              patch('daecore.memory.search.search_memory', return_value=[]), \
              patch.object(server, '_get_searcher', side_effect=RuntimeError('no index')), \
              patch.object(server, '_embed', side_effect=RuntimeError('no model')):
@@ -370,7 +370,7 @@ class RecallMemoryTests(unittest.TestCase):
             def list_records(self, *, include_inactive=False):
                 return [flagged, clean]
 
-        with patch('daecore.memory.MemoryStore', return_value=FakeStore()), \
+        with patch('daecore.memory.store.MemoryStore', return_value=FakeStore()), \
              patch.object(server, '_get_searcher', side_effect=RuntimeError('no index')), \
              patch.object(server, '_embed', side_effect=RuntimeError('no model')):
             body = server.recall_memory('topic11')
@@ -389,7 +389,7 @@ class RecallMemoryTests(unittest.TestCase):
 
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_context) as fake_retrieve, \
-              patch('daecore.memory.MemoryStore', autospec=True), \
+              patch('daecore.memory.store.MemoryStore', autospec=True), \
               patch.object(server, '_resolve_active_workspace') as resolve_workspace:
             server.recall_memory('q')
 
@@ -405,7 +405,7 @@ class RecallMemoryTests(unittest.TestCase):
         empty = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty), \
-             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch('daecore.memory.store.MemoryStore', autospec=True), \
              patch.object(server.query_log, 'append_recall') as fake_log:
             server.recall_memory('q', max_results=7)
         fake_log.assert_called_once()
@@ -420,7 +420,7 @@ class RecallMemoryTests(unittest.TestCase):
         empty = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty) as fake_retrieve, \
-             patch('daecore.memory.MemoryStore', autospec=True):
+             patch('daecore.memory.store.MemoryStore', autospec=True):
             # Non-int (e.g. None) clamps to the per-tool default.
             server.recall_memory('q', max_results=None)
             self.assertEqual(fake_retrieve.call_args.kwargs['limit'], 20)
@@ -475,7 +475,7 @@ class BriefBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
-             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch('daecore.memory.store.MemoryStore', autospec=True), \
              patch('daecore.memory.as_of.apply_as_of',
                    return_value=([], 0, 0, 0)) as fake_apply, \
              patch('daecore.memory.as_of.resolve_history',
@@ -495,7 +495,7 @@ class BriefBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
-             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch('daecore.memory.store.MemoryStore', autospec=True), \
              patch('daecore.memory.as_of.apply_as_of',
                    return_value=([], 0, 0, 0)) as fake_apply, \
              patch('daecore.memory.as_of.resolve_history',
@@ -541,7 +541,7 @@ class BriefBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
-             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch('daecore.memory.store.MemoryStore', autospec=True), \
              patch('daecore.memory.as_of.apply_as_of', return_value=([], 1, 0, 0)), \
              patch('daecore.memory.as_of.resolve_history', return_value=([], 0, 2, 0)):
             body = server.brief('q', as_of='2020-01-01', format='json')
@@ -561,7 +561,7 @@ class BriefBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
-             patch('daecore.memory.MemoryStore', autospec=True):
+             patch('daecore.memory.store.MemoryStore', autospec=True):
             body = server.brief('q', format='json')
 
         payload = json.loads(body)
@@ -595,7 +595,7 @@ class BriefBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=memory), \
-             patch('daecore.memory.MemoryStore', autospec=True):
+             patch('daecore.memory.store.MemoryStore', autospec=True):
             body = server.brief('q')
 
         # Both banner-enabled and banner-suppressed forms carry the same
@@ -627,7 +627,7 @@ class BriefBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory) as fake_retrieve, \
-             patch('daecore.memory.MemoryStore', autospec=True):
+             patch('daecore.memory.store.MemoryStore', autospec=True):
             server.brief('q')
             server.brief('q')
 
@@ -645,7 +645,7 @@ class BriefBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory) as fake_retrieve, \
-              patch('daecore.memory.MemoryStore', autospec=True):
+              patch('daecore.memory.store.MemoryStore', autospec=True):
             server.brief('q')
 
         kwargs = fake_retrieve.call_args.kwargs
@@ -668,7 +668,7 @@ class BriefBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
-             patch('daecore.memory.MemoryStore', autospec=True):
+             patch('daecore.memory.store.MemoryStore', autospec=True):
             server.brief('q', max_corpus=8, max_memory=6)
 
         fake_search.assert_called_once()
@@ -732,7 +732,7 @@ class BriefBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=memory_context), \
-             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch('daecore.memory.store.MemoryStore', autospec=True), \
              patch('daecore.observability.query_log.append_recall',
                    side_effect=lambda **kwargs: logged.update(kwargs)):
             server.brief('q', max_corpus=1, max_memory=1)
@@ -762,7 +762,7 @@ class BriefBudgetTests(unittest.TestCase):
 
         with patch.object(server, '_search_brief_channels', return_value=([], None)), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
-             patch('daecore.memory.MemoryStore',
+             patch('daecore.memory.store.MemoryStore',
                    side_effect=PermissionError('store lock denied')):
             body = server.brief('q')
 
@@ -808,7 +808,7 @@ class BriefCorpusWorkspaceUnresolvedTests(unittest.TestCase):
              patch.object(self._server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=self._empty_memory), \
-             patch('daecore.memory.MemoryStore', autospec=True):
+             patch('daecore.memory.store.MemoryStore', autospec=True):
             body = self._server.brief('q')
         self.assertIn(self._NOTICE, body)
 
@@ -819,7 +819,7 @@ class BriefCorpusWorkspaceUnresolvedTests(unittest.TestCase):
              patch.object(self._server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=self._empty_memory), \
-             patch('daecore.memory.MemoryStore', autospec=True):
+             patch('daecore.memory.store.MemoryStore', autospec=True):
             body = self._server.brief('q', format='json')
         payload = json.loads(body)
         self.assertIs(payload['corpus_workspace_unresolved'], True)
@@ -844,7 +844,7 @@ class BriefCorpusWorkspaceUnresolvedTests(unittest.TestCase):
              patch.object(self._server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=self._empty_memory), \
-             patch('daecore.memory.MemoryStore', autospec=True):
+             patch('daecore.memory.store.MemoryStore', autospec=True):
             markdown_body = self._server.brief('q')
             json_body = self._server.brief('q', format='json')
 
@@ -1182,7 +1182,8 @@ class CandidateRecallGatingTests(unittest.TestCase):
         # Cold-start visibility holds (the candidate is recallable at once),
         # while two distinct-query recalls leave the record untouched —
         # retrieval never establishes and never records delivery credit.
-        from daecore.memory import Attention, MemoryStore, MemoryTier
+        from daecore.memory import Attention, MemoryTier
+        from daecore.memory.store import MemoryStore
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
@@ -1212,7 +1213,8 @@ class CandidateRecallGatingTests(unittest.TestCase):
         # The opposite mode — caller wants the strict established-only
         # gating (e.g., feeding downstream consumers). Confirms the
         # parameter still has teeth when explicitly set False.
-        from daecore.memory import Attention, MemoryStore, MemoryTier
+        from daecore.memory import Attention, MemoryTier
+        from daecore.memory.store import MemoryStore
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)

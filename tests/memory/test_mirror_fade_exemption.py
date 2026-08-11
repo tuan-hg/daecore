@@ -1,14 +1,7 @@
-"""Only `owned` memory fades; a mirror's liveness belongs to its source.
+"""Only owned memory fades; mirror liveness belongs to its source.
 
-`coordinate-system.md` §3.4 scopes both `→ dormant` edges to `owned` governance.
-A `mirrored` record (declared / discovered / imported) mirrors an external
-source, so elapsed time since the last recall says nothing about whether it is
-still true — the source being present is what makes it live. Fading one would
-drop a still-present source file out of the working set, a failure a corpus row
-cannot have because corpus rows carry no strength at all.
-
-The two producers must agree: filtering the decay sweep but not budget eviction
-would let compaction reintroduce exactly the state decay stopped creating.
+Decay and budget eviction must enforce the same governance boundary, or
+compaction can recreate the dormant mirror state that decay forbids.
 """
 from __future__ import annotations
 
@@ -19,13 +12,13 @@ from datetime import UTC, datetime, timedelta
 from daecore.memory import (
     Attention,
     MemoryRecord,
-    MemoryStore,
     MemoryTier,
     apply_decay,
 )
 from daecore.memory.budget import memory_budget_report
 from daecore.memory.coordinates import Governance, Origin, governance
 from daecore.memory.decay import current_strength, fades
+from daecore.memory.store import MemoryStore
 
 NOW = datetime(2026, 7, 27, tzinfo=UTC)
 ANCIENT = NOW - timedelta(days=400)
@@ -103,7 +96,10 @@ def test_budget_eviction_never_selects_a_mirror(tmp_path) -> None:
         owned = _owned(store, 'Owned note that may be evicted.')
 
         report = memory_budget_report(
-            store, working_caps={MemoryTier.SHORT: 1, MemoryTier.LONG: 10}, now=NOW,
+            store.list_records(include_inactive=True),
+            store.list_edges(),
+            working_caps={MemoryTier.SHORT: 1, MemoryTier.LONG: 10},
+            now=NOW,
         )
         chosen = {candidate['id'] for candidate in report['dormancy_candidates']}
 

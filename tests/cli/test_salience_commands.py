@@ -29,7 +29,6 @@ def _args(tmp_path, **over):
     base = dict(
         config=str(tmp_path / 'daecore.toml'), format='markdown',
         home=str(tmp_path / 'home'), salience_limit=None,
-        aging=False, proposed=False, relay_skips=False,
     )
     base.update(over)
     return types.SimpleNamespace(**base)
@@ -57,12 +56,6 @@ def test_inspect_salience_empty_log(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('DAECORE_SALIENCE_LOG_PATH', str(tmp_path / 'absent.jsonl'))
     assert cmd_inspect_salience(_args(tmp_path)) == 0
     assert 'no firing decisions logged yet' in capsys.readouterr().out
-
-
-def test_inspect_salience_deferred_flags_empty(tmp_path, monkeypatch, capsys):
-    _seed_log(tmp_path, monkeypatch)
-    cmd_inspect_salience(_args(tmp_path, proposed=True))
-    assert 'empty in v1' in capsys.readouterr().out
 
 
 def test_no_mcp_tool_can_author_procedural_rules():

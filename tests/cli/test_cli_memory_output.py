@@ -3,11 +3,9 @@ from __future__ import annotations
 import ast
 import io
 import json
-import os
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -56,16 +54,11 @@ def _sync_report(*, errors=()):
     )
 
 
-@pytest.fixture
-def registered_maintenance_workspace(monkeypatch):
-    monkeypatch.setattr(
-        verbs,
-        '_registered_workspace_for',
-        lambda root: SimpleNamespace(
-            root_path=str(root),
-            display_name=Path(root).name or 'workspace',
-            disabled=False,
-        ),
+def _registered_workspace(root: Path, *, disabled: bool = False):
+    return SimpleNamespace(
+        root_path=str(root),
+        display_name=root.name or 'workspace',
+        disabled=disabled,
     )
 
 
@@ -77,92 +70,8 @@ class _OutputSearcher:
         pass
 
 
-def _configure_explicit_output_leaf(monkeypatch, tmp_path, leaf):
-    index_path = tmp_path / "index.db"
-    index_path.touch(exist_ok=True)
-    config = SimpleNamespace(
-        repo_root=tmp_path,
-        index_path=index_path,
-        embedder_model="test/embedder",
-        reranker_model="test/reranker",
-        sources=[],
-    )
-    monkeypatch.setattr(memory, "_load_config", lambda _args: config)
-    monkeypatch.setattr(
-        memory,
-        "_memory_store",
-        lambda _args, _config=None: object(),
-    )
-    monkeypatch.setattr(
-        "daecore.eval.memory.load_memory_golden_set", lambda _path: []
-    )
-    if leaf == "baseline":
-        monkeypatch.setattr(
-            "daecore.eval.memory.build_memory_eval_baseline",
-            lambda *_args, **_kwargs: {
-                "eval": {"passed": True},
-                "marker": threading.current_thread().name,
-            },
-        )
-        return memory.cmd_memory_baseline, SimpleNamespace(
-            golden=str(tmp_path / "golden.jsonl"),
-            output=None,
-            strict=False,
-            min_training_examples=1,
-            min_recall_at_k=1.0,
-            max_forbidden_hit_rate=0.0,
-            max_stale_hit_rate=0.0,
-            max_overload_hit_rate=None,
-            max_candidate_hit_rate=None,
-        )
-    if leaf == "export-training":
-        monkeypatch.setattr(
-            "daecore.memory.build_training_examples",
-            lambda _store: [{"marker": threading.current_thread().name}],
-        )
-        return memory.cmd_memory_export_training, SimpleNamespace(
-            output=None,
-            dataset=False,
-            split_seed=0,
-            validation_fraction=0.2,
-            holdout_fraction=0.2,
-        )
-
-    monkeypatch.setattr(
-        "daecore.storage.index_generations.index_exists", lambda _path: True
-    )
-    monkeypatch.setattr(
-        "daecore.retrieval.indexer._index_is_stale", lambda _config: False
-    )
-    monkeypatch.setattr(
-        "daecore.retrieval.searcher.SemanticSearcher", _OutputSearcher
-    )
-    monkeypatch.setattr(
-        "daecore.retrieval.indexer.make_embedder", lambda **_kwargs: object()
-    )
-    monkeypatch.setattr(
-        "daecore.eval.context.capture_context_bundles_for_cases",
-        lambda *_args, **_kwargs: {"marker": threading.current_thread().name},
-    )
-    return memory.cmd_memory_capture_context, SimpleNamespace(
-        golden=str(tmp_path / "golden.jsonl"),
-        output=None,
-        max_per_source=4,
-        max_memory=6,
-        threshold=0.2,
-        include_candidates=False,
-    )
-
-
-def _read_explicit_output(path: Path, leaf: str) -> dict:
-    text = path.read_text(encoding="utf-8")
-    if leaf == "export-training":
-        return json.loads(text.strip())
-    return json.loads(text)
-
-
 def _real_memory_store(tmp_path):
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
 
     return MemoryStore(
         SimpleNamespace(repo_root=tmp_path, memory_root=tmp_path / "memory")
@@ -177,25 +86,6 @@ def _overlapping_store_provider(store):
         return store
 
     return _provide
-
-
-class _InterruptedOutputWrite:
-    def __init__(self, handle, exc):
-        self._handle = handle
-        self._exc = exc
-
-    def __enter__(self):
-        self._handle.__enter__()
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return self._handle.__exit__(exc_type, exc, tb)
-
-    def write(self, _text):
-        raise self._exc
-
-    def __getattr__(self, name):
-        return getattr(self._handle, name)
 
 
 def _configure_mutation_leaf_failure(monkeypatch, tmp_path, leaf, failure):
@@ -228,23 +118,15 @@ def _configure_mutation_leaf_failure(monkeypatch, tmp_path, leaf, failure):
             lambda _args: SimpleNamespace(patch_matching_under_lock=_raise_failure),
         )
         return memory.cmd_memory_clear_flag, SimpleNamespace(memory_id="mem_1", json=False)
-    if leaf == "compact":
-        monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-        monkeypatch.setattr("daecore.memory.memory_compaction_plan", _raise_failure)
-        return memory.cmd_memory_compact, SimpleNamespace(apply=True, format="json")
     if leaf == "decay":
         monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
         monkeypatch.setattr("daecore.memory.apply_decay", _raise_failure)
         return memory.cmd_memory_decay, SimpleNamespace(apply=True)
-    if leaf == "revert-correction":
-        monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-        monkeypatch.setattr("daecore.memory.correction.revert_correction", _raise_failure)
-        return memory.cmd_correction_revert, SimpleNamespace(
-            correction_id="corr_1", reason=None,
-        )
     monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-    monkeypatch.setattr("daecore.memory.synthesize_coactivations", _raise_failure)
-    return memory.cmd_memory_synthesize, SimpleNamespace(threshold=2, apply=True)
+    monkeypatch.setattr("daecore.memory.correction.revert_correction", _raise_failure)
+    return memory.cmd_correction_revert, SimpleNamespace(
+        correction_id="corr_1", reason=None,
+    )
 
 
 def test_memory_search_no_result_uses_designed_empty_state(monkeypatch, capsys):
@@ -487,36 +369,6 @@ def test_revert_correction_command_concurrent_revert_has_one_winner(
     assert store.get(target.id).is_current
 
 
-def test_synthesize_command_concurrent_apply_creates_one_candidate(
-    monkeypatch, tmp_path,
-):
-    from daecore.memory import MemoryEventType, MemoryTier
-
-    store = _real_memory_store(tmp_path)
-    first = store.remember("First synthesis input.", tier=MemoryTier.SHORT)
-    second = store.remember("Second synthesis input.", tier=MemoryTier.SHORT)
-    for _index in range(2):
-        store.activate(
-            first.id,
-            MemoryEventType.USED,
-            coactivated_ids=[second.id],
-            operator_attributed=True,
-        )
-    monkeypatch.setattr(memory, "_memory_store", _overlapping_store_provider(store))
-    monkeypatch.setattr(memory.data, "emit_json", lambda _value: None)
-    args = SimpleNamespace(threshold=2, apply=True)
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        codes = list(pool.map(lambda _index: memory.cmd_memory_synthesize(args), range(2)))
-
-    synthesized = [
-        record for record in store.list_records(include_inactive=True)
-        if record.origin.value == "derived" and record.origin_subtype == "coactivation"
-    ]
-    assert codes == [exit_codes.OK, exit_codes.OK]
-    assert len(synthesized) == 1
-
-
 def test_memory_activate_unknown_record_names_create_and_find_prerequisites(
     monkeypatch, tmp_path, capsys,
 ):
@@ -567,27 +419,11 @@ def test_remember_human_confirmation_uses_one_command_shape(monkeypatch, capsys)
 
 
 def _inventory_report(*, classification_pending=0, legacy_content_truncated=0):
-    return {
-        "totals": {"total_records": 3, "current_records": 3, "working_records": 3},
-        "by_type": {"trap": 3},
-        "by_tier": {"long": 3},
-        "by_attention": {"established": 3},
-        "by_origin": {"authored": 3},
-        "by_governance": {"owned": 3},
-        "by_workspace": {"daecore": 3},
-        "safety": {
-            "flagged": 0,
-            "unavailable": 0,
-            "classification_pending": classification_pending,
-            "legacy_content_truncated": legacy_content_truncated,
-        },
-        "temporal": {
-            "oldest_created_at": "2026-07-01T00:00:00+00:00",
-            "newest_created_at": "2026-07-20T00:00:00+00:00",
-            "created_last_7d": 1,
-        },
-        "storage": {"name": "store.enc", "bytes": 4096},
-    }
+    report = _dashboard_inventory_report()
+    for safety in (report['safety'], report['current']['safety']):
+        safety['classification_pending'] = classification_pending
+        safety['legacy_content_truncated'] = legacy_content_truncated
+    return report
 
 
 def _dashboard_inventory_report():
@@ -639,8 +475,6 @@ def _dashboard_inventory_report():
             },
         },
         "lifecycle": {
-            "current_corrections": 1,
-            "retired_by_correction": 1,
             "retired_revisions": 2,
             "current_correction_results": 1,
             "retired_with_successor": 1,
@@ -651,11 +485,6 @@ def _dashboard_inventory_report():
             "by_class": {"grounded": 1},
         },
         "usage": {
-            "recalled": 2,
-            "successfully_used": 1,
-            "validated": 1,
-            "conflicted": 0,
-            "inert": 1,
             "current": {
                 "recalled_records": 2,
                 "recall_count_total": 8,
@@ -708,6 +537,38 @@ def _dashboard_inventory_report():
                 "corpus_degraded_calls": 0,
             },
         },
+        # Budget and graph blocks absorbed from the retired `memory budget` /
+        # `memory graph` verbs.
+        "budget": {
+            "total_records": 5,
+            "working_records": 2,
+            "total_edges": 1,
+            "total_bytes": 4096,
+            "tiers": {
+                "short": {
+                    "total_count": 1,
+                    "working_count": 1,
+                    "working_cap": 2000,
+                    "over_working_cap": 0,
+                    "evictable_over_working_cap": 0,
+                    "protected_over_working_cap": 0,
+                },
+                "long": {
+                    "total_count": 4,
+                    "working_count": 1,
+                    "working_cap": 10000,
+                    "over_working_cap": 0,
+                    "evictable_over_working_cap": 0,
+                    "protected_over_working_cap": 0,
+                },
+            },
+            "dormancy_candidates": [],
+        },
+        "graph": {
+            "edge_count": 1,
+            "edges": [],
+            "clusters": [{"size": 2, "record_ids": ["mem_a", "mem_b"]}],
+        },
         "storage": {"name": "store.enc", "bytes": 4096},
     }
 
@@ -734,6 +595,8 @@ def test_inventory_dashboard_leads_with_current_health_and_labels_history(capsys
     assert "2 / 3 current" in out
     assert "4 / 5 retained" in out
     assert "not recall calls" in " ".join(out.split())
+    assert "Working caps" in out
+    assert "Coactivation" in out
     assert "2 retired total" in out
     assert "1 linked to replacements" in out
     assert "1 current record with correction provenance" in out
@@ -843,581 +706,9 @@ def test_remember_over_ceiling_is_a_designed_refusal_not_a_crash(monkeypatch, ca
     assert "Traceback" not in captured.err
 
 
-def test_capture_context_missing_index_names_refresh_prerequisite(
-    monkeypatch, tmp_path, capsys,
-):
-    config = SimpleNamespace(index_path=tmp_path / "missing-index.db")
-    monkeypatch.setattr(memory, "_load_config", lambda _args: config)
-    monkeypatch.setattr(
-        "daecore.storage.index_generations.index_exists", lambda _path: False
-    )
-
-    code = memory.cmd_memory_capture_context(SimpleNamespace())
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert captured.out == ""
-    assert "\u2717 no index" in captured.err
-    assert "fix: daecore refresh" in captured.err
-    assert "ERROR:" not in captured.err
-
-
-def test_capture_context_schema_mismatch_is_degraded(
-    monkeypatch, tmp_path, capsys,
-):
-    from daecore import storage
-
-    index_path = tmp_path / "index.db"
-    index_path.touch()
-    config = SimpleNamespace(
-        index_path=index_path,
-        embedder_model="test/embedder",
-        reranker_model="test/reranker",
-    )
-    monkeypatch.setattr(memory, "_load_config", lambda _args: config)
-    monkeypatch.setattr(
-        "daecore.storage.index_generations.index_exists", lambda _path: True
-    )
-    monkeypatch.setattr("daecore.retrieval.indexer._index_is_stale", lambda _config: False)
-    monkeypatch.setattr(
-        "daecore.eval.memory.load_memory_golden_set", lambda _path: []
-    )
-
-    class _SchemaMismatchSearcher:
-        def __init__(self, *_args, **_kwargs):
-            raise storage.SchemaMismatchError("schema is stale")
-
-    monkeypatch.setattr(
-        "daecore.retrieval.searcher.SemanticSearcher", _SchemaMismatchSearcher
-    )
-
-    code = memory.cmd_memory_capture_context(
-        SimpleNamespace(golden=str(tmp_path / "golden.jsonl"))
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.DRIFT
-    assert captured.out == ""
-    assert "\u25b2 index schema mismatch" in captured.err
-    assert "schema is stale" in captured.err
-    assert "fix: daecore refresh" in captured.err
-
-
-def test_capture_context_stale_index_warns_without_forcing_auto_refresh(
-    monkeypatch, tmp_path, capsys,
-):
-    index_path = tmp_path / "index.db"
-    index_path.touch()
-    config = SimpleNamespace(index_path=index_path)
-    monkeypatch.setattr(memory, "_load_config", lambda _args: config)
-    monkeypatch.setattr(
-        "daecore.storage.index_generations.index_exists", lambda _path: True
-    )
-    monkeypatch.setattr("daecore.retrieval.indexer._index_is_stale", lambda _config: True)
-    monkeypatch.setattr(memory.envconf, "get", lambda _name: False)
-    monkeypatch.setattr(
-        "daecore.retrieval.indexer.build_index",
-        lambda _config: (_ for _ in ()).throw(
-            AssertionError("stale warning must not auto-refresh without opt-in")
-        ),
-    )
-    monkeypatch.setattr(
-        "daecore.eval.memory.load_memory_golden_set",
-        lambda _path: (_ for _ in ()).throw(OSError("golden missing")),
-    )
-
-    code = memory.cmd_memory_capture_context(
-        SimpleNamespace(golden=str(tmp_path / "missing-golden.jsonl"))
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert "index is stale" in captured.err
-    assert "captured context metrics may not reflect current sources" in captured.err
-    assert "fix: daecore refresh" in captured.err
-    assert "memory golden set missing or invalid" in captured.err
-
-
-def test_capture_context_auto_refresh_refuses_resource_escalation_neutrally(
-    monkeypatch, tmp_path, capsys,
-):
-    from daecore.inference.residency import ResidencyEscalationRequired
-
-    index_path = tmp_path / "index.db"
-    index_path.touch()
-    config = SimpleNamespace(index_path=index_path)
-    monkeypatch.setattr(memory, "_load_config", lambda _args: config)
-    monkeypatch.setattr(
-        "daecore.storage.index_generations.index_exists", lambda _path: True,
-    )
-    monkeypatch.setattr(
-        "daecore.retrieval.indexer._index_is_stale", lambda _config: True,
-    )
-    monkeypatch.setattr(
-        memory.envconf, "get", lambda name: name == "DAECORE_AUTO_REFRESH_ON_STALE",
-    )
-    monkeypatch.setattr(
-        "daecore.retrieval.indexer.build_index",
-        lambda _config: (_ for _ in ()).throw(
-            ResidencyEscalationRequired(
-                SimpleNamespace(reason="the rebuild requires exclusive maintenance")
-            )
-        ),
-    )
-
-    code = memory.cmd_memory_capture_context(
-        SimpleNamespace(golden=str(tmp_path / "golden.jsonl")),
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert "refresh requires exclusive maintenance" in captured.err
-    assert "fix: daecore refresh" in captured.err
-    assert "Traceback" not in captured.err
-
-
-def test_bootstrap_golden_empty_store_names_remember_prerequisite(
-    monkeypatch, tmp_path, capsys,
-):
-    config = SimpleNamespace(repo_root=tmp_path)
-    monkeypatch.setattr(memory, "_load_config", lambda _args: config)
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-    monkeypatch.setattr(
-        "daecore.eval.memory.build_memory_golden_cases",
-        lambda *_args, **_kwargs: [],
-    )
-
-    code = memory.cmd_memory_bootstrap_golden(
-        SimpleNamespace(output=None, target_per_type=2, force=False, format="markdown")
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert captured.out == ""
-    assert "\u2717 no generated-memory records" in captured.err
-    assert "fix: daecore remember" in captured.err
-    assert "ERROR:" not in captured.err
-
-
-def test_eval_context_cases_name_eval_context_prerequisite(
-    monkeypatch, tmp_path, capsys,
-):
-    monkeypatch.setattr(
-        "daecore.eval.memory.load_memory_golden_set",
-        lambda _path: [{"id": "context-only", "query": "why?"}],
-    )
-
-    code = memory.cmd_memory_eval(
-        SimpleNamespace(
-            golden=str(tmp_path / "golden.jsonl"),
-            min_recall_at_k=1.0,
-            max_forbidden_hit_rate=0.0,
-            max_stale_hit_rate=0.0,
-            max_overload_hit_rate=None,
-            max_candidate_hit_rate=None,
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert captured.out == ""
-    assert "\u2717 context-composition cases are not supported" in captured.err
-    assert "context-only" in captured.err
-    assert "fix: daecore memory eval-context" in captured.err
-    assert "ERROR:" not in captured.err
-
-
-@pytest.mark.parametrize(
-    "leaf", ["baseline", "eval", "capture-context", "eval-context"]
-)
-@pytest.mark.parametrize("input_state", ["missing", "invalid"])
-def test_memory_golden_input_names_bootstrap_prerequisite(
-    monkeypatch, tmp_path, capsys, leaf, input_state,
-):
-    golden = tmp_path / "golden.jsonl"
-    if input_state == "invalid":
-        golden.write_text("not-json\n", encoding="utf-8")
-    bundle = tmp_path / "bundle.json"
-    bundle.write_text("[]", encoding="utf-8")
-
-    if leaf == "baseline":
-        handler = memory.cmd_memory_baseline
-        args = SimpleNamespace(
-            golden=str(golden), output=None, strict=False, min_training_examples=1,
-            min_recall_at_k=1.0, max_forbidden_hit_rate=0.0,
-            max_stale_hit_rate=0.0, max_overload_hit_rate=None,
-            max_candidate_hit_rate=None,
-        )
-    elif leaf == "eval":
-        handler = memory.cmd_memory_eval
-        args = SimpleNamespace(
-            golden=str(golden), min_recall_at_k=1.0,
-            max_forbidden_hit_rate=0.0, max_stale_hit_rate=0.0,
-            max_overload_hit_rate=None, max_candidate_hit_rate=None,
-        )
-    elif leaf == "capture-context":
-        index_path = tmp_path / "index.db"
-        index_path.touch()
-        monkeypatch.setattr(
-            memory, "_load_config", lambda _args: SimpleNamespace(index_path=index_path)
-        )
-        monkeypatch.setattr(
-            "daecore.storage.index_generations.index_exists", lambda _path: True
-        )
-        monkeypatch.setattr(
-            "daecore.retrieval.indexer._index_is_stale", lambda _config: False
-        )
-        handler = memory.cmd_memory_capture_context
-        args = SimpleNamespace(golden=str(golden))
-    else:
-        handler = memory.cmd_memory_eval_context
-        args = SimpleNamespace(golden=str(golden), bundle=str(bundle), case_id=None)
-
-    try:
-        code = handler(args)
-    except (OSError, ValueError):
-        code = None
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert captured.out == ""
-    assert "memory golden set missing or invalid" in captured.err
-    assert "fix: daecore memory bootstrap-golden" in captured.err
-    assert "Traceback" not in captured.err
-
-
-@pytest.mark.parametrize("destination_exists", [False, True])
-def test_bootstrap_golden_command_handles_populated_and_existing_output(
-    monkeypatch, tmp_path, capsys, destination_exists,
-):
-    output = tmp_path / "golden.jsonl"
-    if destination_exists:
-        output.write_text('{"prior": true}\n', encoding="utf-8")
-    cases = [{"id": "case-1", "query": "transfer", "expected_ids": ["mem_1"]}]
-    monkeypatch.setattr(memory, "_load_config", lambda _args: SimpleNamespace(repo_root=tmp_path))
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-    monkeypatch.setattr(
-        "daecore.eval.memory.build_memory_golden_cases",
-        lambda *_args, **_kwargs: cases,
-    )
-
-    def _write(path, payload, *, overwrite):
-        if path.exists() and not overwrite:
-            raise FileExistsError(path)
-        path.write_text("\n".join(json.dumps(case) for case in payload) + "\n", encoding="utf-8")
-
-    monkeypatch.setattr("daecore.eval.memory.write_memory_golden_set", _write)
-
-    code = memory.cmd_memory_bootstrap_golden(
-        SimpleNamespace(
-            output=str(output), target_per_type=1, force=False, format="json",
-        )
-    )
-
-    captured = capsys.readouterr()
-    if destination_exists:
-        assert code == exit_codes.FAILED
-        assert output.read_text(encoding="utf-8") == '{"prior": true}\n'
-        assert "--force" in captured.err
-    else:
-        assert code == exit_codes.OK
-        assert json.loads(captured.out)["case_count"] == 1
-        assert output.is_file()
-
-
-def test_bootstrap_golden_command_concurrent_create_has_one_atomic_winner(
-    monkeypatch, tmp_path,
-):
-    output = tmp_path / "golden.jsonl"
-    cases = [{"id": "case-1", "query": "transfer", "expected_ids": ["mem_1"]}]
-    monkeypatch.setattr(memory, "_load_config", lambda _args: SimpleNamespace(repo_root=tmp_path))
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-    monkeypatch.setattr(
-        "daecore.eval.memory.build_memory_golden_cases",
-        lambda *_args, **_kwargs: cases,
-    )
-    monkeypatch.setattr(memory.data, "emit_json", lambda _value: None)
-    args = SimpleNamespace(
-        output=str(output), target_per_type=1, force=False, format="json",
-    )
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        codes = list(pool.map(lambda _index: memory.cmd_memory_bootstrap_golden(args), range(2)))
-
-    assert sorted(codes) == [exit_codes.OK, exit_codes.FAILED]
-    assert [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()] == cases
-
-
-def test_bootstrap_golden_interrupt_preserves_prior_and_cleans_temp(
-    monkeypatch, tmp_path, capsys,
-):
-    output = tmp_path / "golden.jsonl"
-    output.write_text('{"prior": true}\n', encoding="utf-8")
-    cases = [{"id": "case-1", "query": "transfer", "expected_ids": ["mem_1"]}]
-    monkeypatch.setattr(memory, "_load_config", lambda _args: SimpleNamespace(repo_root=tmp_path))
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-    monkeypatch.setattr(
-        "daecore.eval.memory.build_memory_golden_cases",
-        lambda *_args, **_kwargs: cases,
-    )
-    real_fdopen = os.fdopen
-
-    def _fdopen(*fd_args, **fd_kwargs):
-        return _InterruptedOutputWrite(
-            real_fdopen(*fd_args, **fd_kwargs), KeyboardInterrupt()
-        )
-
-    monkeypatch.setattr(os, "fdopen", _fdopen)
-
-    code = memory.cmd_memory_bootstrap_golden(
-        SimpleNamespace(
-            output=str(output), target_per_type=1, force=True, format="json",
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.INTERRUPTED
-    assert output.read_text(encoding="utf-8") == '{"prior": true}\n'
-    assert list(tmp_path.glob(f".{output.name}.*.tmp")) == []
-    assert "prior output preserved" in captured.err
-
-
-@pytest.mark.parametrize("publication_state", ["unknown", "published"])
-def test_bootstrap_golden_post_publication_interrupt_requires_inspection(
-    monkeypatch, tmp_path, capsys, publication_state,
-):
-    output = tmp_path / "golden.jsonl"
-    cases = [{"id": "case-1", "query": "transfer", "expected_ids": ["mem_1"]}]
-    monkeypatch.setattr(memory, "_load_config", lambda _args: SimpleNamespace(repo_root=tmp_path))
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-    monkeypatch.setattr(
-        "daecore.eval.memory.build_memory_golden_cases",
-        lambda *_args, **_kwargs: cases,
-    )
-
-    def _interrupt(_path, _text, **_kwargs):
-        raise memory.data.AtomicWriteInterrupted(
-            target=output,
-            phase="publication" if publication_state == "unknown" else "directory_sync",
-            publication_state=publication_state,
-            cleanup_complete=True,
-        )
-
-    monkeypatch.setattr(memory.data, "write_text_atomic", _interrupt)
-
-    code = memory.cmd_memory_bootstrap_golden(
-        SimpleNamespace(
-            output=str(output), target_per_type=1, force=True, format="json",
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.INTERRUPTED
-    assert "prior output preserved" not in captured.err
-    assert (
-        "publication state unknown" in captured.err
-        if publication_state == "unknown"
-        else "golden set published" in captured.err
-    )
-    assert f"inspect {output} before retrying" in captured.err
-
-
-def test_bootstrap_golden_cleanup_permission_error_reports_published_state(
-    monkeypatch, tmp_path, capsys,
-):
-    output = tmp_path / "golden.jsonl"
-    cases = [{"id": "case-1", "query": "transfer", "expected_ids": ["mem_1"]}]
-    monkeypatch.setattr(memory, "_load_config", lambda _args: SimpleNamespace(repo_root=tmp_path))
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-    monkeypatch.setattr(
-        "daecore.eval.memory.build_memory_golden_cases",
-        lambda *_args, **_kwargs: cases,
-    )
-    monkeypatch.setattr(
-        memory.data,
-        "write_text_atomic",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            memory.data.AtomicPublishCleanupError("temp unlink denied")
-        ),
-    )
-
-    code = memory.cmd_memory_bootstrap_golden(
-        SimpleNamespace(
-            output=str(output), target_per_type=1, force=False, format="json",
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert "golden set published but temporary-file cleanup failed" in captured.err
-    assert f"inspect {output} before retrying" in captured.err
-
-
-def test_bootstrap_golden_publication_busy_has_exact_retry(
-    monkeypatch, tmp_path, capsys,
-):
-    output = tmp_path / "golden.jsonl"
-    cases = [{"id": "case-1", "query": "transfer", "expected_ids": ["mem_1"]}]
-    monkeypatch.setattr(memory, "_load_config", lambda _args: SimpleNamespace(repo_root=tmp_path))
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-    monkeypatch.setattr(
-        "daecore.eval.memory.build_memory_golden_cases",
-        lambda *_args, **_kwargs: cases,
-    )
-    monkeypatch.setattr(
-        memory.data,
-        "write_text_atomic",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            memory.data.AtomicPublishBusyError("publisher busy")
-        ),
-    )
-
-    code = memory.cmd_memory_bootstrap_golden(
-        SimpleNamespace(
-            output=str(output), target_per_type=1, force=True, format="json",
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert "golden set publication busy" in captured.err
-    assert f"daecore memory bootstrap-golden --output {output} --force" in captured.err
-    assert "Traceback" not in captured.err
-
-
-def test_bootstrap_golden_directory_sync_failure_reports_published_state(
-    monkeypatch, tmp_path, capsys,
-):
-    output = tmp_path / "golden.jsonl"
-    cases = [{"id": "case-1", "query": "transfer", "expected_ids": ["mem_1"]}]
-    monkeypatch.setattr(memory, "_load_config", lambda _args: SimpleNamespace(repo_root=tmp_path))
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-    monkeypatch.setattr(
-        "daecore.eval.memory.build_memory_golden_cases",
-        lambda *_args, **_kwargs: cases,
-    )
-
-    def _publish_then_fail(path, text, **_kwargs):
-        Path(path).write_text(text, encoding="utf-8")
-        raise memory.data.DirectorySyncError("directory fsync failed")
-
-    monkeypatch.setattr(memory.data, "write_text_atomic", _publish_then_fail)
-
-    code = memory.cmd_memory_bootstrap_golden(
-        SimpleNamespace(
-            output=str(output), target_per_type=1, force=False, format="json",
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert output.is_file()
-    assert "golden set published but directory sync failed" in captured.err
-    assert f"inspect {output} before retrying" in captured.err
-
-
-@pytest.mark.parametrize("input_state", ["missing", "invalid"])
-def test_eval_context_bundle_names_capture_context_prerequisite(
-    tmp_path, capsys, input_state,
-):
-    golden = tmp_path / "golden.jsonl"
-    golden.write_text("", encoding="utf-8")
-    bundle = tmp_path / "bundle.json"
-    if input_state == "invalid":
-        bundle.write_text("not-json", encoding="utf-8")
-
-    try:
-        code = memory.cmd_memory_eval_context(
-            SimpleNamespace(
-                golden=str(golden), bundle=str(bundle), case_id=None,
-            )
-        )
-    except (OSError, ValueError):
-        code = None
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert captured.out == ""
-    assert "context bundle missing or invalid" in captured.err
-    assert "fix: daecore memory capture-context" in captured.err
-    assert "Traceback" not in captured.err
-
-
-def test_eval_context_empty_inputs_emit_parseable_zero_state(tmp_path, capsys):
-    golden = tmp_path / "golden.jsonl"
-    golden.write_text("", encoding="utf-8")
-    bundle = tmp_path / "bundle.json"
-    bundle.write_text("[]", encoding="utf-8")
-
-    code = memory.cmd_memory_eval_context(
-        SimpleNamespace(golden=str(golden), bundle=str(bundle), case_id=None)
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert isinstance(json.loads(captured.out), dict)
-    assert captured.err == ""
-
-
-def test_eval_context_saved_nonempty_inputs_emit_complete_result(tmp_path, capsys):
-    golden = tmp_path / "golden.jsonl"
-    golden.write_text(
-        json.dumps({
-            "id": "case-1",
-            "query": "transfer rule",
-            "expected_corpus_contains": ["canonical transfer rule"],
-        }) + "\n",
-        encoding="utf-8",
-    )
-    bundle = tmp_path / "bundle.json"
-    bundle.write_text(
-        json.dumps({
-            "bundles": {
-                "case-1": {
-                    "query": "transfer rule",
-                    "sections": [
-                        {
-                            "channel": "corpus",
-                            "items": [{"text": "canonical transfer rule"}],
-                        },
-                        {"channel": "generated_memory", "items": []},
-                    ],
-                }
-            }
-        }),
-        encoding="utf-8",
-    )
-
-    code = memory.cmd_memory_eval_context(
-        SimpleNamespace(golden=str(golden), bundle=str(bundle), case_id=None)
-    )
-
-    captured = capsys.readouterr()
-    result = json.loads(captured.out)
-    assert code == exit_codes.OK
-    assert result["case_count"] == 1
-    assert result["cases"][0]["expected_corpus_found"] is True
-    assert captured.err == ""
-
-
-def test_memory_synthesize_empty_graph_emits_empty_data(monkeypatch, tmp_path, capsys):
-    store = _real_memory_store(tmp_path)
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
-
-    code = memory.cmd_memory_synthesize(SimpleNamespace(threshold=2, apply=False))
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert json.loads(captured.out) == []
-    assert captured.err == ""
-
-
 @pytest.mark.parametrize(
     "leaf",
-    [
-        "remember", "search", "budget", "graph", "map", "compact",
-        "decay", "synthesize",
-    ],
+    ["remember", "search", "map", "decay"],
 )
 @_STORE_WRITE_AUTHORITY
 def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, leaf):
@@ -1435,8 +726,6 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
             memory.cmd_memory_search,
             SimpleNamespace(query="missing", tier=None, limit=5, format="json"),
         ),
-        "budget": (memory.cmd_memory_budget, SimpleNamespace(format="json")),
-        "graph": (memory.cmd_memory_graph, SimpleNamespace(format="json")),
         "map": (
             memory.cmd_memory_map,
             SimpleNamespace(
@@ -1444,13 +733,7 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
                 flagged=False, all=False, limit=50,
             ),
         ),
-        "compact": (
-            memory.cmd_memory_compact, SimpleNamespace(apply=False, format="json"),
-        ),
         "decay": (memory.cmd_memory_decay, SimpleNamespace(apply=False)),
-        "synthesize": (
-            memory.cmd_memory_synthesize, SimpleNamespace(threshold=2, apply=False),
-        ),
     }
     handler, args = handlers[leaf]
 
@@ -1465,16 +748,8 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
         assert len(records) == 1
         assert records[0].content == "first record"
         assert payload["id"] == records[0].id
-    elif leaf in {"search", "synthesize"}:
+    elif leaf == "search":
         assert payload == []
-    elif leaf == "budget":
-        assert payload["total_records"] == 0
-        assert payload["working_records"] == 0
-        assert payload["total_edges"] == 0
-        assert payload["dormancy_candidates"] == []
-        assert all(tier["total_count"] == 0 for tier in payload["tiers"].values())
-    elif leaf == "graph":
-        assert payload == {"edge_count": 0, "edges": [], "clusters": []}
     elif leaf == "map":
         assert payload["ok"] is True
         assert payload["schema_version"] == 1
@@ -1490,22 +765,16 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
             "classification_pending": 0,
             "legacy_content_truncated": 0,
         }
-    elif leaf == "compact":
-        assert payload["applied"] is False
+        # Budget and graph data now ride the map dashboard.
         assert payload["budget"]["total_records"] == 0
-        assert payload["dormancy_candidates"] == []
-        assert payload["synthesis_candidates"] == []
-        assert payload["dormant_ids"] == []
+        assert payload["graph"] == {"edge_count": 0, "edges": [], "clusters": []}
     elif leaf == "decay":
         assert payload == {"checked": 0, "decayed": 0, "applied": False}
 
 
 @pytest.mark.parametrize(
     "leaf",
-    [
-        "remember", "search", "budget", "graph", "map", "compact",
-        "decay", "synthesize",
-    ],
+    ["remember", "search", "map", "decay"],
 )
 @_STORE_WRITE_AUTHORITY
 def test_memory_leaf_real_populated_store_state_is_designed(
@@ -1528,8 +797,6 @@ def test_memory_leaf_real_populated_store_state_is_designed(
             memory.cmd_memory_search,
             SimpleNamespace(query="populated transfer", tier=None, limit=5, format="json"),
         ),
-        "budget": (memory.cmd_memory_budget, SimpleNamespace(format="json")),
-        "graph": (memory.cmd_memory_graph, SimpleNamespace(format="json")),
         "map": (
             memory.cmd_memory_map,
             SimpleNamespace(
@@ -1537,13 +804,7 @@ def test_memory_leaf_real_populated_store_state_is_designed(
                 flagged=False, all=False, limit=50,
             ),
         ),
-        "compact": (
-            memory.cmd_memory_compact, SimpleNamespace(apply=False, format="json"),
-        ),
         "decay": (memory.cmd_memory_decay, SimpleNamespace(apply=False)),
-        "synthesize": (
-            memory.cmd_memory_synthesize, SimpleNamespace(threshold=2, apply=False),
-        ),
     }
     handler, args = handlers[leaf]
 
@@ -1563,13 +824,6 @@ def test_memory_leaf_real_populated_store_state_is_designed(
         assert len(payload) == 1
         assert payload[0]["id"] == records[0].id
         assert payload[0]["record"]["content"] == records[0].content
-    elif leaf == "budget":
-        assert payload["total_records"] == 1
-        assert payload["working_records"] == 1
-        assert sum(tier["total_count"] for tier in payload["tiers"].values()) == 1
-        assert payload["dormancy_candidates"] == []
-    elif leaf == "graph":
-        assert payload == {"edge_count": 0, "edges": [], "clusters": []}
     elif leaf == "map":
         assert payload["ok"] is True
         assert payload["totals"] == {
@@ -1588,18 +842,13 @@ def test_memory_leaf_real_populated_store_state_is_designed(
             "classification_pending": 1,
             "legacy_content_truncated": 0,
         }
-    elif leaf == "compact":
-        assert payload["applied"] is False
+        # Budget and graph data now ride the map dashboard.
         assert payload["budget"]["total_records"] == 1
-        assert payload["dormancy_candidates"] == []
-        assert payload["synthesis_candidates"] == []
-        assert payload["dormant_ids"] == []
+        assert payload["graph"]["edge_count"] == 0
     elif leaf == "decay":
         assert payload["checked"] == 1
         assert payload["applied"] is False
         assert payload["decayed"] in {0, 1}
-    elif leaf == "synthesize":
-        assert payload == []
 
 
 def test_memory_activate_existing_record_emits_updated_data(
@@ -1685,7 +934,7 @@ def test_sync_native_command_no_sources_is_zero_state(monkeypatch, capsys):
 def test_sync_native_command_concurrent_reruns_are_idempotent(
     monkeypatch, tmp_path,
 ):
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
 
     fake_home = tmp_path / "home"
     fake_home.mkdir()
@@ -1748,7 +997,7 @@ def test_sync_native_command_concurrent_reruns_are_idempotent(
 def test_sync_native_command_real_store_lock_contention_is_designed_failure(
     monkeypatch, tmp_path, capsys,
 ):
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
 
     fake_home = tmp_path / "home"
     fake_home.mkdir()
@@ -1823,10 +1072,8 @@ def test_sync_native_interrupt_states_safe_rerun(monkeypatch, capsys):
         ("remember", "write outcome is unknown"),
         ("activate", "completed activation may remain"),
         ("clear-flag", "completed flag-clear may remain"),
-        ("compact", "completed dormancy changes may remain"),
         ("decay", "completed attention changes may remain"),
         ("revert-correction", "completed revert may remain"),
-        ("synthesize", "completed synthesis candidate may remain"),
     ],
 )
 def test_mutating_memory_handler_interrupt_reports_honest_state(
@@ -1851,14 +1098,14 @@ def test_mutating_memory_handler_interrupt_reports_honest_state(
 @pytest.mark.parametrize(
     "leaf",
     [
-        "brief", "remember", "activate", "clear-flag", "compact", "decay",
-        "revert-correction", "synthesize",
+        "brief", "remember", "activate", "clear-flag", "decay",
+        "revert-correction",
     ],
 )
 def test_mutating_memory_handler_lock_contention_is_designed_failure(
     monkeypatch, tmp_path, capsys, leaf,
 ):
-    from daecore.memory import MemoryStoreLockTimeout
+    from daecore.memory.store import MemoryStoreLockTimeout
 
     handler, args = _configure_mutation_leaf_failure(
         monkeypatch, tmp_path, leaf, MemoryStoreLockTimeout("store lock busy")
@@ -1877,8 +1124,8 @@ def test_mutating_memory_handler_lock_contention_is_designed_failure(
 @pytest.mark.parametrize(
     "leaf",
     [
-        "remember", "activate", "clear-flag", "compact", "decay",
-        "revert-correction", "synthesize",
+        "remember", "activate", "clear-flag", "decay",
+        "revert-correction",
     ],
 )
 def test_mutating_memory_handler_disk_full_reports_partial_write_semantics(
@@ -1923,11 +1170,7 @@ def test_brief_disk_full_reports_read_only_no_state_change(
 
 @pytest.mark.parametrize(
     ("leaf", "expected_retry"),
-    [
-        ("compact", "daecore memory compact --format json"),
-        ("decay", "daecore memory decay"),
-        ("synthesize", "daecore memory synthesize --threshold 7"),
-    ],
+    [("decay", "daecore memory decay")],
 )
 def test_preview_memory_handler_disk_full_reports_read_only_exact_retry(
     monkeypatch, tmp_path, capsys, leaf, expected_retry,
@@ -1936,8 +1179,6 @@ def test_preview_memory_handler_disk_full_reports_read_only_exact_retry(
         monkeypatch, tmp_path, leaf, OSError("preview disk full")
     )
     args.apply = False
-    if leaf == "synthesize":
-        args.threshold = 7
 
     code = handler(args)
 
@@ -2030,438 +1271,6 @@ def test_memory_search_hit_remains_plain_pipe_safe_data(monkeypatch, capsys):
     assert captured.err == ""
 
 
-def test_memory_graph_markdown_body_remains_plain_pipe_safe_data(
-    monkeypatch, capsys,
-):
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-    monkeypatch.setattr(
-        "daecore.memory.memory_graph_report",
-        lambda _store: {
-            "edge_count": 1,
-            "clusters": [{"size": 2, "record_ids": ["mem_a", "mem_b"]}],
-        },
-    )
-
-    code = memory.cmd_memory_graph(SimpleNamespace(format="markdown"))
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert captured.out == (
-        "# Memory graph\n"
-        "- edge_count: 1\n"
-        "- cluster size=2 records=mem_a, mem_b\n"
-    )
-    assert "\x1b[" not in captured.out
-    assert captured.err == ""
-
-
-def test_memory_eval_json_body_remains_plain_pipe_safe_data(
-    monkeypatch, tmp_path, capsys,
-):
-    lifecycle_result = {
-        "schema_version": 2,
-        "metrics": {
-            "recall_at_k": 1.0,
-            "forbidden_hit_rate": 0.0,
-            "stale_hit_rate": 0.0,
-            "overload_hit_rate": 0.0,
-            "candidate_hit_rate": 0.0,
-        },
-        "gates": {
-            "max_forbidden_hit_rate": {"actual": 0.0, "passed": True},
-            "max_stale_hit_rate": {"actual": 0.0, "passed": True},
-            "max_overload_hit_rate": {"actual": 0.0, "passed": True},
-            "max_candidate_hit_rate": {"actual": 0.0, "passed": True},
-        },
-        "passed": True,
-    }
-    received_gates = []
-    monkeypatch.setattr(
-        "daecore.eval.memory.load_memory_golden_set",
-        lambda _path: [{"id": "generated", "expected_ids": ["mem_1"]}],
-    )
-
-    def _evaluate(*_args, **kwargs):
-        received_gates.append(kwargs["gates"])
-        return lifecycle_result
-
-    monkeypatch.setattr(
-        "daecore.eval.memory.evaluate_memory_cases",
-        _evaluate,
-    )
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-
-    code = memory.cmd_memory_eval(
-        SimpleNamespace(
-            golden=str(tmp_path / "golden.jsonl"),
-            min_recall_at_k=1.0,
-            max_forbidden_hit_rate=0.0,
-            max_stale_hit_rate=0.0,
-            max_overload_hit_rate=None,
-            max_candidate_hit_rate=None,
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert json.loads(captured.out) == lifecycle_result
-    assert received_gates == [{
-        "min_recall_at_k": 1.0,
-        "max_forbidden_hit_rate": 0.0,
-        "max_stale_hit_rate": 0.0,
-        "max_overload_hit_rate": None,
-        "max_candidate_hit_rate": None,
-    }]
-    assert "\x1b[" not in captured.out
-    assert captured.err == ""
-
-
-def test_memory_eval_real_empty_store_and_golden_emit_zero_case_result(
-    monkeypatch, tmp_path, capsys,
-):
-    golden = tmp_path / "golden.jsonl"
-    golden.write_text("", encoding="utf-8")
-    store = _real_memory_store(tmp_path)
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
-
-    code = memory.cmd_memory_eval(
-        SimpleNamespace(
-            golden=str(golden),
-            min_recall_at_k=1.0,
-            max_forbidden_hit_rate=0.0,
-            max_stale_hit_rate=0.0,
-            max_overload_hit_rate=None,
-            max_candidate_hit_rate=None,
-        )
-    )
-
-    captured = capsys.readouterr()
-    result = json.loads(captured.out)
-    assert code == exit_codes.OK
-    assert result["case_count"] == 0
-    assert result["cases"] == []
-    assert captured.err == ""
-
-
-def test_memory_export_training_jsonl_remains_plain_pipe_safe_data(
-    monkeypatch, capsys,
-):
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-    monkeypatch.setattr(
-        "daecore.memory.build_training_examples",
-        lambda _store: [{"memory_id": "mem_1", "label": "used"}],
-    )
-
-    code = memory.cmd_memory_export_training(
-        SimpleNamespace(
-            dataset=False,
-            output=None,
-            split_seed=0,
-            validation_fraction=0.2,
-            holdout_fraction=0.2,
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert json.loads(captured.out) == {"label": "used", "memory_id": "mem_1"}
-    assert "\x1b[" not in captured.out
-    assert captured.err == ""
-
-
-def test_memory_export_training_real_empty_store_emits_empty_jsonl(
-    monkeypatch, tmp_path, capsys,
-):
-    store = _real_memory_store(tmp_path)
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
-
-    code = memory.cmd_memory_export_training(
-        SimpleNamespace(
-            dataset=False,
-            output=None,
-            split_seed=0,
-            validation_fraction=0.2,
-            holdout_fraction=0.2,
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert captured.out == ""
-    assert captured.err == ""
-
-
-def test_memory_baseline_real_empty_store_and_golden_emit_complete_payload(
-    monkeypatch, tmp_path, capsys,
-):
-    golden = tmp_path / "golden.jsonl"
-    golden.write_text("", encoding="utf-8")
-    store = _real_memory_store(tmp_path)
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
-
-    code = memory.cmd_memory_baseline(
-        SimpleNamespace(
-            golden=str(golden),
-            output=None,
-            strict=False,
-            min_training_examples=1,
-            min_recall_at_k=1.0,
-            max_forbidden_hit_rate=0.0,
-            max_stale_hit_rate=0.0,
-            max_overload_hit_rate=None,
-            max_candidate_hit_rate=None,
-        )
-    )
-
-    captured = capsys.readouterr()
-    result = json.loads(captured.out)
-    assert code == exit_codes.OK
-    assert result["golden"]["case_count"] == 0
-    assert result["store_snapshot"]["record_count"] == 0
-    assert captured.err == ""
-
-
-def test_memory_baseline_real_populated_memory_only_store_emits_snapshot(
-    monkeypatch, tmp_path, capsys,
-):
-    from daecore.memory import MemoryTier
-
-    golden = tmp_path / "golden.jsonl"
-    golden.write_text("", encoding="utf-8")
-    store = _real_memory_store(tmp_path)
-    record = store.remember("Memory-only baseline record.", tier=MemoryTier.SHORT)
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
-
-    code = memory.cmd_memory_baseline(
-        SimpleNamespace(
-            golden=str(golden),
-            output=None,
-            strict=False,
-            min_training_examples=1,
-            min_recall_at_k=1.0,
-            max_forbidden_hit_rate=0.0,
-            max_stale_hit_rate=0.0,
-            max_overload_hit_rate=None,
-            max_candidate_hit_rate=None,
-        )
-    )
-
-    captured = capsys.readouterr()
-    result = json.loads(captured.out)
-    assert code == exit_codes.OK
-    assert result["store_snapshot"]["record_count"] == 1
-    assert result["store_snapshot"]["attention_counts"] == {
-        record.attention.value: 1
-    }
-    assert not (tmp_path / "index.db").exists()
-    assert captured.err == ""
-
-
-@pytest.mark.parametrize("leaf", ["baseline", "capture-context", "export-training"])
-def test_explicit_output_concurrent_same_path_is_one_complete_payload(
-    monkeypatch, tmp_path, leaf,
-):
-    handler, args = _configure_explicit_output_leaf(monkeypatch, tmp_path, leaf)
-    destination = tmp_path / f"{leaf}.json"
-    args.output = str(destination)
-    barrier = threading.Barrier(2)
-    real_fsync = os.fsync
-    real_replace = os.replace
-    replace_sources: list[Path] = []
-    replace_lock = threading.Lock()
-
-    def _fsync(fd):
-        real_fsync(fd)
-        barrier.wait(timeout=5)
-
-    def _replace(source, target):
-        if Path(target) == destination:
-            with replace_lock:
-                replace_sources.append(Path(source))
-        real_replace(source, target)
-
-    monkeypatch.setattr(os, "fsync", _fsync)
-    monkeypatch.setattr(os, "replace", _replace)
-    monkeypatch.setattr(
-        memory.data,
-        "_cross_process_publish_guard",
-        lambda _path: nullcontext(),
-    )
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        codes = list(pool.map(lambda _index: handler(args), range(2)))
-
-    assert codes == [exit_codes.OK, exit_codes.OK]
-    assert len(replace_sources) == 2
-    assert replace_sources[0] != replace_sources[1]
-    assert _read_explicit_output(destination, leaf)["marker"]
-    assert list(tmp_path.glob(f".{destination.name}.*.tmp")) == []
-
-
-@pytest.mark.parametrize("leaf", ["baseline", "capture-context", "export-training"])
-@pytest.mark.parametrize("stage", ["write", "replace"])
-def test_explicit_output_failure_preserves_prior_destination(
-    monkeypatch, tmp_path, capsys, leaf, stage,
-):
-    handler, args = _configure_explicit_output_leaf(monkeypatch, tmp_path, leaf)
-    destination = tmp_path / f"{leaf}.json"
-    destination.write_text('{"prior": true}\n', encoding="utf-8")
-    args.output = str(destination)
-
-    if stage == "write":
-        real_fdopen = os.fdopen
-
-        def _fdopen(*fd_args, **fd_kwargs):
-            return _InterruptedOutputWrite(
-                real_fdopen(*fd_args, **fd_kwargs), OSError("disk full")
-            )
-
-        monkeypatch.setattr(os, "fdopen", _fdopen)
-    else:
-        monkeypatch.setattr(
-            os, "replace", lambda *_args: (_ for _ in ()).throw(OSError("replace denied"))
-        )
-
-    code = handler(args)
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert destination.read_text(encoding="utf-8") == '{"prior": true}\n'
-    assert list(tmp_path.glob(f".{destination.name}.*.tmp")) == []
-    assert "output could not be written" in captured.err
-    assert "Traceback" not in captured.err
-
-
-@pytest.mark.parametrize("leaf", ["baseline", "capture-context", "export-training"])
-def test_explicit_output_interrupt_preserves_prior_and_cleans_temp(
-    monkeypatch, tmp_path, capsys, leaf,
-):
-    handler, args = _configure_explicit_output_leaf(monkeypatch, tmp_path, leaf)
-    destination = tmp_path / f"{leaf}.json"
-    destination.write_text('{"prior": true}\n', encoding="utf-8")
-    args.output = str(destination)
-    real_fdopen = os.fdopen
-
-    def _fdopen(*fd_args, **fd_kwargs):
-        return _InterruptedOutputWrite(
-            real_fdopen(*fd_args, **fd_kwargs), KeyboardInterrupt()
-        )
-
-    monkeypatch.setattr(os, "fdopen", _fdopen)
-
-    code = handler(args)
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.INTERRUPTED
-    assert destination.read_text(encoding="utf-8") == '{"prior": true}\n'
-    assert list(tmp_path.glob(f".{destination.name}.*.tmp")) == []
-    assert "aborted" in captured.err
-    assert "prior output preserved" in captured.err
-
-
-@pytest.mark.parametrize("leaf", ["baseline", "capture-context", "export-training"])
-@pytest.mark.parametrize("publication_state", ["unknown", "published"])
-def test_explicit_output_post_publication_interrupt_requires_inspection(
-    monkeypatch, tmp_path, capsys, leaf, publication_state,
-):
-    handler, args = _configure_explicit_output_leaf(monkeypatch, tmp_path, leaf)
-    destination = tmp_path / f"{leaf}.json"
-    args.output = str(destination)
-
-    def _interrupt(_path, _text, **_kwargs):
-        raise memory.data.AtomicWriteInterrupted(
-            target=destination,
-            phase="publication" if publication_state == "unknown" else "directory_sync",
-            publication_state=publication_state,
-            cleanup_complete=True,
-        )
-
-    monkeypatch.setattr(memory.data, "write_text_atomic", _interrupt)
-
-    code = handler(args)
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.INTERRUPTED
-    assert "prior output preserved" not in captured.err
-    assert (
-        "publication state unknown" in captured.err
-        if publication_state == "unknown"
-        else "output published" in captured.err
-    )
-    assert f"inspect {destination} before retrying" in captured.err
-
-
-@pytest.mark.parametrize("leaf", ["baseline", "capture-context", "export-training"])
-def test_explicit_output_cleanup_permission_error_reports_published_state(
-    monkeypatch, tmp_path, capsys, leaf,
-):
-    handler, args = _configure_explicit_output_leaf(monkeypatch, tmp_path, leaf)
-    destination = tmp_path / f"{leaf}.json"
-    args.output = str(destination)
-    monkeypatch.setattr(
-        memory.data,
-        "write_text_atomic",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            memory.data.AtomicPublishCleanupError("temp unlink denied")
-        ),
-    )
-
-    code = handler(args)
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert "output published but temporary-file cleanup failed" in captured.err
-    assert f"inspect {destination} before retrying" in captured.err
-    assert "prior output preserved" not in captured.err
-
-
-@pytest.mark.parametrize("leaf", ["baseline", "capture-context", "export-training"])
-def test_explicit_output_publication_busy_has_caller_specific_retry(
-    monkeypatch, tmp_path, capsys, leaf,
-):
-    handler, args = _configure_explicit_output_leaf(monkeypatch, tmp_path, leaf)
-    destination = tmp_path / f"{leaf}.json"
-    args.output = str(destination)
-    monkeypatch.setattr(
-        memory.data,
-        "write_text_atomic",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            memory.data.AtomicPublishBusyError("publisher busy")
-        ),
-    )
-
-    code = handler(args)
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert "output publication busy" in captured.err
-    assert f"daecore memory {leaf} --help" in captured.err
-    assert "Traceback" not in captured.err
-
-
-@pytest.mark.parametrize("leaf", ["baseline", "capture-context", "export-training"])
-def test_explicit_output_directory_sync_failure_reports_published_state(
-    monkeypatch, tmp_path, capsys, leaf,
-):
-    handler, args = _configure_explicit_output_leaf(monkeypatch, tmp_path, leaf)
-    destination = tmp_path / f"{leaf}.json"
-    args.output = str(destination)
-
-    def _publish_then_fail(path, text, **_kwargs):
-        Path(path).write_text(text, encoding="utf-8")
-        raise memory.data.DirectorySyncError("directory fsync failed")
-
-    monkeypatch.setattr(memory.data, "write_text_atomic", _publish_then_fail)
-
-    code = handler(args)
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert destination.is_file()
-    assert "output published but directory sync failed" in captured.err
-    assert f"inspect {destination} before retrying" in captured.err
-
-
 def test_maintain_fail_on_error_is_operation_failure_not_usage(
     monkeypatch, capsys,
 ):
@@ -2496,13 +1305,18 @@ def test_maintain_fail_on_error_is_operation_failure_not_usage(
 
 @pytest.mark.parametrize("apply_safe", [False, True])
 def test_maintain_command_emits_complete_report_and_optional_safe_artifacts(
-    monkeypatch, capsys, apply_safe, registered_maintenance_workspace,
+    monkeypatch, capsys, apply_safe,
 ):
     from contextlib import nullcontext
 
     report = {"issues": [], "candidates": [], "_private": "excluded"}
     monkeypatch.setattr(
         memory, "_load_config", lambda _args: SimpleNamespace(repo_root=Path("repo"))
+    )
+    monkeypatch.setattr(
+        verbs,
+        "_registered_workspace_for",
+        lambda _config: _registered_workspace(Path("repo")),
     )
     monkeypatch.setattr(
         "daecore.agentic.maintenance_report", lambda *_args, **_kwargs: report
@@ -2538,10 +1352,15 @@ def test_maintain_command_emits_complete_report_and_optional_safe_artifacts(
 
 
 def test_maintain_apply_safe_lock_contention_is_designed_failure(
-    monkeypatch, capsys, registered_maintenance_workspace,
+    monkeypatch, capsys,
 ):
     monkeypatch.setattr(
         memory, "_load_config", lambda _args: SimpleNamespace(repo_root=Path("repo"))
+    )
+    monkeypatch.setattr(
+        verbs,
+        "_registered_workspace_for",
+        lambda _config: _registered_workspace(Path("repo")),
     )
     monkeypatch.setattr(
         "daecore.agentic.maintenance_report",
@@ -2570,12 +1389,17 @@ def test_maintain_apply_safe_lock_contention_is_designed_failure(
 
 
 def test_maintain_apply_safe_interrupt_reports_uncertain_artifact_state(
-    monkeypatch, capsys, registered_maintenance_workspace,
+    monkeypatch, capsys,
 ):
     from contextlib import nullcontext
 
     monkeypatch.setattr(
         memory, "_load_config", lambda _args: SimpleNamespace(repo_root=Path("repo"))
+    )
+    monkeypatch.setattr(
+        verbs,
+        "_registered_workspace_for",
+        lambda _config: _registered_workspace(Path("repo")),
     )
     monkeypatch.setattr(
         "daecore.agentic.maintenance_report",
@@ -2609,12 +1433,17 @@ def test_maintain_apply_safe_interrupt_reports_uncertain_artifact_state(
 
 
 def test_maintain_apply_safe_disk_full_reports_partial_artifact_state(
-    monkeypatch, capsys, registered_maintenance_workspace,
+    monkeypatch, capsys,
 ):
     from contextlib import nullcontext
 
     monkeypatch.setattr(
         memory, "_load_config", lambda _args: SimpleNamespace(repo_root=Path("repo"))
+    )
+    monkeypatch.setattr(
+        verbs,
+        "_registered_workspace_for",
+        lambda _config: _registered_workspace(Path("repo")),
     )
     monkeypatch.setattr(
         "daecore.agentic.maintenance_report",
@@ -2653,7 +1482,7 @@ def test_maintain_apply_safe_disk_full_reports_partial_artifact_state(
 
 
 def test_maintain_apply_safe_concurrent_commands_do_not_overlap(
-    monkeypatch, tmp_path, registered_maintenance_workspace,
+    monkeypatch, tmp_path,
 ):
     config = SimpleNamespace(repo_root=tmp_path)
     started = threading.Event()
@@ -2662,6 +1491,11 @@ def test_maintain_apply_safe_concurrent_commands_do_not_overlap(
     max_active = 0
     active_guard = threading.Lock()
     monkeypatch.setattr(memory, "_load_config", lambda _args: config)
+    monkeypatch.setattr(
+        verbs,
+        "_registered_workspace_for",
+        lambda _config: _registered_workspace(tmp_path),
+    )
     monkeypatch.setattr(
         "daecore.agentic.maintenance_report",
         lambda *_args, **_kwargs: {"issues": []},
@@ -2978,8 +1812,8 @@ def test_reclassify_backup_disk_full_prevents_reclassification_and_preserves_sco
     )
     before = store.list_records(include_inactive=True)[0].to_dict()
     if not all_workspaces:
+        # Scoped reclassification resolves its corpus through the registry.
         from daecore.workspace.registry import WorkspaceEntry, register_workspace
-
         register_workspace(WorkspaceEntry(
             workspace_id=workspace_id,
             display_name="test workspace",
@@ -3147,9 +1981,7 @@ def test_reclassify_command_concurrent_invocations_have_one_busy_response(
         (["daecore", "brief", "query"], "cmd_brief"),
         (["daecore", "remember", "note"], "cmd_remember"),
         (["daecore", "memory", "activate", "mem_1"], "cmd_memory_activate"),
-        (["daecore", "memory", "compact", "--apply"], "cmd_memory_compact"),
         (["daecore", "memory", "decay", "--apply"], "cmd_memory_decay"),
-        (["daecore", "memory", "synthesize", "--apply"], "cmd_memory_synthesize"),
         (
             ["daecore", "memory", "revert-correction", "corr_1"],
             "cmd_correction_revert",
@@ -3159,10 +1991,12 @@ def test_reclassify_command_concurrent_invocations_have_one_busy_response(
 def test_mutating_memory_leaf_interrupts_render_abort(
     monkeypatch, capsys, argv, handler_name,
 ):
+    from daecore.cli.memory_commands import verbs
+
     def _interrupt(_args):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli, handler_name, _interrupt)
+    monkeypatch.setattr(verbs, handler_name, _interrupt)
     monkeypatch.setattr(sys, "argv", argv)
 
     with pytest.raises(SystemExit) as exc:

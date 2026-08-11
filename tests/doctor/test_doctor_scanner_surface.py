@@ -61,7 +61,7 @@ class DoctorScannerImportErrorTests:
 
 def _seed_encrypted_scan_store(tmp_path, monkeypatch, *, flagged=0, unavailable=0):
     """Provision an isolated encrypted store carrying scanner-marked records."""
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
     from daecore.security.sqlcipher_keystore import KeystoreBackend, KeystoreVerdict
 
     home = tmp_path / 'home'

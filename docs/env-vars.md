@@ -127,7 +127,7 @@ applies.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `DAECORE_AUTO_REFRESH_ON_STALE` | bool | `False` | Auto-trigger refresh when index is stale on capture-context |
+| `DAECORE_AUTO_REFRESH_ON_STALE` | bool | `False` | Auto-trigger refresh when a read path detects a stale index |
 | `DAECORE_MCP_ALLOW_REFRESH` | bool | `False` | Allow the MCP refresh_archive tool to mutate |
 | `DAECORE_MCP_RATE_LIMIT_PER_MIN` | int | `60` | Per-client per-tool MCP call cap over a rolling minute |
 | `DAECORE_MCP_TOOL_TIMEOUT_SEC` | float | `30.0` | Native per-tool MCP execution timeout in seconds; 0 disables |

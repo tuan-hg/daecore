@@ -195,7 +195,8 @@ def test_daemon_backend_activation_free_on_a_real_store(tmp_path, canonical_stor
     # (gated, computed-only, and monitor-only candidates never look delivered).
     from types import SimpleNamespace
 
-    from daecore.memory import MemoryEventType, MemoryStore
+    from daecore.memory import MemoryEventType
+    from daecore.memory.store import MemoryStore
     from daecore.salience.infer import DaemonRetrievalBackend
 
     store = MemoryStore(SimpleNamespace(repo_root=tmp_path))

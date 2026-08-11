@@ -24,7 +24,6 @@ from daecore.cli.parser.dispatch import (  # noqa: F401
     _build_command_handlers,
     _cmd_archon,
     _cmd_maintenance,
-    _cmd_observability,
     _cmd_report,
     _cmd_store,
     _cmd_verify,

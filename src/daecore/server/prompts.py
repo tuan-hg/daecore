@@ -15,19 +15,17 @@ Goal: keep the memory system useful without silently editing canonical source do
 Steps:
 1. Call `health()` to inspect index path, chunk count, source coverage, and model state.
 2. In the terminal, run `daecore memory maintain --format json` for the structured maintenance report.
-3. For task context, call `brief()` instead of manually flattening corpus and generated memory; compare origin, standing, timestamps, and direct evidence when records conflict. For evals, call `brief(..., format="json")` and score the saved bundle with `daecore memory eval-context`.
+3. For task context, call `brief()` instead of manually flattening corpus and generated memory; compare origin, standing, timestamps, and direct evidence when records conflict. For evaluation work, save `brief(..., format="json")` output for the repository-owned evaluation tooling.
 4. Whenever maintenance surfaces something a future session would benefit from knowing -- a trap, pattern, decision, constraint, observation, or anything durable -- call `remember(content)` right then. Content is free-form; the classifier stamps the facets. Do not write secrets, raw PII, or transient scratch notes.
 5. Run `daecore memory decay` first to preview adaptive forgetting; use `daecore memory decay --apply` only for generated memory.
-6. Run `daecore memory budget --format json` to inspect active caps, byte pressure, overload effects, and archive candidates.
-7. Run `daecore memory graph --format json` to inspect durable coactivation edges and clusters that can drive synthesis.
-8. Run `daecore memory compact --format json` as the dry-run plan for synthesis plus low-value archive candidates; apply only generated-memory changes with `daecore memory compact --apply`.
-9. Use `annotate_memory(..., annotation_class="conflicts_with")` for unresolved canon conflicts; use supersede, merge, annotate, or revert for the corresponding lifecycle action.
-10. Run `daecore memory synthesize --apply` after repeated coactivation to create long-term candidates.
-11. Before any model-tuning claim, run `daecore memory bootstrap-golden --output eval/memory_golden.jsonl` if no memory golden set exists, then run `daecore memory baseline --golden eval/memory_golden.jsonl --output eval/memory_baseline.json`; require the recall/suppression gates to pass before treating tuning as valid.
-12. Use `daecore memory export-training --dataset` only as a labeled retriever/reranker tuning dataset, not as proof that training improved the system.
-13. If the report has `index_missing`, `index_stale`, or `zero_chunks`, ask before refreshing unless the user already requested maintenance.
-14. If safe artifacts are desired, run `daecore memory maintain --apply-safe --format json`; this may write generated reports and golden-set candidates only.
-15. Review generated candidates before promoting them into the real golden set.
+6. Run `daecore memory map --json` to inspect composition, active caps, byte pressure, and durable coactivation edges/clusters in one dashboard.
+7. Generated-memory decay and synthesis are opt-in daemon maintenance tasks; use `merge_memories` for an explicit, reversible consolidation of duplicate or fragment memories.
+8. Use `annotate_memory(..., annotation_class="conflicts_with")` for unresolved canon conflicts; use supersede, merge, annotate, or revert for the corresponding lifecycle action.
+9. Before any model-tuning claim, run a governed source-tree evaluation campaign and require its recall and suppression gates to pass.
+10. Treat labeled retriever/reranker datasets as tuning inputs, never as proof that training improved the system.
+11. If the report has `index_missing`, `index_stale`, or `zero_chunks`, ask before refreshing unless the user already requested maintenance.
+12. If safe artifacts are desired, run `daecore memory maintain --apply-safe --format json`; this may write generated reports and golden-set candidates only.
+13. Review generated candidates before promoting them into the real golden set.
 
 Guardrail: do not edit source memory docs directly from this workflow unless the user explicitly approves the concrete diff.
 """

@@ -276,7 +276,7 @@ def test_low_level_canonical_store_write_requires_runtime_authority(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
 
     store = MemoryStore(tmp_path / "memory", encryption_key=b"k" * 32)
     try:
@@ -731,8 +731,8 @@ def test_migration_backup_requires_recovery_artifact_authority(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.memory import MemoryStore
     from daecore.memory.facet_restamp import backup_store
+    from daecore.memory.store import MemoryStore
 
     store = MemoryStore(tmp_path / "source", encryption_key=b"k" * 32)
     try:

@@ -105,7 +105,7 @@ class WarmupCallTests:
         ):
             with patch('socket.socket') as mock_sock_cls:
                 mock_sock_cls.return_value = MagicMock()
-                from daecore.cli import cmd_serve
+                from daecore.cli.daemon_commands.serve import cmd_serve
                 try:
                     cmd_serve(args)
                 except (SystemExit, Exception):
@@ -165,7 +165,7 @@ class WarmupCallTests:
         ):
             with patch('socket.socket') as mock_sock_cls:
                 mock_sock_cls.return_value = MagicMock()
-                from daecore.cli import cmd_serve
+                from daecore.cli.daemon_commands.serve import cmd_serve
                 try:
                     cmd_serve(args)
                 except (SystemExit, Exception):
@@ -217,6 +217,6 @@ class WarmupFailureTests:
 
         stub._embed = _raising_embed
 
-        from daecore.cli import _preflight_embed_warmup
+        from daecore.cli.daemon_commands.serve import _preflight_embed_warmup
         # Must not raise.
         _preflight_embed_warmup()

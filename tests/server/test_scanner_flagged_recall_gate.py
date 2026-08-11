@@ -10,8 +10,9 @@ from tests._server_test_helpers import _stub_deps
 
 _stub_deps()
 
-from daecore.memory import Attention, MemoryStore, MemoryTier  # noqa: E402
+from daecore.memory import Attention, MemoryTier  # noqa: E402
 from daecore.memory.schema import MemoryRecord, memory_id  # noqa: E402
+from daecore.memory.store import MemoryStore  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 

@@ -350,10 +350,10 @@ def _run_init(opts: InstallOptions) -> int:
 def _run_warm(opts: InstallOptions) -> int:
     """Pre-fetch embedder + reranker bundles into the local cache."""
     import daecore.setup.install as _install
-    from daecore import cli as topcli
+    from daecore.cli.retrieval_commands.warm import cmd_warm
     warm_args = argparse.Namespace(config=str(opts.config_path) if opts.config_path else None)
     return _safe_call(
-        topcli.cmd_warm,
+        cmd_warm,
         warm_args,
         required_attrs=_install._CMD_WARM_REQUIRED_ATTRS,
     )
@@ -366,10 +366,10 @@ def _apply_warm_install_plan(plan: RuntimeConfigPlan) -> int:
     if stale:
         term.step('fail', 'runtime config is stale', detail=stale, stream=sys.stderr)
         return 1
-    from daecore import cli as topcli
+    from daecore.cli.retrieval_commands.warm import cmd_warm
 
     return _safe_call(
-        lambda args: topcli.cmd_warm(
+        lambda args: cmd_warm(
             args,
             config_override=plan.config,
             connected=True,
@@ -921,7 +921,7 @@ def _run_refresh(
             stream=sys.stdout,
         )
         return 0
-    from daecore import cli as topcli
+    from daecore.cli.retrieval_commands.refresh import cmd_refresh
     # cmd_refresh signature: needs full / dry_run / verbose / config attrs.
     # Pass config=None when no daecore.toml exists: load_config treats an
     # explicit-but-missing path as a hard error, but None safely resolves to
@@ -945,7 +945,7 @@ def _run_refresh(
     if registry_override is not None:
         refresh_kwargs['registry_override'] = registry_override
     return _safe_call(
-        lambda args: topcli.cmd_refresh(args, **refresh_kwargs),
+        lambda args: cmd_refresh(args, **refresh_kwargs),
         refresh_args,
         required_attrs=_install._CMD_REFRESH_REQUIRED_ATTRS,
     )
@@ -954,13 +954,13 @@ def _run_refresh(
 def _run_doctor(opts: InstallOptions) -> int:
     """Final health check — non-zero exit propagates."""
     import daecore.setup.install as _install
-    from daecore import cli as topcli
+    from daecore.cli.daemon_commands.doctor import cmd_doctor
     doctor_args = argparse.Namespace(
         json=False,
         config=str(opts.config_path) if opts.config_path else None,
     )
     return _safe_call(
-        topcli.cmd_doctor,
+        cmd_doctor,
         doctor_args,
         required_attrs=_install._CMD_DOCTOR_REQUIRED_ATTRS,
     )
@@ -976,7 +976,7 @@ def _apply_doctor_install_plan(
     if stale:
         term.step('fail', 'runtime config is stale', detail=stale, stream=sys.stderr)
         return 1
-    from daecore import cli as topcli
+    from daecore.cli.daemon_commands.doctor import cmd_doctor
 
     doctor_args = argparse.Namespace(
         json=False,
@@ -985,7 +985,7 @@ def _apply_doctor_install_plan(
     )
     config = _runtime_config_after_intake(runtime_config)
     return _safe_call(
-        lambda args: topcli.cmd_doctor(
+        lambda args: cmd_doctor(
             args,
             config_override=config,
             connected=True,

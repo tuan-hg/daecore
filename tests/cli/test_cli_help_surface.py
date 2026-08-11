@@ -25,6 +25,9 @@ def _run_cli(*args: str, env: dict[str, str] | None = None) -> subprocess.Comple
         cwd=ROOT,
         env=run_env,
         text=True,
+        # The CLI reconfigures its streams to UTF-8 (cli/__init__); decoding
+        # with the platform codepage would mojibake every non-ASCII glyph.
+        encoding='utf-8',
         capture_output=True,
         check=False,
     )
@@ -117,17 +120,10 @@ def test_default_memory_help_hides_dev_only_subcommands() -> None:
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert {'search', 'reclassify', 'budget', 'graph', 'compact'} <= commands
+    assert {'search', 'reclassify', 'map', 'clear-flag'} <= commands
     for hidden in (
         'revert-correction',
         'maintain',
-        'synthesize',
-        'bootstrap-golden',
-        'eval',
-        'eval-context',
-        'capture-context',
-        'baseline',
-        'export-training',
     ):
         assert hidden not in commands
         assert f'    {hidden}' not in result.stdout
@@ -139,15 +135,12 @@ def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
     for visible in (
-        'synthesize',
-        'bootstrap-golden',
-        'eval',
-        'eval-context',
-        'capture-context',
-        'baseline',
-        'export-training',
+        'revert-correction',
+        'maintain',
     ):
         assert visible in commands
+
+
 
 
 def test_retired_store_attribute_is_not_registered() -> None:
@@ -165,21 +158,17 @@ def test_retired_store_attribute_is_not_registered() -> None:
     assert "unknown command 'attribute'" in command_result.stderr
 
 
-def test_hidden_memory_subcommands_still_work_by_name() -> None:
-    result = _run_cli('memory', 'eval', '--help')
-
-    assert result.returncode == 0
-    assert '--golden' in result.stdout
-
-
-def test_discover_and_report_info_help_document_the_config_flag() -> None:
-    # `discover` and `report info` accept `--config` (it reaches the global,
-    # position-independent flag injected by `_accept_config_after_subcommand`)
-    # but declare no `--config` of their own, so their --help must not go
-    # silent on it -- a suppressed injected flag would leave a working option
-    # completely undocumented.
-    for argv in (('discover', '--help'), ('report', 'info', '--help')):
-        result = _run_cli(*argv)
-        assert result.returncode == 0
-        assert '--config' in result.stdout
-        assert 'daecore.toml' in result.stdout
+def test_absorb_and_report_stats_config_contract() -> None:
+    absorb = _run_cli('absorb', '--help')
+    assert absorb.returncode == 0
+    assert '--yes' in absorb.stdout
+    for retired in (('--dry-run',), ('--json',), ('--config', 'alternate.toml')):
+        assert retired[0] not in absorb.stdout
+        result = _run_cli('absorb', *retired)
+        assert result.returncode != 0, retired
+    prefixed = _run_cli('--config', 'alternate.toml', 'absorb')
+    assert prefixed.returncode != 0
+    assert 'absorb does not accept --config' in prefixed.stderr
+    report = _run_cli('report', 'stats', '--help')
+    assert report.returncode == 0
+    assert '--config' in report.stdout and 'daecore.toml' in report.stdout

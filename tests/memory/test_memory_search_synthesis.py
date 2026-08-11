@@ -8,13 +8,13 @@ import pytest
 from daecore.memory import (
     Attention,
     MemoryEventType,
-    MemoryStore,
     MemoryTier,
     memory_budget_report,
     memory_compaction_plan,
     search_memory,
     synthesize_coactivations,
 )
+from daecore.memory.store import MemoryStore
 
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
@@ -84,10 +84,8 @@ def test_repeated_coactivation_creates_long_term_candidate(store: MemoryStore) -
 def test_synthesis_skips_an_oversized_cluster_and_keeps_going(
     store: MemoryStore, caplog
 ) -> None:
-    # Every member of a cluster can be individually valid while their
-    # concatenation exceeds the content ceiling. That group must be skipped
-    # with an explicit log line, never raised — a raise would abort the rest
-    # of the pass and repeat on every scheduled retry.
+    # An oversized cluster is skipped without aborting later candidates or
+    # repeating the same failure on every scheduled pass.
     now = datetime(2026, 5, 7, tzinfo=UTC)
     big = [
         store.remember("alpha bulk " + ("a" * 110_000), now=now),
@@ -166,7 +164,8 @@ def test_budget_and_compaction_report_dormancy_candidates(store: MemoryStore) ->
         _used(store, a.id, now=now, peers=[b.id])
 
     report = memory_budget_report(
-        store,
+        store.list_records(include_inactive=True),
+        store.list_edges(),
         working_caps={MemoryTier.SHORT: 2, MemoryTier.LONG: 10},
         now=now,
     )

@@ -88,8 +88,8 @@ def _fp_args(tmp_path, monkeypatch):
 
 def _seed_store_meta(config, key, value):
     """Seed one store-meta anchor under the registered internal writer."""
-    from daecore.memory import MemoryStore
     from daecore.memory.facet_restamp import write_store_meta
+    from daecore.memory.store import MemoryStore
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
@@ -119,7 +119,8 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
     tmp_path,
     monkeypatch,
 ):
-    from daecore import memory, paths
+    import daecore.memory.store as memory_store
+    from daecore import paths
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
     args = _fp_args(tmp_path, monkeypatch)
@@ -128,7 +129,7 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
     def refuse(*_args, **_kwargs):
         raise StoreFsUnsafeError('rule=drive-remote')
 
-    monkeypatch.setattr(memory, 'MemoryStore', refuse)
+    monkeypatch.setattr(memory_store, 'MemoryStore', refuse)
 
     fingerprints = rc._stored_fingerprints(args)
 
@@ -285,12 +286,11 @@ def test_public_reconcile_verb_is_removed_and_internal_drift_bridge_is_hidden():
     assert args.cmd == '_drift-plan'
     handlers = _build_command_handlers()
     assert 'reconcile' not in handlers
-    assert handlers['_drift-plan'] is rc.cmd_drift_plan
+    assert (handlers['_drift-plan'].module, handlers['_drift-plan'].name) == (
+        'drift_commands', 'cmd_drift_plan',
+    )
 def test_package_fingerprints_threads_config_to_embedder():
-    """The daemon convergence pass passes its resolved config to
-    `_package_fingerprints`; the embedder rule's package fingerprint must then
-    read THAT config's embedder, not re-resolve the ambient workspace env --
-    otherwise a workspace-launched daemon loops a false embedder-rebuild."""
+    """Package fingerprints use resolved config, not ambient workspace env."""
     from types import SimpleNamespace
 
     from daecore.cli.drift_planner import RECONCILE_RULES
@@ -307,7 +307,7 @@ def test_store_classifier_probe_opens_read_only(monkeypatch):
     """The classifier fingerprint probe (doctor / boot detection / `reconcile
     --check`) must open the store in the STRONGER read-only mode so it never
     mutates security or storage state (create=False alone still opens writable)."""
-    from daecore import memory
+    import daecore.memory.store as memory_store
     from daecore.memory import facet_restamp
 
     captured = {}
@@ -317,7 +317,7 @@ def test_store_classifier_probe_opens_read_only(monkeypatch):
             captured.update(kwargs)
 
     monkeypatch.setattr('daecore.paths.store_on_disk', lambda _c: True)
-    monkeypatch.setattr(memory, 'MemoryStore', _FakeStore)
+    monkeypatch.setattr(memory_store, 'MemoryStore', _FakeStore)
     monkeypatch.setattr(
         facet_restamp, 'read_store_meta', lambda _s: {'classifier_version': 'v1'},
     )

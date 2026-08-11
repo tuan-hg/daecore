@@ -1,14 +1,83 @@
-"""CLI entry: the global exception boundary around dispatch.
-
-``_dispatch`` and ``_write_crash_log`` are resolved through the package at
-call time — tests patch them on the ``daecore.cli.parser`` namespace.
-"""
+"""CLI entry: the global exception boundary around dispatch."""
 from __future__ import annotations
 
 import os
 import sys
 
 from daecore.cli.parser.visibility import _TRUTHY_ENV
+
+
+def _render_designed_failure(exc: BaseException, term) -> bool:
+    """Render a known operational failure after dispatch loaded its owner."""
+    try:
+        from daecore.memory.store import EcsRequiredButUnavailableError
+        from daecore.operations.errors import OperationRefusedError
+        from daecore.security.lock_state import StoreLockedError
+        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+        from daecore.storage.fs_safety import StoreFsUnsafeError
+        from daecore.storage.index_generations import (
+            GenerationActivationError,
+            GenerationLeaseHeldError,
+        )
+        from daecore.storage.index_key import IndexKeyUnavailable
+    except Exception:  # noqa: BLE001 - never replace the original exception
+        return False
+    if isinstance(exc, StoreFsUnsafeError):
+        term.step(
+            'fail', 'store filesystem unsafe', detail=str(exc), stream=sys.stderr,
+        )
+    elif isinstance(
+        exc,
+        EcsRequiredButUnavailableError
+        | IndexKeyUnavailable
+        | KeystoreUnavailableError
+        | StoreLockedError,
+    ):
+        term.step(
+            'fail',
+            'store locked: master key unavailable',
+            detail=f'{exc}; check the OS keychain, then run `daecore doctor`',
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore doctor', stream=sys.stderr)
+    elif isinstance(exc, GenerationLeaseHeldError):
+        term.step(
+            'fail',
+            'index busy: another process owns the generation lifecycle',
+            detail=(
+                f'{exc}; a running daemon or another daecore command is '
+                'building the index — retry after it finishes, or run '
+                '`daecore restart`'
+            ),
+            stream=sys.stderr,
+        )
+    elif isinstance(exc, GenerationActivationError):
+        term.step(
+            'fail',
+            'index pointer unusable after generation cutover',
+            detail=f'{exc}; run `daecore doctor` to inspect, then '
+                   '`daecore refresh --all` to rebuild and heal the pointer',
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore doctor', stream=sys.stderr)
+    elif isinstance(exc, OperationRefusedError):
+        refusal = exc.refusal
+        blocked = refusal.blocked_by or 'operation control policy'
+        term.step(
+            'fail',
+            'operation refused',
+            detail=(
+                f'code={refusal.code}; operation={refusal.requested_operation}; '
+                f'blocked_by={blocked}; posture={refusal.posture}; '
+                f'retryable={str(refusal.retryable).lower()}; {refusal.reason}'
+            ),
+            stream=sys.stderr,
+        )
+        if refusal.recovery_action:
+            term.fix_hint(refusal.recovery_action, stream=sys.stderr)
+    else:
+        return False
+    return True
 
 
 def main():
@@ -23,16 +92,6 @@ def main():
     """
     import daecore.cli.parser as _pkg
     from daecore.cli import exit_codes
-    from daecore.memory.store import EcsRequiredButUnavailableError
-    from daecore.operations.errors import OperationRefusedError
-    from daecore.security.lock_state import StoreLockedError
-    from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
-    from daecore.storage.fs_safety import StoreFsUnsafeError
-    from daecore.storage.index_generations import (
-        GenerationActivationError,
-        GenerationLeaseHeldError,
-    )
-    from daecore.storage.index_key import IndexKeyUnavailable
     debug = _debug_enabled()
     _traceback_flags = ('--traceback', '--debug')
     if any(flag in sys.argv[1:] for flag in _traceback_flags):
@@ -54,79 +113,15 @@ def main():
             term.aborted(str(exc), stream=sys.stderr)
         rc = exit_codes.INTERRUPTED
     except SystemExit:
+        # BaseException, so `except Exception` below would miss it anyway;
+        # stated because passing usage codes through is the design, not luck.
         raise
-    except StoreFsUnsafeError as exc:
-        from daecore import term
-        term.step(
-            'fail',
-            'store filesystem unsafe',
-            detail=str(exc),
-            stream=sys.stderr,
-        )
-        rc = exit_codes.FAILED
-    except (
-        EcsRequiredButUnavailableError,
-        IndexKeyUnavailable,
-        KeystoreUnavailableError,
-        StoreLockedError,
-    ) as exc:
-        from daecore import term
-        term.step(
-            'fail',
-            'store locked: master key unavailable',
-            detail=f'{exc}; check the OS keychain, then run `daecore doctor`',
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore doctor', stream=sys.stderr)
-        rc = exit_codes.FAILED
-    except GenerationLeaseHeldError as exc:
-        from daecore import term
-        term.step(
-            'fail',
-            'index busy: another process owns the generation lifecycle',
-            detail=(
-                f'{exc}; a running daemon or another daecore command is '
-                'building the index — retry after it finishes, or run '
-                '`daecore restart`'
-            ),
-            stream=sys.stderr,
-        )
-        rc = exit_codes.FAILED
-    except GenerationActivationError as exc:
-        from daecore import term
-        term.step(
-            'fail',
-            'index pointer unusable after generation cutover',
-            detail=f'{exc}; run `daecore doctor` to inspect, then '
-                   '`daecore refresh --all` to rebuild and heal the pointer',
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore doctor', stream=sys.stderr)
-        rc = exit_codes.FAILED
-    except OperationRefusedError as exc:
-        from daecore import term
-
-        refusal = exc.refusal
-        blocked = refusal.blocked_by or 'operation control policy'
-        term.step(
-            'fail',
-            'operation refused',
-            detail=(
-                f'code={refusal.code}; operation={refusal.requested_operation}; '
-                f'blocked_by={blocked}; posture={refusal.posture}; '
-                f'retryable={str(refusal.retryable).lower()}; {refusal.reason}'
-            ),
-            stream=sys.stderr,
-        )
-        if refusal.recovery_action:
-            term.fix_hint(refusal.recovery_action, stream=sys.stderr)
-        rc = exit_codes.FAILED
     except Exception as exc:  # noqa: BLE001 — the boundary this exists to be
-        from daecore import term
-        term.crash_frame(exc, log_pointer=_pkg._write_crash_log(exc), stream=sys.stderr)
-        if debug:
-            import traceback
-            traceback.print_exc()
+        if not _render_designed_failure(exc, term):
+            term.crash_frame(exc, log_pointer=_pkg._write_crash_log(exc), stream=sys.stderr)
+            if debug:
+                import traceback
+                traceback.print_exc()
         rc = exit_codes.FAILED
     sys.exit(rc)
 

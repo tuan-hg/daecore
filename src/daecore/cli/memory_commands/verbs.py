@@ -53,9 +53,7 @@ def cmd_maintain(args):
         if workspace.disabled:
             term.state_notice(
                 'Workspace is disabled',
-                detail=(
-                    f'{workspace.display_name} is excluded from maintenance writes'
-                ),
+                detail=f'{workspace.display_name} is excluded from maintenance writes',
                 action_label='enable',
                 action=f'daecore enable {workspace.display_name}',
                 stream=sys.stderr,
@@ -144,7 +142,8 @@ def cmd_maintain(args):
 def cmd_remember(args):
     """Write or reinforce a generated Daecore memory record."""
     import daecore.cli.memory_commands as _pkg
-    from daecore.memory import MemoryStoreLockTimeout, MemoryTier
+    from daecore.memory import MemoryTier
+    from daecore.memory.store import MemoryStoreLockTimeout
 
     try:
         store = _pkg._memory_store(args)
@@ -220,7 +219,8 @@ def cmd_memory_search(args):
 def cmd_brief(args):
     """Build a read-only agent-facing memory brief."""
     import daecore.cli.memory_commands as _pkg
-    from daecore.memory import MemoryStoreLockTimeout, search_memory
+    from daecore.memory import search_memory
+    from daecore.memory.store import MemoryStoreLockTimeout
 
     try:
         store = _pkg._memory_store(args)
@@ -279,7 +279,8 @@ def cmd_brief(args):
 def cmd_memory_activate(args):
     """Reinforce or weaken one generated memory record."""
     import daecore.cli.memory_commands as _pkg
-    from daecore.memory import MemoryEventType, MemoryStoreLockTimeout
+    from daecore.memory import MemoryEventType
+    from daecore.memory.store import MemoryStoreLockTimeout
 
     try:
         record = _pkg._memory_store(args).activate(
@@ -318,7 +319,8 @@ def cmd_memory_activate(args):
 def cmd_memory_decay(args):
     """Apply or preview adaptive memory decay."""
     import daecore.cli.memory_commands as _pkg
-    from daecore.memory import MemoryStoreLockTimeout, apply_decay
+    from daecore.memory import apply_decay
+    from daecore.memory.store import MemoryStoreLockTimeout
 
     try:
         report = apply_decay(_pkg._memory_store(args), apply=args.apply)
@@ -338,89 +340,6 @@ def cmd_memory_decay(args):
     return exit_codes.OK
 
 
-def cmd_memory_synthesize(args):
-    """Create coactivation synthesis candidates from repeated memory use."""
-    import daecore.cli.memory_commands as _pkg
-    from daecore.memory import MemoryStoreLockTimeout, synthesize_coactivations
-
-    try:
-        records = synthesize_coactivations(
-            _pkg._memory_store(args),
-            threshold=args.threshold,
-            apply=args.apply,
-        )
-    except KeyboardInterrupt:
-        term.aborted(
-            'completed synthesis candidate may remain; preview synthesis before retry',
-            stream=sys.stderr,
-        )
-        return exit_codes.INTERRUPTED
-    except MemoryStoreLockTimeout as exc:
-        return _render_store_busy(exc, 'daecore memory synthesize --apply')
-    except OSError as exc:
-        if args.apply:
-            return _render_store_io_failure(
-                exc, 'daecore memory synthesize --apply',
-            )
-        return _render_store_preview_io_failure(
-            exc, f'daecore memory synthesize --threshold {args.threshold}',
-        )
-    payload = [
-        r.to_dict() if hasattr(r, 'to_dict') else r
-        for r in records
-    ]
-    data.emit_json(payload)
-    return exit_codes.OK
-
-
-def cmd_memory_budget(args):
-    """Report generated-memory working caps, bytes, and dormancy candidates."""
-    import daecore.cli.memory_commands as _pkg
-    from daecore.memory import memory_budget_report
-
-    report = memory_budget_report(_pkg._memory_store(args))
-    if args.format == 'json':
-        data.emit_json(report)
-        return exit_codes.OK
-    lines = [
-        '# Memory budget',
-        f"- total_records: {report['total_records']}",
-        f"- working_records: {report['working_records']}",
-        f"- total_edges: {report['total_edges']}",
-        f"- total_bytes: {report['total_bytes']}",
-    ]
-    for tier, detail in report['tiers'].items():
-        lines.append(
-            f"- {tier}: working={detail['working_count']}/{detail['working_cap']} "
-            f"over={detail['over_working_cap']} "
-            f"(evictable={detail['evictable_over_working_cap']} "
-            f"protected={detail['protected_over_working_cap']}) "
-            f"bytes={detail['bytes']}"
-        )
-    data.emit('\n'.join(lines))
-    return exit_codes.OK
-
-
-def cmd_memory_graph(args):
-    """Report durable generated-memory coactivation edges and clusters."""
-    import daecore.cli.memory_commands as _pkg
-    from daecore.memory import memory_graph_report
-
-    report = memory_graph_report(_pkg._memory_store(args))
-    if args.format == 'json':
-        data.emit_json(report)
-        return exit_codes.OK
-    lines = ['# Memory graph', f"- edge_count: {report['edge_count']}"]
-    if not report['clusters']:
-        lines.append('- No coactivation clusters found.')
-    for cluster in report['clusters']:
-        lines.append(
-            f"- cluster size={cluster['size']} records={', '.join(cluster['record_ids'])}"
-        )
-    data.emit('\n'.join(lines))
-    return exit_codes.OK
-
-
 def cmd_memory_clear_flag(args):
     """Clear a false-positive content-safety scanner flag on one record.
 
@@ -432,8 +351,8 @@ def cmd_memory_clear_flag(args):
     predicate's zero-match result, so both report the same designed failure.
     """
     import daecore.cli.memory_commands as _pkg
-    from daecore.memory import MemoryStoreLockTimeout
     from daecore.memory.schema import MemoryEventType, utc_now
+    from daecore.memory.store import MemoryStoreLockTimeout
 
     try:
         store = _pkg._memory_store(args)
@@ -493,45 +412,11 @@ def cmd_memory_clear_flag(args):
     return exit_codes.OK
 
 
-def cmd_memory_compact(args):
-    """Plan or apply safe generated-memory compaction."""
-    import daecore.cli.memory_commands as _pkg
-    from daecore.memory import MemoryStoreLockTimeout, memory_compaction_plan
-
-    try:
-        plan = memory_compaction_plan(_pkg._memory_store(args), apply=args.apply)
-    except KeyboardInterrupt:
-        term.aborted(
-            'completed dormancy changes may remain; preview compaction before retry',
-            stream=sys.stderr,
-        )
-        return exit_codes.INTERRUPTED
-    except MemoryStoreLockTimeout as exc:
-        return _render_store_busy(exc, 'daecore memory compact --apply')
-    except OSError as exc:
-        if args.apply:
-            return _render_store_io_failure(exc, 'daecore memory compact --apply')
-        return _render_store_preview_io_failure(
-            exc, f'daecore memory compact --format {args.format}',
-        )
-    if args.format == 'json':
-        data.emit_json(plan)
-        return exit_codes.OK
-    data.emit('\n'.join([
-        '# Memory compaction',
-        f"- applied: {plan['applied']}",
-        f"- synthesis_candidates: {len(plan['synthesis_candidates'])}",
-        f"- dormancy_candidates: {len(plan['dormancy_candidates'])}",
-        f"- dormant_ids: {len(plan['dormant_ids'])}",
-    ]))
-    return exit_codes.OK
-
-
 def cmd_memory_sync_native(args):
     """Synchronize consented Claude/Codex native-memory files."""
     import daecore.cli.memory_commands as _pkg
-    from daecore.memory import MemoryStoreLockTimeout
     from daecore.memory.native_import import sync_native_memory_sources
+    from daecore.memory.store import MemoryStoreLockTimeout
 
     config = _pkg._load_config(args)
 
@@ -682,17 +567,13 @@ def cmd_memory_sync_native(args):
         return exit_codes.OK
 
 
-def cmd_memory(args):
-    return args.memory_func(args)
-
-
 def cmd_correction_revert(args):
     """Undo a supersession at any time — operator parity for
     the agent-facing revert_correction MCP tool. Restores the target from
     its revert snapshot; cycles back an authored replacement. Idempotent."""
     import daecore.cli.memory_commands as _pkg
-    from daecore.memory import MemoryStoreLockTimeout
     from daecore.memory.correction import CorrectionError, revert_correction
+    from daecore.memory.store import MemoryStoreLockTimeout
 
     try:
         result = revert_correction(

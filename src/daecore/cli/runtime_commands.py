@@ -21,17 +21,6 @@ from daecore.daemon import runtime
 from daecore.daemon.update import default_runtime_root, read_update_history
 
 
-def cmd_runtime(args) -> int:
-    """Top-level `daecore runtime ...` dispatch -- delegates to runtime_func.
-
-    Mirrors the cmd_memory pattern: the inner sub-subcommand
-    stamps `set_defaults(runtime_func=...)` during parser construction and
-    this router calls it by attribute, so a new `runtime` sub-subcommand
-    never has to touch this function.
-    """
-    return args.runtime_func(args)
-
-
 def cmd_runtime_rollback(args) -> int:
     """Flip the active runtime back to the previously-installed target.
 
@@ -179,7 +168,7 @@ def _collect_runtime_targets() -> list[dict]:
 _RUNTIME_VERSIONS_JSON_SCHEMA = 1
 
 
-def _emit_runtime_versions_json() -> int:
+def _emit_runtime_versions_json(*, limit: int) -> int:
     """Machine-contract surface: installed runtime targets + update history.
 
     Reads the same data the styled listing renders (`_collect_runtime_targets`
@@ -190,7 +179,7 @@ def _emit_runtime_versions_json() -> int:
     """
     try:
         targets = _collect_runtime_targets()
-        history = read_update_history()
+        history = read_update_history(limit=limit)
     except Exception as exc:  # noqa: BLE001 -- a --json probe must fail as JSON,
         # not as a traceback, so a machine consumer always parses an envelope.
         machine.emit_error(str(exc), schema_version=_RUNTIME_VERSIONS_JSON_SCHEMA)
@@ -220,8 +209,26 @@ def cmd_runtime_versions(args) -> int:
     reached. `--json` emits the same inventory + history as a versioned
     machine envelope instead of rendering styled output.
     """
+    raw_limit = getattr(args, 'limit', None)
+    limit = 5 if raw_limit is None else int(raw_limit)
+    if limit < 1:
+        message = f'--limit must be 1 or more; got {limit}'
+        if getattr(args, 'json', False):
+            machine.emit_error(
+                message,
+                schema_version=_RUNTIME_VERSIONS_JSON_SCHEMA,
+                limit=limit,
+            )
+            return exit_codes.USAGE
+        term.step(
+            'fail', '--limit must be 1 or more',
+            detail=f'got {limit}; omit --limit for the default of 5',
+            stream=sys.stderr,
+        )
+        return exit_codes.USAGE
+
     if getattr(args, 'json', False):
-        return _emit_runtime_versions_json()
+        return _emit_runtime_versions_json(limit=limit)
 
     targets = _collect_runtime_targets()
 
@@ -237,8 +244,17 @@ def cmd_runtime_versions(args) -> int:
         detail = f'{entry["version"]}  ({", ".join(tags)})' if tags else entry['version']
         term.step('info', entry['path'].name, detail=detail, stream=sys.stdout)
 
-    history = read_update_history()
-    if history:
+    history = read_update_history(limit=limit)
+    if not history:
+        # An explicit zero-state, not silence: this surface inherited update
+        # history from `daecore version`, and an operator following that
+        # pointer on a fresh install must be able to tell "nothing has
+        # happened yet" from "this view forgot to render".
+        term.step(
+            'info', 'update history',
+            detail='no update events recorded', stream=sys.stdout,
+        )
+    else:
         term.header('update history', stream=sys.stdout)
         for record in history:
             kind = str(record.get('kind', 'unknown'))
@@ -259,4 +275,4 @@ def cmd_runtime_versions(args) -> int:
     return exit_codes.OK
 
 
-__all__ = ['cmd_runtime', 'cmd_runtime_rollback', 'cmd_runtime_versions']
+__all__ = ['cmd_runtime_rollback', 'cmd_runtime_versions']

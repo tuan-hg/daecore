@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory import Attention, MemoryEventType, MemoryStore, MemoryTier
+from daecore.memory import Attention, MemoryEventType, MemoryTier
 from daecore.memory.correction import (
     SAC_MERGE_MARKER,
     SAC_PENDING_WINNER_MARKER,
@@ -19,6 +19,7 @@ from daecore.memory.correction import (
     supersede_record,
 )
 from daecore.memory.search import score_memory
+from daecore.memory.store import MemoryStore
 
 NOW = datetime(2026, 6, 24, tzinfo=UTC)
 KEY = b"C" * 32

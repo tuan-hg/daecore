@@ -276,9 +276,8 @@ def _render_refresh_preflight(
                     f"{delta:,} more chunks than the served corpus — expected "
                     "when files or workspaces were added"
                     + (
-                        "; if this growth is a surprise, preview what "
-                        "admission indexes with `daecore discover <workspace>` "
-                        "before serving"
+                        "; review the largest prepared sources below; "
+                        "press Ctrl-C now if they are unexpected"
                         if large_growth
                         else ""
                     )
@@ -587,7 +586,7 @@ def _cmd_refresh(
         )
         term.fix_hint('daecore refresh --all --cold', stream=sys.stderr)
         return exit_codes.USAGE
-    # `--rebuild-global` and `--reembed-only` are maintenance ops on the resolved
+    # `--all` and `--reembed-only` are maintenance ops on the resolved
     # (global) index used by update/import/install/embedder-swap: they rebuild or
     # re-vector EXISTING rows and intake nothing, so they skip the per-workspace
     # cwd gate ("rebuild the index", not "intake this directory") and require only
@@ -827,8 +826,8 @@ def _cmd_refresh(
     # here). Surface the count so the operator runs the classify-only backfill.
     # Advisory — a failure here must never fail the refresh.
     try:
-        from daecore.memory import MemoryStore
         from daecore.memory.facet_restamp import needs_facet_restamp
+        from daecore.memory.store import MemoryStore
 
         stale_memory = sum(
             1

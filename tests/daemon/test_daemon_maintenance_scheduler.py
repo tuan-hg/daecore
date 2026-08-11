@@ -13,8 +13,8 @@ Covered invariants:
      Scheduler's own replay_overdue error isolation handles this).
   6. Passive release checks off + both maintenance flags off → None (no thread).
 
-All tests patch the heavy callables (MemoryStore, apply_decay,
-synthesize_coactivations) via monkeypatch so no real store is opened.
+All tests patch the owning modules for the heavy callables so no real store is
+opened.
 """
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ def test_maintenance_store_fs_refusal_logs_full_reason(
     tmp_path,
     caplog,
 ):
-    import daecore.memory as memory_package
+    import daecore.memory.store as memory_package
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -106,8 +106,8 @@ class DecayOnlyTests:
         decay_calls: list = []
         stop = threading.Event()
 
-        import daecore.memory as _mem_pkg
         import daecore.memory.decay as _decay_mod
+        import daecore.memory.store as _mem_pkg
 
         monkeypatch.setattr(
             _mem_pkg,
@@ -145,8 +145,8 @@ class DecayOnlyTests:
         stop = threading.Event()
         stop.set()
 
-        import daecore.memory as _mem_pkg
         import daecore.memory.decay as _decay_mod
+        import daecore.memory.store as _mem_pkg
 
         monkeypatch.setattr(
             _mem_pkg, 'MemoryStore', lambda cfg: SimpleNamespace(),
@@ -173,7 +173,7 @@ class SynthesisOnlyTests:
         synthesis_calls: list = []
         stop = threading.Event()
 
-        import daecore.memory as _mem_pkg
+        import daecore.memory.store as _mem_pkg
         import daecore.memory.synthesis as _synth_mod
 
         monkeypatch.setattr(
@@ -211,7 +211,7 @@ class SynthesisOnlyTests:
         stop = threading.Event()
         stop.set()
 
-        import daecore.memory as _mem_pkg
+        import daecore.memory.store as _mem_pkg
         import daecore.memory.synthesis as _synth_mod
 
         monkeypatch.setattr(
@@ -240,8 +240,8 @@ class BothMaintenanceTasksTests:
         synthesis_calls: list = []
         stop = threading.Event()
 
-        import daecore.memory as _mem_pkg
         import daecore.memory.decay as _decay_mod
+        import daecore.memory.store as _mem_pkg
         import daecore.memory.synthesis as _synth_mod
 
         monkeypatch.setattr(
@@ -278,8 +278,8 @@ class BothMaintenanceTasksTests:
         stop = threading.Event()
         stop.set()
 
-        import daecore.memory as _mem_pkg
         import daecore.memory.decay as _decay_mod
+        import daecore.memory.store as _mem_pkg
         import daecore.memory.synthesis as _synth_mod
 
         monkeypatch.setattr(_mem_pkg, 'MemoryStore', lambda cfg: SimpleNamespace())
@@ -316,8 +316,8 @@ class FailSoftIsolationTests:
         synthesis_calls: list = []
         stop = threading.Event()
 
-        import daecore.memory as _mem_pkg
         import daecore.memory.decay as _decay_mod
+        import daecore.memory.store as _mem_pkg
         import daecore.memory.synthesis as _synth_mod
 
         monkeypatch.setattr(_mem_pkg, 'MemoryStore', lambda cfg: SimpleNamespace())
@@ -369,8 +369,8 @@ class ArtifactPruneSchedulerTests:
     def _start_with_decay(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
-        import daecore.memory as _mem_pkg
         import daecore.memory.decay as _decay_mod
+        import daecore.memory.store as _mem_pkg
         monkeypatch.setattr(_mem_pkg, 'MemoryStore', lambda cfg: SimpleNamespace())
         monkeypatch.setattr(
             _decay_mod, 'apply_decay',

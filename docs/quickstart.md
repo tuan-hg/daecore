@@ -236,7 +236,8 @@ subagent paying a fresh ONNX model load and index hydration. Setup renders the i
 script from the active runtime so source checkout edits do not leak into
 MCP hosts until you install or update Daecore.
 
-To share one warm process across every MCP client on the host:
+To share one warm process across every MCP client on the host (`serve` is
+hidden from default help — the launcher normally spawns it for you):
 
 ```sh
 daecore serve --host 127.0.0.1 --port 7424 --idle-timeout-sec 3600
@@ -326,9 +327,10 @@ more.
 
 ### "Need to evaluate retrieval quality."
 
-Use `daecore search` to spot-check recall manually, or author a JSONL
-golden set and run `daecore memory eval` against it. See the
-[`eval/README.md`](../eval/README.md) for the file schema and metrics.
+Use `daecore search` to spot-check recall manually. In a Daecore source
+checkout, author a JSONL golden set and use the repository-owned harness
+described in [`eval/README.md`](../eval/README.md). Evaluation is deliberately
+not part of the installed CLI.
 
 **Recommended agent loop.** Before non-trivial planning, review,
 debugging, or implementation, call `brief` or a targeted recall tool

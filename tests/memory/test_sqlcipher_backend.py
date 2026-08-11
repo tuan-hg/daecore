@@ -397,8 +397,8 @@ class SqlcipherBackendTests(unittest.TestCase):
         the path at the public API surface; bare-backend tests above
         cover the persistence primitive in isolation.
         """
-        from daecore.memory import MemoryStore
         from daecore.memory.schema import MemoryTier
+        from daecore.memory.store import MemoryStore
         self._patch_store_key()
         config = types.SimpleNamespace(memory_root=self._tmp / 'memory')
         store = MemoryStore(config)
@@ -469,8 +469,8 @@ class SqlcipherBackendTests(unittest.TestCase):
         # INSIDE store.enc for a sqlcipher-backed MemoryStore (no plaintext
         # meta.json sidecar) -- the wiring the reconcile registry's
         # idempotency depends on on the DEFAULT (encrypted) install.
-        from daecore.memory import MemoryStore
         from daecore.memory.facet_restamp import read_store_meta, write_store_meta
+        from daecore.memory.store import MemoryStore
         self._patch_store_key()
         config = types.SimpleNamespace(memory_root=self._tmp / 'memory')
         store = MemoryStore(config)

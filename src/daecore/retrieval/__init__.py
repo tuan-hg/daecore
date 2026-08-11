@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 _FACADE_EXPORTS = {
-    'capture_context_source_results',
     'matches_substring_for',
     'query_variant_pairs',
 }

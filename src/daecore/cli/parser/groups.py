@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import argparse
 
-from daecore.cli.parser.dispatch import _cmd_observability
+from daecore.cli.parser.handlers import LazyHandler as lazy
 from daecore.cli.parser.visibility import _help_for, _unstable_json_help
 
 
-def _wire_group_parents(sub, _cli):
+def _wire_group_parents(sub):
     """Create the noun-group parent parsers (top-level order: store, report,
     runtime, maintenance, verify, archon) and the maintenance leaves."""
     store_p = sub.add_parser(
@@ -23,12 +23,17 @@ def _wire_group_parents(sub, _cli):
     store_sub = store_p.add_subparsers(dest='store_cmd', required=True)
     report_p = sub.add_parser(
         'report',
-        help='Read-only reports: index health, retrieval provenance, and telemetry',
+        # Names only what the default help lists; `telemetry` and
+        # `near-dup-shadow` are DEV_ONLY, so advertising them here would point
+        # at rows the operator cannot see.
+        help='Read-only reports: index health, ingestion evidence, retrieval provenance',
     )
     report_sub = report_p.add_subparsers(dest='report_cmd', required=True)
     runtime_p = sub.add_parser(
         'runtime',
-        help='Manage side-by-side runtime targets, warm models, and align MCP hosts',
+        # `hosts` is DEV_ONLY, so the description names only the rows the
+        # default help renders.
+        help='Manage side-by-side runtime targets and warm local models',
     )
     runtime_sub = runtime_p.add_subparsers(dest='runtime_cmd', required=True)
     maintenance_p = sub.add_parser(
@@ -49,7 +54,7 @@ def _wire_group_parents(sub, _cli):
         help='Emit a machine-readable maintenance status object',
     )
     maintenance_status_p.set_defaults(
-        maintenance_func=_cli.cmd_maintenance_status,
+        maintenance_func=lazy('maintenance_commands', 'cmd_maintenance_status'),
     )
     maintenance_recover_p = maintenance_sub.add_parser(
         'recover',
@@ -66,7 +71,7 @@ def _wire_group_parents(sub, _cli):
         help='Emit a machine-readable recovery result',
     )
     maintenance_recover_p.set_defaults(
-        maintenance_func=_cli.cmd_maintenance_recover,
+        maintenance_func=lazy('maintenance_commands', 'cmd_maintenance_recover'),
     )
     verify_p = sub.add_parser(
         'verify',
@@ -88,7 +93,7 @@ def _wire_group_parents(sub, _cli):
     return store_sub, report_sub, runtime_sub, maintenance_sub, verify_sub, archon_sub
 
 
-def _wire_store(store_sub, _cli):
+def _wire_store(store_sub):
     """Store group, internal order: prune, export, import, backup, restore,
     forget, recover, relocate."""
     prune_p = store_sub.add_parser(
@@ -99,7 +104,7 @@ def _wire_store(store_sub, _cli):
         '--apply', action='store_true',
         help='Execute the plan (default only prints it)',
     )
-    prune_p.set_defaults(store_func=_cli.cmd_prune)
+    prune_p.set_defaults(store_func=lazy('prune_commands', 'cmd_prune'))
     # --- Data portability & backup -------------------------------------------
     export_p = store_sub.add_parser(
         'export',
@@ -130,7 +135,7 @@ def _wire_store(store_sub, _cli):
         help='Acknowledge that the archive contains decrypted memory '
              'content; must be paired with --non-interactive',
     )
-    export_p.set_defaults(store_func=_cli.cmd_export)
+    export_p.set_defaults(store_func=lazy('portable_commands', 'cmd_export'))
     import_p = store_sub.add_parser(
         'import',
         help='Import portable archives or manage native-memory families',
@@ -166,7 +171,7 @@ def _wire_store(store_sub, _cli):
              're-encrypt foreign content under the local master key; must '
              'be paired with --non-interactive',
     )
-    import_archive_p.set_defaults(store_func=_cli.cmd_import)
+    import_archive_p.set_defaults(store_func=lazy('portable_commands', 'cmd_import'))
     import_list_p = import_sub.add_parser(
         'list',
         help='List native-memory import families, sources, consent, and health',
@@ -177,7 +182,9 @@ def _wire_store(store_sub, _cli):
         default='markdown',
         help=_unstable_json_help(),
     )
-    import_list_p.set_defaults(store_func=_cli.cmd_store_import_list)
+    import_list_p.set_defaults(
+        store_func=lazy('native_import_commands', 'cmd_store_import_list'),
+    )
     import_detach_p = import_sub.add_parser(
         'detach',
         help='Revoke native-source consent and delete its imported records',
@@ -199,7 +206,9 @@ def _wire_store(store_sub, _cli):
         default='markdown',
         help=_unstable_json_help(),
     )
-    import_detach_p.set_defaults(store_func=_cli.cmd_store_import_detach)
+    import_detach_p.set_defaults(
+        store_func=lazy('native_import_commands', 'cmd_store_import_detach'),
+    )
     backup_p = store_sub.add_parser(
         'backup',
         help='Create a WAL-safe same-host Daecore backup directory',
@@ -210,7 +219,7 @@ def _wire_store(store_sub, _cli):
         help='Replace an existing non-empty backup directory',
     )
     backup_p.add_argument('path', help='Output backup directory path')
-    backup_p.set_defaults(store_func=_cli.cmd_backup)
+    backup_p.set_defaults(store_func=lazy('backup_commands', 'cmd_backup'))
     restore_p = store_sub.add_parser(
         'restore',
         help='Restore a full same-host Daecore backup directory',
@@ -226,7 +235,7 @@ def _wire_store(store_sub, _cli):
         action='store_true',
         help='Confirm local key migration for a backup created on another machine',
     )
-    restore_p.set_defaults(store_func=_cli.cmd_restore)
+    restore_p.set_defaults(store_func=lazy('backup_commands', 'cmd_restore'))
     forget_p = store_sub.add_parser(
         'forget',
         help='Schedule or manage generated-memory forget operations',
@@ -254,7 +263,7 @@ def _wire_store(store_sub, _cli):
         action='store_true',
         help=argparse.SUPPRESS,
     )
-    forget_p.set_defaults(store_func=_cli.cmd_forget)
+    forget_p.set_defaults(store_func=lazy('forget_commands', 'cmd_forget'))
     recover_p = store_sub.add_parser(
         'recover',
         help='Recover generated memory from a pre-forget snapshot',
@@ -265,7 +274,7 @@ def _wire_store(store_sub, _cli):
         required=True,
         help='Path to a pre-forget recovery snapshot directory',
     )
-    recover_p.set_defaults(store_func=_cli.cmd_recover)
+    recover_p.set_defaults(store_func=lazy('forget_commands', 'cmd_recover'))
     relocate_p = store_sub.add_parser('relocate', help='Move DAECORE_HOME to a local-only path')
     relocate_p.add_argument('--to', required=True, help='New DAECORE_HOME path')
     relocate_p.add_argument('--from-path', help='Override current Daecore home path')
@@ -283,18 +292,33 @@ def _wire_store(store_sub, _cli):
         '--format', choices=['text', 'json'], default='text',
         help=_unstable_json_help(),
     )
-    relocate_p.set_defaults(store_func=_cli.cmd_relocate_home)
+    relocate_p.set_defaults(
+        store_func=lazy('relocate_commands.move', 'cmd_relocate_home'),
+    )
 
 
-def _wire_report(report_sub, _cli):
-    """Report group, internal order: stats, ingestion, oci, routing, observability,
-    near-dup-shadow, inspect, info, explain."""
-    stats_p = report_sub.add_parser('stats', help='Index health and strategy advice')
+def _wire_report(report_sub):
+    """Report group, internal order: stats, ingestion, telemetry,
+    near-dup-shadow, inspect, explain."""
+    stats_p = report_sub.add_parser(
+        'stats',
+        help='Index health, active retrieval behavior, and strategy advice',
+    )
     stats_p.add_argument(
         '--verbose', action='store_true',
         help='List every source; the default shows the 20 largest',
     )
-    stats_p.set_defaults(report_func=_cli.cmd_stats)
+    stats_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit a machine-readable capability and index report. `ok` reports '
+             'whether the report was produced; the EXIT CODE reports whether the '
+             'state is healthy, so a missing or unreadable index exits non-zero '
+             'with a complete payload',
+    )
+    stats_p.set_defaults(
+        report_func=lazy('retrieval_commands.reports', 'cmd_stats'),
+    )
     ingestion_p = report_sub.add_parser(
         'ingestion',
         help='Verify and inspect stored discovery, admission, and parser evidence',
@@ -312,42 +336,37 @@ def _wire_report(report_sub, _cli):
         action='store_true',
         help='Emit a versioned machine-readable ingestion report',
     )
-    ingestion_p.set_defaults(report_func=_cli.cmd_ingestion_report)
-    # --- Observability reports -----------------------------------------------
-    oci_report_p = report_sub.add_parser(
-        'oci',
+    ingestion_p.set_defaults(
+        report_func=lazy('retrieval_commands.reports', 'cmd_ingestion_report'),
+    )
+    # --- Telemetry (DEV_ONLY tuning instrumentation) --------------------------
+    telemetry_p = report_sub.add_parser(
+        'telemetry',
+        help='Query-log tuning views: coordinate ranking, recall routing, reset',
+    )
+    telemetry_mode = telemetry_p.add_mutually_exclusive_group(required=True)
+    telemetry_mode.add_argument(
+        '--oci', action='store_true',
         help='How coordinate ranking refined recent retrievals (from the query log)',
     )
-    oci_report_p.add_argument('--days', type=int, default=7, help='Window in days (default 7)')
-    oci_report_p.add_argument('--tool', help='Filter to one recall tool')
-    oci_report_p.set_defaults(report_func=_cli.cmd_oci_report)
-    routing_report_p = report_sub.add_parser(
-        'routing',
+    telemetry_mode.add_argument(
+        '--routing', action='store_true',
         help='How agents route recalls — composer vs facet-specific (from the query log)',
     )
-    routing_report_p.add_argument('--days', type=int, default=0, help='Window in days (0 = all)')
-    routing_report_p.set_defaults(report_func=_cli.cmd_routing_report)
-    observability_p = report_sub.add_parser(
-        'observability',
-        help='Inspect or reset query-log observability data',
-    )
-    observability_p.set_defaults(report_func=_cmd_observability)
-    observability_sub = observability_p.add_subparsers(
-        dest='observability_cmd', required=True,
-    )
-    # No brace-wall on this 3rd-level group either; the batch finalize in
-    # build_parser reaches only the top-level and its direct groups.
-    observability_sub.metavar = '<command>'
-    observability_sub.add_parser(
-        'reset',
+    telemetry_mode.add_argument(
+        '--reset', action='store_true',
         help='Clear the query log (telemetry reset)',
     )
-    # Binds by direct module reference (the `runtime` precedent) rather than
-    # through the daecore.cli namespace, so the report surface grows without a
-    # re-export.
-    from daecore.cli.near_dup_shadow_commands import (
-        cmd_report_near_dup_shadow as _cmd_near_dup_shadow,
+    telemetry_p.add_argument(
+        '--days', type=int, default=None,
+        help='Window in days; 0 means all logged '
+             '(default: 7 for --oci, all logged for --routing)',
     )
+    telemetry_p.add_argument('--tool', help='--oci only: filter to one recall tool')
+    telemetry_p.set_defaults(
+        report_func=lazy('retrieval_commands.reports', 'cmd_telemetry_report'),
+    )
+    # The lazy binding keeps report-only code out of unrelated CLI startup.
     near_dup_shadow_p = report_sub.add_parser(
         'near-dup-shadow',
         help='What the write-time near-duplicate gate suppressed, and how near the misses were',
@@ -363,7 +382,9 @@ def _wire_report(report_sub, _cli):
             'only — stored memory content is never printed'
         ),
     )
-    near_dup_shadow_p.set_defaults(report_func=_cmd_near_dup_shadow)
+    near_dup_shadow_p.set_defaults(
+        report_func=lazy('near_dup_shadow_commands', 'cmd_report_near_dup_shadow'),
+    )
     # --- Memory inspection & lifecycle ---------------------------------------
     inspect_p = report_sub.add_parser(
         'inspect',
@@ -374,7 +395,8 @@ def _wire_report(report_sub, _cli):
         help=(
             'Inspection target: "record" (record <memory_id>), '
             '"reconcilers" (show live reconciler state from the daemon '
-            'snapshot file), or a memory id shortcut'
+            'snapshot file), "salience" (recent salience fire/nudge/skip '
+            'decisions), or a memory id shortcut'
         ),
     )
     inspect_p.add_argument(
@@ -397,30 +419,7 @@ def _wire_report(report_sub, _cli):
         '--limit', dest='salience_limit', type=int, default=None,
         help='inspect salience: cap recent fire/nudge/skip decisions shown',
     )
-    inspect_p.add_argument(
-        '--aging', action='store_true',
-        help='inspect salience: aging rules (empty in v1)',
-    )
-    inspect_p.add_argument(
-        '--proposed', action='store_true',
-        help='inspect salience: proposed rules (empty in v1)',
-    )
-    inspect_p.add_argument(
-        '--relay-skips', action='store_true',
-        help='inspect salience: host relay skips (empty in v1)',
-    )
-    inspect_p.set_defaults(report_func=_cli.cmd_inspect)
-    info_p = report_sub.add_parser(
-        'info',
-        help='Show version, resolved models, index state, and active retrieval '
-             'feature flags (oci rank, rerank, paraphrase route)',
-    )
-    info_p.add_argument(
-        '--json',
-        action='store_true',
-        help='Emit a machine-readable inventory',
-    )
-    info_p.set_defaults(report_func=_cli.cmd_info)
+    inspect_p.set_defaults(report_func=lazy('inspect_commands', 'cmd_inspect'))
     # --- Memory & retrieval verbs ---------------------------------------------
     explain_p = report_sub.add_parser(
         'explain',
@@ -435,25 +434,20 @@ def _wire_report(report_sub, _cli):
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help(),
     )
-    explain_p.set_defaults(report_func=_cli.cmd_explain)
+    explain_p.set_defaults(
+        report_func=lazy('retrieval_commands.reports', 'cmd_explain'),
+    )
 
 
-def _wire_runtime(runtime_sub, _cli):
-    """Runtime group, internal order: rollback, versions, warm, hosts."""
-    # rollback + versions bind their handlers by direct module reference
-    # (runtime_commands) rather than through the daecore.cli namespace — the
-    # "runtime precedent" the report near-dup-shadow wiring cites.
-    from daecore.cli.runtime_commands import (
-        cmd_runtime_rollback as _cmd_runtime_rollback,
-    )
-    from daecore.cli.runtime_commands import (
-        cmd_runtime_versions as _cmd_runtime_versions,
-    )
+def _wire_runtime(runtime_sub):
+    """Runtime group, internal order: rollback, versions, warm, diagnostics, hosts."""
     runtime_rollback_p = runtime_sub.add_parser(
         'rollback',
         help='Flip the active runtime back to the previously-installed target',
     )
-    runtime_rollback_p.set_defaults(runtime_func=_cmd_runtime_rollback)
+    runtime_rollback_p.set_defaults(
+        runtime_func=lazy('runtime_commands', 'cmd_runtime_rollback'),
+    )
     runtime_versions_p = runtime_sub.add_parser(
         'versions',
         help='List installed side-by-side runtime targets and recent update history',
@@ -463,12 +457,21 @@ def _wire_runtime(runtime_sub, _cli):
         help='Emit the runtime target list and update history as a versioned '
              'JSON object',
     )
-    runtime_versions_p.set_defaults(runtime_func=_cmd_runtime_versions)
+    # Carried over from the retired `version --limit`: this verb inherited the
+    # update history, so it inherits the ability to ask for more of it.
+    runtime_versions_p.add_argument(
+        '--limit', type=int, default=None,
+        help='How many update-history entries to show (default: 5)',
+    )
+    runtime_versions_p.set_defaults(
+        runtime_func=lazy('runtime_commands', 'cmd_runtime_versions'),
+    )
     warm_p = runtime_sub.add_parser(
         'warm',
         help='Warm the local cache with the embedder + reranker model bundles',
     )
-    warm_p.set_defaults(runtime_func=_cli.cmd_warm)
+    warm_p.set_defaults(runtime_func=lazy('retrieval_commands.warm', 'cmd_warm'))
+
     hosts_p = runtime_sub.add_parser('hosts', help='Detect or repair Daecore MCP host config drift')
     hosts_p.add_argument(
         '--host-config', action='append', default=[], dest='host_configs',
@@ -484,10 +487,10 @@ def _wire_runtime(runtime_sub, _cli):
         '--format', choices=['text', 'json'], default='text',
         help=_unstable_json_help(),
     )
-    hosts_p.set_defaults(runtime_func=_cli.cmd_hosts)
+    hosts_p.set_defaults(runtime_func=lazy('align_commands', 'cmd_hosts'))
 
 
-def _wire_verify(verify_sub, _cli):
+def _wire_verify(verify_sub):
     """Verify group, internal order: events, chain, inclusion, checkpoint, anchor."""
     verify_events_p = verify_sub.add_parser(
         'events',
@@ -503,7 +506,9 @@ def _wire_verify(verify_sub, _cli):
         default='markdown',
         help=_unstable_json_help('markdown'),
     )
-    verify_events_p.set_defaults(verify_func=_cli.cmd_verify_events)
+    verify_events_p.set_defaults(
+        verify_func=lazy('event_commands', 'cmd_verify_events'),
+    )
 
     verify_chain_p = verify_sub.add_parser(
         'chain',
@@ -514,7 +519,9 @@ def _wire_verify(verify_sub, _cli):
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help('markdown'),
     )
-    verify_chain_p.set_defaults(verify_func=_cli.cmd_verify_chain)
+    verify_chain_p.set_defaults(
+        verify_func=lazy('verify_commands', 'cmd_verify_chain'),
+    )
 
     verify_inclusion_p = verify_sub.add_parser(
         'inclusion',
@@ -534,7 +541,9 @@ def _wire_verify(verify_sub, _cli):
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help('markdown'),
     )
-    verify_inclusion_p.set_defaults(verify_func=_cli.cmd_verify_inclusion)
+    verify_inclusion_p.set_defaults(
+        verify_func=lazy('verify_commands', 'cmd_verify_inclusion'),
+    )
 
     verify_checkpoint_p = verify_sub.add_parser(
         'checkpoint',
@@ -548,7 +557,9 @@ def _wire_verify(verify_sub, _cli):
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help('markdown'),
     )
-    verify_checkpoint_p.set_defaults(verify_func=_cli.cmd_verify_checkpoint)
+    verify_checkpoint_p.set_defaults(
+        verify_func=lazy('verify_commands', 'cmd_verify_checkpoint'),
+    )
 
     verify_anchor_p = verify_sub.add_parser(
         'anchor',
@@ -564,10 +575,12 @@ def _wire_verify(verify_sub, _cli):
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help('markdown'),
     )
-    verify_anchor_p.set_defaults(verify_func=_cli.cmd_anchor_export)
+    verify_anchor_p.set_defaults(
+        verify_func=lazy('verify_commands', 'cmd_anchor_export'),
+    )
 
 
-def _wire_archon(archon_sub, _cli):
+def _wire_archon(archon_sub):
     """Archon group, internal order: log, breach, acknowledge."""
     archon_log_p = archon_sub.add_parser('log', help='Browse the cross-project Archon decision log')
     archon_log_p.add_argument('--home', help='Daecore home directory')
@@ -578,7 +591,9 @@ def _wire_archon(archon_sub, _cli):
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help('markdown'),
     )
-    archon_log_p.set_defaults(archon_func=_cli.cmd_archon_log)
+    archon_log_p.set_defaults(
+        archon_func=lazy('archon_commands', 'cmd_archon_log'),
+    )
 
     archon_breach_p = archon_sub.add_parser('breach', help='Show current breach state')
     archon_breach_p.add_argument('--home', help='Daecore home directory')
@@ -586,7 +601,9 @@ def _wire_archon(archon_sub, _cli):
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help('markdown'),
     )
-    archon_breach_p.set_defaults(archon_func=_cli.cmd_breach_status)
+    archon_breach_p.set_defaults(
+        archon_func=lazy('archon_commands', 'cmd_breach_status'),
+    )
 
     archon_ack_p = archon_sub.add_parser(
         'acknowledge',
@@ -610,16 +627,13 @@ def _wire_archon(archon_sub, _cli):
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help('markdown'),
     )
-    archon_ack_p.set_defaults(archon_func=_cli.cmd_breach_acknowledge)
+    archon_ack_p.set_defaults(
+        archon_func=lazy('archon_commands', 'cmd_breach_acknowledge'),
+    )
 
 
-def _wire_memory(memory_sub, _cli, *, cmd_memory_map, cmd_memory_clear_flag):
-    """Memory group in canonical order (search … maintain).
-
-    ``cmd_memory_map`` / ``cmd_memory_clear_flag`` are passed in by the builder
-    (imported from their owning module rather than the ``_cli`` namespace —
-    the hand-maintained re-export list does not carry them).
-    """
+def _wire_memory(memory_sub):
+    """Memory group in canonical order (search … maintain)."""
     memory_search_p = memory_sub.add_parser('search', help='Search generated memory')
     memory_search_p.add_argument('query')
     memory_search_p.add_argument('--tier', choices=['short', 'long'])
@@ -633,7 +647,9 @@ def _wire_memory(memory_sub, _cli, *, cmd_memory_map, cmd_memory_clear_flag):
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help(),
     )
-    memory_search_p.set_defaults(memory_func=_cli.cmd_memory_search)
+    memory_search_p.set_defaults(
+        memory_func=lazy('memory_commands.verbs', 'cmd_memory_search'),
+    )
 
     memory_activate_p = memory_sub.add_parser('activate', help='Reinforce or weaken memory')
     memory_activate_p.add_argument('id')
@@ -644,36 +660,21 @@ def _wire_memory(memory_sub, _cli, *, cmd_memory_map, cmd_memory_clear_flag):
     )
     memory_activate_p.add_argument('--reason')
     memory_activate_p.add_argument('--coactivate', action='append', default=[])
-    memory_activate_p.set_defaults(memory_func=_cli.cmd_memory_activate)
+    memory_activate_p.set_defaults(
+        memory_func=lazy('memory_commands.verbs', 'cmd_memory_activate'),
+    )
 
     memory_decay_p = memory_sub.add_parser('decay', help='Preview or apply adaptive forgetting')
     memory_decay_p.add_argument('--apply', action='store_true')
-    memory_decay_p.set_defaults(memory_func=_cli.cmd_memory_decay)
-
-    memory_synth_p = memory_sub.add_parser('synthesize', help='Create coactivation synthesis candidates')
-    memory_synth_p.add_argument('--threshold', type=int, default=2)
-    memory_synth_p.add_argument('--apply', action='store_true')
-    memory_synth_p.set_defaults(memory_func=_cli.cmd_memory_synthesize)
-
-    memory_budget_p = memory_sub.add_parser('budget', help='Report memory size and working cap pressure')
-    memory_budget_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
+    memory_decay_p.set_defaults(
+        memory_func=lazy('memory_commands.verbs', 'cmd_memory_decay'),
     )
-    memory_budget_p.set_defaults(memory_func=_cli.cmd_memory_budget)
-
-    memory_graph_p = memory_sub.add_parser('graph', help='Report durable coactivation edges and clusters')
-    memory_graph_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
-    )
-    memory_graph_p.set_defaults(memory_func=_cli.cmd_memory_graph)
 
     memory_map_p = memory_sub.add_parser(
         'map',
         help=(
-            'Show current memory health and composition, or list filtered '
-            'records'
+            'Show current memory health, composition, budget, and graph — '
+            'or list filtered records'
         ),
     )
     memory_map_p.add_argument(
@@ -709,7 +710,9 @@ def _wire_memory(memory_sub, _cli, *, cmd_memory_map, cmd_memory_clear_flag):
         '--json', action='store_true',
         help=_unstable_json_help(),
     )
-    memory_map_p.set_defaults(memory_func=cmd_memory_map)
+    memory_map_p.set_defaults(
+        memory_func=lazy('memory_commands.inventory', 'cmd_memory_map'),
+    )
 
     memory_clear_flag_p = memory_sub.add_parser(
         'clear-flag',
@@ -720,15 +723,9 @@ def _wire_memory(memory_sub, _cli, *, cmd_memory_map, cmd_memory_clear_flag):
         '--json', action='store_true',
         help=_unstable_json_help(),
     )
-    memory_clear_flag_p.set_defaults(memory_func=cmd_memory_clear_flag)
-
-    memory_compact_p = memory_sub.add_parser('compact', help='Dry-run or apply generated-memory compaction')
-    memory_compact_p.add_argument('--apply', action='store_true')
-    memory_compact_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
+    memory_clear_flag_p.set_defaults(
+        memory_func=lazy('memory_commands.verbs', 'cmd_memory_clear_flag'),
     )
-    memory_compact_p.set_defaults(memory_func=_cli.cmd_memory_compact)
 
     memory_sync_native_p = memory_sub.add_parser(
         'sync-native',
@@ -745,76 +742,9 @@ def _wire_memory(memory_sub, _cli, *, cmd_memory_map, cmd_memory_clear_flag):
         default='markdown',
         help=_unstable_json_help(),
     )
-    memory_sync_native_p.set_defaults(memory_func=_cli.cmd_memory_sync_native)
-
-    memory_bootstrap_p = memory_sub.add_parser(
-        'bootstrap-golden',
-        help='Derive a starter generated-memory golden set from current memories',
+    memory_sync_native_p.set_defaults(
+        memory_func=lazy('memory_commands.verbs', 'cmd_memory_sync_native'),
     )
-    memory_bootstrap_p.add_argument('--output', help='Output JSONL path (default: ./eval/memory_golden.jsonl)')
-    memory_bootstrap_p.add_argument('--target-per-type', type=int, default=12)
-    memory_bootstrap_p.add_argument('--force', action='store_true', help='Overwrite an existing output file')
-    memory_bootstrap_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
-    )
-    memory_bootstrap_p.set_defaults(memory_func=_cli.cmd_memory_bootstrap_golden)
-
-    memory_eval_p = memory_sub.add_parser('eval', help='Evaluate generated-memory retrieval')
-    memory_eval_p.add_argument('--golden', required=True, help='Path to memory golden JSONL')
-    memory_eval_p.add_argument('--min-recall-at-k', type=float, default=1.0)
-    memory_eval_p.add_argument('--max-forbidden-hit-rate', type=float, default=0.0)
-    memory_eval_p.add_argument('--max-stale-hit-rate', type=float, default=0.0)
-    memory_eval_p.add_argument('--max-overload-hit-rate', type=float)
-    memory_eval_p.add_argument('--max-candidate-hit-rate', type=float)
-    memory_eval_p.set_defaults(memory_func=_cli.cmd_memory_eval)
-
-    memory_eval_context_p = memory_sub.add_parser(
-        'eval-context',
-        help='Evaluate saved brief JSON bundles against context-composition cases',
-    )
-    memory_eval_context_p.add_argument('--golden', required=True, help='Path to memory/context golden JSONL')
-    memory_eval_context_p.add_argument('--bundle', required=True, help='Path to brief JSON output')
-    memory_eval_context_p.add_argument('--case-id', help='Case id for a single bundle JSON file')
-    memory_eval_context_p.set_defaults(memory_func=_cli.cmd_memory_eval_context)
-
-    memory_capture_context_p = memory_sub.add_parser(
-        'capture-context',
-        help='Capture live brief JSON bundles for context-composition eval',
-    )
-    memory_capture_context_p.add_argument('--golden', required=True, help='Path to memory/context golden JSONL')
-    memory_capture_context_p.add_argument('--output', help='Write captured bundle payload to this path')
-    memory_capture_context_p.add_argument('--max-per-source', type=int, default=4)
-    memory_capture_context_p.add_argument('--max-memory', type=int, default=6)
-    memory_capture_context_p.add_argument('--threshold', type=float, default=0.20)
-    memory_capture_context_p.add_argument('--include-candidates', action='store_true')
-    memory_capture_context_p.set_defaults(memory_func=_cli.cmd_memory_capture_context)
-
-    memory_baseline_p = memory_sub.add_parser(
-        'baseline',
-        help='Write a pre-training generated-memory eval baseline report',
-    )
-    memory_baseline_p.add_argument('--golden', required=True, help='Path to memory golden JSONL')
-    memory_baseline_p.add_argument('--output', help='Write baseline JSON to this path instead of stdout')
-    memory_baseline_p.add_argument('--strict', action='store_true', help='Exit non-zero when eval gates fail')
-    memory_baseline_p.add_argument('--min-training-examples', type=int, default=20)
-    memory_baseline_p.add_argument('--min-recall-at-k', type=float, default=1.0)
-    memory_baseline_p.add_argument('--max-forbidden-hit-rate', type=float, default=0.0)
-    memory_baseline_p.add_argument('--max-stale-hit-rate', type=float, default=0.0)
-    memory_baseline_p.add_argument('--max-overload-hit-rate', type=float)
-    memory_baseline_p.add_argument('--max-candidate-hit-rate', type=float)
-    memory_baseline_p.set_defaults(memory_func=_cli.cmd_memory_baseline)
-
-    memory_train_p = memory_sub.add_parser(
-        'export-training',
-        help='Export memory lifecycle labels for future retriever/reranker tuning',
-    )
-    memory_train_p.add_argument('--output', help='Write output to this path instead of stdout')
-    memory_train_p.add_argument('--dataset', action='store_true', help='Write a JSON dataset with manifest and splits')
-    memory_train_p.add_argument('--split-seed', type=int, default=0)
-    memory_train_p.add_argument('--validation-fraction', type=float, default=0.20)
-    memory_train_p.add_argument('--holdout-fraction', type=float, default=0.20)
-    memory_train_p.set_defaults(memory_func=_cli.cmd_memory_export_training)
 
     memory_reclassify_p = memory_sub.add_parser(
         'reclassify',
@@ -841,7 +771,9 @@ def _wire_memory(memory_sub, _cli, *, cmd_memory_map, cmd_memory_clear_flag):
         help='also re-stamp corpus chunks from every workspace (including '
              'unattributed); generated memory is always installation-global',
     )
-    memory_reclassify_p.set_defaults(memory_func=_cli.cmd_reclassify)
+    memory_reclassify_p.set_defaults(
+        memory_func=lazy('memory_commands.reclassify', 'cmd_reclassify'),
+    )
 
     memory_revert_p = memory_sub.add_parser(
         'revert-correction',
@@ -849,7 +781,9 @@ def _wire_memory(memory_sub, _cli, *, cmd_memory_map, cmd_memory_clear_flag):
     )
     memory_revert_p.add_argument('correction_id', help='The correction id to revert')
     memory_revert_p.add_argument('--reason', help='Optional reason recorded on the authorship chain')
-    memory_revert_p.set_defaults(memory_func=_cli.cmd_correction_revert)
+    memory_revert_p.set_defaults(
+        memory_func=lazy('memory_commands.verbs', 'cmd_correction_revert'),
+    )
 
     memory_maintain_p = memory_sub.add_parser(
         'maintain',
@@ -899,4 +833,6 @@ def _wire_memory(memory_sub, _cli, *, cmd_memory_map, cmd_memory_clear_flag):
         action='store_true',
         help='Exit 2 when report contains error-severity issues',
     )
-    memory_maintain_p.set_defaults(memory_func=_cli.cmd_maintain)
+    memory_maintain_p.set_defaults(
+        memory_func=lazy('memory_commands.verbs', 'cmd_maintain'),
+    )

@@ -3914,7 +3914,7 @@ def _memory_store_watermark(config: Config) -> dict:
     rather than failing a build.
     """
     try:
-        from daecore.memory import MemoryStore
+        from daecore.memory.store import MemoryStore
 
         store = MemoryStore(config)
         try:

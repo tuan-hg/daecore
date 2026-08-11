@@ -102,18 +102,18 @@ Then restart their MCP host (Claude Code, Cursor, Codex, etc.). The recall surfa
 ## Step 6 (optional): evaluate retrieval quality
 
 When the user has accumulated real chunks, an evaluation set lets them
-measure recall objectively. Author a JSONL file with
-`{"query": "...", "expected": ["substring of expected chunk", ...]}` entries,
-then run:
+measure recall objectively. In a Daecore source checkout, author a JSONL file
+with `{"query": "...", "expected": ["substring of expected chunk", ...]}`
+entries, then run the repository-owned harness:
 
 ```bash
-pip install 'daecore[eval]'    # adds scipy for bootstrap CIs
-daecore memory eval --golden eval/golden_set.jsonl --output results.json
+python eval/run_eval.py --golden-path eval/golden_set.jsonl --output results.md
 ```
 
 ~30 entries gives a usable signal floor; ~100+ gives statistically tight
-bootstrap CIs. Use `daecore search` for quick spot-checks when no golden
-set exists yet.
+bootstrap CIs. Installed Daecore deliberately has no eval command; use
+`daecore search` for quick spot-checks when no source checkout or golden set
+is available.
 
 ## Failure modes you should catch
 

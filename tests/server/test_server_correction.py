@@ -51,7 +51,7 @@ class _CorrectionToolCase(unittest.TestCase):
 
     def _fresh_store(self):
         """A store reading the tool's on-disk writes from a clean instance."""
-        from daecore.memory import MemoryStore
+        from daecore.memory.store import MemoryStore
         store = MemoryStore(self.server._state._config)
         self._stores.append(store)
         return store

@@ -1,10 +1,8 @@
 """Generated-memory inventory: facet/tier/attention/origin/workspace breakdown
 and a filtered record listing.
 
-Mirrors the read/aggregation shape of :mod:`daecore.memory.budget` — one
-``store.list_records(include_inactive=True)`` read, then a single counting
-pass over the in-memory list. Complements, and deliberately does not
-duplicate, its neighbors:
+Aggregates a caller-owned record snapshot in one counting pass. Complements
+its neighbors:
   * ``memory_budget_report`` (budget.py) — size and active-cap pressure.
   * ``memory_graph_report`` (graph.py)   — coactivation edges/clusters.
   * ``report stats``                     — corpus/index health, not
@@ -123,22 +121,19 @@ def _projection_health(
 
 
 def memory_inventory_report(
-    store,
+    records: list[MemoryRecord],
     *,
     now=None,
     index_path: Path | str | None = None,
+    store_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Aggregate the live store into a facet/tier/lifecycle/workspace inventory.
 
-    One ``store.list_records(include_inactive=True)`` read (same shape as
-    :func:`daecore.memory.budget.memory_budget_report`), then a single
-    counting pass. ``by_type`` counts multi-label memberships, not only the
-    derived primary type. Returns a plain, JSON-serializable dict — enums and
-    datetimes are stringified so the CLI's ``--json`` path needs no further
-    conversion.
+    ``by_type`` counts multi-label memberships, not only the derived primary
+    type. Returns a plain, JSON-serializable dict — enums and datetimes are
+    stringified so the CLI's ``--json`` path needs no further conversion.
     """
     now = now or utc_now()
-    records = store.list_records(include_inactive=True)
 
     by_type = count_content_type_memberships(records)
     by_tier: Counter[str] = Counter()
@@ -292,7 +287,7 @@ def memory_inventory_report(
         if (now - record.created_at).days < 7:
             recent_7d += 1
 
-    store_bytes, store_name = _resolve_store_size(store)
+    store_bytes, store_name = _resolve_store_size(store_path)
     current_records = sum(record.is_current for record in records)
     projectable_ids = {
         record.id
@@ -313,10 +308,6 @@ def memory_inventory_report(
         # Lifecycle: how much of the store is a revision of something else.
         'lifecycle': {
             'retired_revisions': retired_records,
-            # Compatibility names remain additive until callers have moved to
-            # the explicit relationship/provenance terminology below.
-            'retired_by_correction': superseded_out,
-            'current_corrections': superseding,
             'retired_with_successor': superseded_out,
             'current_correction_results': superseding,
         },
@@ -332,14 +323,8 @@ def memory_inventory_report(
         },
         # Stored record counters, not complete retrieval traffic. Recall tools
         # are read-only, and corpus chunks live outside this generated-memory
-        # store. Flat fields retain their historical current-record-count
-        # contract; explicit scopes separate reach from counter volume.
+        # store. Explicit scopes separate reach from counter volume.
         'usage': {
-            'recalled': recalled_records,
-            'successfully_used': used_records,
-            'validated': validated_records,
-            'conflicted': conflicted_records,
-            'inert': inert_records,
             'current': {
                 'recalled_records': recalled_records,
                 'recall_count_total': current_recall_count_total,
@@ -487,19 +472,17 @@ def _row(record: MemoryRecord, display: dict[str, str]) -> dict[str, Any]:
     }
 
 
-def _resolve_store_size(store) -> tuple[int | None, str | None]:
+def _resolve_store_size(store_path: Path | str | None) -> tuple[int | None, str | None]:
     """Best-effort on-disk size of the store's primary backing file.
 
     Any resolution failure (attribute absent, file missing, permission error)
     yields ``(None, None)``; size is a reporting nicety, not a load-bearing
     read.
     """
-    backend = getattr(store, 'backend', None)
-    path = getattr(backend, 'store_path', None)
-    if path is None:
+    if store_path is None:
         return None, None
     try:
-        path = Path(path)
+        path = Path(store_path)
         if path.exists():
             return path.stat().st_size, path.name
     except OSError:

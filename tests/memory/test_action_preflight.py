@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore.memory import MemoryStore
 from daecore.memory.action_preflight import (
     MemoryActionIntent,
     MemoryActionRefusal,
@@ -24,6 +23,7 @@ from daecore.memory.correction import (
     supersede_record,
 )
 from daecore.memory.engine import RememberDisposition, RememberWriteResult
+from daecore.memory.store import MemoryStore
 
 
 def _prepared(result: PreparedMemoryAction | MemoryActionRefusal) -> PreparedMemoryAction:

@@ -23,7 +23,7 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
     env['PYTHONPATH'] = src_path if not existing else src_path + os.pathsep + existing
     return subprocess.run(
         [sys.executable, '-m', 'daecore', *args],
-        cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+        cwd=ROOT, env=env, encoding='utf-8', capture_output=True, check=False,
     )
 
 
@@ -119,7 +119,7 @@ class TestHelpScreens:
         bare = _run_cli('report')
         assert helped.returncode == 0
         assert bare.returncode == 2
-        for member in ('stats', 'explain', 'inspect', 'info'):
+        for member in ('stats', 'ingestion', 'explain', 'inspect'):
             assert member in helped.stdout
             assert member in bare.stderr
 

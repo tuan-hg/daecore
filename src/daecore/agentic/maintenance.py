@@ -89,7 +89,8 @@ def _query_log_summary(limit: int = 500) -> dict[str, Any]:
 
 
 def _memory_summary(config) -> dict[str, Any]:
-    from daecore.memory import Attention, MemoryStore, apply_decay
+    from daecore.memory import Attention, apply_decay
+    from daecore.memory.store import MemoryStore
 
     store = MemoryStore(config)
     records = store.list_records(include_inactive=True)
@@ -286,7 +287,7 @@ def maintenance_report(
             'severity': 'warning',
             'code': 'golden_set_missing',
             'message': f'No golden set found at {golden_path}.',
-            'action': 'Use daecore memory bootstrap-golden or daecore memory maintain --apply-safe to create candidates.',
+            'action': 'Use daecore memory maintain --apply-safe to create candidates.',
         })
     if queries['total_entries'] == 0:
         issues.append({

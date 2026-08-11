@@ -65,7 +65,6 @@ class CmdServeLockWiringTests:
         """cmd_serve must call acquire_exclusive on $DAECORE_HOME/daemon.lock."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        from daecore import cli
         from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.daemon import lock as _lock_mod
@@ -80,7 +79,7 @@ class CmdServeLockWiringTests:
         monkeypatch.setattr(_lock_mod, 'acquire_exclusive', tracking_acquire)
         _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
 
-        rc = cli.cmd_serve(_make_args(tmp_path))
+        rc = cli_daemon.cmd_serve(_make_args(tmp_path))
 
         assert rc is None, f"expected normal exit, got rc={rc}"
         assert len(acquired_paths) == 1, (
@@ -96,7 +95,6 @@ class CmdServeLockWiringTests:
         """Concurrent second-daemon start must exit cleanly on LockHeldError."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        from daecore import cli
         from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.daemon import lock as _lock_mod
@@ -109,7 +107,7 @@ class CmdServeLockWiringTests:
         monkeypatch.setattr(_lock_mod, 'acquire_exclusive', held_acquire)
         _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
 
-        rc = cli.cmd_serve(_make_args(tmp_path))
+        rc = cli_daemon.cmd_serve(_make_args(tmp_path))
 
         # Exit code 0 — same singleton-hit semantics as _check_singleton's
         # pidfile-confirmed daemon path, so the launcher's wait-for-pidfile
@@ -126,7 +124,6 @@ class CmdServeLockWiringTests:
         """System and effective store homes are guarded before stores can open."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        from daecore import cli
         from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.storage import fs_safety
@@ -153,7 +150,7 @@ class CmdServeLockWiringTests:
         _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
 
         with pytest.raises(SystemExit) as exc_info:
-            cli.cmd_serve(_make_args(tmp_path))
+            cli_daemon.cmd_serve(_make_args(tmp_path))
 
         assert exc_info.value.code == 2
         assert guarded == [tmp_path, effective]
@@ -190,7 +187,6 @@ class LockContractIntegrationTests:
         fake_target.mkdir(parents=True)
         (tmp_path / 'runtime' / 'current').write_text(str(fake_target) + '\n')
 
-        from daecore import cli
         from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.daemon import runtime
@@ -217,7 +213,7 @@ class LockContractIntegrationTests:
         result_box: list = []
 
         def runner():
-            result_box.append(cli.cmd_serve(_make_args(tmp_path)))
+            result_box.append(cli_daemon.cmd_serve(_make_args(tmp_path)))
 
         t = threading.Thread(target=runner, daemon=True)
         t.start()
@@ -253,7 +249,6 @@ class LockContractIntegrationTests:
         """
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        from daecore import cli
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.daemon.lock import acquire_exclusive
         from daecore.paths import home
@@ -269,7 +264,7 @@ class LockContractIntegrationTests:
         )
 
         with pytest.raises(SystemExit) as exc:
-            cli.cmd_serve(args)
+            cli_daemon.cmd_serve(args)
         assert exc.value.code == 2
 
         # Lock must be released — re-acquire immediately in the same process.

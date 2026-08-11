@@ -315,11 +315,11 @@ JSONL set of (query, expected-chunk) pairs — lets you score the recall
 pipeline objectively. ~30 entries gives a usable signal floor; ~150
 gives statistically tight bootstrap CIs.
 
-Author the JSONL file manually or with tooling of your choice, then
-score with `daecore memory eval`:
+Author the JSONL file manually or with tooling of your choice. In a Daecore
+source checkout, score it with the repository-owned harness:
 
 ```sh
-daecore memory eval --golden eval/golden_set.jsonl --output results.json
+python eval/run_eval.py --golden-path eval/golden_set.jsonl --output results.md
 ```
 
 This produces `recall@k`, `MRR@k`, `nDCG@k`, `hit@k`, `covers_all@k`
@@ -342,8 +342,8 @@ locked at `schema_version=1` for stable comparison across releases.
    live `lessons.md` for observations the team *accretes*.
 6. **Add archive rotation only when the live file crosses ~500
    entries or ~50 KB.** Below that, rotation is pure overhead.
-7. **Author an evaluation set early.** ~30 entries lets `daecore memory eval` give
-   you a recall floor before you tune anything.
+7. **Author an evaluation set early.** ~30 entries lets the source-tree eval
+   harness establish a recall floor before you tune anything.
 
 The patterns exist because their absence has a specific failure
 mode in retrieval — wrong chunk boundary, blurred recall unit, lost

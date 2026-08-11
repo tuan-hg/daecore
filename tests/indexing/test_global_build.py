@@ -276,7 +276,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     # classify threads workspace_id into its chunk_id lookup. A bare port (3-arg
     # key) silently dead-caches → the classifier re-runs on the warm build.
     from daecore.inference.comprehension_classifier import FacetStamps
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
 
     a = tmp_path / "repo-a"
     # An unlabeled note (no frontmatter type:) → has no deterministic facet, so

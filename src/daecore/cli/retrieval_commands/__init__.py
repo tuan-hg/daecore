@@ -40,9 +40,6 @@ from daecore.cli.retrieval_commands.reports import (  # noqa: F401
     _format_duration_ms,
     cmd_explain,
     cmd_ingestion_report,
-    cmd_observability_reset,
-    cmd_oci_report,
-    cmd_routing_report,
     cmd_stats,
 )
 from daecore.cli.retrieval_commands.search import (  # noqa: F401

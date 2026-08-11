@@ -328,7 +328,6 @@ class ForgetCancelAfterExecutedTests(unittest.TestCase):
     def test_cancel_after_executed_raises_forget_error(self) -> None:
         from datetime import timedelta
 
-        from daecore.memory import MemoryStore
         from daecore.memory.forget import (
             ForgetError,
             ForgetSelector,
@@ -337,6 +336,7 @@ class ForgetCancelAfterExecutedTests(unittest.TestCase):
             required_confirmation_phrase,
             schedule_forget,
         )
+        from daecore.memory.store import MemoryStore
 
         root = Path(tempfile.mkdtemp(prefix='dc-fg-cancel-'))
         try:

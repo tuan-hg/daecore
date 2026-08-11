@@ -289,45 +289,6 @@ def test_verify_commands_render_keystore_failure_as_designed_error(
     assert "keystore locked" in json.loads(capsys.readouterr().out)["error"]
 
 
-@pytest.mark.parametrize(
-    ("history", "expected"),
-    [([], "no auto-update events recorded"),
-     ([{"timestamp": "2026-07-13T00:00:00Z", "target_version": "0.2.0"}],
-      "0.2.0")],
-    ids=["empty", "populated"],
-)
-def test_version_reports_optional_update_history(
-    monkeypatch, capsys, history, expected,
-):
-    from daecore.cli import daemon_commands
-    from daecore.daemon import update
-
-    monkeypatch.setattr(daemon_commands, "_daecore_version", lambda: "0.1.0")
-    monkeypatch.setattr(update, "read_update_history", lambda limit: history)
-
-    assert daemon_commands.cmd_version(SimpleNamespace(limit=5)) == exit_codes.OK
-    assert expected in capsys.readouterr().out
-
-
-@pytest.mark.parametrize(
-    "failure", [OSError("history unavailable"), KeyboardInterrupt()],
-    ids=["external-failure", "interrupt"],
-)
-def test_version_history_failure_reaches_shared_dispatch_boundary(
-    monkeypatch, failure,
-):
-    from daecore.cli import daemon_commands
-    from daecore.daemon import update
-
-    monkeypatch.setattr(daemon_commands, "_daecore_version", lambda: "0.1.0")
-    monkeypatch.setattr(
-        update,
-        "read_update_history",
-        lambda limit: (_ for _ in ()).throw(failure),
-    )
-
-    with pytest.raises(type(failure), match=str(failure) or None):
-        daemon_commands.cmd_version(SimpleNamespace(limit=5))
 
 
 def test_verify_events_empty_home_is_valid_zero_state(tmp_path, capsys):

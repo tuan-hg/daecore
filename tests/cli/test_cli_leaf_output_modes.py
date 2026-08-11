@@ -1,13 +1,4 @@
-"""Real-handler evidence for the CLI output grammars.
-
-The state matrix classifies each output variant as flat human chrome,
-long-lived service streaming, conditional lifecycle chrome, plain human data,
-or machine data.  These tests
-exercise one real command handler for every grammar on both terminal tiers.
-Per-leaf behavior is covered separately by the matrix's state-dimension
-evidence; the AST boundary test prevents handlers from bypassing these shared
-renderers with direct stdout/stderr writes.
-"""
+"""Representative real-handler evidence for each CLI output grammar."""
 from __future__ import annotations
 
 import io
@@ -21,11 +12,11 @@ from daecore import term
 from daecore.cli import (
     align_commands,
     daemon_commands,
-    info_commands,
     prune_commands,
+    runtime_commands,
     ui_commands,
 )
-from daecore.cli import retrieval_commands as retrieval
+from daecore.cli.retrieval_commands import reports
 
 
 class _Utf8Tty(io.StringIO):
@@ -46,12 +37,8 @@ def _render_flat(stream: io.StringIO) -> str:
     with (
         mock.patch.object(daemon_commands.sys, "stdout", stream),
         mock.patch.object(daemon_commands, "_daecore_version", return_value="1.2.3"),
-        mock.patch(
-            "daecore.daemon.update.read_update_history",
-            return_value=[],
-        ),
     ):
-        assert daemon_commands.cmd_version(SimpleNamespace(limit=5)) == 0
+        assert daemon_commands.cmd_version(SimpleNamespace()) == 0
     return stream.getvalue()
 
 
@@ -111,7 +98,8 @@ def _render_data(stream: io.StringIO) -> str:
             return_value="routing body",
         ),
     ):
-        assert retrieval.cmd_routing_report(SimpleNamespace(days=0)) == 0
+        args = SimpleNamespace(oci=False, routing=True, reset=False, days=0, tool=None)
+        assert reports.cmd_telemetry_report(args) == 0
     return stream.getvalue()
 
 
@@ -132,26 +120,19 @@ def _render_machine(stream: io.StringIO) -> str:
     return stream.getvalue()
 
 
-def _render_report_info(stream: io.StringIO) -> str:
-    snapshot = {
-        "version": "1.2.3",
-        "home": "C:/tmp/home",
-        "classifier_available": True,
-        "modes": {
-            "oci_rank": "on",
-            "facet_weight": 0.2,
-            "rerank": "off",
-            "paraphrase_route": False,
-        },
-        "embedder": "test/embedder",
-        "reranker": "test/reranker",
-        "index": None,
-    }
+def _render_runtime_versions(stream: io.StringIO) -> str:
     with (
-        mock.patch.object(info_commands.sys, "stdout", stream),
-        mock.patch.object(info_commands, "_gather", return_value=snapshot),
+        mock.patch.object(runtime_commands.sys, "stdout", stream),
+        mock.patch.object(
+            runtime_commands, "_collect_runtime_targets", return_value=[],
+        ),
+        mock.patch.object(
+            runtime_commands, "read_update_history", return_value=[],
+        ),
     ):
-        assert info_commands.cmd_info(SimpleNamespace(json=False)) == 0
+        assert runtime_commands.cmd_runtime_versions(
+            SimpleNamespace(json=False)
+        ) == 0
     return stream.getvalue()
 
 
@@ -188,16 +169,16 @@ def test_streaming_real_handler_captured_has_start_event_without_fake_verdict():
     assert '0.0s' not in rendered
 
 
-def test_report_info_flat_tty_closes_with_timed_verdict():
-    rendered = term._ANSI_RE.sub("", _render_report_info(_Utf8Tty()))
-    assert "Capability report" in rendered
-    assert "capability report ready" in rendered
+def test_runtime_versions_flat_tty_closes_with_timed_verdict():
+    rendered = term._ANSI_RE.sub("", _render_runtime_versions(_Utf8Tty()))
+    assert "Runtime versions" in rendered
+    assert "runtime inventory ready" in rendered
     assert "0.0s" in rendered
 
 
-def test_report_info_flat_captured_closes_with_timed_verdict():
-    rendered = _render_report_info(_Captured())
-    assert "capability report ready" in rendered
+def test_runtime_versions_flat_captured_closes_with_timed_verdict():
+    rendered = _render_runtime_versions(_Captured())
+    assert "runtime inventory ready" in rendered
     assert "0.0s" in rendered
     assert "\x1b[" not in rendered
 

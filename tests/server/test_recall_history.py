@@ -446,7 +446,7 @@ class RecallHistoryToolUnresolvedNoticeTests(unittest.TestCase):
         # Materialize the store schema before any tool call wires the daemon
         # singleton + projection drainer: connections are lazy, and the
         # drainer's worker must never validate a store mid-creation.
-        from daecore.memory import MemoryStore
+        from daecore.memory.store import MemoryStore
         seed = MemoryStore(self._server._get_config())
         seed.list_events()
         seed.close()

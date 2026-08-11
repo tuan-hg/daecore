@@ -51,7 +51,6 @@ ALLOWED: dict[str, set[str]] = {
     "backup": {"memory", "operations"},
     # Operator plane: the CLI may wire to any subsystem it fronts.
     "cli": {
-        "admission",
         "agent_use",
         "backup",
         "config",

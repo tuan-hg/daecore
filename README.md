@@ -45,10 +45,10 @@ search box.
 - **Operator memory inspection** — `daecore report inspect record MEMORY_ID` displays a generated-memory record, metadata, linked records, coactivation edges, and lifecycle events. The shortcut `daecore report inspect MEMORY_ID` is also accepted. Inspection is CLI-only, not exposed through MCP, and writes an `inspect_invoked` audit event under the Daecore home.
 - **Recoverable forget** — `daecore store forget --workspace WORKSPACE`, `--before DATE`, and `--all` schedule generated-memory deletion after a 24-hour delay with exact typed confirmation. `daecore store forget --status` lists pending operations, `--cancel ID` aborts during the delay window, and `daecore store recover --from SNAPSHOT` restores an executed pre-forget snapshot within the 30-day recovery window. Forget is CLI-only and not exposed through MCP.
 - **Security defaults** — model id allow-list, `[[sources]]` repo-root containment, MCP write-tool guard (`refresh_archive` requires `DAECORE_MCP_ALLOW_REFRESH=1`), native MCP tool deadlines (`DAECORE_MCP_TOOL_TIMEOUT_SEC`, default 30s), schema-mismatch errors with non-destructive readers, atomic build + Windows EBUSY recovery, control-char + length / threshold / `max_results` clamps on every MCP input.
-- **Local query log** — MCP recalls and `brief` calls append local NDJSON to `~/.daecore/queries.jsonl` by default so Console can show recent activations and coverage. Nothing is sent to a service. Disable writes with `DAECORE_QUERY_LOG=0`, override the path with `DAECORE_QUERY_LOG_PATH`, and clear from Console settings or `daecore report observability reset` when needed.
+- **Local query log** — MCP recalls and `brief` calls append local NDJSON to `~/.daecore/queries.jsonl` by default so Console can show recent activations and coverage. Nothing is sent to a service. Disable writes with `DAECORE_QUERY_LOG=0`, override the path with `DAECORE_QUERY_LOG_PATH`, and clear from Console settings or `daecore report telemetry --reset` (hidden from default help) when needed.
 - **Agent-use policy and conversation receipts** — server instructions and managed Claude, Codex, Cursor, Copilot, and AGENTS surfaces render one versioned policy for intent routing, bounded query repair, authoritative memory preflight, and memory lifecycle choices. Receipt-capable hosts establish bounded orientation once at SessionStart and reuse a content-free keyed receipt across retry, resume, and supported compaction. Raw host session identifiers, prompts, queries, retrieved content, and memory content are never stored in receipt state.
-- **Event semantic conventions** — `mcp_events.jsonl`, `daemon_events.jsonl`, `reindex_events.jsonl`, `queries.jsonl`, and the Archon audit log share a checked event-name registry and lightweight payload validation. Runtime writers drop unknown event names for known Daecore logs, and `daecore verify events --home ~/.daecore` lints existing logs for CI or operator checks. Conversation receipts are bounded materialized state, not an event stream.
-- **Operational repair helpers** — `daecore runtime hosts` detects MCP host config drift by default (`--apply` rewrites supported drifted configs), `daecore store relocate --to PATH` moves Daecore state off virtualized filesystems, and the launcher enforces an overall daemon spawn budget so broken auto-spawns fail with an explicit action hint.
+- **Event semantic conventions** — `mcp_events.jsonl`, `daemon_events.jsonl`, `reindex_events.jsonl`, `queries.jsonl`, and the Archon audit log share a checked event-name registry and lightweight payload validation. Runtime writers drop unknown event names for known Daecore logs, and `daecore verify events --home ~/.daecore` (hidden from default help) lints existing logs for CI or operator checks. Conversation receipts are bounded materialized state, not an event stream.
+- **Operational repair helpers** — `daecore runtime hosts` (hidden from default help) detects MCP host config drift by default (`--apply` rewrites supported drifted configs), `daecore store relocate --to PATH` moves Daecore state off virtualized filesystems, and the launcher enforces an overall daemon spawn budget so broken auto-spawns fail with an explicit action hint.
 
 ## Why this exists
 
@@ -265,7 +265,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore report stats` | Index health snapshot |
 | `daecore report ingestion [--workspace ID] [--path PATH] [--json]` | Verify the current generation's stored ingestion report and inspect filtered discovery, admission, and parser evidence |
-| `daecore report near-dup-shadow [--events N]` | Content-free report over the near-duplicate shadow capture sink: gate decision counts, cosine distribution, producer stratification |
+| `daecore report near-dup-shadow [--events N]` | Content-free report over the near-duplicate shadow capture sink: gate decision counts, cosine distribution, producer stratification; hidden from default report help |
 | `daecore doctor` | Run a findings-first health check over install/runtime, filesystem, MCP, index, and memory-store state; exits 1 on a blocking issue or required activation |
 | `daecore uninstall [--yes] [--purge --confirm-purge PURGE]` | Remove host wiring and the system while preserving the encrypted memory bundle; purge requires typed intent |
 | `daecore console` | Launch Daecore Console (localhost FastAPI + React UI) |
@@ -275,29 +275,26 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore brief QUERY` | Build an agent memory brief and reinforce included memories |
 | `daecore memory search QUERY` | Search adaptive generated memory records |
 | `daecore memory decay [--apply]` | Preview or apply adaptive forgetting |
-| `daecore memory synthesize [--apply]` | Create long-term candidates from repeated coactivation; hidden from default memory help |
-| `daecore memory graph [--format json]` | Inspect durable coactivation edges and memory clusters |
-| `daecore memory budget [--format json]` | Report active caps, bytes, edge counts, and archive candidates |
-| `daecore memory compact [--apply]` | Dry-run or apply synthesis plus low-value archive compaction |
-| `daecore memory bootstrap-golden [--output FILE]` | Derive a starter memory golden set from current generated-memory records; hidden from default memory help |
-| `daecore memory eval --golden FILE [--min-recall-at-k N] [--max-forbidden-hit-rate N] [--max-stale-hit-rate N]` | Score generated-memory recall, suppression, MRR/NDCG, and lifecycle leakage; hidden from default memory help |
-| `daecore memory baseline --golden FILE [--output FILE]` | Save a pre-training memory baseline with eval gates, store snapshot, and training-readiness counts; hidden from default memory help |
-| `daecore memory capture-context --golden FILE --output FILE` | Capture live `brief`-equivalent JSON bundles; hidden from default memory help |
-| `daecore memory eval-context --golden FILE --bundle FILE` | Score saved `brief(..., format="json")` bundles for corpus-first channel ordering and memory-noise failures; hidden from default memory help |
-| `daecore memory export-training [--dataset] [--output FILE]` | Export validated memory lifecycle labels, deterministic splits, and an optional manifest for future retriever/reranker tuning; hidden from default memory help |
+| `daecore memory map [--json]` | Memory health, composition, working caps, and coactivation topology in one dashboard; filters list matching records |
 | `daecore memory maintain --format json` | Agent-facing memory health report; hidden from default `--help`; `--apply-safe` writes generated artifacts only |
 
 Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in
-top-level help and hidden eval/curation verbs in `daecore memory --help`.
+top-level help and hidden governance verbs in `daecore memory --help`.
 Hidden verbs remain callable by name.
 
-Memory-specific model work should start with `daecore memory bootstrap-golden`, then `daecore memory baseline --golden ... --output eval/memory_baseline.json`, then `daecore memory export-training --dataset`. The eval output includes recall@k, MRR@k, NDCG@k, forbidden/stale/overload/candidate hit rates, per-type breakdowns, and gate pass/fail status. The dataset export is intended for retriever/reranker tuning.
+Evaluation and training-data preparation are source-tree development jobs, not
+installed Daecore commands. The repository keeps its governed harnesses and
+fixtures under [`eval/`](eval/README.md); reusable memory scoring and dataset
+builders live under `daecore.eval` and `daecore.memory.training`. Live
+context-bundle capture is retired. Generated-memory decay and synthesis remain
+separate, opt-in daemon maintenance tasks; agents use `merge_memories` when they
+intend an explicit reversible consolidation.
 
-Agents that need both durable corpus evidence and generated memory should prefer MCP `brief`. It keeps corpus and generated memory as separate channels, filters overload-flagged memories, and exposes each result's origin, standing, governance, and lifecycle labels instead of inventing a cross-channel authority score. The corpus section renders first for inspection, but results are evidence rather than a forced cross-channel ranking. Use `brief(..., format="json")` plus `daecore memory eval-context` to measure corpus-first channel ordering and memory-noise cases.
+Agents that need both durable corpus evidence and generated memory should prefer MCP `brief`. It keeps corpus and generated memory as separate channels, filters overload-flagged memories, and exposes each result's origin, standing, governance, and lifecycle labels instead of inventing a cross-channel authority score. The corpus section renders first for inspection, but results are evidence rather than a forced cross-channel ranking. Structured `brief(..., format="json")` output can be saved as input to repository-owned evaluation tooling.
 
 Recommended agent loop: before non-trivial planning, review, debugging, or implementation, call `brief` or a targeted recall tool (`recall_risks`, `recall_decisions`, `recall_constraints`, `recall_mechanism`, `recall_procedure`, or `recall_timeline`). During work, prefer targeted recalls over broad fan-out when the intent is clear. After discovering a durable reusable trap, pattern, decision, constraint, observation, or handoff state, call `remember`; generated memories enter lifecycle gates as lower-trust candidates and either earn recall strength or decay. If generated memory conflicts with canonical corpus evidence, investigate evidence, recency, and provenance. If the memory is wrong or stale, call `supersede_memory` to retire or replace it (reversible at any time via `revert_correction`); to fold several duplicate or fragment memories into one corrected record, call `merge_memories` (one atomic, reversible N→1 consolidation). If certainty is insufficient to supersede, call `annotate_memory` with class `conflicts_with` and put the canonical chunk id in `evidence_refs` to record the disagreement as a non-mutating signal without disposing the memory.
 
-The checked-in context-composition baseline lives in `eval/fixtures/memory_context/golden.jsonl`, `eval/fixtures/memory_context/bundles.baseline.json`, and `eval/fixtures/memory_context/baseline.json`. Treat it as a small regression fixture for the composer, not as a broad model-quality benchmark. To get live metrics from the current index/store, run `daecore memory capture-context --golden eval/fixtures/memory_context/golden.jsonl --output eval/memory_context_live.json`, then `daecore memory eval-context --golden eval/fixtures/memory_context/golden.jsonl --bundle eval/memory_context_live.json`.
+The checked-in context-composition baseline lives in `eval/fixtures/memory_context/golden.jsonl`, `eval/fixtures/memory_context/bundles.baseline.json`, and `eval/fixtures/memory_context/baseline.json`. Treat it as a small regression fixture for the composer, not as a broad model-quality benchmark. Run and extend it through the repository's evaluation tooling, not through the installed CLI.
 
 ## Universal parser
 

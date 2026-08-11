@@ -103,8 +103,8 @@ def _start_scheduler(
 
     if _decay_enabled:
         def _decay_task():
-            from daecore.memory import MemoryStore
             from daecore.memory.decay import apply_decay
+            from daecore.memory.store import MemoryStore
             try:
                 store = MemoryStore(config)
                 result = apply_decay(store, apply=True)
@@ -153,7 +153,7 @@ def _start_scheduler(
 
     if _synthesis_enabled:
         def _synthesis_task():
-            from daecore.memory import MemoryStore
+            from daecore.memory.store import MemoryStore
             from daecore.memory.synthesis import synthesize_coactivations
             try:
                 store = MemoryStore(config)

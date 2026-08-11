@@ -74,9 +74,8 @@ def _store_classifier_version(config) -> str | None:
     authority inside what must stay a read-only probe. An absent,
     unprovisioned, or unsafe store reads as no anchor.
     """
-    from daecore.memory import MemoryStore
     from daecore.memory.facet_restamp import read_store_meta
-    from daecore.memory.store import StoreNotProvisionedError
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.paths import store_on_disk
     from daecore.storage.fs_safety import StoreFsUnsafeError
 

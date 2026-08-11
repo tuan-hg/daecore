@@ -7,24 +7,24 @@ from daecore.memory.policy import is_activatable
 from daecore.memory.schema import MemoryEdgeType
 
 
-def memory_graph_report(store, *, min_count: int = 1) -> dict[str, Any]:
+def memory_graph_report(records, edges, *, min_count: int = 1) -> dict[str, Any]:
     edges = [
-        edge for edge in store.list_edges()
+        edge for edge in edges
         if edge.edge_type == MemoryEdgeType.COACTIVATED
         and edge.activation_count >= min_count
     ]
     return {
         'edge_count': len(edges),
         'edges': [edge.to_dict() for edge in edges],
-        'clusters': _clusters(store, edges),
+        'clusters': _clusters({record.id: record for record in records}, edges),
     }
 
 
-def _clusters(store, edges) -> list[dict[str, Any]]:
+def _clusters(records_by_id, edges) -> list[dict[str, Any]]:
     adjacency: dict[str, set[str]] = {}
     for edge in edges:
-        left = store.get(edge.source_id)
-        right = store.get(edge.target_id)
+        left = records_by_id.get(edge.source_id)
+        right = records_by_id.get(edge.target_id)
         if (
             left is None
             or right is None

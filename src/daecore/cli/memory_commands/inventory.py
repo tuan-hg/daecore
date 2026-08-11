@@ -11,13 +11,15 @@ from daecore.cli import exit_codes, machine
 def cmd_memory_map(args):
     """Report a generated-memory inventory, or list records matching filters.
 
-    No filters/flags renders the current coordinate dashboard; any of
+    No filters/flags renders the current coordinate dashboard — composition,
+    working-cap budget, coactivation graph, retrieval activity; any of
     --type/--tier/--attention/--workspace/--flagged/--all switches to a
-    filtered record listing. Does not duplicate `memory budget` (size/cap),
-    `memory graph` (coactivation), or `report stats` (index health) — see
-    daecore.memory.inventory's module docstring.
+    filtered record listing. The one memory-inspection verb: the budget and
+    graph sections absorbed the retired `memory budget` / `memory graph`
+    leaves. Index health stays with `report stats`.
     """
     import daecore.cli.memory_commands as _pkg
+    from daecore.memory import memory_budget_report, memory_graph_report
     from daecore.memory.inventory import filter_memory_records, memory_inventory_report
     from daecore.observability.query_log import summarize_retrieval_activity
 
@@ -30,11 +32,16 @@ def cmd_memory_map(args):
 
     if not filters_requested:
         def _build_dashboard_report():
+            records = store.list_records(include_inactive=True)
+            edges = store.list_edges()
             report = memory_inventory_report(
-                store,
+                records,
                 index_path=config.index_path,
+                store_path=getattr(getattr(store, 'backend', None), 'store_path', None),
             )
             report['retrieval_activity'] = summarize_retrieval_activity()
+            report['budget'] = memory_budget_report(records, edges)
+            report['graph'] = memory_graph_report(records, edges)
             return report
 
         ok, report = machine.guard_json_call(
@@ -142,114 +149,6 @@ def _wrap_join(value: str, sep: str, width: int) -> list[str]:
     if cur:
         lines.append(cur)
     return lines or ['']
-
-
-def _inventory_evidence_rows(report, *, arrow: str) -> list[tuple[str, str, str]]:
-    """Lifecycle / annotation / usage / projection rows for the inventory.
-
-    Each row is omitted when it carries no signal, so a young store stays as
-    short as it is informative — except `Projection`, which reports even at
-    zero because the number that matters there is the MISMATCH, and a silent
-    row would restore exactly the blind spot this telemetry exists to close.
-    Blocks are tolerant of an older report shape (`.get`) so a stale cached
-    payload renders instead of raising.
-    """
-    rows: list[tuple[str, str, str]] = []
-    life = report.get('lifecycle') or {}
-    ann = report.get('annotations') or {}
-    usage = report.get('usage') or {}
-    proj = report.get('projection') or {}
-
-    if any(life.values()):
-        correction_results = int(
-            life.get(
-                'current_correction_results',
-                life.get('current_corrections', 0),
-            ) or 0
-        )
-        linked_revisions = int(
-            life.get(
-                'retired_with_successor',
-                life.get('retired_by_correction', 0),
-            ) or 0
-        )
-        rows.append((
-            ' ', 'Lifecycle',
-            f"{_counted(int(life.get('retired_revisions', 0) or 0), 'retired revision')} total · "
-            f"{linked_revisions:,} linked to replacements · "
-            f"{_counted(correction_results, 'current record with correction provenance', 'current records with correction provenance')}",
-        ))
-    if ann.get('annotated_records') or ann.get('by_class'):
-        by_class = ann.get('by_class') or {}
-        detail = ' · '.join(
-            f'{name} {count}' for name, count in
-            sorted(by_class.items(), key=lambda kv: -kv[1])
-        ) or 'none classified'
-        rows.append((
-            ' ', 'Annotated',
-            f"{ann.get('annotated_records', 0)} records · {detail} · "
-            f"{ann.get('unannotated_current', 0)} untested",
-        ))
-    current_usage = usage.get('current')
-    retained_usage = usage.get('retained')
-    if isinstance(current_usage, dict) and isinstance(retained_usage, dict):
-        rows.append((
-            ' ', 'Usage',
-            f"{int(current_usage.get('recall_count_total') or 0):,} on current records · "
-            f"{int(retained_usage.get('recall_count_total') or 0):,} across retained history · "
-            f"{int(current_usage.get('recalled_records') or 0):,} current records reached · "
-            f"{int(current_usage.get('inert_records') or 0):,} inert",
-        ))
-    elif any(value for value in usage.values() if not isinstance(value, dict)):
-        # Old reports expose record reach only; label it as such rather than
-        # implying that it is a count of recall-tool events.
-        rows.append((
-            ' ', 'Usage',
-            f"{usage.get('recalled', 0)} current records recalled · "
-            f"{usage.get('successfully_used', 0)} used · "
-            f"{usage.get('validated', 0)} validated · "
-            f"{usage.get('conflicted', 0)} conflicted · "
-            f"{usage.get('inert', 0)} inert",
-        ))
-    if proj:
-        indexed = proj.get('indexed_rows')
-        missing = proj.get('missing_from_index')
-        extra = proj.get('extra_in_index')
-        if indexed is None:
-            value = f"{proj.get('projectable_records', 0)} projectable · index unavailable"
-        elif missing or extra:
-            # Either direction means the served projection and store disagree.
-            mismatch = ' · '.join([
-                *([f'{missing} MISSING'] if missing else []),
-                *([f'{extra} EXTRA'] if extra else []),
-            ])
-            value = (
-                f"{proj.get('projectable_records', 0)} projectable · "
-                f"{indexed} indexed · {mismatch}"
-                f"   {arrow} daecore refresh"
-            )
-        else:
-            value = f"{proj.get('projectable_records', 0)} projectable · {indexed} indexed"
-        rows.append((' ', 'Projection', value))
-    return rows
-
-
-def _current_inventory_view(report: dict) -> dict:
-    """Return the additive current-record view, with old-report fallback."""
-
-    current = report.get('current')
-    if isinstance(current, dict):
-        return current
-    return {
-        'by_type': report.get('by_type') or {},
-        'by_tier': report.get('by_tier') or {},
-        'by_attention': report.get('by_attention') or {},
-        'by_origin': report.get('by_origin') or {},
-        'by_governance': report.get('by_governance') or {},
-        'by_workspace': report.get('by_workspace') or {},
-        'safety': report.get('safety') or {},
-        'temporal': report.get('temporal') or {},
-    }
 
 
 def _wrap_inventory_value(value: str, *, width: int, separator: str) -> list[str]:
@@ -366,7 +265,7 @@ def _inventory_health_rows(
     """Status, label, and value rows for current operational health."""
 
     rows: list[tuple[str, str, str]] = []
-    projection = report.get('projection') or {}
+    projection = report['projection']
     projectable = int(projection.get('projectable_records') or 0)
     indexed = projection.get('indexed_rows')
     missing = int(projection.get('missing_from_index') or 0)
@@ -398,7 +297,7 @@ def _inventory_health_rows(
             f'{int(indexed):,} / {projectable:,} indexed',
         ))
 
-    safety = current.get('safety') or {}
+    safety = current['safety']
     flagged = int(safety.get('flagged') or 0)
     unavailable = int(safety.get('unavailable') or 0)
     if flagged or unavailable:
@@ -441,7 +340,7 @@ def _inventory_health_rows(
 def _render_memory_inventory(report, *, stream) -> None:
     totals = report['totals']
     storage = report['storage']
-    current = _current_inventory_view(report)
+    current = report['current']
     temporal = current.get('temporal') or {}
     uni = term.use_unicode(stream)
     fill = '▮' if uni else '#'
@@ -605,7 +504,68 @@ def _render_memory_inventory(report, *, stream) -> None:
             separator=separator,
         )
 
-    retrieval = report.get('retrieval_activity') or {}
+    # Working-cap budget + coactivation graph (absorbed from the retired
+    # `memory budget` / `memory graph` verbs).
+    budget = report['budget']
+    graph = report['graph']
+    out.extend([
+        '',
+        '  ' + term.style(
+            f'BUDGET{section_separator}GRAPH', 'bold', stream=stream,
+        ),
+    ])
+    tiers = budget['tiers']
+    budget_rows: list[tuple[str, str]] = [(
+        'Working caps',
+        separator.join(
+            f"{tier} {detail['working_count']:,}/{detail['working_cap']:,}"
+            for tier, detail in sorted(tiers.items())
+        ),
+    )]
+    over = sum(int(detail['over_working_cap']) for detail in tiers.values())
+    if over:
+        evictable = sum(
+            int(detail['evictable_over_working_cap'])
+            for detail in tiers.values()
+        )
+        protected = sum(
+            int(detail['protected_over_working_cap'])
+            for detail in tiers.values()
+        )
+        budget_rows.append((
+            'Cap pressure',
+            separator.join([
+                f'{over:,} over cap',
+                f'{evictable:,} evictable',
+                f'{protected:,} protected',
+            ]),
+        ))
+    clusters = graph['clusters']
+    cluster_note = (
+        f'{len(clusters):,} clusters '
+        f'(largest {max(cluster["size"] for cluster in clusters):,})'
+        if clusters else 'no clusters'
+    )
+    budget_rows.append((
+        'Coactivation',
+        separator.join([
+            f"{int(graph['edge_count']):,} durable edges",
+            cluster_note,
+        ]),
+    ))
+    budget_label_width = max(len(label) for label, _value in budget_rows)
+    for label, value in budget_rows:
+        _append_inventory_row(
+            out,
+            label,
+            value,
+            stream=stream,
+            width=width,
+            label_width=budget_label_width,
+            separator=separator,
+        )
+
+    retrieval = report['retrieval_activity']
     out.extend([
         '',
         '  ' + term.style('RECENT RETRIEVAL', 'bold', stream=stream),
@@ -737,77 +697,45 @@ def _render_memory_inventory(report, *, stream) -> None:
             stream=stream,
         ),
     ])
-    usage = report.get('usage') or {}
-    lifecycle = report.get('lifecycle') or {}
-    current_usage = usage.get('current') or {}
-    retained_usage = usage.get('retained') or {}
-    has_explicit_usage_scopes = (
-        isinstance(current_usage, dict)
-        and bool(current_usage)
-        and isinstance(retained_usage, dict)
-        and bool(retained_usage)
-    )
+    usage = report['usage']
+    lifecycle = report['lifecycle']
+    current_usage = usage['current']
+    retained_usage = usage['retained']
     newest = (temporal.get('newest_created_at') or '')[:10] or '(none)'
-    correction_results = int(
-        lifecycle.get(
-            'current_correction_results',
-            lifecycle.get('current_corrections', 0),
-        ) or 0
-    )
-    linked_revisions = int(
-        lifecycle.get(
-            'retired_with_successor',
-            lifecycle.get('retired_by_correction', 0),
-        ) or 0
-    )
-    activity_rows: list[tuple[str, str]] = []
-    if has_explicit_usage_scopes:
-        retained_records = int(
-            retained_usage.get('records')
-            or totals.get('total_records')
-            or 0
-        )
-        activity_rows.extend([
-            (
-                'Scope',
-                'legacy generated-memory reinforcement counters; not recall calls',
-            ),
-            (
-                'Recall counters',
-                separator.join([
-                    f"{int(current_usage.get('recall_count_total') or 0):,} on current records",
-                    f"{int(retained_usage.get('recall_count_total') or 0):,} across retained history",
-                ]),
-            ),
-            (
-                'Counter reach',
-                separator.join([
-                    f"{int(current_usage.get('recalled_records') or 0):,} / "
-                    f"{current_count:,} current",
-                    f"{int(retained_usage.get('recalled_records') or 0):,} / "
-                    f"{retained_records:,} retained",
-                ]),
-            ),
-            (
-                'Feedback',
-                separator.join([
-                    f"{int(retained_usage.get('successful_use_count_total') or 0):,} used",
-                    f"{int(retained_usage.get('validated_use_count_total') or 0):,} validated",
-                    f"{int(retained_usage.get('conflict_count_total') or 0):,} conflicts",
-                    'retained counters',
-                ]),
-            ),
-        ])
-    elif any(value for value in usage.values() if not isinstance(value, dict)):
-        activity_rows.append((
-            'Record reach',
+    correction_results = int(lifecycle['current_correction_results'])
+    linked_revisions = int(lifecycle['retired_with_successor'])
+    retained_records = int(retained_usage['records'])
+    activity_rows: list[tuple[str, str]] = [
+        (
+            'Scope',
+            'legacy generated-memory reinforcement counters; not recall calls',
+        ),
+        (
+            'Recall counters',
             separator.join([
-                f"{int(usage.get('recalled') or 0):,} recalled",
-                f"{int(usage.get('successfully_used') or 0):,} used",
-                f"{int(usage.get('validated') or 0):,} validated",
-                f"{int(usage.get('conflicted') or 0):,} conflicted",
+                f"{int(current_usage.get('recall_count_total') or 0):,} on current records",
+                f"{int(retained_usage.get('recall_count_total') or 0):,} across retained history",
             ]),
-        ))
+        ),
+        (
+            'Counter reach',
+            separator.join([
+                f"{int(current_usage.get('recalled_records') or 0):,} / "
+                f"{current_count:,} current",
+                f"{int(retained_usage.get('recalled_records') or 0):,} / "
+                f"{retained_records:,} retained",
+            ]),
+        ),
+        (
+            'Feedback',
+            separator.join([
+                f"{int(retained_usage.get('successful_use_count_total') or 0):,} used",
+                f"{int(retained_usage.get('validated_use_count_total') or 0):,} validated",
+                f"{int(retained_usage.get('conflict_count_total') or 0):,} conflicts",
+                'retained counters',
+            ]),
+        ),
+    ]
     activity_rows.extend([
         (
             'Revisions',

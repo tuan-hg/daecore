@@ -48,24 +48,7 @@ from daecore.cli.parser.visibility import (
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Construct the top-level CLI parser with every subcommand wired.
-
-    Imports daecore.cli lazily, same as main(): the memory subparsers bind
-    cmd_memory_* callables via set_defaults during construction, and
-    cli/__init__.py imports this package while still initializing, so a
-    module-level import would read a partially-populated package. Safe here
-    because build_parser() runs at call time, never at import time.
-    """
-    from daecore import cli as _cli
-
-    # `cmd_memory_map` and `cmd_memory_clear_flag` are imported directly from
-    # their owning module rather than via `_cli.cmd_memory_map` (the pattern
-    # every sibling memory verb uses): daecore/cli/__init__.py re-exports
-    # each `cmd_memory_*` name through an explicit, hand-maintained import
-    # list, and adding a new name there is out of scope for this change.
-    # Deferred to call time for the same reason as the `_cli` import above
-    # (see the docstring).
-    from daecore.cli.memory_commands import cmd_memory_clear_flag, cmd_memory_map
+    """Construct the top-level CLI parser with every subcommand wired."""
     parser = _SuggestiveParser(prog='daecore')
     # `--version` reads through the same path as `daecore.__version__`
     # (importlib.metadata when installed, _version.py fallback otherwise),
@@ -122,17 +105,17 @@ def build_parser() -> argparse.ArgumentParser:
         maintenance_sub,
         verify_sub,
         archon_sub,
-    ) = _wire_group_parents(sub, _cli)
+    ) = _wire_group_parents(sub)
 
     # --- Standalone verbs + group members (top-level order lives here) --------
     _wire_workspace_verbs(sub)
-    _wire_store(store_sub, _cli)
-    _wire_report(report_sub, _cli)
-    _wire_runtime(runtime_sub, _cli)
+    _wire_store(store_sub)
+    _wire_report(report_sub)
+    _wire_runtime(runtime_sub)
     _wire_lifecycle_verbs(sub)
     _wire_versioning_verbs(sub)
-    _wire_verify(verify_sub, _cli)
-    _wire_archon(archon_sub, _cli)
+    _wire_verify(verify_sub)
+    _wire_archon(archon_sub)
     _wire_daemon_verbs(sub)
     _wire_memory_root_verbs(sub)
 
@@ -141,12 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
         help='Manage generated adaptive memory records',
     )
     memory_sub = memory_p.add_subparsers(dest='memory_cmd', required=True)
-    _wire_memory(
-        memory_sub,
-        _cli,
-        cmd_memory_map=cmd_memory_map,
-        cmd_memory_clear_flag=cmd_memory_clear_flag,
-    )
+    _wire_memory(memory_sub)
 
     _finalize_help_surface(memory_sub, show_dev, _MEMORY_COMMAND_VISIBILITY)
 

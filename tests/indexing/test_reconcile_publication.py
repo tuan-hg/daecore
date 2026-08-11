@@ -260,7 +260,7 @@ def test_a_watcher_absent_build_still_reconciles_and_records_evidence(
         "projection_outbox_count": 2,
         "projection_outbox_max_seq": 41,
     }
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
 
     with mock.patch.object(
         MemoryStore, "read_identity_snapshot", return_value=dict(snapshot)
@@ -296,7 +296,7 @@ def test_publication_evidence_tolerates_an_unavailable_memory_watermark(tmp_path
     # A store that cannot report identity must not fail publication -- the
     # watermark is evidence, not a gate.
     _root, cfg = _one_workspace(tmp_path)
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
 
     with mock.patch.object(
         MemoryStore,

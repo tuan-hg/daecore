@@ -96,8 +96,7 @@ CONTRACTED: frozenset[str] = frozenset({
     'status',
     'doctor',
     'runtime versions',
-    'discover',
-    'report info',
+    'report stats',       # capability + index report (absorbed `report info`)
     'report ingestion',
 })
 """Surfaces under the versioned machine contract."""
@@ -111,9 +110,9 @@ UNSTABLE: frozenset[str] = frozenset({
     'archon log', 'archon breach', 'archon acknowledge',
     'maintenance status', 'maintenance recover',
     'remember', 'brief',
-    'memory search', 'memory budget', 'memory graph',
+    'memory search',
     'memory map', 'memory clear-flag',
-    'memory compact', 'memory sync-native', 'memory bootstrap-golden',
+    'memory sync-native',
     'memory maintain',
     'store import list', 'store import detach',
 })

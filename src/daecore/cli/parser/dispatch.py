@@ -12,6 +12,7 @@ import sys
 from collections.abc import Callable
 
 from daecore.cli import exit_codes
+from daecore.cli.parser.handlers import LazyHandler as lazy
 from daecore.cli.parser.visibility import (
     _DISABLED_ALLOWED_COMMANDS,
     _USER_SCOPE_ONLY_COMMANDS,
@@ -19,9 +20,8 @@ from daecore.cli.parser.visibility import (
 )
 
 
-# Noun-group dispatch: each group member stamps `set_defaults(<group>_func=…)`
-# during parser construction, so the group handler routes by attribute lookup
-# (same indirection as `cmd_memory` / `cmd_runtime`).
+# Noun-group dispatch: each leaf stamps one deferred handler during parser
+# construction, and these routers call only the selected leaf.
 def _cmd_store(args) -> int:
     return args.store_func(args)
 
@@ -42,61 +42,50 @@ def _cmd_archon(args) -> int:
     return args.archon_func(args)
 
 
-def _cmd_observability(args) -> int:
-    from daecore import cli as _cli
-    if args.observability_cmd == 'reset':
-        return _cli.cmd_observability_reset(args)
-    raise SystemExit(f'unknown observability subcommand: {args.observability_cmd}')
+def _cmd_memory(args) -> int:
+    return args.memory_func(args)
+
+
+def _cmd_runtime(args) -> int:
+    return args.runtime_func(args)
 
 
 def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
-    """Map every top-level CLI command name to its handler callable.
-
-    Built on call, not as a module-level dict literal: the values resolve
-    daecore.cli attributes, and cli/__init__.py imports this package while it
-    is still initializing, so resolving them at import time would read a
-    partially-populated package.
-    """
-    from daecore import cli as _cli
-
-    # `runtime` binds by direct module reference (not re-exported via
-    # daecore.cli).
-    from daecore.cli.runtime_commands import cmd_runtime as _cmd_runtime
+    """Map every top-level command without importing command owners."""
     return {
         # Indexing & workspace intake
-        'refresh': _cli.cmd_refresh,
-        'absorb': _cli.cmd_absorb,
-        'discover': _cli.cmd_discover,
-        'use': _cli.cmd_use,
+        'refresh': lazy('retrieval_commands.refresh', 'cmd_refresh'),
+        'absorb': lazy('absorb_commands', 'cmd_absorb'),
+        'use': lazy('use_commands', 'cmd_use'),
         # Retrieval & memory core
-        'search': _cli.cmd_search,
-        'brief': _cli.cmd_brief,
-        'remember': _cli.cmd_remember,
+        'search': lazy('retrieval_commands.search', 'cmd_search'),
+        'brief': lazy('memory_commands.verbs', 'cmd_brief'),
+        'remember': lazy('memory_commands.verbs', 'cmd_remember'),
         # Install lifecycle & kill-switch
-        'setup': _cli.cmd_setup,
-        'install': _cli.cmd_install,
-        'uninstall': _cli.cmd_uninstall,
-        'enable': _cli.cmd_enable,
-        'disable': _cli.cmd_disable,
-        'console': _cli.cmd_ui,
+        'setup': lazy('setup_commands', 'cmd_setup'),
+        'install': lazy('setup_commands', 'cmd_install'),
+        'uninstall': lazy('setup_commands', 'cmd_uninstall'),
+        'enable': lazy('daemon_commands.lifecycle', 'cmd_enable'),
+        'disable': lazy('daemon_commands.lifecycle', 'cmd_disable'),
+        'console': lazy('ui_commands', 'cmd_ui'),
         # Versioning, update & daemon
-        'version': _cli.cmd_version,
-        'update': _cli.cmd_update,
-        'restart': _cli.cmd_restart,
+        'version': lazy('daemon_commands.status', 'cmd_version'),
+        'update': lazy('update_commands', 'cmd_update'),
+        'restart': lazy('restart_commands', 'cmd_restart'),
         # Diagnostics
-        'status': _cli.cmd_status,
-        'doctor': _cli.cmd_doctor,
+        'status': lazy('daemon_commands.status', 'cmd_status'),
+        'doctor': lazy('daemon_commands.doctor', 'cmd_doctor'),
         # Noun groups
-        'memory': _cli.cmd_memory,
+        'memory': _cmd_memory,
         'store': _cmd_store,
         'report': _cmd_report,
         'runtime': _cmd_runtime,
         'maintenance': _cmd_maintenance,
         # Host-internal, never advertised.
-        '_context-bind': _cli.cmd_context_bind,
-        '_drift-plan': _cli.cmd_drift_plan,
+        '_context-bind': lazy('context_binding_commands', 'cmd_context_bind'),
+        '_drift-plan': lazy('drift_commands', 'cmd_drift_plan'),
         # Hidden (DEV_ONLY)
-        'serve': _cli.cmd_serve,
+        'serve': lazy('daemon_commands.serve', 'cmd_serve'),
         'verify': _cmd_verify,
         'archon': _cmd_archon,
     }
@@ -145,7 +134,7 @@ def _disabled_blocked_leaf(args) -> str | None:
     `doctor` and `report` stay reachable while disabled so the fenced state
     can be inspected, but their mutating modes act on the workspace exactly
     like a blocked verb: `doctor --fix` executes remediations and `report
-    observability reset` erases query telemetry — precisely the evidence an
+    telemetry --reset` erases query telemetry — precisely the evidence an
     operator may be preserving during incident containment. Those leaves
     refuse unless the operator overrides. `doctor --fix --dry-run` stays
     reachable: it resolves and prints the fix plan without touching disk.
@@ -157,10 +146,10 @@ def _disabled_blocked_leaf(args) -> str | None:
         return None
     if command == 'report':
         if (
-            getattr(args, 'report_cmd', None) == 'observability'
-            and getattr(args, 'observability_cmd', None) == 'reset'
+            getattr(args, 'report_cmd', None) == 'telemetry'
+            and bool(getattr(args, 'reset', False))
         ):
-            return 'report observability reset'
+            return 'report telemetry --reset'
         return None
     return None
 
@@ -287,9 +276,32 @@ def _refuse_disabled_command(args, *, override: bool) -> int | None:
     return exit_codes.DISABLED
 
 
+def _delegated_subcommand_from_argv(
+    argv: list[str],
+) -> tuple[str, str | None] | None:
+    """Find setup/install before their dedicated parser consumes argv."""
+    config_path: str | None = None
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token in {'setup', 'install'}:
+            return token, config_path
+        if token == '--config':
+            if index + 1 >= len(argv):
+                return None
+            config_path = argv[index + 1]
+            index += 2
+            continue
+        if token.startswith('--config='):
+            config_path = token.split('=', 1)[1]
+            index += 1
+            continue
+        return None
+    return None
+
+
 def _dispatch() -> int:
     import daecore.cli.parser as _pkg
-    from daecore import cli as _cli
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import operation_type_for_cli
     from daecore.operations.runtime import operation_scope
@@ -313,7 +325,7 @@ def _dispatch() -> int:
     # `setup` and `install` own their own argparse surface (in
     # `daecore.setup.cli` and `daecore.setup.install`). Short-circuit before the
     # top-level parser so their flags can't be eaten as unknown args.
-    delegated = _cli._delegated_subcommand_from_argv(sys.argv[1:])
+    delegated = _delegated_subcommand_from_argv(sys.argv[1:])
     if delegated is not None:
         command, config_path = delegated
         delegated_args = argparse.Namespace(cmd=command, config=config_path)
@@ -329,9 +341,7 @@ def _dispatch() -> int:
         operation_type = operation_type_for_cli(delegated_args)
         with operation_scope(operation_type, initiator=Initiator.CLI):
             _pkg._maybe_autonomous_forget_sweep(delegated_args)
-            if command == 'setup':
-                return _cli.cmd_setup(delegated_args)
-            return _cli.cmd_install(delegated_args)
+            return _pkg._build_command_handlers()[command](delegated_args)
     parser = _pkg.build_parser()
     bare_rc = _designed_bare_screens(parser, sys.argv[1:])
     if bare_rc is not None:
@@ -453,6 +463,12 @@ def _maybe_autonomous_forget_sweep(args) -> None:
     throttle to lean on — the per-invocation watermark read (a tiny JSONL) is
     the gate, and ``maybe_sweep_due`` skips the store open entirely when
     nothing is due.
+
+    That gate is only as cheap as reaching it. ``daecore.memory.forget`` and
+    the package facade above it both resolve ``MemoryStore`` lazily for this
+    reason: a module-level binding meant importing the SQLCipher backend,
+    sqlite-vec and numpy on EVERY command before the journal could report
+    that there was nothing to sweep.
 
     Skipped for the ``store forget`` subcommand itself: ``store forget
     --execute-due`` already runs the sweep as an operator action, and the other

@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 
 def test_explain_memory_record_returns_prov_payload(tmp_path):
-    from daecore.memory import MemoryStore
     from daecore.memory.explain import explain_memory_record
+    from daecore.memory.store import MemoryStore
 
     config = SimpleNamespace(memory_root=tmp_path / "memory", repo_root=tmp_path)
     store = MemoryStore(config)
@@ -38,8 +38,8 @@ def test_explain_memory_record_returns_prov_payload(tmp_path):
 
 
 def test_explain_memory_record_walks_supersession(tmp_path):
-    from daecore.memory import MemoryStore
     from daecore.memory.explain import explain_memory_record
+    from daecore.memory.store import MemoryStore
 
     config = SimpleNamespace(memory_root=tmp_path / "memory", repo_root=tmp_path)
     store = MemoryStore(config)

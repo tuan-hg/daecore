@@ -271,106 +271,11 @@ def test_verify_events_success_uses_exact_data_channel(
 
 
 def _memory_store(tmp_path):
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
 
     return MemoryStore(
         SimpleNamespace(repo_root=tmp_path, memory_root=tmp_path / "memory")
     )
-
-
-@pytest.mark.parametrize("fmt", ["markdown", "json"])
-def test_memory_bootstrap_golden_success_uses_exact_requested_channel(
-    tmp_path, monkeypatch, capsys, fmt,
-):
-    output = tmp_path / f"golden-{fmt}.jsonl"
-    monkeypatch.setattr(
-        memory_commands,
-        "_load_config",
-        lambda _args: SimpleNamespace(repo_root=tmp_path),
-    )
-    monkeypatch.setattr(memory_commands, "_memory_store", lambda _args: object())
-    monkeypatch.setattr(
-        "daecore.eval.memory.build_memory_golden_cases",
-        lambda *_args, **_kwargs: [
-            {"id": "case-1", "query": "approval parity", "expected_ids": ["mem-1"]}
-        ],
-    )
-
-    code = memory_commands.cmd_memory_bootstrap_golden(
-        SimpleNamespace(
-            output=str(output), target_per_type=1, force=False, format=fmt,
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert output.is_file()
-    assert captured.err == ""
-    if fmt == "json":
-        assert json.loads(captured.out)["case_count"] == 1
-        assert "lifecycle:" not in captured.out
-    else:
-        assert "Golden-set bootstrap" in captured.out
-        assert "wrote 1 case(s)" in captured.out
-        assert "lifecycle:" not in captured.out
-
-
-def test_memory_capture_context_success_uses_exact_data_channel(
-    tmp_path, monkeypatch, capsys,
-):
-    class _Searcher:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-        def close(self):
-            pass
-
-    index_path = tmp_path / "index.db"
-    index_path.touch()
-    config = SimpleNamespace(
-        repo_root=tmp_path,
-        memory_root=tmp_path / "memory",
-        index_path=index_path,
-        embedder_model="test/embedder",
-        reranker_model="test/reranker",
-        sources=[],
-    )
-    monkeypatch.setattr(memory_commands, "_load_config", lambda _args: config)
-    monkeypatch.setattr(
-        "daecore.storage.index_generations.index_exists", lambda _path: True
-    )
-    monkeypatch.setattr(
-        "daecore.retrieval.indexer._index_is_stale", lambda _config: False
-    )
-    monkeypatch.setattr("daecore.retrieval.searcher.SemanticSearcher", _Searcher)
-    monkeypatch.setattr(
-        "daecore.retrieval.indexer.make_embedder", lambda **_kwargs: object()
-    )
-    monkeypatch.setattr(
-        "daecore.eval.memory.load_memory_golden_set", lambda _path: []
-    )
-    monkeypatch.setattr(
-        "daecore.eval.context.capture_context_bundles_for_cases",
-        lambda *_args, **_kwargs: {"bundles": {}, "case_count": 0},
-    )
-
-    code = memory_commands.cmd_memory_capture_context(
-        SimpleNamespace(
-            golden=str(tmp_path / "golden.jsonl"),
-            output=None,
-            max_per_source=4,
-            max_memory=6,
-            threshold=0.2,
-            include_candidates=False,
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert captured.err == ""
-    assert json.loads(captured.out) == {"bundles": {}, "case_count": 0}
-    assert "\x1b[" not in captured.out
-    assert "lifecycle:" not in captured.out
 
 
 @pytest.mark.parametrize("fmt", ["markdown", "json"])
@@ -467,14 +372,8 @@ def test_memory_sync_native_reports_chunks_refused_for_size(monkeypatch, capsys,
     [
         ("brief", "markdown", "# Daecore memory brief:"),
         ("brief", "json", None),
-        ("budget", "markdown", "# Memory budget"),
-        ("budget", "json", None),
-        ("graph", "markdown", "# Memory graph"),
-        ("graph", "json", None),
         ("map", "markdown", "\nMemory map"),
         ("map", "json", None),
-        ("compact", "markdown", "# Memory compaction"),
-        ("compact", "json", None),
     ],
 )
 def test_formatted_memory_leaf_zero_state_uses_exact_data_channel(
@@ -487,24 +386,12 @@ def test_formatted_memory_leaf_zero_state_uses_exact_data_channel(
             memory_commands.cmd_brief,
             SimpleNamespace(query="missing", limit=5, format=fmt),
         ),
-        "budget": (
-            memory_commands.cmd_memory_budget,
-            SimpleNamespace(format=fmt),
-        ),
-        "graph": (
-            memory_commands.cmd_memory_graph,
-            SimpleNamespace(format=fmt),
-        ),
         "map": (
             memory_commands.cmd_memory_map,
             SimpleNamespace(
                     json=(fmt == "json"), type=None, tier=None, attention=None,
                 workspace=None, flagged=False, all=False, limit=50,
             ),
-        ),
-        "compact": (
-            memory_commands.cmd_memory_compact,
-            SimpleNamespace(apply=False, format=fmt),
         ),
     }
     handler, args = cases[leaf]

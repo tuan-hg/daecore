@@ -39,8 +39,8 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore import paths  # noqa: E402
-from daecore.memory import MemoryStore  # noqa: E402
 from daecore.memory.coordinates import Attention  # noqa: E402
+from daecore.memory.store import MemoryStore  # noqa: E402
 from daecore.observability import near_dup_shadow  # noqa: E402
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')

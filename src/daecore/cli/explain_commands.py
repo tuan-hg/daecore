@@ -9,8 +9,8 @@ from daecore.cli.common import _load_config
 
 
 def cmd_explain_memory(args) -> int:
-    from daecore.memory import MemoryStore
     from daecore.memory.explain import MemoryExplainError, explain_memory_record
+    from daecore.memory.store import MemoryStore
 
     config = _load_config(args)
     try:

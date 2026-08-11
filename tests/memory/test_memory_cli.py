@@ -10,7 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory import MemoryStore, MemoryTier
+from daecore.cli.memory_commands.reclassify import cmd_reclassify
+from daecore.memory import MemoryTier
+from daecore.memory.store import MemoryStore
 
 FACETS = ("trap", "decision", "constraint", "mechanism", "procedure")
 
@@ -76,11 +78,12 @@ def _config(args):
 
 
 def _register_local_workspace(tmp_path: Path) -> None:
+    """Register the corpus root used by scoped reclassification tests."""
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
     register_workspace(WorkspaceEntry(
-        workspace_id='ws-local',
-        display_name='local',
+        workspace_id="ws-local",
+        display_name="local",
         root_path=str(tmp_path),
     ))
 
@@ -88,42 +91,43 @@ def _register_local_workspace(tmp_path: Path) -> None:
 def test_scoped_reclassify_refuses_a_disabled_workspace_before_loading_config(
     tmp_path, monkeypatch, capsys,
 ) -> None:
-    from daecore import cli
     from daecore.workspace.registry import set_workspace_disabled
 
     args = _args(tmp_path, monkeypatch)
     _register_local_workspace(tmp_path)
-    set_workspace_disabled('ws-local', True)
+    set_workspace_disabled("ws-local", True)
     monkeypatch.setattr(
-        'daecore.cli.memory_commands._load_config',
-        lambda _args: pytest.fail('disabled reclassification loaded config'),
+        "daecore.cli.memory_commands._load_config",
+        lambda _args: pytest.fail("disabled reclassification loaded config"),
     )
 
-    assert cli.cmd_reclassify(args) == 5
+    code = cmd_reclassify(args)
+
+    assert code == 5
     rendered = capsys.readouterr().err
-    assert 'Workspace is disabled' in rendered
-    assert 'daecore enable local' in rendered
+    assert "Workspace is disabled" in rendered
+    assert "daecore enable local" in rendered
 
 
 def test_scoped_reclassify_names_registry_corruption_before_loading_config(
     tmp_path, monkeypatch, capsys,
 ) -> None:
-    from daecore import cli
-
     args = _args(tmp_path, monkeypatch)
     monkeypatch.setattr(
-        'daecore.workspace.registry.load_registry_cached',
-        lambda: (_ for _ in ()).throw(ValueError('registry is malformed')),
+        "daecore.workspace.registry.load_registry_cached",
+        lambda: (_ for _ in ()).throw(ValueError("registry is malformed")),
     )
     monkeypatch.setattr(
-        'daecore.cli.memory_commands._load_config',
-        lambda _args: pytest.fail('corrupt registry reached config loading'),
+        "daecore.cli.memory_commands._load_config",
+        lambda _args: pytest.fail("corrupt registry reached config loading"),
     )
 
-    assert cli.cmd_reclassify(args) == 1
+    code = cmd_reclassify(args)
+
+    assert code == 1
     rendered = capsys.readouterr().err
-    assert 'workspace registry unreadable' in rendered
-    assert 'registry is malformed' in rendered
+    assert "workspace registry unreadable" in rendered
+    assert "registry is malformed" in rendered
 
 
 def _seed_unstamped(
@@ -175,14 +179,12 @@ def _install_classifier(monkeypatch) -> None:
 def test_reclassify_replaces_routing_stamp_and_preserves_declared_provenance(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore import cli
-
     args = _args(tmp_path, monkeypatch, all_workspaces=True)
     _seed_unstamped(args, record_id="mem_unstamped")
     _install_classifier(monkeypatch)
 
-    assert cli.cmd_reclassify(args) == 0
-    assert cli.cmd_reclassify(args) == 0
+    assert cmd_reclassify(args) == 0
+    assert cmd_reclassify(args) == 0
 
     record = _read_record(args, "mem_unstamped")
     assert record.content_types == ["constraint"]
@@ -195,8 +197,6 @@ def test_reclassify_replaces_routing_stamp_and_preserves_declared_provenance(
 def test_bare_reclassify_still_updates_global_memory_across_attributions(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore import cli
-
     args = _args(tmp_path, monkeypatch)
     for record_id, workspace_id in (
         ("mem_local", "ws-local"),
@@ -207,15 +207,13 @@ def test_bare_reclassify_still_updates_global_memory_across_attributions(
     _install_classifier(monkeypatch)
     _register_local_workspace(tmp_path)
 
-    assert cli.cmd_reclassify(args) == 0
+    assert cmd_reclassify(args) == 0
 
     for record_id in ("mem_local", "mem_foreign", "mem_unattributed"):
         assert _read_record(args, record_id).classifier_version == _Classifier.version
 
 
 def test_reclassify_dry_run_mutates_neither_memory_nor_corpus(tmp_path, monkeypatch) -> None:
-    from daecore import cli
-
     args = _args(tmp_path, monkeypatch, all_workspaces=True)
     args.dry_run = True
     _seed_unstamped(args, record_id="mem_dry_run")
@@ -226,7 +224,7 @@ def test_reclassify_dry_run_mutates_neither_memory_nor_corpus(tmp_path, monkeypa
     )
     _install_classifier(monkeypatch)
 
-    assert cli.cmd_reclassify(args) == 0
+    assert cmd_reclassify(args) == 0
 
     record = _read_record(args, "mem_dry_run")
     row = _read_chunk(args, chunk_id)
@@ -237,8 +235,6 @@ def test_reclassify_dry_run_mutates_neither_memory_nor_corpus(tmp_path, monkeypa
 
 
 def test_reclassify_refuses_without_classifier_before_mutation(tmp_path, monkeypatch) -> None:
-    from daecore import cli
-
     args = _args(tmp_path, monkeypatch, all_workspaces=True)
     _seed_unstamped(args, record_id="mem_no_classifier")
     monkeypatch.setattr(
@@ -246,7 +242,7 @@ def test_reclassify_refuses_without_classifier_before_mutation(tmp_path, monkeyp
         lambda *_args, **_kwargs: None,
     )
 
-    assert cli.cmd_reclassify(args) == 1
+    assert cmd_reclassify(args) == 1
     assert _read_record(args, "mem_no_classifier").classifier_version is None
 
 
@@ -342,7 +338,6 @@ def _index_meta(args, key: str):
 def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_sides(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore import cli
     from daecore.inference.comprehension_classifier import CLASSIFIER_BUNDLE
     from daecore.memory.facet_restamp import read_store_meta
 
@@ -357,7 +352,7 @@ def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_
     _install_classifier(monkeypatch)
     _allow_current_test_workspace_configs(args, monkeypatch)
 
-    assert cli.cmd_reclassify(args) == 0
+    assert cmd_reclassify(args) == 0
 
     row = _read_chunk(args, chunk_id)
     assert row["content_types"] == '["constraint"]'
@@ -439,8 +434,6 @@ def test_all_workspace_corpus_restamp_uses_each_workspace_config(tmp_path, monke
 def test_corpus_only_reclassify_skips_phantom_store_backup(
     tmp_path, monkeypatch, capsys,
 ) -> None:
-    from daecore import cli
-
     args = _args(tmp_path, monkeypatch, all_workspaces=True)
     _ensure_empty_store(args)
     chunk_id = _seed_corpus_chunk(
@@ -451,7 +444,7 @@ def test_corpus_only_reclassify_skips_phantom_store_backup(
     _install_classifier(monkeypatch)
     _allow_current_test_workspace_configs(args, monkeypatch)
 
-    assert cli.cmd_reclassify(args) == 0
+    assert cmd_reclassify(args) == 0
 
     output = capsys.readouterr().out
     assert _read_chunk(args, chunk_id)["classifier_version"] == _Classifier.version
@@ -463,8 +456,6 @@ def test_corpus_only_reclassify_skips_phantom_store_backup(
 def test_scoped_reclassify_updates_only_selected_corpus_workspace(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore import cli
-
     args = _args(tmp_path, monkeypatch)
     _ensure_empty_store(args)
     local_id = _seed_corpus_chunk(
@@ -482,7 +473,7 @@ def test_scoped_reclassify_updates_only_selected_corpus_workspace(
     _install_classifier(monkeypatch)
     _register_local_workspace(tmp_path)
 
-    assert cli.cmd_reclassify(args) == 0
+    assert cmd_reclassify(args) == 0
 
     assert _read_chunk(args, local_id)["classifier_version"] == _Classifier.version
     assert _read_chunk(args, foreign_id)["classifier_version"] is None

@@ -12,7 +12,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory import MemoryStore
 from daecore.memory.as_of import apply_as_of, resolve_history
 from daecore.memory.coordinates import Attention
 from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
@@ -21,6 +20,7 @@ from daecore.memory.schema import (
     MemoryTier,
     origin_workspaces,
 )
+from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import retrieve_memory_context
 
 _CREATED = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)

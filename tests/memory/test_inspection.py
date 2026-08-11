@@ -6,12 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory import MemoryEventType, MemoryStore
+from daecore.memory import MemoryEventType
 from daecore.memory.inspection import (
     MemoryInspectionError,
     inspect_memory_record,
     write_inspection_audit,
 )
+from daecore.memory.store import MemoryStore
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 

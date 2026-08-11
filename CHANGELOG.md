@@ -88,6 +88,73 @@ Notable changes to Daecore are recorded here. The format follows
   foreign peers, and a full uninstall run from the user home omits the
   impossible duplicate project half instead of crashing.
 
+- **Changed: the CLI no longer loads the memory store to print help
+  (2026-08-08).** Three fixed costs were paid on every invocation whatever the
+  verb: the `daecore.cli` facade imported all 25 command modules so it could
+  re-export their names, the parser bound handler *functions* while building
+  subparsers, and the global error boundary named its designed failures in
+  `except` clauses — which pulled in `daecore.memory.store`, and with it the
+  SQLCipher backend, sqlite-vec and numpy, before dispatch could start.
+  Command names and handlers now resolve on first use, and a designed failure
+  is matched through modules that are already imported when it is handled: a
+  class whose module was never imported cannot have raised the exception in
+  hand, so nothing has to be imported to rule it out. A fourth cost sat one
+  layer down: every command consults the due-forget watermark, a read of one
+  small journal designed to answer "is there work?" before anything is opened
+  — but reaching it imported `daecore.memory`, which re-exported
+  `MemoryStore`, so the cheap gate cost the whole store stack to report that
+  there was nothing to sweep. Store classes now come directly from
+  `daecore.memory.store`, and the forget module imports that owner only when
+  it actually opens a store. No dynamic compatibility facade remains.
+
+  Cold-import regression tests pin that parser construction imports no command
+  owner and dispatch imports only the selected owner; the numeric stack stays
+  absent until a verb genuinely needs it. Operator output is unchanged,
+  including under `--debug`.
+
+- **Changed: overlapping CLI commands consolidated or removed
+  (2026-08-10).** The invocable surface goes from 73 real commands to 59, and
+  default help from an even longer list to 41 operator commands. Retained behavior moved to
+  one owning command; `discover` was removed because `absorb` already shows the
+  exact resolved plan before asking for approval:
+
+  | Was | Now |
+  |---|---|
+  | `daecore discover` | removed; use the resolved plan and approval shown by `daecore absorb` |
+  | `daecore report info` | `daecore report stats` |
+  | `daecore report oci` / `routing` / `observability reset` | `daecore report telemetry --oci` / `--routing` / `--reset` |
+  | `daecore memory budget` / `memory graph` | sections of `daecore memory map` |
+  | `daecore memory synthesize` / `memory compact` | removed; opt-in daemon maintenance owns decay and synthesis, while `merge_memories` owns explicit consolidation |
+  | `daecore memory bootstrap-golden` / `capture-context` / `eval-context` / `baseline` / `eval` / `export-training` | removed; use repository evaluation tooling and library owners |
+  | `daecore version --limit` (update history) | `daecore runtime versions` |
+  | `daecore refresh --rebuild-global` | `daecore refresh --all` |
+
+  `runtime hosts`, `report telemetry`, and `report near-dup-shadow` are now
+  hidden from default help; like every developer verb they stay callable by name and appear under
+  `DAECORE_SHOW_DEV=1`. Renames are a clean cut: an old name no longer parses.
+  `report stats --json` inherits the payload from `report info`, but now returns
+  a non-zero exit for a reportable unhealthy state such as a missing index.
+  `memory map --json` wraps the former budget and graph payloads in the standard
+  machine envelope. Human and JSON stats both report a malformed config instead
+  of crashing. Finally,
+  `report telemetry --reset` refuses `--days`/`--tool` instead of silently
+  ignoring them. Evaluation and training-data preparation remain available to
+  source-tree tooling through `eval/`, `daecore.eval`, and
+  `daecore.memory.training`; live context-bundle capture and the installed CLI
+  harness are retired with no hidden replacement.
+  `brief`, `search`, and `memory search` were deliberately left alone pending
+  a design proposal.
+
+- **Fixed: `report stats` names all three models and works before the first
+  index (2026-08-08).** The comprehension classifier reported only a yes/no
+  while the embedder and reranker named themselves; it now reports its bundle
+  id and version (or the path of a bring-your-own bundle) on the human panels
+  and as a `classifier` field on `report stats --json`. Separately, running the
+  report before anything was indexed printed nothing but a refusal — the
+  install facts it absorbed from `report info` had to work on exactly that
+  install, so they now render first and the absent index is reported as the one
+  actionable finding.
+
 - **Added: per-workspace disable and enable (2026-08-07).** `daecore disable
   <workspace>` marks one registered workspace unavailable in the registry:
   recall selection, watcher routing, `refresh --all`, the install/update

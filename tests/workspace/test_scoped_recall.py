@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 import daecore.server as server
-from daecore.cli import cmd_use
+from daecore.cli.use_commands import cmd_use
 from daecore.config import (
     ConfigError,
     CrossWorkspaceConfig,
@@ -1092,8 +1092,9 @@ class TestMemoryAxisScoping:
         from pathlib import Path
         from types import SimpleNamespace
 
-        from daecore.memory import Attention, MemoryStore, MemoryTier
+        from daecore.memory import Attention, MemoryTier
         from daecore.memory.index_projection import hybrid_memory_hits
+        from daecore.memory.store import MemoryStore
 
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(
@@ -1137,8 +1138,9 @@ class TestMemoryAxisScoping:
         from pathlib import Path
         from types import SimpleNamespace
 
-        from daecore.memory import Attention, MemoryStore, MemoryTier
+        from daecore.memory import Attention, MemoryTier
         from daecore.memory.index_projection import hybrid_memory_hits
+        from daecore.memory.store import MemoryStore
 
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(

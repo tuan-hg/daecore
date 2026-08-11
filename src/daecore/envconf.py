@@ -560,7 +560,7 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_AUTO_REFRESH_ON_STALE': EnvVar(
         'DAECORE_AUTO_REFRESH_ON_STALE', bool, False,
-        'Auto-trigger refresh when index is stale on capture-context',
+        'Auto-trigger refresh when a read path detects a stale index',
         OwnerCategory.SERVER,
     ),
     'DAECORE_MCP_RATE_LIMIT_PER_MIN': EnvVar(

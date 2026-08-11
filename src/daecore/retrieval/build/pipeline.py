@@ -161,7 +161,7 @@ def _project_memories(
     now_epoch: int,
     reuse_inference_artifacts: bool,
 ) -> MemoryProjectionMetrics:
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
     from daecore.retrieval import indexer as ix
 
     cache_source = (

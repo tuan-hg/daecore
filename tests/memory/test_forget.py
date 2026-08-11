@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory import MemoryStore
 from daecore.memory.forget import (
     ForgetError,
     ForgetSelector,
@@ -20,6 +19,7 @@ from daecore.memory.forget import (
     required_confirmation_phrase,
     schedule_forget,
 )
+from daecore.memory.store import MemoryStore
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
 

@@ -5,8 +5,9 @@ import types
 
 import pytest
 
-from daecore.memory import MemoryEventType, MemoryStore, MemoryTier
+from daecore.memory import MemoryEventType, MemoryTier
 from daecore.memory.schema import MemoryRecord, derive_facet_confidence
+from daecore.memory.store import MemoryStore
 
 
 def test_primary_routing_facet_owns_confidence() -> None:

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import pytest
 
 from daecore.cli import parser as cli_parser
+from daecore.cli import setup_commands
 from daecore.operations.contract import Initiator
 from daecore.operations.errors import OperationRefusal, OperationRefusedError
 
@@ -57,11 +58,10 @@ def test_delegated_dispatch_is_admitted_before_forget_sweep(
     monkeypatch.setattr(sys, "argv", ["daecore", "setup"])
     monkeypatch.setattr("daecore.operations.runtime.operation_scope", _scope)
     monkeypatch.setattr(
-        cli_parser,
-        "_maybe_autonomous_forget_sweep",
+        cli_parser, "_maybe_autonomous_forget_sweep",
         lambda _args: order.append("forget"),
     )
-    monkeypatch.setattr("daecore.cli.cmd_setup", lambda _args: order.append("handler") or 0)
+    monkeypatch.setattr(setup_commands, "cmd_setup", lambda _args: order.append("handler") or 0)
 
     assert cli_parser._dispatch() == 0
     assert order == ["admit", "forget", "handler"]

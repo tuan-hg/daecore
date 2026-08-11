@@ -627,7 +627,7 @@ def test_completion_records_the_memory_watermark_without_consuming_obligations(
         "projection_outbox_count": 3,
         "projection_outbox_max_seq": 77,
     }
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
 
     with mock.patch.object(
         MemoryStore, "read_identity_snapshot", return_value=dict(snapshot)
@@ -645,7 +645,7 @@ def test_completion_leaves_real_outbox_obligations_untouched(tmp_path):
     # The mocked watermark above proves the snapshot is READ; only a real store
     # can prove nothing was drained. A completion pass that acknowledged what it
     # observed would destroy work the projection worker still owes.
-    from daecore.memory import MemoryStore
+    from daecore.memory.store import MemoryStore
 
     _root, cfg = _one_workspace(tmp_path)
     store = MemoryStore(cfg)

@@ -17,7 +17,6 @@ import threading
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
-from daecore.memory import MemoryStore
 from daecore.memory.forget import (
     ForgetError,
     ForgetSelector,
@@ -29,6 +28,7 @@ from daecore.memory.forget import (
     required_confirmation_phrase,
     schedule_forget,
 )
+from daecore.memory.store import MemoryStore
 
 
 def _authority_thread(target) -> threading.Thread:

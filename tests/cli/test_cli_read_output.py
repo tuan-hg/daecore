@@ -10,6 +10,7 @@ import pytest
 
 from daecore.cli import align_commands, exit_codes
 from daecore.cli import retrieval_commands as retrieval
+from daecore.cli.retrieval_commands import reports
 
 
 def _enable_test_index_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -208,24 +209,6 @@ def test_search_auto_refresh_refuses_resource_escalation_without_a_crash(
     assert "Traceback" not in captured.err
 
 
-def test_report_stats_zero_state_is_a_precondition_with_exact_refresh_fix(
-    monkeypatch, tmp_path, capsys,
-):
-    monkeypatch.setattr(
-        retrieval,
-        "_load_config",
-        lambda _args: _config(tmp_path / "missing-index.db"),
-    )
-
-    code = retrieval.cmd_stats(SimpleNamespace())
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert captured.out == ""
-    assert "\u2717 no index" in captured.err
-    assert "fix: daecore refresh" in captured.err
-    assert "ERROR:" not in captured.err
-    assert "Traceback" not in captured.err
 
 
 def test_search_hit_remains_plain_pipe_safe_data(monkeypatch, tmp_path, capsys):
@@ -575,7 +558,7 @@ def test_runtime_warm_download_failure_keeps_detail_and_exact_retry(
 
 def test_report_explain_body_remains_plain_pipe_safe_data(monkeypatch, capsys):
     monkeypatch.setattr(retrieval, "_load_config", lambda _args: SimpleNamespace())
-    monkeypatch.setattr("daecore.memory.MemoryStore", lambda _config: SimpleNamespace(get=lambda _q: None))
+    monkeypatch.setattr("daecore.memory.store.MemoryStore", lambda _config: SimpleNamespace(get=lambda _q: None))
     monkeypatch.setattr(
         "daecore.agentic.explain_query",
         lambda *_args, **_kwargs: {
@@ -774,7 +757,8 @@ def test_oci_report_body_remains_plain_pipe_safe_data(monkeypatch, capsys):
         lambda _stats, **_kwargs: "oci body",
     )
 
-    code = retrieval.cmd_oci_report(SimpleNamespace(days=7, tool=None))
+    args = SimpleNamespace(oci=True, routing=False, reset=False, days=7, tool=None)
+    code = reports.cmd_telemetry_report(args)
 
     captured = capsys.readouterr()
     assert code == exit_codes.OK
@@ -796,7 +780,8 @@ def test_routing_report_body_remains_plain_pipe_safe_data(monkeypatch, capsys):
         lambda _report, **_kwargs: "routing body",
     )
 
-    code = retrieval.cmd_routing_report(SimpleNamespace(days=0))
+    args = SimpleNamespace(oci=False, routing=True, reset=False, days=0, tool=None)
+    code = reports.cmd_telemetry_report(args)
 
     captured = capsys.readouterr()
     assert code == exit_codes.OK
@@ -833,8 +818,6 @@ def test_batch_owned_modules_have_no_direct_output_calls():
         "retrieval_commands",
         "explain_commands.py",
         "inspect_commands.py",
-        "discover_commands.py",
-        "info_commands.py",
         "align_commands.py",
         "use_commands.py",
     )

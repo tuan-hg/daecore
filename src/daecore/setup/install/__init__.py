@@ -123,7 +123,7 @@ from daecore.setup.install.readiness import (  # noqa: F401
 # embedder cache; setup → host hooks; absorb → register cwd as workspace #1;
 # refresh → build the registered workspace's index; doctor reads everything
 # above to verify). `absorb` must precede `refresh`: registration is what makes
-# the --rebuild-global refresh have a workspace to build.
+# the --all refresh have a workspace to build.
 STEP_NAMES = ('init', 'warm', 'setup', 'absorb', 'refresh', 'doctor')
 _CMD_WARM_REQUIRED_ATTRS = ('config',)
 _CMD_REFRESH_REQUIRED_ATTRS = (

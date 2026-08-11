@@ -18,7 +18,7 @@ sentinel is set, every verb refuses except `enable`, `disable`, `status`,
 `version`, `report`, `doctor`, and the help/no-command screens, and the
 operator can override any single invocation with `--while-disabled`. The
 allowlist is leaf-aware: the mutating modes of the inspection verbs
-(`doctor --fix`, `report observability reset`) refuse like any blocked verb,
+(`doctor --fix`, `report telemetry --reset`) refuse like any blocked verb,
 because a kill switch that lets repairs and telemetry erasure through its own
 inspection surface is not a kill switch. Without that gate the switch would
 only be as strong as the set of entry points that happen to consult it, and
@@ -401,7 +401,7 @@ def status(
             'quiet in every workspace, and CLI verbs other than enable/'
             'disable/status/version/report/doctor refuse unless run with '
             '--while-disabled (mutating modes like `doctor --fix` and '
-            '`report observability reset` refuse too). Run `daecore enable` '
+            '`report telemetry --reset` refuse too). Run `daecore enable` '
             'to restore.'
         )
     elif project_off:

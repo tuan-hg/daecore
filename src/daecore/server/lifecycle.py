@@ -153,7 +153,7 @@ def _get_memory_store():
     assert_unlocked()
     with _state._singleton_lock:
         if _state._memory_store is None:
-            from daecore.memory import MemoryStore
+            from daecore.memory.store import MemoryStore
             cfg = _get_config()
             ms = MemoryStore(cfg)
             # Write-time near-duplicate gate. DEFAULT-ON: arm the engine's

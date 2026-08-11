@@ -6,16 +6,6 @@ import socket
 import sys
 
 
-def _load_cli(monkeypatch, tmp_path):
-    """Import cli module with DAECORE_HOME pointing at a temp directory."""
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    import importlib
-
-    import daecore.cli as cli
-    importlib.reload(cli)
-    return cli
-
-
 def _bind_free_port() -> tuple[socket.socket, int]:
     """Bind an ephemeral TCP port and return (socket, port). Caller owns the socket."""
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -27,7 +17,7 @@ def _bind_free_port() -> tuple[socket.socket, int]:
 
 def test_singleton_returns_0_when_alive_daemon_matches(monkeypatch, tmp_path, capsys):
     """When pidfile points at a live TCP socket with matching env, return 0."""
-    import daecore.cli as cli
+    from daecore.cli.daemon_commands.serve import _check_singleton
 
     srv, port = _bind_free_port()
     try:
@@ -56,7 +46,7 @@ def test_singleton_returns_0_when_alive_daemon_matches(monkeypatch, tmp_path, ca
             "config": None,
         }), encoding="utf-8")
 
-        result = cli._check_singleton("127.0.0.1", port, pidfile)
+        result = _check_singleton("127.0.0.1", port, pidfile)
 
         assert result == 0, f"expected 0, got {result!r}"
         captured = capsys.readouterr()
@@ -67,7 +57,7 @@ def test_singleton_returns_0_when_alive_daemon_matches(monkeypatch, tmp_path, ca
 
 def test_singleton_clears_stale_pidfile(tmp_path):
     """When pidfile references a dead PID, return None (continue with clean start)."""
-    import daecore.cli as cli
+    from daecore.cli.daemon_commands.serve import _check_singleton
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(json.dumps({
@@ -78,7 +68,7 @@ def test_singleton_clears_stale_pidfile(tmp_path):
         "config": None,
     }), encoding="utf-8")
 
-    result = cli._check_singleton("127.0.0.1", 7424, pidfile)
+    result = _check_singleton("127.0.0.1", 7424, pidfile)
 
     assert result is None, f"expected None for stale pidfile, got {result!r}"
 
@@ -87,7 +77,7 @@ def test_singleton_refuses_on_env_mismatch(tmp_path, capsys):
     """When pidfile references a different interpreter, return 2."""
     import os
 
-    import daecore.cli as cli
+    from daecore.cli.daemon_commands.serve import _check_singleton
 
     alive_pid = os.getpid()
     fake_python = tmp_path / "other-env" / "python.exe"
@@ -103,7 +93,7 @@ def test_singleton_refuses_on_env_mismatch(tmp_path, capsys):
         "config": None,
     }), encoding="utf-8")
 
-    result = cli._check_singleton("127.0.0.1", 7424, pidfile)
+    result = _check_singleton("127.0.0.1", 7424, pidfile)
 
     assert result == 2, f"expected 2 for env mismatch, got {result!r}"
     captured = capsys.readouterr()

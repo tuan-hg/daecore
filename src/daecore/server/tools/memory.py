@@ -429,13 +429,13 @@ def remember(
     compact lifecycle summary.
     """
     import daecore.server as _s
-    from daecore.memory import MemoryStoreWriteError
     from daecore.memory.action_preflight import (
         MemoryActionIntent,
         MemoryActionRefusal,
         prepare_memory_action,
     )
     from daecore.memory.engine import RememberWriteResult
+    from daecore.memory.store import MemoryStoreWriteError
 
     _s._check_mcp_rate_limit('remember', ctx)
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
@@ -565,7 +565,7 @@ def brief(
         format: 'markdown' (default) or 'json' for the rendered bundle.
     """
     import daecore.server as _s
-    from daecore.memory import MemoryStoreWriteError
+    from daecore.memory.store import MemoryStoreWriteError
     from daecore.observability import query_log
     from daecore.retrieval.context_composer import (
         compose_context_bundle,
@@ -882,7 +882,7 @@ def brief(
     # but either one degrades the channel. The durable query log must not
     # claim a healthy hybrid corpus channel through an outage the response
     # body itself discloses — the log is what degradation-rate metrics and
-    # `daecore report observability` read.
+    # `daecore report telemetry` read.
     corpus_status_reason = (
         'corpus_workspace_unresolved'
         if corpus_selection.state == 'unresolved'

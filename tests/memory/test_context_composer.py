@@ -17,10 +17,10 @@ from daecore.memory import (
     Attention,
     MemoryEventType,
     MemoryRecord,
-    MemoryStore,
     MemoryTier,
 )
 from daecore.memory.search import MemorySearchHit
+from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import (
     CONTEXT_SCHEMA_VERSION,
     compose_context_bundle,

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.backup import BackupRestoreError, create_full_backup, restore_full_backup
-from daecore.memory import MemoryStore
+from daecore.memory.store import MemoryStore
 
 
 @pytest.fixture(autouse=True)

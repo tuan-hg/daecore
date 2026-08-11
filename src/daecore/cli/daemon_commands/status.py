@@ -9,35 +9,24 @@ from daecore.cli import exit_codes, machine
 
 
 def cmd_version(args):
-    """Print the daecore version + last N hot-swap updates.
+    """Print the installed daecore version.
 
-    Reads update events from ``~/.daecore/daemon_events.jsonl`` so the
-    operator can see which side-by-side venvs landed and when, without
-    chasing pipx logs.  Doctor stays silent on healthy updates; this
-    surface is the explicit "what happened recently" view.
+    The version string alone — update history lives in exactly one place,
+    `daecore runtime versions`, which pairs it with the side-by-side target
+    inventory the history describes.
     """
     import daecore.cli.daemon_commands as _pkg
-    from daecore.daemon.update import read_update_history
 
     version = _pkg._daecore_version()
     term.header('Version', stream=sys.stdout)
     # The version string stays bare in `detail` so a human (or a scrape that
     # reads this surface) gets `daecore X.Y.Z` without ANSI in the way.
     term.step('info', 'installed', detail=f'daecore {version}', stream=sys.stdout)
-    limit = int(getattr(args, 'limit', 5) or 5)
-    history = read_update_history(limit=limit)
-    if not history:
-        term.step('skip', 'update history', detail='no auto-update events recorded',
-                  stream=sys.stdout)
-        term.summary('version details ready', stream=sys.stdout)
-        return exit_codes.OK
-    arrow = term.arrow(sys.stdout)
-    term.step('info', 'recent updates', detail='newest first', stream=sys.stdout)
-    for record in history:
-        ts = record.get('timestamp', '?')
-        ver = record.get('target_version', '?')
-        term.step('ok', f'{ts}  {arrow}  {ver}', stream=sys.stdout)
-    term.summary('version details ready', stream=sys.stdout)
+    term.step(
+        'info', 'update history',
+        detail='daecore runtime versions', stream=sys.stdout,
+    )
+    term.summary('version ready', stream=sys.stdout)
     return exit_codes.OK
 
 

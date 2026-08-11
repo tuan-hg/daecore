@@ -15,7 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from daecore.memory import MemoryEventType, MemoryStore, MemoryTier
+from daecore.memory import MemoryEventType, MemoryTier
+from daecore.memory.store import MemoryStore
 
 
 def _config(root: Path):

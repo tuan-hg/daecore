@@ -57,7 +57,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Indexing & workspace intake
     'refresh': VisibilityClass.OPERATOR,
     'absorb': VisibilityClass.OPERATOR,
-    'discover': VisibilityClass.OPERATOR,
     'use': VisibilityClass.OPERATOR,
     # Retrieval & memory core
     'search': VisibilityClass.OPERATOR,
@@ -111,20 +110,22 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 _REPORT_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'stats': VisibilityClass.OPERATOR,
     'ingestion': VisibilityClass.OPERATOR,
-    'oci': VisibilityClass.OPERATOR,
-    'routing': VisibilityClass.OPERATOR,
-    'near-dup-shadow': VisibilityClass.OPERATOR,
-    'observability': VisibilityClass.OPERATOR,
     'explain': VisibilityClass.OPERATOR,
     'inspect': VisibilityClass.OPERATOR,
-    'info': VisibilityClass.OPERATOR,
+    # Tuning instrumentation (DEV_ONLY): model-diagnostics views over the
+    # query log and the near-duplicate shadow sink. Callable by exact name;
+    # hidden from operator help.
+    'telemetry': VisibilityClass.DEV_ONLY,
+    'near-dup-shadow': VisibilityClass.DEV_ONLY,
 }
 
 _RUNTIME_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'rollback': VisibilityClass.OPERATOR,
     'versions': VisibilityClass.OPERATOR,
     'warm': VisibilityClass.OPERATOR,
-    'hosts': VisibilityClass.OPERATOR,
+    # DEV_ONLY escape hatch: `hosts` remains the targeted `--host-config`
+    # repair path doctor's remediation names.
+    'hosts': VisibilityClass.DEV_ONLY,
 }
 
 _MAINTENANCE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -151,20 +152,12 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'activate': VisibilityClass.OPERATOR,
     'decay': VisibilityClass.OPERATOR,
     'reclassify': VisibilityClass.OPERATOR,
-    'budget': VisibilityClass.OPERATOR,
-    'graph': VisibilityClass.OPERATOR,
-    'compact': VisibilityClass.OPERATOR,
+    'map': VisibilityClass.OPERATOR,
+    'clear-flag': VisibilityClass.OPERATOR,
     'sync-native': VisibilityClass.OPERATOR,
     # Agent-protocol + governance-internal surfaces (DEV_ONLY).
     'revert-correction': VisibilityClass.DEV_ONLY,
     'maintain': VisibilityClass.DEV_ONLY,
-    'synthesize': VisibilityClass.DEV_ONLY,
-    'bootstrap-golden': VisibilityClass.DEV_ONLY,
-    'eval': VisibilityClass.DEV_ONLY,
-    'eval-context': VisibilityClass.DEV_ONLY,
-    'capture-context': VisibilityClass.DEV_ONLY,
-    'baseline': VisibilityClass.DEV_ONLY,
-    'export-training': VisibilityClass.DEV_ONLY,
 }
 _TRUTHY_ENV = {'1', 'true', 'yes', 'on'}
 
@@ -193,6 +186,17 @@ def _help_for(
     if not _is_visible(name, _show_dev_commands(), visibility):
         return argparse.SUPPRESS
     return help_text
+
+
+def _dev_flag_help(help_text: str) -> str:
+    """Help for a dev-gated FLAG on an operator verb.
+
+    The flag parses either way — visibility gates help, never parsing — but
+    its help renders only under DAECORE_SHOW_DEV, so dev tooling riding an
+    operator verb (`console --demo`, `console --dev`) stays out of the
+    operator help surface.
+    """
+    return help_text if _show_dev_commands() else argparse.SUPPRESS
 
 
 def _finalize_help_surface(

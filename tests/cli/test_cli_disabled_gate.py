@@ -1,11 +1,7 @@
 """Default-deny CLI gate for the durable disable sentinel.
 
-`daecore disable` writes a sentinel that outlives the session, but only the
-hook/MCP entry points ever consulted it. Anything else -- a scheduled refresh,
-a host adapter, an operator habit -- kept acting on a workspace the operator
-had explicitly fenced. These tests pin the dispatch-boundary refusal, the
-verbs that stay reachable so the state can be inspected and undone, and the
-operator override.
+Pins dispatch refusal, the verbs needed to inspect or undo the fence, and the
+explicit operator override.
 """
 from __future__ import annotations
 
@@ -201,7 +197,7 @@ def test_delegated_setup_path_is_gated_too(disabled_home, monkeypatch, capsys):
     consumed before it runs or `daecore --while-disabled setup` would misroute
     into the empty stub subparser instead of the delegated surface.
     """
-    with mock.patch('daecore.cli.cmd_setup') as cmd_setup:
+    with mock.patch('daecore.cli.setup_commands.cmd_setup') as cmd_setup:
         code = _run(['daecore', 'setup'], monkeypatch)
 
     assert code == exit_codes.DISABLED
@@ -210,7 +206,9 @@ def test_delegated_setup_path_is_gated_too(disabled_home, monkeypatch, capsys):
 
 
 def test_delegated_setup_path_honors_the_override(disabled_home, monkeypatch):
-    with mock.patch('daecore.cli.cmd_setup', return_value=exit_codes.OK) as cmd_setup:
+    with mock.patch(
+        'daecore.cli.setup_commands.cmd_setup', return_value=exit_codes.OK,
+    ) as cmd_setup:
         code = _run(['daecore', '--while-disabled', 'setup'], monkeypatch)
 
     assert code == exit_codes.OK
@@ -324,9 +322,9 @@ def test_json_refusal_uses_the_machine_channel_only(
     stdout to capture the result must still get an object on a refused run.
     """
     code = _run(
-        ['daecore', 'discover', '--json'],
+        ['daecore', 'remember', 'blocked write', '--format', 'json'],
         monkeypatch,
-        handlers=_exploding_handlers('discover'),
+        handlers=_exploding_handlers('remember'),
     )
 
     captured = capsys.readouterr()
@@ -454,9 +452,9 @@ def test_indeterminate_json_refusal_carries_a_distinct_code(
         lambda **_kwargs: 'indeterminate',
     )
     code = _run(
-        ['daecore', 'discover', '--json'],
+        ['daecore', 'remember', 'blocked write', '--format', 'json'],
         monkeypatch,
-        handlers=_exploding_handlers('discover'),
+        handlers=_exploding_handlers('remember'),
     )
 
     captured = capsys.readouterr()
@@ -497,19 +495,19 @@ def test_doctor_fix_dry_run_still_dispatches_while_disabled(
     assert code == exit_codes.OK
 
 
-def test_observability_reset_refuses_while_disabled(
+def test_telemetry_reset_refuses_while_disabled(
     disabled_home, monkeypatch, capsys,
 ):
-    """`report observability reset` erases telemetry — incident evidence."""
+    """`report telemetry --reset` erases telemetry — incident evidence."""
     code = _run(
-        ['daecore', 'report', 'observability', 'reset'],
+        ['daecore', 'report', 'telemetry', '--reset'],
         monkeypatch,
         handlers=_exploding_handlers('report'),
     )
 
     captured = capsys.readouterr()
     assert code == exit_codes.DISABLED
-    assert 'report observability reset' in captured.err
+    assert 'report telemetry --reset' in captured.err
 
 
 def test_mutating_leaves_run_when_enabled(tmp_path, monkeypatch):
@@ -521,7 +519,7 @@ def test_mutating_leaves_run_when_enabled(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for argv in (
         ['daecore', 'doctor', '--fix'],
-        ['daecore', 'report', 'observability', 'reset'],
+        ['daecore', 'report', 'telemetry', '--reset'],
     ):
         reached = []
         handlers = _parser._build_command_handlers()

@@ -14,45 +14,6 @@ from pathlib import Path
 from daecore import term
 from daecore.cli import data
 
-_MCP_JSON_SNIPPET = '''\
-{
-  "mcpServers": {
-    "daecore": {
-      "command": "daecore-mcp"
-    }
-  }
-}'''
-
-
-def _delegated_subcommand_from_argv(argv: list[str]) -> tuple[str, str | None] | None:
-    """Return delegated setup/install command and global config, if present.
-
-    `setup` and `install` own their parser surfaces. The top-level CLI still
-    accepts `--config`, so `daecore --config X setup ...` must forward X to the
-    delegated parser instead of letting the empty top-level subparser reject the
-    setup/install-specific flags.
-    """
-    config_path: str | None = None
-    i = 0
-    while i < len(argv):
-        token = argv[i]
-        if token in {'setup', 'install'}:
-            return token, config_path
-        if token == '--config':
-            if i + 1 >= len(argv):
-                return None
-            config_path = argv[i + 1]
-            i += 2
-            continue
-        if token.startswith('--config='):
-            config_path = token.split('=', 1)[1]
-            i += 1
-            continue
-        if token.startswith('-'):
-            return None
-        return None
-    return None
-
 
 def _delegated_argv(subcommand: str, args) -> list[str]:
     """Build argv for a delegated parser, preserving top-level --config."""

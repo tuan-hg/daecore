@@ -51,7 +51,7 @@ class ArgparseDefaultTests:
         monkeypatch.delenv('DAECORE_IDLE_TIMEOUT_SEC', raising=False)
         # Point config at a missing file so load_config falls back gracefully.
         monkeypatch.setenv('DAECORE_CONFIG', str(tmp_path / 'missing.toml'))
-        from daecore.cli import _resolve_idle_timeout
+        from daecore.cli.daemon_commands.serve import _resolve_idle_timeout
         result = _resolve_idle_timeout(_EXPECTED_DEFAULT)
         assert result == _EXPECTED_DEFAULT
 
@@ -62,7 +62,7 @@ class EnvOverrideTests:
         monkeypatch.setenv('DAECORE_IDLE_TIMEOUT_SEC', '7200')
         monkeypatch.setenv('DAECORE_CONFIG', str(tmp_path / 'missing.toml'))
 
-        from daecore.cli import _resolve_idle_timeout
+        from daecore.cli.daemon_commands.serve import _resolve_idle_timeout
         result = _resolve_idle_timeout(28800)
         assert result == 7200
 
@@ -80,7 +80,7 @@ class EnvOverrideTests:
         monkeypatch.setenv('DAECORE_IDLE_TIMEOUT_SEC', '9999')
         monkeypatch.setenv('DAECORE_HOME', str(daecore_home))
 
-        from daecore.cli import _resolve_idle_timeout
+        from daecore.cli.daemon_commands.serve import _resolve_idle_timeout
         result = _resolve_idle_timeout(28800)
         assert result == 9999
 
@@ -90,14 +90,14 @@ class EnvEdgeCaseTests:
         """DAECORE_IDLE_TIMEOUT_SEC=0 disables idle shutdown."""
         monkeypatch.setenv('DAECORE_IDLE_TIMEOUT_SEC', '0')
         monkeypatch.setenv('DAECORE_CONFIG', str(tmp_path / 'missing.toml'))
-        from daecore.cli import _resolve_idle_timeout
+        from daecore.cli.daemon_commands.serve import _resolve_idle_timeout
         assert _resolve_idle_timeout(28800) == 0
 
     def test_invalid_env_warns_and_falls_through(self, monkeypatch, tmp_path, capsys):
         """Non-integer env value WARNs and falls through to lower-precedence sources."""
         monkeypatch.setenv('DAECORE_IDLE_TIMEOUT_SEC', 'not-a-number')
         monkeypatch.setenv('DAECORE_CONFIG', str(tmp_path / 'missing.toml'))
-        from daecore.cli import _resolve_idle_timeout
+        from daecore.cli.daemon_commands.serve import _resolve_idle_timeout
         result = _resolve_idle_timeout(28800)
         # Must fall through to argparse default, not crash.
         assert result == 28800

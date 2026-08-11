@@ -1533,6 +1533,49 @@ def available() -> bool:
     return True
 
 
+def resolved_model_identity() -> str | None:
+    """Display identity of the bundle that WOULD load, or None if none would.
+
+    Reporting surfaces (`report stats`, doctor) need to name the classifier the
+    way they name the embedder and reranker. They must not re-derive the
+    override-vs-staged precedence from the environment: this module owns that
+    rule, and a caller that reimplements it would keep agreeing only by
+    coincidence — a later change here (say, an invalid override falling back to
+    the staged bundle) would leave the operator reading a model that is not the
+    one loading.
+
+    A bring-your-own bundle has no published id, so its directory IS its
+    identity. Cheap and offline, like `available()`: never downloads.
+    """
+    if not available():
+        return None
+    model_dir = _resolve_model_dir()
+    if model_dir is None:  # pragma: no cover - available() already gated this
+        return None
+    if model_dir != _classifier_bundle_dir():
+        return f'{model_dir} (custom bundle)'
+    # Report the version the staged classifier actually stamps. The declared
+    # classifier_version applies only when classifier-metadata.json ships in
+    # the bundle; otherwise loading falls through to <dir>@<weights-hash>.
+    if CLASSIFIER_BUNDLE.classifier_version and any(
+        name == ARTIFACT_METADATA_FILENAME for name, _digest in CLASSIFIER_BUNDLE.files
+    ):
+        version = CLASSIFIER_BUNDLE.classifier_version
+    else:
+        digest = next(
+            (
+                digest for name, digest in CLASSIFIER_BUNDLE.files
+                if name == CLASSIFIER_BUNDLE.onnx_file
+            ),
+            None,
+        )
+        version = f'{model_dir.name}@{digest[:8]}' if digest else None
+    return (
+        f'{CLASSIFIER_BUNDLE.bundle_id} ({version})'
+        if version else str(CLASSIFIER_BUNDLE.bundle_id)
+    )
+
+
 def load_default(
     providers: list[str] | None = None,
 ) -> ComprehensionClassifier | None:
@@ -1565,5 +1608,5 @@ __all__ = [
     'TAU_CONTRACT', 'TAU_RECALL_LEANING',
     'TAU_VERSION_CONTRACT', 'TAU_VERSION_RECALL_LEANING',
     '_validate_onnx_session_geometry', 'available', 'load_default',
-    'stamps_from_posteriors',
+    'resolved_model_identity', 'stamps_from_posteriors',
 ]

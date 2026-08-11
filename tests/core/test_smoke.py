@@ -359,7 +359,7 @@ class McpStdioSmokeTests(unittest.TestCase):
                     "import sys; sys.path.insert(0, r'" + _SRC + "'); "
                     "import daecore.server; "
                     "import daecore.server.lifecycle; "
-                    "from daecore.cli import cmd_refresh; "
+                    "from daecore.cli.retrieval_commands.refresh import cmd_refresh; "
                     "print('OK')"
                 ),
             ],

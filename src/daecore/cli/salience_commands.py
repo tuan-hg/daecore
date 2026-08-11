@@ -56,15 +56,6 @@ def _render_salience_markdown(entries) -> str:
 
 
 def cmd_inspect_salience(args) -> int:
-    # Proposer-driven views are empty until the adaptive learning loop ships.
-    for flag, label in (('aging', '--aging'), ('proposed', '--proposed'),
-                        ('relay_skips', '--relay-skips')):
-        if getattr(args, flag, False):
-            data.emit(
-                f'{label}: empty in v1 '
-                '(proposer / relay-skip log land with Periodic Feedback).'
-            )
-            return exit_codes.OK
     limit = getattr(args, 'salience_limit', None) or _DEFAULT_LIMIT
     entries = salience_audit.read_entries(limit=limit)
     if getattr(args, 'format', None) == 'json':

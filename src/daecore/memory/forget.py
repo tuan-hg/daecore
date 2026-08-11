@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore.memory.schema import (
     MemoryEdge,
@@ -22,10 +22,12 @@ from daecore.memory.schema import (
     parse_time,
     utc_now,
 )
-from daecore.memory.store import MemoryStore
 from daecore.observability.rotate import serialized_path
 from daecore.observability.semconv import validate_event_record
 from daecore.paths import home as default_home
+
+if TYPE_CHECKING:
+    from daecore.memory.store import MemoryStore
 
 FORGET_SCHEMA_VERSION = 3
 FORGET_OPERATION_KIND = 'daecore_forget_operation'
@@ -95,6 +97,22 @@ class ForgetRecoveryResult:
 
 def _utc_now() -> datetime:
     return utc_now()
+
+
+def _open_store(config) -> MemoryStore:
+    """Open the memory store, importing it only at the moment of opening.
+
+    This is the only place this module opens the store. It is deferred because
+    ``forget_watermark`` — the gate every CLI dispatch, daemon boot and MCP
+    call consults — reads one small journal and almost always finds nothing
+    due. A module-level ``MemoryStore`` import made that cheap gate drag in
+    the SQLCipher backend, sqlite-vec and numpy: ~130 ms spent to learn there
+    was no work to do. Anything that actually opens the store was always
+    going to pay for it here.
+    """
+    from daecore.memory.store import MemoryStore
+
+    return MemoryStore(config)
 
 
 def _daecore_home(config) -> Path:
@@ -242,7 +260,7 @@ def required_confirmation_phrase(record_count: int, *, all_records: bool = False
 
 def plan_forget(config, selector: ForgetSelector) -> ForgetPlan:
     selector_payload = _selector_to_dict(selector)
-    store = MemoryStore(config)
+    store = _open_store(config)
     records = [
         record for record in store.list_records(include_inactive=True)
         if _matches_selector(record, selector_payload)
@@ -394,7 +412,7 @@ def schedule_forget(
     # plan_forget + confirmation + the archon appends stay OUTSIDE the lock
     # (plan_forget reads the store; the file lock is not reentrant across store
     # instances).
-    store = MemoryStore(config)
+    store = _open_store(config)
     with store._locked():
         operations = _read_operations(config)
         operations.append(operation)
@@ -439,7 +457,7 @@ def cancel_forget(
     # 'canceled' (lost-update — records gone, journal lies, operator gets no
     # error). Re-read INSIDE the lock so the status guards below see the
     # sweep's committed 'executed'/'executing' state and raise instead.
-    store = MemoryStore(config)
+    store = _open_store(config)
     with store._locked():
         operations = _read_operations(config)
         operation = _find_operation(operations, forget_id)
@@ -579,7 +597,7 @@ def execute_due_forgets(
     forget is actually due.
     """
     at = now or _utc_now()
-    store = store or MemoryStore(config)
+    store = store or _open_store(config)
     results: list[ForgetExecutionResult] = []
     # Retry any redaction debt an earlier crash or failed rewrite left in the
     # shadow sink BEFORE this sweep adds its own — the sweep is the sink's
@@ -860,7 +878,7 @@ def _load_snapshot(
     store_path = _snapshot_member_path(path, files.get('store'), field='store')
     if not store_path.is_file():
         raise ForgetError(f'encrypted forget snapshot store not found: {store_path}')
-    main_store = MemoryStore(config)
+    main_store = _open_store(config)
     backend = main_store._snapshot_backend(store_path.parent, recovery_ro=True)
     try:
         records = list(backend.read_records().values())
@@ -901,7 +919,7 @@ def recover_forget_snapshot(
         ) from exc
     if at > expires_at:
         raise ForgetError(f'snapshot expired at {format_time(expires_at)}')
-    store = MemoryStore(config)
+    store = _open_store(config)
     if before_commit is not None:
         before_commit()
     with store._locked():

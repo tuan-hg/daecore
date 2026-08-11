@@ -117,7 +117,7 @@ def _post_import_refresh(args) -> int:
     With a workspace registered, rebuild the global index (corpus + the memory
     projection). With NONE registered yet -- a fresh restore on a machine that
     has not absorbed any repo -- there is nothing to rebuild and
-    `refresh --rebuild-global` would reject; the records are safely in the store
+    `refresh --all` would reject; the records are safely in the store
     (recall falls back to the lexical scorer) and get dense-projected on the next
     `absorb`/`refresh`, so report success and skip the rebuild rather than
     failing a clean import with imported-but-unprojected records.

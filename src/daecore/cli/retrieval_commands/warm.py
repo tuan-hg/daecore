@@ -44,7 +44,7 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
         )
     except ValueError as e:
         term.step('fail', 'model not allowed', detail=str(e), stream=sys.stdout)
-        term.fix_hint('daecore report info', stream=sys.stdout)
+        term.fix_hint('daecore report stats', stream=sys.stdout)
         return exit_codes.FAILED
     def _classifier_staged() -> bool:
         try:

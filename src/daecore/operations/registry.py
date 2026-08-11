@@ -40,22 +40,19 @@ _CLI_PATHS = (
     "store prune", "store export", "store import archive", "store import list",
     "store import detach", "store backup", "store restore",
     "store forget", "store recover",
-    "store relocate", "report stats", "report ingestion", "report oci", "report routing",
-    "report observability reset", "report inspect", "report info", "report explain",
+    "store relocate", "report stats", "report ingestion", "report telemetry",
+    "report inspect", "report explain",
     "report near-dup-shadow",
-    "runtime rollback", "runtime versions", "runtime warm",
-    "runtime hosts",
+    "runtime rollback", "runtime versions", "runtime warm", "runtime hosts",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
     "verify anchor", "archon log", "archon breach", "archon acknowledge",
-    "refresh", "absorb", "discover",
+    "refresh", "absorb",
     "use", "setup", "install", "uninstall", "disable", "version", "update",
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
     "maintenance status", "maintenance recover", "_context-bind",
     "console", "search", "remember", "brief", "memory search", "memory activate",
-    "memory decay", "memory synthesize", "memory budget", "memory graph",
-    "memory map", "memory clear-flag", "memory compact", "memory sync-native",
-    "memory bootstrap-golden", "memory eval", "memory eval-context",
-    "memory capture-context", "memory baseline", "memory export-training",
+    "memory decay",
+    "memory map", "memory clear-flag", "memory sync-native",
     "memory reclassify", "memory revert-correction", "memory maintain",
 )
 
@@ -63,12 +60,12 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "store relocate": ("preview", "apply"),
     "memory reclassify": ("preview", "apply"),
     "memory decay": ("preview", "apply"),
-    "memory synthesize": ("preview", "apply"),
-    "memory compact": ("preview", "apply"),
     "memory maintain": ("preview", "apply"),
     "doctor": ("inspect", "fix"),
     "maintenance recover": ("preview", "apply"),
     "uninstall": ("preview", "host", "system"),
+    # Telemetry views read the query log; `--reset` truncates it.
+    "report telemetry": ("view", "reset"),
 }
 
 
@@ -277,16 +274,13 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "store import list": _READ,
     "report stats": _READ,
     "report ingestion": _READ,
-    "report oci": _READ,
-    "report routing": _READ,
     "report inspect": _READ,
-    "report info": _READ,
     "report explain": _READ,
     "report near-dup-shadow": _READ,
     "runtime versions": _READ,
     # Not read-only despite their reporting/runtime framing: backup writes
-    # recovery artifacts, the observability reset truncates the durable
-    # local query log, and warming materializes model caches.
+    # recovery artifacts, the telemetry reset truncates the durable local
+    # query log, and warming materializes model caches.
     "store backup": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -295,8 +289,9 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
         ),
     },
-    "report observability reset": {
-        "claims": _claims((Authority.CONTROL_PLANE, Effect.MUTATE)),
+    "report telemetry": {
+        "view": _READ,
+        "reset": {"claims": _claims((Authority.CONTROL_PLANE, Effect.MUTATE))},
     },
     "runtime warm": {
         "claims": _claims(
@@ -311,18 +306,10 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "verify anchor": _READ,
     "archon log": _READ,
     "archon breach": _READ,
-    "discover": _READ,
     "console": _READ,
     "search": _READ,
     "memory search": _READ,
-    "memory budget": _READ,
-    "memory graph": _READ,
     "memory map": _READ,
-    "memory eval": _READ,
-    "memory eval-context": _READ,
-    "memory capture-context": _READ,
-    "memory baseline": _READ,
-    "memory export-training": _READ,
     # Live canonical-store writers.
     "remember": _STORE_WRITE,
     "brief": _STORE_WRITE,
@@ -336,12 +323,9 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.INDEX_GENERATION, Effect.OBSERVE),
         ),
     },
-    "memory bootstrap-golden": _STORE_WRITE,
     "memory revert-correction": _STORE_WRITE,
     "archon acknowledge": _STORE_WRITE,
     "memory decay": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
-    "memory synthesize": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
-    "memory compact": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
     "memory maintain": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
     # Store maintenance verbs that touch recovery artifacts. Pruning deletes
     # superseded generations, quarantine bodies, and crash orphans:
@@ -759,8 +743,6 @@ def cli_entrypoint_path(args: Any) -> str:
         "memory",
     }:
         child = getattr(args, f"{cmd}_cmd", None)
-        if cmd == "report" and child == "observability":
-            child = f"observability {getattr(args, 'observability_cmd', '')}".strip()
         if cmd == "store" and child == "import":
             child = f"import {getattr(args, 'import_cmd', '')}".strip()
         return f"{cmd} {child}".strip()
@@ -775,7 +757,9 @@ def operation_type_for_cli(args: Any) -> str:
     base = _op("cli", path)
     if path == "store relocate":
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
-    if path in {"memory decay", "memory synthesize", "memory compact"}:
+    if path == "report telemetry":
+        return f"{base}.reset" if bool(getattr(args, "reset", False)) else f"{base}.view"
+    if path == "memory decay":
         return f"{base}.apply" if bool(getattr(args, "apply", False)) else f"{base}.preview"
     if path == "memory reclassify":
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"

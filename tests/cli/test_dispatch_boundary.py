@@ -179,7 +179,7 @@ def test_store_fs_refusal_is_clean_failed_precondition_without_crash_log(
 def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
         crash_home, monkeypatch, capsys):
     """A real store verb must reach the centralized precondition boundary."""
-    from daecore import memory
+    import daecore.memory.store as memory_store
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
     def _refuse(_config):
@@ -188,7 +188,7 @@ def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
             '`daecore store relocate --to <local path>`',
         )
 
-    monkeypatch.setattr(memory, 'MemoryStore', _refuse)
+    monkeypatch.setattr(memory_store, 'MemoryStore', _refuse)
     monkeypatch.setattr(sys, 'argv', ['daecore', 'memory', 'search', 'query'])
     with mock.patch.object(_parser, '_maybe_autonomous_forget_sweep'):
         with pytest.raises(SystemExit) as exc:
@@ -215,7 +215,7 @@ def test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failu
     crash_home, monkeypatch, capsys, argv,
 ):
     """Representative read/write paths share the encrypted-store boundary."""
-    from daecore import memory
+    import daecore.memory.store as memory_store
     from daecore.memory.store import EcsRequiredButUnavailableError
 
     def _refuse(_config):
@@ -223,7 +223,7 @@ def test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failu
             'encrypted store exists but keystore is locked or absent'
         )
 
-    monkeypatch.setattr(memory, 'MemoryStore', _refuse)
+    monkeypatch.setattr(memory_store, 'MemoryStore', _refuse)
     monkeypatch.setattr(sys, 'argv', argv)
     with mock.patch.object(_parser, '_maybe_autonomous_forget_sweep'):
         with pytest.raises(SystemExit) as exc:
@@ -358,7 +358,7 @@ def test_each_parser_leaf_keyboard_interrupt_exits_130(
     capsys,
 ):
     """Every executable leaf reaches the real global Ctrl-C boundary."""
-    from daecore import cli as _cli
+    from daecore.cli import setup_commands
 
     def _interrupt(_args):
         raise KeyboardInterrupt
@@ -372,7 +372,7 @@ def test_each_parser_leaf_keyboard_interrupt_exits_130(
         mock.patch.object(_parser, "_maybe_capture_drift"),
     ]
     if command in {"setup", "install"}:
-        monkeypatch.setattr(_cli, f"cmd_{command}", _interrupt)
+        monkeypatch.setattr(setup_commands, f"cmd_{command}", _interrupt)
     else:
         words = command.split()
         handlers = _parser._build_command_handlers()

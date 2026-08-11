@@ -4,9 +4,10 @@ from __future__ import annotations
 import threading
 from datetime import UTC, datetime
 
-from daecore.memory import Attention, MemoryEventType, MemoryStore, MemoryTier
+from daecore.memory import Attention, MemoryEventType, MemoryTier
 from daecore.memory.budget import memory_compaction_plan
 from daecore.memory.decay import apply_decay
+from daecore.memory.store import MemoryStore
 
 
 def test_compaction_rechecks_validation_eligibility_under_lock(tmp_path) -> None:

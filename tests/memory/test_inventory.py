@@ -6,9 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from daecore.memory import MemoryRecord, MemoryStore, MemoryTier
+from daecore.memory import MemoryRecord, MemoryTier
 from daecore.memory.coordinates import Attention, Origin
 from daecore.memory.inventory import filter_memory_records, memory_inventory_report
+from daecore.memory.store import MemoryStore
 
 NOW = datetime(2026, 7, 14, tzinfo=UTC)
 
@@ -55,14 +56,6 @@ def _record(
     return record
 
 
-class _FakeStore:
-    def __init__(self, records: list[MemoryRecord]) -> None:
-        self._records = records
-
-    def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
-        return list(self._records)
-
-
 def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> None:
     store.save_record(
         _record(
@@ -99,7 +92,11 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
         )
     )
 
-    report = memory_inventory_report(store, now=NOW)
+    report = memory_inventory_report(
+        store.list_records(include_inactive=True),
+        now=NOW,
+        store_path=store.backend.store_path,
+    )
 
     assert report["totals"] == {
         "total_records": 3,
@@ -146,7 +143,7 @@ def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
         created_at=NOW - timedelta(days=10),
     )
 
-    report = memory_inventory_report(_FakeStore([current, retired]), now=NOW)
+    report = memory_inventory_report([current, retired], now=NOW)
 
     # Existing JSON fields retain their lifetime semantics.
     assert report["by_type"] == {"mechanism": 1, "trap": 1, "decision": 1}
@@ -192,13 +189,12 @@ def test_usage_separates_counter_volume_from_record_reach_and_retained_history()
     retired.conflict_count = 4
 
     usage = memory_inventory_report(
-        _FakeStore([current, retired]),
+        [current, retired],
         now=NOW,
     )["usage"]
 
-    # The compatibility fields remain record counts. Explicit scopes prevent
-    # callers from mistaking record reach for event/counter volume.
-    assert usage["recalled"] == 1
+    # Explicit scopes prevent callers from mistaking record reach for
+    # event/counter volume.
     assert usage["current"] == {
         "recalled_records": 1,
         "recall_count_total": 7,
@@ -233,19 +229,17 @@ def test_classification_pending_excludes_a_completely_stamped_record() -> None:
     stamped.facet_confidence = 0.91
     unstamped = _record("m2", content_type="decision")
 
-    report = memory_inventory_report(_FakeStore([stamped, unstamped]), now=NOW)
+    report = memory_inventory_report([stamped, unstamped], now=NOW)
 
     assert report["safety"]["classification_pending"] == 1
 
 
 def test_inventory_workspace_residual_bucket_degrades_cleanly() -> None:
     report = memory_inventory_report(
-        _FakeStore(
-            [
-                _record("m1", content_type="observation", workspace_id=None),
-                _record("m2", content_type="trap"),
-            ]
-        ),
+        [
+            _record("m1", content_type="observation", workspace_id=None),
+            _record("m2", content_type="trap"),
+        ],
         now=NOW,
     )
     assert report["by_type"] == {"observation": 1, "trap": 1}
@@ -259,7 +253,7 @@ def test_inventory_counts_and_filters_every_multilabel_facet() -> None:
         _record("single", content_type="trap"),
     ]
 
-    report = memory_inventory_report(_FakeStore(records), now=NOW)
+    report = memory_inventory_report(records, now=NOW)
     procedure_rows = filter_memory_records(records, content_type="procedure")
 
     assert report["by_type"] == {"procedure": 1, "trap": 2}
@@ -281,7 +275,7 @@ def test_retired_annotations_do_not_hide_untested_current_records() -> None:
     )
 
     report = memory_inventory_report(
-        _FakeStore([current, retired]),
+        [current, retired],
         now=NOW,
     )
 
@@ -304,7 +298,7 @@ def test_workspace_buckets_use_registry_display_names(tmp_path: Path) -> None:
         _record("m2", workspace_id="ws-unregistered"),
         _record("m3", workspace_id=None),
     ]
-    assert memory_inventory_report(_FakeStore(records), now=NOW)["by_workspace"] == {
+    assert memory_inventory_report(records, now=NOW)["by_workspace"] == {
         "daecore": 1,
         "ws-unregistered": 1,
         "(unattributed)": 1,

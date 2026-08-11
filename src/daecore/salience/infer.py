@@ -167,7 +167,7 @@ class DaemonRetrievalBackend:
 
     def _get_store(self):
         if self._store is None:
-            from daecore.memory import MemoryStore
+            from daecore.memory.store import MemoryStore
             self._store = MemoryStore(self._config)
         return self._store
 

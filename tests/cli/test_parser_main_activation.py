@@ -35,7 +35,7 @@ class _TTY:
 def test_delegated_verb_fires_forget_sweep(verb, handler, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["daecore", verb])
     with mock.patch.object(_parser, "_maybe_autonomous_forget_sweep") as sweep, \
-         mock.patch(f"daecore.cli.{handler}", return_value=0) as cmd:
+         mock.patch(f"daecore.cli.setup_commands.{handler}", return_value=0) as cmd:
         with pytest.raises(SystemExit) as exc:
             _parser.main()
     assert exc.value.code == 0  # main always exits with the handler's rc

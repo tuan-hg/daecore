@@ -29,20 +29,6 @@ if str(SRC) not in sys.path:
 from daecore.cli import exit_codes  # noqa: E402
 from daecore.cli import runtime_commands as rtc  # noqa: E402
 
-# --- cmd_runtime (router) -----------------------------------------------------
-
-def test_router_dispatches_to_runtime_func():
-    calls = []
-
-    def _fake(args):
-        calls.append(args)
-        return 42
-
-    ns = SimpleNamespace(runtime_func=_fake)
-    assert rtc.cmd_runtime(ns) == 42
-    assert calls == [ns]
-
-
 # --- cmd_runtime_rollback ------------------------------------------------------
 
 def test_rollback_precondition_fails_with_no_rollback_target(monkeypatch, capsys):

@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 import daecore.server as server
-from daecore.memory import Attention, MemoryStore, MemoryTier
+from daecore.memory import Attention, MemoryTier
+from daecore.memory.store import MemoryStore
 from daecore.retrieval.searcher import SearchResults
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools

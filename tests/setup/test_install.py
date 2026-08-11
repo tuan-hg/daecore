@@ -2176,7 +2176,7 @@ class AbsorbStepTests:
     ):
         # The coupling: absorb declined -> empty registry -> refresh must skip
         # with rc 0 (not fail the install). The new cmd_refresh gate would reject
-        # an empty-registry --rebuild-global, so _run_refresh must pre-check and
+        # an empty-registry --all rebuild, so _run_refresh must pre-check and
         # return 0 before delegating.
         from daecore.setup import install
 
@@ -2188,8 +2188,8 @@ class AbsorbStepTests:
         def _boom(_args):
             raise AssertionError('cmd_refresh must not run with an empty registry')
 
-        import daecore.cli as topcli
-        monkeypatch.setattr(topcli, 'cmd_refresh', _boom)
+        from daecore.cli.retrieval_commands import refresh as refresh_commands
+        monkeypatch.setattr(refresh_commands, 'cmd_refresh', _boom)
 
         rc = install._run_refresh(self._opts(project, yes=True))
         out = capsys.readouterr().out
@@ -2200,10 +2200,7 @@ class AbsorbStepTests:
     def test_absorb_then_refresh_chain_registers_and_builds(
         self, tmp_path, capsys, monkeypatch
     ):
-        # End-to-end coupling: --yes absorb registers, then refresh routes through
-        # the global build (registry non-empty -> is_global True). Stub the actual
-        # index build to keep the test fast + hermetic, but exercise the real
-        # registry-state hand-off between the two steps.
+        # --yes absorb registers before refresh resolves global build scope.
         from daecore.retrieval import indexer
         from daecore.setup import install
 
@@ -2269,7 +2266,7 @@ class AbsorbStepTests:
             raising=False,
         )
 
-        import daecore.cli as topcli
+        from daecore.cli.retrieval_commands import refresh as refresh_commands
 
         refresh_namespaces: list = []
 
@@ -2277,7 +2274,7 @@ class AbsorbStepTests:
             refresh_namespaces.append(args)
             return 0
 
-        monkeypatch.setattr(topcli, 'cmd_refresh', _stub_refresh)
+        monkeypatch.setattr(refresh_commands, 'cmd_refresh', _stub_refresh)
 
         opts = self._opts(project, yes=True)
         assert install._run_absorb(opts) == 0
@@ -2433,7 +2430,8 @@ class AcceleratorPreflightTests:
     def test_warm_and_doctor_receive_the_exact_frozen_config_object(
         self, tmp_path, monkeypatch,
     ):
-        import daecore.cli as topcli
+        from daecore.cli.daemon_commands import doctor as doctor_commands
+        from daecore.cli.retrieval_commands import warm as warm_commands
         from daecore.setup import install
 
         for name in (
@@ -2446,12 +2444,12 @@ class AcceleratorPreflightTests:
         plan = install.RuntimeConfigPlan(config=frozen)
         seen = []
         monkeypatch.setattr(
-            topcli,
+            warm_commands,
             'cmd_warm',
             lambda _args, **kwargs: seen.append(('warm', kwargs)) or 0,
         )
         monkeypatch.setattr(
-            topcli,
+            doctor_commands,
             'cmd_doctor',
             lambda _args, **kwargs: seen.append(('doctor', kwargs)) or 0,
         )
@@ -2470,7 +2468,7 @@ class AcceleratorPreflightTests:
     def test_doctor_recomputes_only_registry_signature_after_intake(
         self, tmp_path, monkeypatch,
     ):
-        import daecore.cli as topcli
+        from daecore.cli.daemon_commands import doctor as doctor_commands
         from daecore.config import loader
         from daecore.setup import install
         from daecore.workspace import registry as registry_module
@@ -2495,7 +2493,7 @@ class AcceleratorPreflightTests:
         )
         seen = []
         monkeypatch.setattr(
-            topcli,
+            doctor_commands,
             'cmd_doctor',
             lambda _args, **kwargs: seen.append(kwargs['config_override']) or 0,
         )
@@ -3994,7 +3992,7 @@ class CheckRecordsTests:
     def _seed_store(tmp_path, monkeypatch, *, flagged=0):
         from types import SimpleNamespace
 
-        from daecore.memory import MemoryStore
+        from daecore.memory.store import MemoryStore
         from daecore.security.sqlcipher_keystore import (
             KeystoreBackend,
             KeystoreVerdict,
