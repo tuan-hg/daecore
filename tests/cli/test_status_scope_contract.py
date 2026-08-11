@@ -8,6 +8,9 @@ from tests.cli.test_status_doctor_json_contract import _run_json, _status_args, 
 def test_status_from_home_dir_reports_no_phantom_project_scope(
     tmp_path, monkeypatch,
 ):
+    """From the user's home directory, `<cwd>/.daecore/disabled` IS the user
+    sentinel. Status must report exactly one installation-wide disable — never
+    a synthesized project scope claiming the 'workspace' is also disabled."""
     home_dir = tmp_path / 'userhome'
     daecore_home = home_dir / '.daecore'
     daecore_home.mkdir(parents=True)
@@ -51,6 +54,7 @@ def test_status_inside_registered_workspace_reports_the_workspace_root(
         code, obj = _run_json(dc.cmd_status, _status_args())
 
     assert code == exit_codes.OK
+    # The scope reports the OWNING workspace's root, not the bare cwd.
     assert obj['project']['project_root'] == str(repo.resolve())
     assert obj['project']['sentinel_state'] == 'enabled'
 

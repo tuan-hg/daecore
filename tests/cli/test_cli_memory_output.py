@@ -6,6 +6,7 @@ import json
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -704,6 +705,173 @@ def test_remember_over_ceiling_is_a_designed_refusal_not_a_crash(monkeypatch, ca
     assert "memory content limit" in captured.err
     assert "unexpected error" not in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_maintain_apply_safe_refuses_outside_a_workspace(monkeypatch, capsys):
+    monkeypatch.setattr(
+        memory, "_load_config",
+        lambda _args: pytest.fail("unregistered maintenance loaded config"),
+    )
+    monkeypatch.setattr(verbs, "_registered_workspace_for", lambda _config: None)
+    monkeypatch.setattr(
+        "daecore.agentic.maintenance_report",
+        lambda *_args, **_kwargs: {"issues": []},
+    )
+
+    code = memory.cmd_maintain(
+        SimpleNamespace(
+            query_limit=20,
+            candidate_stale_days=30,
+            candidate_min_keep_confidence=0.5,
+            candidate_hygiene_limit=100,
+            apply_safe=True,
+            candidate_limit=50,
+            format="json",
+            fail_on_error=False,
+        )
+    )
+
+    captured = capsys.readouterr()
+    assert code == exit_codes.FAILED
+    assert "not inside a registered workspace" in captured.err
+    assert "daecore absorb" in captured.err
+
+
+def test_maintain_apply_safe_names_an_unreadable_registry_before_reporting(
+    monkeypatch, capsys,
+):
+    monkeypatch.setattr(
+        memory, "_load_config",
+        lambda _args: pytest.fail("unreadable registry reached config loading"),
+    )
+    monkeypatch.setattr(
+        verbs,
+        "_registered_workspace_for",
+        lambda _config: (_ for _ in ()).throw(
+            ValueError("registry_version 99 is unsupported")
+        ),
+    )
+    monkeypatch.setattr(
+        "daecore.agentic.maintenance_report",
+        lambda *_args, **_kwargs: pytest.fail("unreadable registry reached report"),
+    )
+
+    code = memory.cmd_maintain(
+        SimpleNamespace(
+            query_limit=20,
+            candidate_stale_days=30,
+            candidate_min_keep_confidence=0.5,
+            candidate_hygiene_limit=100,
+            apply_safe=True,
+            candidate_limit=50,
+            format="json",
+            fail_on_error=False,
+        )
+    )
+
+    assert code == exit_codes.FAILED
+    rendered = capsys.readouterr().err
+    assert "workspace registry unreadable" in rendered
+    assert "registry_version 99 is unsupported" in rendered
+
+
+def test_maintain_apply_safe_refuses_a_disabled_workspace_before_reporting(
+    monkeypatch, tmp_path, capsys,
+):
+    root = tmp_path / "repo"
+    monkeypatch.setattr(
+        memory,
+        "_load_config",
+        lambda _args: pytest.fail("disabled maintenance loaded config"),
+    )
+    monkeypatch.setattr(
+        verbs,
+        "_registered_workspace_for",
+        lambda _config: _registered_workspace(root, disabled=True),
+    )
+    monkeypatch.setattr(
+        "daecore.agentic.maintenance_report",
+        lambda *_args, **_kwargs: pytest.fail("disabled workspace reached report"),
+    )
+
+    code = memory.cmd_maintain(
+        SimpleNamespace(
+            query_limit=20,
+            candidate_stale_days=30,
+            candidate_min_keep_confidence=0.5,
+            candidate_hygiene_limit=100,
+            apply_safe=True,
+            candidate_limit=50,
+            format="json",
+            fail_on_error=False,
+        )
+    )
+
+    assert code == exit_codes.DISABLED
+    rendered = capsys.readouterr().err
+    assert "Workspace is disabled" in rendered
+    assert "daecore enable repo" in rendered
+
+
+def test_maintain_apply_safe_reloads_and_writes_at_the_registered_root(
+    monkeypatch, tmp_path,
+):
+    repo = tmp_path / "repo"
+    launch_root = repo / "src" / "pkg"
+    launch_root.mkdir(parents=True)
+    launch_config = SimpleNamespace(repo_root=launch_root)
+    root_config = SimpleNamespace(repo_root=repo)
+    monkeypatch.setattr(memory, "_load_config", lambda _args: launch_config)
+    monkeypatch.setattr(
+        verbs,
+        "_registered_workspace_for",
+        lambda _config: _registered_workspace(repo),
+    )
+
+    loaded_roots = []
+
+    def load_config(_path=None, *, repo_root=None):
+        loaded_roots.append(Path(repo_root))
+        return root_config
+
+    monkeypatch.setattr("daecore.config.load_config", load_config)
+    reported = []
+    monkeypatch.setattr(
+        "daecore.agentic.maintenance_report",
+        lambda config, **_kwargs: reported.append(config) or {"issues": []},
+    )
+    written = []
+    monkeypatch.setattr(
+        "daecore.agentic.write_safe_artifacts",
+        lambda config, *_args, **_kwargs: written.append(config) or {"written": []},
+    )
+    lock_paths = []
+
+    def acquire_lock(path):
+        lock_paths.append(path)
+        return nullcontext()
+
+    monkeypatch.setattr("daecore.daemon.filelock.acquire_held_lock", acquire_lock)
+
+    code = memory.cmd_maintain(
+        SimpleNamespace(
+            config=None,
+            query_limit=20,
+            candidate_stale_days=30,
+            candidate_min_keep_confidence=0.5,
+            candidate_hygiene_limit=100,
+            apply_safe=True,
+            candidate_limit=50,
+            format="json",
+            fail_on_error=False,
+        )
+    )
+
+    assert code == exit_codes.OK
+    assert loaded_roots == [repo]
+    assert reported == [root_config]
+    assert written == [root_config]
+    assert lock_paths == [repo / ".daecore" / "maintenance" / "apply.lock"]
 
 
 @pytest.mark.parametrize(

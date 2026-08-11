@@ -21,7 +21,7 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
         [sys.executable, '-m', 'daecore', *args],
         cwd=ROOT,
         env=env,
-        text=True,
+        encoding='utf-8',
         capture_output=True,
         check=False,
     )

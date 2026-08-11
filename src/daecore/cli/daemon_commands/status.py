@@ -98,17 +98,18 @@ def cmd_status(args):
     def _gather_status():
         from daecore.sentinel.lifecycle import status as lifecycle_status
 
-        # A project scope exists only for a registered workspace containing
-        # the target path. Deriving it from a bare cwd invents a scope in every
-        # unregistered directory and aliases the user's home sentinel as both
-        # the user and project switch.
+        # The project scope exists only for a REGISTERED workspace containing
+        # the target path. Synthesizing it from a bare cwd invented a phantom
+        # scope in every unregistered directory — worst from the user's home,
+        # where `<cwd>/.daecore/disabled` IS the user sentinel, so an
+        # installation-wide disable also read as "this workspace is
+        # individually disabled".
         requested_root = Path(
             getattr(args, 'project_root', None) or Path.cwd()
         ).resolve()
         registry_error = None
         try:
             from daecore.workspace.registry import load_registry_cached
-
             workspace = load_registry_cached().workspace_for_path(requested_root)
         except (OSError, ValueError) as exc:
             workspace = None
@@ -250,7 +251,8 @@ def cmd_status(args):
                 'disabled': report.project_disabled,
                 'sentinel_path': str(report.project_sentinel) if report.project_sentinel else None,
                 'sentinel_state': report.project_sentinel_state,
-                # None means the requested path has no registered project scope.
+                # None when the target path is not inside a registered
+                # workspace — there is no project scope to report there.
                 'project_root': str(project_root) if project_root else None,
             },
             'daecore_home': str(report.daecore_home),
