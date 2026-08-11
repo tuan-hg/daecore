@@ -920,13 +920,30 @@ class SqlcipherBackend:
         return count
 
     @_requires_store_effect(Effect.MUTATE)
-    def record_projection_failure(self, seq: int, error: str) -> None:
+    def record_projection_failure(
+        self,
+        seq: int,
+        error: str,
+        *,
+        spend_attempt: bool = True,
+    ) -> None:
         conn = self._connection()
-        conn.execute(
-            'UPDATE projection_outbox SET attempts = attempts + 1, '
-            'last_error = ? WHERE seq = ?',
-            (str(error)[:2000], seq),
-        )
+        message = str(error)[:2000]
+        if spend_attempt:
+            conn.execute(
+                'UPDATE projection_outbox SET attempts = attempts + 1, '
+                'last_error = ? WHERE seq = ?',
+                (message, seq),
+            )
+        else:
+            # Environmental failures must stay visible without consuming the
+            # record's retry budget. Avoid rewriting the row every time the
+            # throttled worker sees the same unchanged index error.
+            conn.execute(
+                'UPDATE projection_outbox SET last_error = ? '
+                'WHERE seq = ? AND (last_error IS NULL OR last_error != ?)',
+                (message, seq, message),
+            )
         conn.commit()
 
     def pending_projection_records(self, *, limit: int | None = None) -> list[MemoryRecord]:

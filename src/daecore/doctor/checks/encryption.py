@@ -647,6 +647,29 @@ def _plaintext_index_residues(config) -> list[Path]:
     return out
 
 
+def _served_index_schema_current(config) -> bool | None:
+    """Whether the serving index matches this runtime; None means unknown."""
+    try:
+        from daecore import storage
+        from daecore.storage.index_generations import resolve_index_path
+
+        index_path = getattr(config, 'index_path', None)
+        if index_path is None:
+            return None
+        conn = storage.open_db_readonly(
+            str(resolve_index_path(Path(index_path))),
+        )
+        try:
+            stored = storage.get_meta(conn, 'schema_version')
+        finally:
+            conn.close()
+        if stored is None:
+            return None
+        return str(stored) == str(storage.SCHEMA_VERSION)
+    except Exception:  # noqa: BLE001 -- advice probe; unknown is explicit below
+        return None
+
+
 def _check_projection_outbox_lag(config=None) -> DoctorFinding:
     """Surface durable projection work that is stale or repeatedly failing."""
     presence, detail = _encrypted_store_presence(config)
@@ -676,22 +699,42 @@ def _check_projection_outbox_lag(config=None) -> DoctorFinding:
         or backlog.oldest_seconds >= 300
     ):
         suffix = f'; last_error={backlog.last_error}' if backlog.last_error else ''
-        error_text = str(backlog.last_error or '').lower()
-        schema_blocked = (
-            'no column named' in error_text
-            or 'schema' in error_text
-            or 'geometry_version' in error_text
-        )
-        recovery = (
-            'Run `daecore refresh --all` to migrate the index, then '
-            '`daecore restart` to retry the blocked memory update.'
-            if schema_blocked
-            else (
-                'Resolve the reported last_error, then restart Daecore with '
-                '`daecore restart`; restarting alone does not repair a repeated '
-                'content or storage error.'
+        schema_current = _served_index_schema_current(config)
+        if schema_current is False:
+            recovery = (
+                'The serving index is older than this runtime. Run '
+                '`daecore refresh --all` to rebuild it.'
             )
-        )
+            if backlog.failed_at_cap:
+                recovery += (
+                    ' A rebuild does not reset a record that already used all '
+                    'of its retries; after the rebuild, supersede or forget the '
+                    'affected record to create fresh work.'
+                )
+        elif schema_current is None:
+            recovery = (
+                'Daecore could not verify the serving index version. Run '
+                '`daecore refresh --all`, then run Doctor again.'
+            )
+            if backlog.failed_at_cap:
+                recovery += (
+                    ' If the record remains capped, resolve its error and '
+                    'supersede or forget it; restarting alone does not reset '
+                    'the saved retry count.'
+                )
+        elif backlog.failed_at_cap:
+            recovery = (
+                'The serving index is already current. Resolve the reported '
+                'error, then supersede or forget the affected record to create '
+                'fresh work; restarting alone does not reset the saved retry '
+                'count.'
+            )
+        else:
+            recovery = (
+                'The serving index is current, and the background worker will '
+                'retry automatically. If this remains, inspect the reported '
+                'error and run `daecore restart` to restart the worker.'
+            )
         return DoctorFinding(
             'projection-outbox-lag', 'ACTIVATION',
             f'{backlog.count} projection obligation(s) are not converging; '

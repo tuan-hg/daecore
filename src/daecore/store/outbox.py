@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -16,9 +17,26 @@ stays visible to diagnostics (doctor / health read the outbox uncapped), and
 the record itself remains canonical in the store.
 """
 
+_SCHEMA_DRIFT_RETRY_SECONDS = 30.0
+"""Minimum delay before retrying work against an outdated index schema."""
+
 
 class ProjectionDeferred(RuntimeError):
     """Expected publication contention; leave the obligation untouched."""
+
+
+def _is_index_schema_drift(error: BaseException) -> bool:
+    """Whether a database operation failed because the index layout is old."""
+    from daecore.storage.encrypted import DB_OPERATIONAL_ERRORS
+
+    if not isinstance(error, DB_OPERATIONAL_ERRORS):
+        return False
+    text = str(error).lower()
+    return (
+        'no column named' in text
+        or 'no such column' in text
+        or 'no such table' in text
+    )
 
 
 @dataclass(frozen=True)
@@ -104,6 +122,7 @@ class OutboxDrainer:
         self.project = project
         self.remove = remove
         self.poll_seconds = max(0.01, float(poll_seconds))
+        self._schema_retry_at = 0.0
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -133,6 +152,8 @@ class OutboxDrainer:
             close()
 
     def drain_once(self, *, limit: int = 100) -> int:
+        if time.monotonic() < self._schema_retry_at:
+            return 0
         completed = 0
         for item in self.backend.pending_projection(
             limit=limit, max_attempts=MAX_PROJECTION_ATTEMPTS,
@@ -178,6 +199,25 @@ class OutboxDrainer:
                     | ModelStagingInProgress,
                 ):
                     break
+                if _is_index_schema_drift(exc):
+                    # The record did not cause a missing index table or column.
+                    # Keep the error visible without using its five record
+                    # retries, and throttle the whole worker because every row
+                    # would hit the same outdated layout.
+                    self._schema_retry_at = (
+                        time.monotonic() + _SCHEMA_DRIFT_RETRY_SECONDS
+                    )
+                    try:
+                        self.backend.record_projection_failure(
+                            item.seq, str(exc), spend_attempt=False,
+                        )
+                    except Exception as record_exc:
+                        print(
+                            'daecore: could not record index-schema failure for '
+                            f'outbox seq {item.seq}: {record_exc}',
+                            file=sys.stderr,
+                        )
+                    break
                 try:
                     self.backend.record_projection_failure(item.seq, str(exc))
                 except Exception as record_exc:
@@ -197,6 +237,8 @@ class OutboxDrainer:
         inside its operation scope and emits normal failure telemetry if the
         backend read is still broken there.
         """
+        if time.monotonic() < self._schema_retry_at:
+            return False
         try:
             return bool(self.backend.pending_projection(
                 limit=1,

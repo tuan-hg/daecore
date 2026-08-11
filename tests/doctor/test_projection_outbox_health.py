@@ -51,7 +51,8 @@ def test_projection_outbox_stale_oldest_is_activation(monkeypatch) -> None:
     assert finding.status == 'ACTIVATION'
     assert 'oldest' in finding.message
     assert 'Run `daecore doctor`' not in finding.message
-    assert 'restart Daecore' in finding.message
+    assert 'could not verify the serving index version' in finding.message
+    assert '`daecore refresh --all`' in finding.message
 
 
 def test_projection_outbox_schema_failure_names_exact_recovery(monkeypatch) -> None:
@@ -64,7 +65,8 @@ def test_projection_outbox_schema_failure_names_exact_recovery(monkeypatch) -> N
 
     assert finding.status == 'ACTIVATION'
     assert '`daecore refresh --all`' in finding.message
-    assert '`daecore restart`' in finding.message
+    assert '`daecore restart`' not in finding.message
+    assert 'supersede or forget' in finding.message
     assert 'index/key finding' not in finding.message
 
 
