@@ -69,6 +69,20 @@ def _render_lifecycle_results(
                 ok=False, stream=sys.stdout,
             )
             return exit_codes.FAILED
+        if daemon_result is not None and daemon_result.status == 'unowned':
+            # The disable sentinel holds, but an unidentified listener still
+            # occupies the endpoint. It is unsafe to terminate on suspicion,
+            # and the non-zero result keeps automation from reading this as a
+            # fully clean no-op.
+            term.step(
+                'warn', f'daemon {daemon_action}', detail=daemon_result.detail,
+                persistent=True, stream=sys.stdout,
+            )
+            term.summary(
+                f'Needs attention — already {past}; endpoint ownership is unverified',
+                ok=False, stream=sys.stdout,
+            )
+            return exit_codes.PARTIAL
         if daemon_result is not None and daemon_result.status in ('stopped', 'started'):
             # The sentinel needed no change, but the daemon was out of sync
             # with it (a prior run's stop/start leg failed) — surface the
@@ -192,6 +206,19 @@ def _finish_lifecycle_transition(
         return exit_codes.FAILED
 
     past = 'enabled' if action == 'enable' else 'disabled'
+    if daemon_result is not None and daemon_result.status == 'unowned':
+        # The durable disable succeeded and fences every future Daecore
+        # startup. The occupied endpoint is still material, but without
+        # ownership proof it is not safe to stop that process.
+        flow.finish(
+            'partial',
+            detail=(
+                f'{past}; {daemon_result.detail} — hooks, MCP, and daemon '
+                'startups are fenced'
+            ),
+        )
+        return exit_codes.PARTIAL
+
     changed_status = 'removed' if action == 'enable' else 'created'
     if not any(result.status == changed_status for result in results):
         flow.finish('complete', detail=f'already {past}; nothing changed')
@@ -344,8 +371,9 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
         pidfile_owned = mcp_launcher._pidfile_claims_daemon(host, port)
         if not health_owned and not pidfile_owned:
             return DaemonControlResult(
-                'error',
-                f'{host}:{port} is bound but Daecore ownership is not proven',
+                'unowned',
+                f'a process on {host}:{port} does not identify as Daecore '
+                'and was left running',
             )
 
         # Freeze the owned process identity before graceful drain.  The drain

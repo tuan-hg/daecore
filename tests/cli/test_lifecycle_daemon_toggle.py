@@ -428,7 +428,11 @@ def _stop_helper_seams(
     monkeypatch.setattr(mcp_launcher, "_pidfile_claims_daemon", lambda *_args: True)
     monkeypatch.setattr(mcp_launcher, "_request_daemon_replace", lambda *_args: True)
     monkeypatch.setattr(mcp_launcher, "_pidfile_daemon_pid", lambda *_args: pid)
-    monkeypatch.setattr(mcp_launcher, "_terminate_pid", lambda _pid: terminate_ok)
+    def terminate(pid):
+        calls.setdefault('terminated', []).append(pid)
+        return terminate_ok
+
+    monkeypatch.setattr(mcp_launcher, "_terminate_pid", terminate)
     monkeypatch.setattr(
         mcp_launcher,
         "_wait_for_tcp_down",
