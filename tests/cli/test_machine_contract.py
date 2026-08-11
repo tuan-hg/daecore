@@ -198,10 +198,8 @@ def _status_live_json_case(monkeypatch):
 
 
 def _doctor_fix_json_case(monkeypatch):
-    # The guard fires after `run_all_checks` (mirrors the surrounding
-    # try/except structure), so the probe itself is stubbed to a fast,
-    # trivial result -- only `run_fix` is the tripwire under test.
-    monkeypatch.setattr(doctor_checks, 'run_all_checks', lambda *a, **kw: ([], {}))
+    # Incompatible flags fail before the check battery.
+    monkeypatch.setattr(doctor_checks, 'run_all_checks', _tripwire('run_all_checks'))
     monkeypatch.setattr(doctor_checks, 'run_fix', _tripwire('run_fix'))
     args = argparse.Namespace(
         json=True, fix=True, all=False, verbose=False,

@@ -301,7 +301,7 @@ class DoctorDiscoveryCascadeNoticeExitTests(unittest.TestCase):
     def test_human_notice_exits_0_with_meta_store(self) -> None:
         rc, out = self._run(self._notice_finding(), meta_enc=True)
         self.assertEqual(rc, 0)
-        self.assertIn('discovery cascade notice', out)
+        self.assertIn('source discovery', out)
 
     def test_json_notice_exits_0(self) -> None:
         rc, _out = self._run(self._notice_finding(), json_mode=True)
@@ -556,7 +556,7 @@ class DoctorProblemsFirstTests(unittest.TestCase):
         rc, out = self._run(self._mixed_checks())
         self.assertEqual(rc, 1)  # a FAIL is present
         self.assertIn('schema', out)
-        self.assertIn('gpu', out)
+        self.assertIn('GPU acceleration', out)
         # OK rows are silent in the default problems-first view.
         self.assertNotIn('index', out)
 
@@ -571,8 +571,8 @@ class DoctorProblemsFirstTests(unittest.TestCase):
     def test_all_shows_every_row_and_no_all_pointer(self) -> None:
         rc, out = self._run(self._mixed_checks(), show_all=True)
         self.assertEqual(rc, 1)
-        for name in ('python', 'index', 'gpu', 'schema'):
-            self.assertIn(name, out)
+        for label in ('python', 'index', 'GPU acceleration', 'schema'):
+            self.assertIn(label, out)
         # No `--all` pointer when the full checklist is already showing.
         self.assertNotIn('doctor --all', out)
 
@@ -594,7 +594,7 @@ class DoctorProblemsFirstTests(unittest.TestCase):
                           message='source discovery expanded beyond declared sources'),
         ])
         self.assertEqual(rc, 0)
-        self.assertIn('discovery cascade notice', out)
+        self.assertIn('source discovery', out)
         self.assertIn('1 of 1 checks passed', out)
         # INFO carries its own remediation; no collective doctor --fix pointer.
         self.assertNotIn('doctor --fix', out)
@@ -608,7 +608,7 @@ class DoctorProblemsFirstTests(unittest.TestCase):
             DoctorFinding(name='gpu', status='WARN', message='CPU-only ONNX'),
         ])
         self.assertEqual(rc, 0)
-        self.assertIn('gpu', out)
+        self.assertIn('GPU acceleration', out)
         self.assertIn('1 warning', out)
         self.assertIn('doctor --fix', out)
 

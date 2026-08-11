@@ -144,6 +144,30 @@ def _classifier_bundle_staged() -> bool:
         return False
 
 
+def corpus_restamp_state(config) -> tuple[str, str | None]:
+    """Corpus classifier-stamp state for `config`.
+
+    Returns one of:
+      ``('advised', advisory_text)`` — the corpus predates the classifier and
+      `memory reclassify --all` would re-stamp it;
+      ``('stamped', version)`` — the index carries a classifier anchor and the
+      bundle is staged (the healthy stamped state);
+      ``('not-applicable', None)`` — no index, or no staged bundle, so the
+      deterministic stamps are the correct state for this install.
+    """
+    _fingerprints, index_classifier_version, has_index = _index_fingerprints(config)
+    staged = _classifier_bundle_staged()
+    if corpus_restamp_advised(
+        has_index=has_index,
+        index_classifier_version=index_classifier_version,
+        bundle_staged=staged,
+    ):
+        return ('advised', CORPUS_RESTAMP_ADVISORY)
+    if has_index and staged and index_classifier_version:
+        return ('stamped', str(index_classifier_version))
+    return ('not-applicable', None)
+
+
 def corpus_restamp_advisory(config) -> str | None:
     """The corpus re-stamp suggestion for `config`, or None when it does not apply.
 
@@ -151,14 +175,8 @@ def corpus_restamp_advisory(config) -> str | None:
     classifier anchor, whether the bundle is staged) and returns the operator
     message. Advisory: no caller acts on it.
     """
-    _fingerprints, index_classifier_version, has_index = _index_fingerprints(config)
-    if corpus_restamp_advised(
-        has_index=has_index,
-        index_classifier_version=index_classifier_version,
-        bundle_staged=_classifier_bundle_staged(),
-    ):
-        return CORPUS_RESTAMP_ADVISORY
-    return None
+    state, advisory = corpus_restamp_state(config)
+    return advisory if state == 'advised' else None
 
 
 def _stored_fingerprints_for(config) -> dict[str, str | None]:

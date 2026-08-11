@@ -1,16 +1,8 @@
-"""Workspace-scope and audit-rate doctor checks."""
+"""Workspace-scope doctor checks."""
 
 from __future__ import annotations
 
-import json
-from datetime import UTC, datetime
-
-from daecore.doctor.checks._common import (
-    DoctorFinding,
-    _is_current_actionable_event,
-    _parse_event_datetime,
-    _path_mtime_utc,
-)
+from daecore.doctor.checks._common import DoctorFinding
 
 
 def _workspace_chunk_counts(
@@ -174,66 +166,3 @@ def _check_workspace_registry(config) -> DoctorFinding:
         f'{len(reg.workspaces)} workspace(s) registered and absorbed: '
         + ', '.join(healthy) + disabled_note + cwd_note,
     )
-
-
-def _check_read_audit_rate(n_lines: int = 1000) -> DoctorFinding:
-    """Surface ``read_audit_rate_anomaly`` when any per-minute bucket exceeds 100 calls.
-
-    Tails ``mcp_events.jsonl`` and counts ``read_audit`` events per minute over
-    the current-actionable window. Any bucket with more than 100 events
-    triggers INFO.
-    """
-    try:
-        from daecore.observability.event_log import _MCP_EVENTS, _daecore_home
-    except ImportError:
-        return DoctorFinding('read-audit-rate', 'SKIP', 'observability module not available')
-
-    path = _daecore_home() / _MCP_EVENTS
-    from daecore.observability.rotate import read_rotated_lines, rotated_log_paths
-
-    if not rotated_log_paths(path):
-        return DoctorFinding('read-audit-rate', 'OK', 'no mcp_events.jsonl')
-
-    buckets: dict[str, int] = {}
-    try:
-        lines = read_rotated_lines(path, tail=n_lines, errors='replace')
-    except OSError as exc:
-        return DoctorFinding('read-audit-rate', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
-
-    now = datetime.now(UTC)
-    for segment, _line_number, line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        if obj.get('kind') != 'read_audit':
-            continue
-        file_mtime = _path_mtime_utc(segment)
-        if file_mtime is not None:
-            obj['_file_mtime'] = file_mtime
-        if not _is_current_actionable_event(obj, now=now):
-            continue
-        ts_str = obj.get('timestamp', '')
-        if dt := _parse_event_datetime(ts_str):
-            minute_key = dt.strftime('%Y-%m-%dT%H:%M')
-        else:
-            minute_key = 'unknown'
-        buckets[minute_key] = buckets.get(minute_key, 0) + 1
-
-    if not buckets:
-        return DoctorFinding('read-audit-rate', 'OK', 'no current read_audit events')
-
-    max_per_min = max(buckets.values())
-    if max_per_min > 100:
-        return DoctorFinding(
-            'read-audit-rate',
-            'INFO',
-            f'read_audit_rate_anomaly: {max_per_min} read_audit calls in one minute '
-            '(threshold=100). Possible agent loop or misconfigured recall.',
-        )
-    return DoctorFinding('read-audit-rate', 'OK', f'max read_audit rate: {max_per_min}/min')

@@ -52,10 +52,10 @@ class TestZeroStateStaysEmpty:
     def test_keystore_probe_skips_and_mints_no_key_without_encrypted_store(self):
         # Resolving the keystore chain on first use CREATES and seals a
         # master key (.keystore/) — the check must skip before touching it.
-        from daecore.doctor.checks.encryption import (
-            _check_keychain_unreachable_at_startup,
+        from daecore.doctor.checks import encryption
+        finding = encryption._keychain_unreachable_finding(
+            encryption._capture_keystore_snapshot(None)
         )
-        finding = _check_keychain_unreachable_at_startup()
         assert finding.status == 'SKIP'
         assert not (home() / '.keystore').exists()
 

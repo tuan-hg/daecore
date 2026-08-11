@@ -128,16 +128,16 @@ def test_doctor_warns_only_when_the_advisory_applies():
     from daecore.doctor.checks import _check_corpus_classifier_stamps
 
     with mock.patch(
-        'daecore.cli.drift_commands.corpus_restamp_advisory',
-        return_value='RESTAMP-ADVICE',
+        'daecore.cli.drift_commands.corpus_restamp_state',
+        return_value=('advised', 'RESTAMP-ADVICE'),
     ):
         finding = _check_corpus_classifier_stamps(object())
     assert finding.status == 'WARN'
     assert finding.message == 'RESTAMP-ADVICE'
 
     with mock.patch(
-        'daecore.cli.drift_commands.corpus_restamp_advisory',
-        return_value=None,
+        'daecore.cli.drift_commands.corpus_restamp_state',
+        return_value=('not-applicable', None),
     ):
         finding = _check_corpus_classifier_stamps(object())
     assert finding.status == 'SKIP'

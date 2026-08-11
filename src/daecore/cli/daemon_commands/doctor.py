@@ -7,21 +7,38 @@ from pathlib import Path
 from daecore import term
 from daecore.cli import exit_codes, machine
 
-_DOCTOR_JSON_SCHEMA = 1
+_DOCTOR_JSON_SCHEMA = 2
 
 _HUMAN_FINDING_LABELS = {
     'bi_temporal_skew_detected': 'restored timestamps',
+    'build-residency': 'build memory residency',
+    'corpus-classifier-stamps': 'corpus facet stamps',
+    'daecore-on-path': 'CLI on PATH',
+    'discovery-cascade-notice': 'source discovery',
+    'embed-geometry': 'embedding geometry',
     'event-log-errors': 'recent errors',
+    'fs-virtualization': 'store filesystem',
     'generation-artifacts': 'old index artifacts',
+    'gpu': 'GPU acceleration',
+    'host-runtime': 'host sessions',
+    'host-templates': 'host templates',
+    'ingest-perf': 'indexing speed',
     'live-reindex-watcher': 'automatic source updates',
+    'mcp-traffic': 'MCP traffic',
+    'page-checksum-mismatch': 'store integrity',
     'pending-migrations': 'data migrations',
+    'plaintext-at-rest': 'encryption at rest',
     'projection-outbox-lag': 'memory indexing backlog',
     'reconciler-readback': 'background integrity checks',
+    'runtime-current': 'runtime pointer',
     'runtime-install': 'runtime installation',
+    'salience-fire-unverified': 'salience trust floor',
     'scanner-flagged': 'quarantined memory',
-    'setup-context-binding': 'agent session setup',
-    'setup-template-drift': 'host templates',
+    'seed-drift': 'pipx seed',
     'source-quality': 'source ingestion',
+    'sqlite-vec': 'vector extension',
+    'store-schema': 'encrypted store schema',
+    'uninstall-recovery': 'uninstall journal',
 }
 
 # Section grouping for the human render: 30+ flat rows read as a dump, so
@@ -33,41 +50,36 @@ _SECTION_FALLBACK = 'Other'
 _DOCTOR_SECTIONS: dict[str, tuple[str, ...]] = {
     'Environment & runtime': (
         'python', 'runtime-install', 'runtime-current', 'sqlite-vec',
-        'daecore-on-path', 'env-vars', 'env-shadow', 'config',
+        'daecore-on-path', 'environment', 'config',
         'fs-virtualization', 'uninstall-recovery',
     ),
     'Models & acceleration': (
         'embedder', 'reranker', 'classifier', 'admission-prototypes', 'gpu',
     ),
     'Index & retrieval': (
-        'index', 'generation-pointer', 'generation-artifacts',
-        'generation-integrity', 'generation-publication', 'schema',
+        'index', 'index-generation', 'generation-artifacts', 'schema',
         'ingestion-report', 'embed-geometry', 'source-quality',
         'source-globs', 'discovery-cascade-notice', 'ingest-perf',
-        'sample-query', 'seed-drift', 'pending-migrations',
+        'seed-drift', 'pending-migrations',
         'corpus-classifier-stamps', 'workspace-registry',
     ),
     'Daemon & live updates': (
-        'maintenance-fence', 'live-reindex-watcher', 'live-reindex',
-        'daemon-pidfile', 'daemon-health', 'residency-decision',
-        'residency-skip', 'mcp-rate-limit', 'projection-outbox-lag',
+        'maintenance-fence', 'live-reindex-watcher',
+        'daemon', 'build-residency',
+        'mcp-traffic', 'projection-outbox-lag',
         'reconciler-readback',
     ),
     'Memory & governance': (
-        'memory-store', 'bi_temporal_skew_detected', 'read-audit-rate',
+        'memory-store', 'bi_temporal_skew_detected',
         'salience-fire-unverified', 'salience-relay', 'scanner-flagged',
         'event-log-errors',
     ),
     'Security & encryption': (
-        'keychain-unreachable-at-startup', 'project-key-decrypt-fail',
-        'page-checksum-mismatch', 'tpm-unavailable-after-opt-in',
-        'machine-derived-tier-refused', 'plaintext-at-rest',
+        'keystore', 'store-schema', 'page-checksum-mismatch',
+        'plaintext-at-rest',
     ),
     'Hosts & setup': (
-        'mcp-json-paths', 'mcp-json-template-hash', 'codex-cli-config-home',
-        'setup-split-scope', 'setup-sentinel-orphans',
-        'setup-context-binding', 'setup-schema-version',
-        'setup-template-drift',
+        'host-templates', 'host-runtime',
     ),
 }
 _SECTION_BY_NAME = {
@@ -191,6 +203,19 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
         status_summary,
     )
 
+    # Refused FIRST, before config load and before the check battery. The flag
+    # pair is invalid whatever the checks would find, and the battery runs the
+    # slow probes (daemon socket/HTTP, codex subprocess, encrypted-store
+    # integrity) — making an operator wait through a full diagnosis to be told
+    # they typed two flags that cannot combine.
+    if getattr(args, 'json', False) and getattr(args, 'fix', False):
+        machine.emit_error(
+            '--fix cannot be combined with --json; a fix mutates state while --json '
+            'emits a read-only report. Run `daecore doctor --fix` without --json.',
+            schema_version=_DOCTOR_JSON_SCHEMA,
+        )
+        return exit_codes.USAGE
+
     try:
         config = config_override if config_override is not None else _pkg._doctor_global_config(args)
     except Exception as e:
@@ -201,7 +226,14 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
             # verdict. Fields are unchanged; only schema_version/ok are added.
             machine.emit_success({
                 'status': 'fail',
-                'summary': {'ok': 0, 'warn': 0, 'fail': 1, 'skip': 0},
+                'summary': {
+                    'ok': 0,
+                    'warn': 0,
+                    'fail': 1,
+                    'skip': 0,
+                    'info': 0,
+                    'activation': 0,
+                },
                 'checks': [
                     {'name': 'config', 'status': 'FAIL', 'message': str(e)},
                 ],
@@ -265,14 +297,6 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
     # running `daecore doctor --json` fail loudly rather than reading green).
     activations = summary.get('activation', 0)
 
-    if as_json and getattr(args, 'fix', False):
-        machine.emit_error(
-            '--fix cannot be combined with --json; a fix mutates state while --json '
-            'emits a read-only report. Run `daecore doctor --fix` without --json.',
-            schema_version=_DOCTOR_JSON_SCHEMA,
-        )
-        return exit_codes.USAGE
-
     if getattr(args, 'fix', False):
         with term.lifecycle('Health repair', stream=sys.stdout) as flow:
             rc = run_fix(
@@ -310,7 +334,14 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
     # WARN maps to the dedicated 'warn' term status (amber ▲) — a caution that
     # reads distinctly from INFO (cyan ·) and the muted SKIP (‒). OK -> 'ok',
     # FAIL -> 'fail', SKIP -> 'skip', ACTIVATION -> 'fail' (loud: applicable-but-inactive).
-    _step_status = {'OK': 'ok', 'FAIL': 'fail', 'SKIP': 'skip', 'WARN': 'warn', 'ACTIVATION': 'fail'}
+    _step_status = {
+        'OK': 'ok',
+        'FAIL': 'fail',
+        'SKIP': 'skip',
+        'WARN': 'warn',
+        'INFO': 'info',
+        'ACTIVATION': 'fail',
+    }
     human_checks = checks if show_all else _compact_human_findings(checks)
     human_summary = summary if show_all else status_summary(human_checks)
     passed = summary['ok']
@@ -384,14 +415,25 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
         _render_grouped(surfaced)
 
     if not surfaced:
-        # Truly clean — the one bold verdict, carrying the passed count.
+        # Truly clean — the one bold verdict. A skipped probe is neither a
+        # pass nor a defect, so name it instead of claiming every check ran.
+        skipped = summary['skip']
+        if skipped:
+            passed_word = 'check' if passed == 1 else 'checks'
+            skipped_word = 'check' if skipped == 1 else 'checks'
+            clean_verdict = (
+                f'{passed} {passed_word} passed · '
+                f'{skipped} {skipped_word} skipped'
+            )
+        else:
+            clean_verdict = f'all {passed} checks passed'
         if connected:
             term.step(
-                'ok', 'doctor', detail=f'all {passed} checks passed ({elapsed})',
+                'ok', 'doctor', detail=f'{clean_verdict} ({elapsed})',
                 stream=sys.stdout,
             )
         else:
-            term.summary(f'all {passed} checks passed', elapsed=elapsed, stream=sys.stdout)
+            term.summary(clean_verdict, elapsed=elapsed, stream=sys.stdout)
         return exit_codes.OK
 
     # Problems and/or advisories surfaced.  Put every pointer before the

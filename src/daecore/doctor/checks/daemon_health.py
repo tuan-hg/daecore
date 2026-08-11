@@ -3,19 +3,89 @@
 These surface the daemon-side failure modes that produce silent /mcp
 reconnect failures (-32000) without any clear operator signal.
 
-``home`` and ``runtime_fingerprint`` resolve through the checks package at
-call time: tests patch ``checks.home`` / ``checks.runtime_fingerprint``
-around these probes.
+The composite captures socket, pidfile, and HTTP state once, then derives both
+arms from that immutable view.  A single doctor row therefore cannot combine
+two different daemon moments or pay for duplicate TCP probes.
 """
 from __future__ import annotations
 
 import json
 import time
+from dataclasses import dataclass
+from pathlib import Path
 
-from daecore.doctor.checks._common import DoctorFinding
+from daecore.daemon.identity import runtime_fingerprint
+from daecore.doctor.checks._common import DoctorFinding, doctor_status_rank
+from daecore.paths import home
 
 
-def _check_daemon_pidfile() -> DoctorFinding:
+@dataclass(frozen=True, slots=True)
+class _DaemonSnapshot:
+    host: str
+    port: int
+    tcp_alive: bool
+    pidfile: Path
+    pidfile_exists: bool = False
+    pidfile_raw: str | None = None
+    pidfile_error: OSError | None = None
+    health_payload: object | None = None
+    health_error: BaseException | None = None
+    current_fingerprint: str | None = None
+
+
+def _capture_daemon_snapshot() -> _DaemonSnapshot:
+    """Read the live daemon boundary once for the composite check."""
+    import socket
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    try:
+        from daecore import envconf as _envconf
+        port = int(_envconf.get('DAECORE_DAEMON_PORT'))
+    except Exception:
+        port = 7424
+
+    host = '127.0.0.1'
+    pidfile = home() / 'daemon.pid'
+    try:
+        with socket.create_connection((host, port), timeout=1.0):
+            pass
+    except OSError:
+        return _DaemonSnapshot(host, port, False, pidfile)
+
+    exists = pidfile.exists()
+    raw = None
+    pidfile_error = None
+    if exists:
+        try:
+            raw = pidfile.read_text(encoding='utf-8').strip()
+        except OSError as exc:
+            pidfile_error = exc
+
+    payload = None
+    health_error = None
+    request = Request(f'http://{host}:{port}/health', method='GET')
+    try:
+        with urlopen(request, timeout=2.0) as response:  # noqa: S310 - localhost daemon
+            payload = json.loads(response.read(65536).decode('utf-8'))
+    except (HTTPError, OSError, TimeoutError, URLError, ValueError) as exc:
+        health_error = exc
+
+    return _DaemonSnapshot(
+        host=host,
+        port=port,
+        tcp_alive=True,
+        pidfile=pidfile,
+        pidfile_exists=exists,
+        pidfile_raw=raw,
+        pidfile_error=pidfile_error,
+        health_payload=payload,
+        health_error=health_error,
+        current_fingerprint=runtime_fingerprint(),
+    )
+
+
+def _daemon_pidfile_finding(snapshot: _DaemonSnapshot) -> DoctorFinding:
     """Surface a bound-but-no-pidfile gap before it breaks MCP launchers.
 
     The launcher relies on ``daemon.pid`` to verify process ownership
@@ -25,50 +95,32 @@ def _check_daemon_pidfile() -> DoctorFinding:
     -32000 until the daemon is restarted or ``DAECORE_DAEMON_URL`` is set
     explicitly to bypass the ownership check.
     """
-    import socket
+    if not snapshot.tcp_alive:
+        return DoctorFinding('daemon', 'OK', 'no daemon listening; pidfile state n/a')
 
-    try:
-        from daecore import envconf as _envconf
-        port = int(_envconf.get('DAECORE_DAEMON_PORT'))
-    except Exception:
-        port = 7424
-
-    host = '127.0.0.1'
-    try:
-        with socket.create_connection((host, port), timeout=1.0):
-            tcp_alive = True
-    except OSError:
-        tcp_alive = False
-
-    from daecore.doctor import checks as _pkg
-
-    pidfile = _pkg.home() / 'daemon.pid'
-
-    if not tcp_alive:
-        return DoctorFinding('daemon-pidfile', 'OK', 'no daemon listening; pidfile state n/a')
-
-    if not pidfile.exists():
+    pidfile = snapshot.pidfile
+    if not snapshot.pidfile_exists:
         return DoctorFinding(
-            'daemon-pidfile', 'WARN',
-            f'daemon listening on {host}:{port} but {pidfile} is missing. '
+            'daemon', 'WARN',
+            f'daemon listening on {snapshot.host}:{snapshot.port} but {pidfile} is missing. '
             'MCP launchers cannot verify ownership and will refuse to proxy. '
             'Restart the daemon or set DAECORE_DAEMON_URL explicitly to bypass '
             'the ownership check.',
         )
 
     # Pidfile present — confirm it is parseable (both legacy int and JSON forms).
-    try:
-        raw = pidfile.read_text(encoding='utf-8').strip()
-    except OSError as exc:
+    if snapshot.pidfile_error is not None:
+        exc = snapshot.pidfile_error
         return DoctorFinding(
-            'daemon-pidfile', 'WARN',
+            'daemon', 'WARN',
             f'{pidfile} exists but cannot be read ({exc.__class__.__name__}: {exc}). '
             'Remove the file and restart the daemon.',
         )
 
+    raw = snapshot.pidfile_raw or ''
     if not raw:
         return DoctorFinding(
-            'daemon-pidfile', 'WARN',
+            'daemon', 'WARN',
             f'{pidfile} is empty. Remove the file and restart the daemon.',
         )
 
@@ -85,12 +137,12 @@ def _check_daemon_pidfile() -> DoctorFinding:
             recorded_pid = int(data.get('pid', 0))
         except (json.JSONDecodeError, ValueError, TypeError) as exc:
             return DoctorFinding(
-                'daemon-pidfile', 'WARN',
+                'daemon', 'WARN',
                 f'{pidfile} exists but is unparseable ({exc.__class__.__name__}). '
                 'Remove the file and restart the daemon.',
             )
 
-    return DoctorFinding('daemon-pidfile', 'OK', f'daemon.pid present (pid={recorded_pid})')
+    return DoctorFinding('daemon', 'OK', f'daemon.pid present (pid={recorded_pid})')
 
 
 _HOST_ALIGN_MARKER_TTL_SEC = 24 * 3600  # 24h — generous enough to survive
@@ -101,7 +153,7 @@ _HOST_ALIGN_MARKER_TTL_SEC = 24 * 3600  # 24h — generous enough to survive
 def _host_align_marker_fresh(current_fingerprint: str) -> bool:
     """Return True when ``daecore runtime hosts --apply`` ran recently.
 
-    Used by ``daemon-health`` to auto-clear the stale-fingerprint WARN
+    Used by the ``daemon`` composite to auto-clear its stale-fingerprint WARN
     once the operator has aligned host configs. Stays conservative:
     requires the marker's fingerprint to match the current runtime
     fingerprint AND the marker to be within the TTL window.
@@ -122,42 +174,24 @@ def _host_align_marker_fresh(current_fingerprint: str) -> bool:
     return 0 <= age <= _HOST_ALIGN_MARKER_TTL_SEC
 
 
-def _check_daemon_http_health() -> DoctorFinding:
+def _daemon_http_health_finding(snapshot: _DaemonSnapshot) -> DoctorFinding:
     """Probe the daemon's localhost /health endpoint, not just TCP/pidfile."""
-    import socket
-    from urllib.error import HTTPError, URLError
-    from urllib.request import Request, urlopen
+    if not snapshot.tcp_alive:
+        return DoctorFinding('daemon', 'OK', 'no daemon listening; /health n/a')
 
-    try:
-        from daecore import envconf as _envconf
-        port = int(_envconf.get('DAECORE_DAEMON_PORT'))
-    except Exception:
-        port = 7424
-
-    host = '127.0.0.1'
-    try:
-        with socket.create_connection((host, port), timeout=1.0):
-            pass
-    except OSError:
-        return DoctorFinding('daemon-health', 'OK', 'no daemon listening; /health n/a')
-
-    request = Request(f'http://{host}:{port}/health', method='GET')
-    try:
-        with urlopen(request, timeout=2.0) as response:  # noqa: S310 - localhost daemon
-            payload = json.loads(response.read(65536).decode('utf-8'))
-    except (HTTPError, OSError, TimeoutError, URLError, ValueError) as exc:
+    if snapshot.health_error is not None:
+        exc = snapshot.health_error
         return DoctorFinding(
-            'daemon-health',
+            'daemon',
             'WARN',
-            f'daemon is listening on {host}:{port} but /health did not return '
+            f'daemon is listening on {snapshot.host}:{snapshot.port} but /health did not return '
             f'a Daecore health payload ({exc.__class__.__name__}: {exc}). '
             'The launcher will replace this daemon on the next MCP start; '
             'restart the MCP host if the current tool transport is already closed.',
         )
+    payload = snapshot.health_payload
     if isinstance(payload, dict) and isinstance(payload.get('version'), str) and isinstance(payload.get('drain'), dict):
-        from daecore.doctor import checks as _pkg
-
-        current_fingerprint = _pkg.runtime_fingerprint()
+        current_fingerprint = snapshot.current_fingerprint
         daemon_fingerprint = payload.get('runtime_fingerprint')
         if daemon_fingerprint != current_fingerprint:
             marker_note = ''
@@ -173,15 +207,47 @@ def _check_daemon_http_health() -> DoctorFinding:
             # the MCP launcher, so "not listening" during a standalone doctor
             # run is normal, not an inactive-applicable feature.)
             return DoctorFinding(
-                'daemon-health',
+                'daemon',
                 'ACTIVATION',
                 'daemon /health responsive but stale runtime fingerprint detected. '
                 'Run `daecore doctor --fix` or restart/reconnect the MCP host so '
                 f'the launcher can replace the old daemon.{marker_note}',
             )
-        return DoctorFinding('daemon-health', 'OK', f"/health responsive (version={payload.get('version')})")
+        return DoctorFinding('daemon', 'OK', f"/health responsive (version={payload.get('version')})")
     return DoctorFinding(
-        'daemon-health',
+        'daemon',
         'WARN',
         f'daemon /health returned an unexpected payload shape: {type(payload).__name__}',
     )
+
+def _check_daemon(_config=None) -> DoctorFinding:
+    """One verdict for the daemon: liveness, pidfile ownership, /health.
+
+    The pidfile and /health probes previously rendered two rows whose
+    healthy cold-daemon messages both read as failures ("no daemon
+    listening; … n/a"). One row composes them: a cold daemon is a normal
+    launcher-started state, a live daemon reports its health and ownership
+    together, and the worst arm status (ACTIVATION over WARN) wins.
+    """
+    snapshot = _capture_daemon_snapshot()
+    pidfile = _daemon_pidfile_finding(snapshot)
+    health = _daemon_http_health_finding(snapshot)
+    arms = (health, pidfile)
+    worst = max(arms, key=lambda f: doctor_status_rank(f.status))
+    if worst.status != 'OK':
+        other_causes = [
+            finding.message
+            for finding in arms
+            if finding is not worst and finding.status != 'OK'
+        ]
+        details = [part for part in (worst.detail, *other_causes) if part]
+        return DoctorFinding(
+            'daemon', worst.status, worst.message,
+            detail='; '.join(dict.fromkeys(details)) or None,
+        )
+    if 'no daemon listening' in health.message:
+        return DoctorFinding(
+            'daemon', 'OK',
+            'no daemon listening — the MCP launcher starts it on demand',
+        )
+    return DoctorFinding('daemon', 'OK', f'{health.message}; {pidfile.message}')

@@ -78,7 +78,7 @@ def test_json_always_carries_detail(tmp_path, monkeypatch, capsys):
 
 
 def test_finding_without_detail_renders_no_verbose_pointer(tmp_path, monkeypatch, capsys):
-    findings = [DoctorFinding('env-vars', 'WARN', 'unknown: DAECORE_TYPO')]
+    findings = [DoctorFinding('environment', 'WARN', 'unknown DAECORE_* var(s): DAECORE_TYPO')]
     _drive_doctor(tmp_path, monkeypatch, findings)
     out = capsys.readouterr().out
     assert 'daecore doctor --verbose' not in out

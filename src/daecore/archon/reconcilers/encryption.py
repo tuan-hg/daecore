@@ -68,7 +68,11 @@ class EncryptionReconciler(ReconcilerBase):
                 breach.append(entry)
                 continue
             # Hardware-level: keychain unreachable / TPM unavailable.
-            if failure_mode in {'keychain_unreachable', 'tpm_unavailable_after_opt_in', 'machine_derived_tier_refused'}:
+            if failure_mode in {
+                'keychain_unreachable_at_startup',
+                'tpm_unavailable_after_opt_in',
+                'machine_derived_tier_refused',
+            }:
                 external.append(entry)
                 continue
             # Non-breach, non-external failure → drift candidate. Doctor

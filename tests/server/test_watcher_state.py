@@ -413,9 +413,9 @@ def test_whole_inventory_failure_keeps_retrying_toward_blocked(tmp_path):
 
 def test_refused_admission_defers_unless_positively_disabled(monkeypatch):
     """Fences and unreadable sentinels defer; only a real disable drops."""
+    import daecore.sentinel.lifecycle as lifecycle
     from daecore.server import watcher
     from daecore.server.change_queue import QueueOutcome
-    import daecore.sentinel.lifecycle as lifecycle
 
     monkeypatch.setattr(lifecycle, 'sentinel_state', lambda scope: 'disabled')
     assert watcher._refused_queue_outcome() is QueueOutcome.DROP

@@ -44,58 +44,41 @@ class DaemonHealthAutoClearTests:
         self, monkeypatch, tmp_path,
     ):
         """Fresh marker pinned to current fp is still readable."""
-        from daecore.doctor import checks as doctor_checks
+        from daecore.doctor.checks import daemon_health
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         (tmp_path / 'home').mkdir()
-        monkeypatch.setattr(doctor_checks, 'runtime_fingerprint', lambda: 'fp-current')
         _seed_marker(tmp_path / 'home', 'fp-current', 1748131200)
-        # Pin time.time inside the checks module so the marker reads fresh.
-        monkeypatch.setattr(
-            doctor_checks.time, 'time', lambda: 1748131260.0,
-        )
+        monkeypatch.setattr(daemon_health.time, 'time', lambda: 1748131260.0)
 
-        assert doctor_checks._host_align_marker_fresh('fp-current') is True
+        assert daemon_health._host_align_marker_fresh('fp-current') is True
 
     def test_fresh_marker_does_not_mask_stale_live_daemon(
         self, monkeypatch, tmp_path,
     ):
         """A fresh marker is not a substitute for stopping the stale process."""
-        from daecore.doctor import checks as doctor_checks
-
-        class _Socket:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-        class _Response:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def read(self, _limit):
-                return json.dumps({
-                    'version': '0.1.0',
-                    'runtime_fingerprint': 'fp-old',
-                    'drain': {'state': 'active'},
-                }).encode('utf-8')
+        from daecore.doctor.checks import daemon_health
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-        monkeypatch.setenv('DAECORE_DAEMON_PORT', '7424')
         (tmp_path / 'home').mkdir()
         _seed_marker(tmp_path / 'home', 'fp-current', 1748131200)
-        monkeypatch.setattr(doctor_checks, 'runtime_fingerprint', lambda: 'fp-current')
-        monkeypatch.setattr(doctor_checks.time, 'time', lambda: 1748131260.0)
-        monkeypatch.setattr('socket.create_connection', lambda *args, **kwargs: _Socket())
-        monkeypatch.setattr('urllib.request.urlopen', lambda *args, **kwargs: _Response())
+        monkeypatch.setattr(daemon_health.time, 'time', lambda: 1748131260.0)
+        snapshot = daemon_health._DaemonSnapshot(
+            host='127.0.0.1',
+            port=7424,
+            tcp_alive=True,
+            pidfile=tmp_path / 'home' / 'daemon.pid',
+            health_payload={
+                'version': '0.1.0',
+                'runtime_fingerprint': 'fp-old',
+                'drain': {'state': 'active'},
+            },
+            current_fingerprint='fp-current',
+        )
 
-        _finding = doctor_checks._check_daemon_http_health()
+        _finding = daemon_health._daemon_http_health_finding(snapshot)
         name, status, message = _finding.name, _finding.status, _finding.message
-        assert name == 'daemon-health'
+        assert name == 'daemon'
         # A running-but-stale daemon is the daemon's applicable-but-DEGRADED
         # case: loud ACTIVATION, not a non-blocking WARN.
         assert status == 'ACTIVATION'
@@ -105,36 +88,36 @@ class DaemonHealthAutoClearTests:
         self, monkeypatch, tmp_path,
     ):
         """Marker fingerprint != current → stale WARN should stick."""
-        from daecore.doctor import checks as doctor_checks
+        from daecore.doctor.checks import daemon_health
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         (tmp_path / 'home').mkdir()
         _seed_marker(tmp_path / 'home', 'fp-old', 1748131200)
         monkeypatch.setattr(
-            doctor_checks.time, 'time', lambda: 1748131260.0,
+            daemon_health.time, 'time', lambda: 1748131260.0,
         )
 
-        assert doctor_checks._host_align_marker_fresh('fp-current') is False
+        assert daemon_health._host_align_marker_fresh('fp-current') is False
 
     def test_marker_beyond_ttl_does_not_clear(self, monkeypatch, tmp_path):
         """Marker older than 24h ttl → no auto-clear."""
-        from daecore.doctor import checks as doctor_checks
+        from daecore.doctor.checks import daemon_health
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         (tmp_path / 'home').mkdir()
         # epoch is 25h before "now" → outside the 24h TTL window.
         _seed_marker(tmp_path / 'home', 'fp-current', 1748131200)
         monkeypatch.setattr(
-            doctor_checks.time, 'time', lambda: 1748131200 + (25 * 3600),
+            daemon_health.time, 'time', lambda: 1748131200 + (25 * 3600),
         )
 
-        assert doctor_checks._host_align_marker_fresh('fp-current') is False
+        assert daemon_health._host_align_marker_fresh('fp-current') is False
 
     def test_absent_marker_returns_false(self, monkeypatch, tmp_path):
-        from daecore.doctor import checks as doctor_checks
+        from daecore.doctor.checks import daemon_health
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'no-home'))
-        assert doctor_checks._host_align_marker_fresh('fp-current') is False
+        assert daemon_health._host_align_marker_fresh('fp-current') is False
 
 
 class DaemonHealthRemediationTierTests:
@@ -142,7 +125,7 @@ class DaemonHealthRemediationTierTests:
         """Tier flip from UNFIXABLE → AUTO is the contract for B4d."""
         from daecore.doctor.remediation import REMEDIATION_REGISTRY, SafetyTier
 
-        entry = REMEDIATION_REGISTRY['daemon-health']
+        entry = REMEDIATION_REGISTRY['daemon']
         assert entry.tier is SafetyTier.AUTO
         assert entry.fn is not None
         assert 'unfixable' not in entry.description.lower()

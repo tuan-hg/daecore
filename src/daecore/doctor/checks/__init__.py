@@ -29,21 +29,10 @@ from __future__ import annotations
 
 import dataclasses
 import sys
-
-# Kept as a package attribute: tests pin the clock via
-# `monkeypatch.setattr(checks.time, 'time', ...)`.
-import time  # noqa: F401
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from daecore import term
-
-# Kept as package attributes even though nothing in this module calls them:
-# moved check bodies resolve these collaborators through `checks.<name>` at
-# call time, and tests patch them there (`checks.home`,
-# `checks.runtime_fingerprint`, `checks.probe_path_safety`,
-# `checks.read_virtualization_ack`).
-from daecore.daemon.identity import runtime_fingerprint  # noqa: F401
 from daecore.doctor.checks._common import (  # noqa: F401
     _EVENT_HISTORY_ACTIONABLE_WINDOW,
     _VALID_ARG_KINDS,
@@ -52,6 +41,8 @@ from daecore.doctor.checks._common import (  # noqa: F401
     ARG_MEMORY_STATS,
     ARG_NONE,
     ARG_PROJECT_ROOT,
+    ARG_TARGETS,
+    DOCTOR_STATUS_RANK,
     WorkspaceTarget,
     _is_current_actionable_event,
     _parse_event_datetime,
@@ -64,22 +55,18 @@ from daecore.doctor.checks.convergence import (  # noqa: F401
     _check_uninstall_recovery,
 )
 from daecore.doctor.checks.daemon_health import (  # noqa: F401
-    _check_daemon_http_health,
-    _check_daemon_pidfile,
+    _check_daemon,
     _host_align_marker_fresh,
 )
 from daecore.doctor.checks.encryption import (  # noqa: F401
-    _check_keychain_unreachable_at_startup,
-    _check_machine_derived_tier_refused,
+    _check_keystore,
     _check_page_checksum_mismatch,
     _check_plaintext_at_rest,
-    _check_project_key_decrypt_fail,
     _check_projection_outbox_lag,
-    _check_tpm_unavailable_after_opt_in,
 )
 from daecore.doctor.checks.event_log import (  # noqa: F401
     _check_event_log_errors,
-    _check_mcp_rate_limit_anomaly,
+    _check_mcp_traffic,
     _event_log_errors,
     _is_error_row,
     _unresolved_latching,
@@ -87,35 +74,26 @@ from daecore.doctor.checks.event_log import (  # noqa: F401
 )
 from daecore.doctor.checks.generations import (  # noqa: F401
     _check_generation_artifacts,
-    _check_generation_integrity,
-    _check_generation_pointer,
-    _check_generation_publication,
+    _check_index_generation,
 )
 from daecore.doctor.checks.index import (  # noqa: F401
     _INGEST_PERF_WARN_FACTOR,
+    _check_build_residency,
     _check_config,
     _check_discovery_cascade_notice,
     _check_embed_geometry,
-    _check_env_shadow,
     _check_index,
     _check_ingest_perf,
     _check_ingestion_report,
     _check_overlapping_sources,
-    _check_residency_decision,
-    _check_residency_skip,
-    _check_sample_query,
     _check_schema,
     _check_source_quality,
 )
 from daecore.doctor.checks.live_reindex import (  # noqa: F401
-    _check_live_reindex,
     _check_live_reindex_watcher,
 )
 from daecore.doctor.checks.maintenance import _check_maintenance_fence  # noqa: F401
 from daecore.doctor.checks.mcp_surface import (  # noqa: F401
-    _check_codex_cli_config_home,
-    _check_mcp_json_paths,
-    _check_mcp_json_template_hash,
     _codex_config_mentions_daecore,
     _codex_config_transport_finding,
     _run_codex_mcp_list,
@@ -137,6 +115,7 @@ from daecore.doctor.checks.models import (  # noqa: F401
     _model_cache_candidates,
 )
 from daecore.doctor.checks.runtime import (  # noqa: F401
+    _check_environment,
     _check_fs_virtualization,
     _check_gpu,
     _check_python,
@@ -144,7 +123,6 @@ from daecore.doctor.checks.runtime import (  # noqa: F401
     _check_runtime_install_isolation,
     _check_scanner_flagged,
     _check_sqlite_vec,
-    _check_unknown_env_vars,
 )
 from daecore.doctor.checks.salience import (  # noqa: F401
     _check_reconciler_readback,
@@ -153,18 +131,13 @@ from daecore.doctor.checks.salience import (  # noqa: F401
     _configured_claude_hosts,
     _salience_relay_installed,
 )
-from daecore.doctor.checks.scope import (  # noqa: F401
-    _check_read_audit_rate,
-    _check_workspace_registry,
-)
+from daecore.doctor.checks.scope import _check_workspace_registry  # noqa: F401
 from daecore.doctor.checks.setup_drift import (  # noqa: F401
     _check_bi_temporal_skew,
     _check_daecore_on_path,
-    _check_setup_context_binding,
-    _check_setup_schema_version,
-    _check_setup_sentinel_orphans,
-    _check_setup_split_scope,
-    _check_setup_template_drift,
+    _check_host_runtime,
+    _check_host_templates,
+    _check_store_schema,
     _ecs_schema_version_probe,
     _persisted_windows_path_entries,
     _shim_predates_redirect_entry,
@@ -172,137 +145,23 @@ from daecore.doctor.checks.setup_drift import (  # noqa: F401
 )
 from daecore.doctor.signals import DoctorFinding
 
-# Kept as package attributes for the same reason as the collaborators above:
-# `_check_gpu` resolves these through `checks.<name>` and tests patch
-# `checks.detect_accelerator_status`.
-from daecore.inference.accelerator import (  # noqa: F401
-    accelerator_notice,
-    choose_runtime_install,
-    detect_accelerator_status,
-    format_runtime_install_hint,
-)
-from daecore.paths import home  # noqa: F401
-from daecore.setup.fs_probe import read_virtualization_ack  # noqa: F401
-from daecore.storage.fs_safety import probe_path_safety  # noqa: F401
-
-try:
-    import watchdog as _watchdog  # noqa: F401
-    _WATCHDOG_AVAILABLE = True
-except ImportError:
-    _WATCHDOG_AVAILABLE = False
-
-
-# Every ``_check_*`` function is defined in one of the domain submodules
-# above and re-exported here so ``daecore.doctor.checks`` stays the single
-# import surface. Introspection over this module (``inspect.getmembers``
-# filtering by ``obj.__module__ == checks.__name__``) expects each function
-# to read as defined here rather than in its actual submodule, so their
-# ``__module__`` is stamped accordingly.
-for _n in (
-    '_check_admission_prototypes',
-    '_check_bi_temporal_skew',
-    '_check_classifier_cache',
-    '_check_config',
-    '_check_plaintext_at_rest',
-    '_check_projection_outbox_lag',
-    '_check_workspace_registry',
-    '_check_discovery_cascade_notice',
-    '_check_embed_geometry',
-    '_check_embedder_cache',
-    '_check_env_shadow',
-    '_check_generation_artifacts',
-    '_check_generation_integrity',
-    '_check_generation_pointer',
-    '_check_generation_publication',
-    '_check_index',
-    '_check_ingestion_report',
-    '_check_ingest_perf',
-    '_check_keychain_unreachable_at_startup',
-    '_check_machine_derived_tier_refused',
-    '_check_live_reindex_watcher',
-    '_check_maintenance_fence',
-    '_check_mcp_json_paths',
-    '_check_mcp_json_template_hash',
-    '_check_memory_store',
-    '_check_memory_store_from_stats',
-    '_check_overlapping_sources',
-    '_check_page_checksum_mismatch',
-    '_check_project_key_decrypt_fail',
-    '_check_python',
-    '_check_read_audit_rate',
-    '_check_reconciler_readback',
-    '_check_residency_decision',
-    '_check_residency_skip',
-    '_check_reranker_cache',
-    '_check_runtime_current',
-    '_check_runtime_install_isolation',
-    '_check_salience_fire_unverified',
-    '_check_salience_relay',
-    '_check_sample_query',
-    '_check_scanner_flagged',
-    '_check_schema',
-    '_check_setup_schema_version',
-    '_check_setup_context_binding',
-    '_check_setup_sentinel_orphans',
-    '_check_setup_split_scope',
-    '_check_setup_template_drift',
-    '_check_source_quality',
-    '_check_sqlite_vec',
-    '_check_tpm_unavailable_after_opt_in',
-    '_check_unknown_env_vars',
-    '_configured_claude_hosts',
-    '_counter_field',
-    '_ecs_schema_version_probe',
-    '_format_count_map',
-    '_is_current_actionable_event',
-    '_memory_stats',
-    '_model_cache_candidates',
-    '_parse_event_datetime',
-    '_path_mtime_utc',
-    '_salience_relay_installed',
-    '_populate_memory_stats',
-    '_virtual_table_summary',
-    '_check_codex_cli_config_home',
-    '_check_corpus_classifier_stamps',
-    '_check_daecore_on_path',
-    '_check_daemon_http_health',
-    '_check_daemon_pidfile',
-    '_check_event_log_errors',
-    '_check_fs_virtualization',
-    '_check_gpu',
-    '_check_live_reindex',
-    '_check_mcp_rate_limit_anomaly',
-    '_check_pending_migrations',
-    '_check_seed_drift',
-    '_check_uninstall_recovery',
-    '_codex_config_mentions_daecore',
-    '_codex_config_transport_finding',
-    '_event_log_errors',
-    '_host_align_marker_fresh',
-    '_is_error_row',
-    '_persisted_windows_path_entries',
-    '_run_codex_mcp_list',
-    '_shim_predates_redirect_entry',
-    '_unresolved_latching',
-    '_unresolved_transient',
-    '_windows_path_remediation',
-):
-    globals()[_n].__module__ = __name__
-del _n
-# --- END __module__ compat fixup ---
-
-
 # === Reporting helpers ===
 
 
 def status_summary(checks: list[DoctorFinding]) -> dict[str, int]:
-    return {
-        'ok': sum(1 for c in checks if c.status == 'OK'),
-        'warn': sum(1 for c in checks if c.status == 'WARN'),
-        'fail': sum(1 for c in checks if c.status == 'FAIL'),
-        'skip': sum(1 for c in checks if c.status == 'SKIP'),
-        'activation': sum(1 for c in checks if c.status == 'ACTIVATION'),
+    summary = {
+        'ok': 0,
+        'warn': 0,
+        'fail': 0,
+        'skip': 0,
+        'info': 0,
+        'activation': 0,
     }
+    for finding in checks:
+        if finding.status not in DOCTOR_STATUS_RANK:
+            raise ValueError(f'unknown doctor status: {finding.status!r}')
+        summary[finding.status.lower()] += 1
+    return summary
 
 
 def _serialize_finding(finding: DoctorFinding) -> dict:
@@ -357,7 +216,7 @@ def report(checks: list[DoctorFinding], memory_stats: dict) -> dict:
     }
 
 
-def safe_run_check(check_fn, *args) -> DoctorFinding:
+def safe_run_check(check_fn, *args, name: str | None = None):
     """Run a doctor check, converting any unexpected exception into a FAIL.
 
     Without this wrapper a check that raises (typically a missing
@@ -368,11 +227,12 @@ def safe_run_check(check_fn, *args) -> DoctorFinding:
     the exception class + message keeps the rest of the report
     visible and actionable.
     """
-    name = check_fn.__name__
-    if name.startswith('_check_'):
-        name = name[len('_check_'):]
-    elif name.startswith('_doctor_check_'):
-        name = name[len('_doctor_check_'):]
+    if name is None:
+        name = check_fn.__name__
+        if name.startswith('_check_'):
+            name = name[len('_check_'):]
+        elif name.startswith('_doctor_check_'):
+            name = name[len('_doctor_check_'):]
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
     try:
@@ -392,8 +252,6 @@ def safe_run_check(check_fn, *args) -> DoctorFinding:
             status='FAIL',
             message=f'check crashed: {type(exc).__name__}: {exc}',
         )
-
-
 # === Registry + orchestrator ===
 
 
@@ -410,13 +268,8 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('maintenance-fence', _check_maintenance_fence, ARG_NONE),
     ('live-reindex-watcher', _check_live_reindex_watcher, ARG_CONFIG),
     ('fs-virtualization', _check_fs_virtualization, ARG_CONFIG),
-    ('daemon-pidfile', _check_daemon_pidfile, ARG_NONE),
-    ('daemon-health', _check_daemon_http_health, ARG_NONE),
-    ('mcp-json-paths', _check_mcp_json_paths, ARG_PROJECT_ROOT),
-    ('mcp-json-template-hash', _check_mcp_json_template_hash, ARG_PROJECT_ROOT),
-    ('codex-cli-config-home', _check_codex_cli_config_home, ARG_PROJECT_ROOT),
+    ('daemon', _check_daemon, ARG_NONE),
     ('config', _check_config, ARG_CONFIG),
-    ('env-shadow', _check_env_shadow, ARG_CONFIG),
     ('embedder', _check_embedder_cache, ARG_CONFIG),
     ('reranker', _check_reranker_cache, ARG_CONFIG),
     ('classifier', _check_classifier_cache, ARG_CONFIG),
@@ -426,56 +279,47 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     # Generational index health — which generation is served, what residue is
     # reclaimable around it, whether it verifies, and whether its publication
     # completed. Grouped with `index` because they share the same snapshot.
-    ('generation-pointer', _check_generation_pointer, ARG_CONFIG),
+    ('index-generation', _check_index_generation, ARG_CONFIG),
     ('generation-artifacts', _check_generation_artifacts, ARG_CONFIG),
-    ('generation-integrity', _check_generation_integrity, ARG_CONFIG),
-    ('generation-publication', _check_generation_publication, ARG_CONFIG),
     ('schema', _check_schema, ARG_CONFIG),
     ('ingestion-report', _check_ingestion_report, ARG_CONFIG),
     ('embed-geometry', _check_embed_geometry, ARG_CONFIG),
     ('source-quality', _check_source_quality, ARG_CONFIG),
-    ('live-reindex', _check_live_reindex, ARG_CONFIG),
     ('source-globs', _check_overlapping_sources, ARG_CONFIG),
     ('discovery-cascade-notice', _check_discovery_cascade_notice, ARG_CONFIG),
     ('ingest-perf', _check_ingest_perf, ARG_CONFIG),
-    ('residency-decision', _check_residency_decision, ARG_CONFIG),
-    ('residency-skip', _check_residency_skip, ARG_CONFIG),
-    ('sample-query', _check_sample_query, ARG_CONFIG),
+    ('build-residency', _check_build_residency, ARG_CONFIG),
     ('memory-store', _check_memory_store_from_stats, ARG_MEMORY_STATS),
-    ('setup-split-scope', _check_setup_split_scope, ARG_PROJECT_ROOT),
-    ('setup-sentinel-orphans', _check_setup_sentinel_orphans, ARG_PROJECT_ROOT),
-    ('setup-context-binding', _check_setup_context_binding, ARG_PROJECT_ROOT),
-    ('setup-schema-version', _check_setup_schema_version, ARG_CONFIG),
     ('bi_temporal_skew_detected', _check_bi_temporal_skew, ARG_CONFIG),
     ('daecore-on-path', _check_daecore_on_path, ARG_NONE),
     ('event-log-errors', _check_event_log_errors, ARG_NONE),
     ('workspace-registry', _check_workspace_registry, ARG_CONFIG),
     ('scanner-flagged', _check_scanner_flagged, ARG_NONE),
-    ('env-vars', _check_unknown_env_vars, ARG_NONE),
-    ('mcp-rate-limit', _check_mcp_rate_limit_anomaly, ARG_NONE),
+    ('environment', _check_environment, ARG_NONE),
     # Encrypted Canonical Storage — surface F-encstore-* failure modes.
-    # Slotted before read-audit-rate so the order pin in
-    # test_doctor_checks_registry.py keeps holding.
-    ('keychain-unreachable-at-startup', _check_keychain_unreachable_at_startup, ARG_CONFIG),
-    ('project-key-decrypt-fail', _check_project_key_decrypt_fail, ARG_CONFIG),
+    # Slotted before mcp-traffic (the trailing observability row) so the
+    # order pin in test_doctor_checks_registry.py keeps holding.
+    ('keystore', _check_keystore, ARG_CONFIG),
+    ('store-schema', _check_store_schema, ARG_CONFIG),
     ('page-checksum-mismatch', _check_page_checksum_mismatch, ARG_NONE),
-    ('tpm-unavailable-after-opt-in', _check_tpm_unavailable_after_opt_in, ARG_NONE),
-    ('machine-derived-tier-refused', _check_machine_derived_tier_refused, ARG_CONFIG),
     ('salience-fire-unverified', _check_salience_fire_unverified, ARG_CONFIG),
     # ACTIVATION-tier checks: surface applicable-but-inactive features loud.
-    # Slotted before read-audit-rate so the registry order pin (read-audit-rate
-    # stays last) keeps holding.
     ('salience-relay', _check_salience_relay, ARG_CONFIG_PROJECT_ROOT),
     ('reconciler-readback', _check_reconciler_readback, ARG_CONFIG),
     ('plaintext-at-rest', _check_plaintext_at_rest, ARG_CONFIG),
     ('projection-outbox-lag', _check_projection_outbox_lag, ARG_CONFIG),
-    # Slotted before read-audit-rate so the registry order pin keeps holding.
-    ('setup-template-drift', _check_setup_template_drift, ARG_PROJECT_ROOT),
+    # Host wiring, consolidated: static file state (one pass over all
+    # targets, user-scope facts once) and behavioral runtime evidence
+    # (receipts + live Codex probe, once per install).
+    ('host-templates', _check_host_templates, ARG_TARGETS),
+    ('host-runtime', _check_host_runtime, ARG_TARGETS),
     ('seed-drift', _check_seed_drift, ARG_NONE),
     ('pending-migrations', _check_pending_migrations, ARG_CONFIG),
-    # Slotted before read-audit-rate so the registry order pin keeps holding.
     ('corpus-classifier-stamps', _check_corpus_classifier_stamps, ARG_CONFIG),
-    ('read-audit-rate', _check_read_audit_rate, ARG_NONE),
+    # Observability tail: log-derived anomalies surface only after every
+    # structural check has had its say — the order pin in
+    # test_doctor_checks_registry.py holds this row last.
+    ('mcp-traffic', _check_mcp_traffic, ARG_NONE),
 )
 
 
@@ -493,18 +337,18 @@ def find_check(name: str) -> Callable | None:
 
 
 # Checks whose body does perceptible-duration blocking work — a localhost
-# socket/HTTP probe (daemon-pidfile / daemon-health), a `codex mcp list`
-# subprocess (codex-cli-config-home), or a full open-and-integrity-check of
-# every encrypted store (page-checksum-mismatch). When ``run_all_checks`` is
-# asked for progress these run inside one live phase group so a slow probe
-# never reads as a hang; the per-check OK/WARN/FAIL row is still rendered
-# afterwards by the caller. Sub-perceptible disk-read checks stay plain.
+# socket/HTTP probe (daemon), a `codex mcp list` subprocess (host-runtime),
+# a per-root setup-plan build (host-templates), or a full
+# open-and-integrity-check of every encrypted store (page-checksum-mismatch).
+# When ``run_all_checks`` is asked for progress these run inside one live
+# phase group so a slow probe never reads as a hang; the per-check
+# OK/WARN/FAIL row is still rendered afterwards by the caller.
+# Sub-perceptible disk-read checks stay plain.
 _SLOW_CHECK_SPINNERS: dict[str, str] = {
-    'daemon-pidfile': 'probing daemon pidfile',
-    'daemon-health': 'probing daemon /health',
-    'codex-cli-config-home': 'checking codex MCP config',
+    'daemon': 'probing daemon pidfile and /health',
+    'host-runtime': 'checking host sessions and codex MCP wiring',
     'page-checksum-mismatch': 'verifying encrypted-store integrity',
-    'setup-template-drift': 'checking installed host templates',
+    'host-templates': 'checking installed host templates',
 }
 
 
@@ -639,15 +483,23 @@ def run_all_checks(
             label = _SLOW_CHECK_SPINNERS.get(name) if progress else None
             with _probe(label):
                 if arg_kind == ARG_NONE:
-                    checks.append(safe_run_check(fn))
+                    checks.append(safe_run_check(fn, name=name))
                 elif arg_kind == ARG_CONFIG:
                     # Every config-scoped check observes the same serving
                     # generation. The proxy changes only index_path; checks
                     # that need the logical base use _doctor_index_base.
-                    checks.append(safe_run_check(fn, index_config))
+                    checks.append(safe_run_check(fn, index_config, name=name))
                 elif arg_kind == ARG_PROJECT_ROOT:
                     for target in targets:
-                        checks.append(_stamped(safe_run_check(fn, target.root), target))
+                        checks.append(_stamped(safe_run_check(fn, target.root, name=name), target))
+                elif arg_kind == ARG_TARGETS:
+                    # One pass over all targets; the check partitions its own
+                    # rows (install-global vs per-workspace) and stamps them.
+                    result = safe_run_check(fn, list(targets), name=name)
+                    if isinstance(result, DoctorFinding):
+                        checks.append(result)
+                    else:
+                        checks.extend(result)
                 elif arg_kind == ARG_CONFIG_PROJECT_ROOT:
                     for target in targets:
                         ws_config, ws_failure = _workspace_config(target)
@@ -655,11 +507,16 @@ def run_all_checks(
                             checks.append(_stamped(ws_failure, target))
                             continue
                         checks.append(
-                            _stamped(safe_run_check(fn, ws_config, target.root), target)
+                            _stamped(
+                                safe_run_check(
+                                    fn, ws_config, target.root, name=name,
+                                ),
+                                target,
+                            )
                         )
                 elif arg_kind == ARG_MEMORY_STATS:
                     # Reuse the precomputed snapshot rather than re-reading the store.
-                    checks.append(fn(memory_stats))
+                    checks.append(safe_run_check(fn, memory_stats, name=name))
                 else:
                     raise ValueError(
                         f"check {name!r} has unknown arg_kind {arg_kind!r}; "
@@ -691,18 +548,11 @@ _MANUAL_TRAILER = 'Requires operator action; --fix cannot resolve automatically.
 
 
 def _manual_action_summary(detail: str) -> str:
-    """First sentence of an unfixable row's remediation prose.
-
-    The full description plus the shared "--fix cannot resolve" trailer,
-    repeated for every manual row, drowned the rows that actually changed
-    something. The leading sentence names the converging command; the full
-    prose remains in the JSON rows and the doctor findings.
-    """
+    """One complete manual instruction without the repeated shared trailer."""
     text = str(detail or '').strip()
     if text.endswith(_MANUAL_TRAILER):
         text = text[: -len(_MANUAL_TRAILER)].rstrip()
-    head, separator, _rest = text.partition('. ')
-    return head + ('.' if separator else '')
+    return text
 
 
 def run_fix(
@@ -783,6 +633,7 @@ def run_fix(
                 finding.status,
                 ctx=_ctx_for(finding),
                 cache=resolution_cache,
+                payload=finding.payload,
             ),
         )
         for finding in checks
@@ -791,17 +642,21 @@ def run_fix(
         flow.stage(
             'resolved',
             'Resolved remediation plan',
-            detail=f'{sum(1 for finding, _plan in planned if finding.status != "OK")} '
-                   'applicable finding(s)',
+            detail=(
+                f'{sum(1 for finding, _plan in planned if finding.status not in ("OK", "SKIP", "INFO"))} '
+                'applicable finding(s)'
+            ),
         )
     prompt_approvals: dict[int, ApprovalDecision] = {}
-    # SKIP is "not applicable" (blocked or wrong hardware/state) — a repair
-    # for a not-applicable check has nothing to fix, so it neither prompts
-    # nor applies; the check's own message names the real surface.
+    # SKIP is "not applicable" (blocked or wrong hardware/state) and INFO is
+    # useful context rather than a defect. Neither prompts or applies a repair;
+    # only
+    # WARN/FAIL/ACTIVATION findings are fix-actionable.
     prompt_count = sum(
         1
         for finding, plan in planned
-        if finding.status not in ('OK', 'SKIP') and plan.entry.tier is SafetyTier.PROMPT
+        if finding.status not in ('OK', 'SKIP', 'INFO')
+        and plan.entry.tier is SafetyTier.PROMPT
     )
     if flow is not None:
         flow.stage(
@@ -817,7 +672,10 @@ def run_fix(
             ),
         )
     for index, (finding, plan) in enumerate(planned):
-        if finding.status in ('OK', 'SKIP') or plan.entry.tier is not SafetyTier.PROMPT:
+        if (
+            finding.status in ('OK', 'SKIP', 'INFO')
+            or plan.entry.tier is not SafetyTier.PROMPT
+        ):
             continue
         prompt_approvals[index] = approve_binary(
             prompt=f'{plan.entry.description} Apply this repair?',
@@ -830,7 +688,7 @@ def run_fix(
         actionable = [
             (finding, plan)
             for finding, plan in planned
-            if finding.status not in ('OK', 'SKIP')
+            if finding.status not in ('OK', 'SKIP', 'INFO')
         ]
         auto_n = sum(
             1 for _f, plan in actionable if plan.entry.tier is SafetyTier.AUTO
@@ -851,25 +709,41 @@ def run_fix(
     fix_rows: list[dict] = []
     any_unresolved = False
     applied_outcomes: dict[str, RemediationOutcome] = {}
+    declined_execution_keys = {
+        plan.execution_key
+        for index, (_finding, plan) in enumerate(planned)
+        if plan.execution_key
+        and (approval := prompt_approvals.get(index)) is not None
+        and not approval.approved
+    }
     for index, (finding, plan) in enumerate(planned):
         name = finding.name
         status = finding.status
-        if status in ('OK', 'SKIP'):
+        if status in ('OK', 'SKIP', 'INFO'):
             fix_rows.append({
                 'name': name,
                 'status': status,
                 'tier': 'auto',
                 'remediation': 'noop',
-                'detail': 'not applicable' if status == 'SKIP' else '',
+                'detail': (
+                    'not applicable'
+                    if status == 'SKIP'
+                    else 'informational; no repair needed'
+                    if status == 'INFO'
+                    else ''
+                ),
             })
             continue
         approval = prompt_approvals.get(index)
-        if approval is not None and not approval.approved:
+        if (
+            approval is not None and not approval.approved
+            or plan.execution_key in declined_execution_keys
+        ):
             outcome = RemediationOutcome(
                 status='prompt-required',
                 detail=(
                     f'{plan.entry.description} {approval.detail}'.strip()
-                    if approval.detail
+                    if approval is not None and approval.detail
                     else f'{plan.entry.description} Repair was not approved.'
                 ),
             )
@@ -933,20 +807,35 @@ def run_fix(
             else _remediation_status.get(row['remediation'], 'info'),
             row['name'],
             detail=detail,
+            # Inside the lifecycle rail, ok/info steps are ephemeral by
+            # default — a SUCCESSFUL fix row would vanish from the closed
+            # output, reading as "--fix did nothing". Every row that acted
+            # (or would act) persists; only untouched-check noops stay
+            # transient.
+            persistent=row['remediation'] != 'noop',
             stream=sys.stdout,
         )
     if manual_rows:
+        # Per-workspace findings repeat one identical manual action per row;
+        # the operator needs each distinct action once, not per workspace.
+        seen_manual: set[tuple[str, str]] = set()
+        distinct_manual: list[tuple[str, str]] = []
+        for row in manual_rows:
+            key = (row['name'], _manual_action_summary(row['detail']))
+            if key not in seen_manual:
+                seen_manual.add(key)
+                distinct_manual.append(key)
         term.step(
             'skip',
-            f'{len(manual_rows)} manual action(s)',
-            detail='--fix cannot resolve these; run the named command',
+            f'{len(distinct_manual)} manual action(s)',
+            detail='--fix cannot resolve these; follow the instructions below',
             stream=sys.stdout,
         )
-        for row in manual_rows:
+        for name, summary in distinct_manual:
             term.step(
                 'skip',
-                row['name'],
-                detail=_manual_action_summary(row['detail']),
+                name,
+                detail=summary,
                 stream=sys.stdout,
             )
     if any_unresolved:

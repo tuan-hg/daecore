@@ -5,6 +5,15 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
+from daecore.doctor.checks.event_log import (
+    _capture_mcp_traffic_snapshot,
+    _mcp_rate_limit_finding,
+    _read_audit_rate_finding,
+)
+from daecore.observability.event_log import append_event
+
 
 def _read_mcp_events(home: Path) -> list[dict]:
     path = home / "mcp_events.jsonl"
@@ -105,8 +114,6 @@ def test_doctor_surfaces_read_audit_rate_anomaly(tmp_path, monkeypatch):
     """doctor surfaces read_audit_rate_anomaly signal on spike (>100 calls/min)."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
 
-    from daecore.observability.event_log import append_event
-
     path = tmp_path / "mcp_events.jsonl"
     # Write 101 read_audit events all within one minute.
     ts = datetime.now(UTC).replace(second=0, microsecond=0)
@@ -115,10 +122,9 @@ def test_doctor_surfaces_read_audit_rate_anomaly(tmp_path, monkeypatch):
                      timestamp=(ts.isoformat(timespec="seconds")))
 
     # Exercise the production doctor check (not manual file inspection).
-    from daecore.doctor.checks import _check_read_audit_rate as _doctor_check_read_audit_rate
-    _finding_1 = _doctor_check_read_audit_rate()
+    _finding_1 = _read_audit_rate_finding(_capture_mcp_traffic_snapshot())
     name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
-    assert name == "read-audit-rate"
+    assert name == "mcp-traffic"
     assert status == "INFO", f"expected INFO for spike >100, got {status!r}: {msg}"
     assert "read_audit_rate_anomaly" in msg
     assert "101" in msg
@@ -143,9 +149,7 @@ def test_doctor_read_audit_window_crosses_rotation(tmp_path, monkeypatch):
     )
     (tmp_path / "mcp_events.jsonl").write_text("", encoding="utf-8")
 
-    from daecore.doctor.checks import _check_read_audit_rate
-
-    finding = _check_read_audit_rate()
+    finding = _read_audit_rate_finding(_capture_mcp_traffic_snapshot())
 
     assert finding.status == "INFO"
     assert "101" in finding.message
@@ -163,10 +167,9 @@ def test_doctor_ignores_stale_read_audit_rate_anomaly(tmp_path, monkeypatch):
         append_event(path, "read_audit", "info", seq=i,
                      timestamp=old.isoformat(timespec="seconds"))
 
-    from daecore.doctor.checks import _check_read_audit_rate as _doctor_check_read_audit_rate
-    _finding = _doctor_check_read_audit_rate()
+    _finding = _read_audit_rate_finding(_capture_mcp_traffic_snapshot())
     name, status, msg = _finding.name, _finding.status, _finding.message
-    assert name == "read-audit-rate"
+    assert name == "mcp-traffic"
     assert status == "OK"
     assert "no current read_audit" in msg
 
@@ -183,11 +186,9 @@ def test_doctor_surfaces_mcp_rate_limit_anomaly(tmp_path, monkeypatch):
     for i in range(10):
         append_event(path, "rate_limited", "warn", seq=i)
 
-    from daecore.doctor.checks import _check_mcp_rate_limit_anomaly
-
-    _finding_2 = _check_mcp_rate_limit_anomaly()
+    _finding_2 = _mcp_rate_limit_finding(_capture_mcp_traffic_snapshot())
     name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
-    assert name == "mcp-rate-limit"
+    assert name == "mcp-traffic"
     assert status == "WARN"
     assert "mcp_rate_limit_rate_anomaly" in msg
 
@@ -210,9 +211,7 @@ def test_doctor_rate_limit_window_crosses_rotation(tmp_path, monkeypatch):
     )
     (tmp_path / "mcp_events.jsonl").write_text("", encoding="utf-8")
 
-    from daecore.doctor.checks import _check_mcp_rate_limit_anomaly
-
-    finding = _check_mcp_rate_limit_anomaly()
+    finding = _mcp_rate_limit_finding(_capture_mcp_traffic_snapshot())
 
     assert finding.status == "WARN"
     assert "10/100" in finding.message
@@ -231,11 +230,9 @@ def test_doctor_ignores_stale_mcp_rate_limit_anomaly(tmp_path, monkeypatch):
     for i in range(10):
         append_event(path, "rate_limited", "warn", seq=i, timestamp=old)
 
-    from daecore.doctor.checks import _check_mcp_rate_limit_anomaly
-
-    _finding = _check_mcp_rate_limit_anomaly()
+    _finding = _mcp_rate_limit_finding(_capture_mcp_traffic_snapshot())
     name, status, msg = _finding.name, _finding.status, _finding.message
-    assert name == "mcp-rate-limit"
+    assert name == "mcp-traffic"
     assert status == "OK"
     assert "no current MCP" in msg
 
@@ -254,14 +251,9 @@ def test_doctor_rate_checks_skip_non_object_json(tmp_path, monkeypatch):
         encoding="utf-8",
     )
 
-    from daecore.doctor.checks import _check_mcp_rate_limit_anomaly
-    from daecore.doctor.checks.scope import _check_read_audit_rate
-
-    assert _check_mcp_rate_limit_anomaly().status == "OK"
-    assert _check_read_audit_rate().status == "OK"
-
-
-import pytest  # noqa: E402
+    snapshot = _capture_mcp_traffic_snapshot()
+    assert _mcp_rate_limit_finding(snapshot).status == "OK"
+    assert _read_audit_rate_finding(snapshot).status == "OK"
 
 
 @pytest.fixture(autouse=True)

@@ -130,16 +130,21 @@ def _check_memory_store_from_stats(stats: dict) -> DoctorFinding:
             'no store yet — the first `daecore remember` creates it',
         )
     path = stats.get('path') or 'unavailable'
+    # Headline counts only; the per-attention/per-tier breakdown is a stats
+    # dump that belongs under --verbose and in --json, not on every row.
     msg = (
         f"{path} ({stats['records']} records, {stats['active_records']} active; "
-        f"{stats['events']} events; {stats['edges']} edges; "
+        f"{stats['events']} events)"
+    )
+    detail = (
+        f"edges: {stats['edges']}; "
         f"attention: {_format_count_map(stats['attention'])}; "
-        f"tiers: {_format_count_map(stats['tiers'])})"
+        f"tiers: {_format_count_map(stats['tiers'])}"
     )
     issues = stats.get('issues') or []
     if issues:
         msg += '; ' + '; '.join(str(issue) for issue in issues)
-    return DoctorFinding('memory-store', str(stats['status']), msg)
+    return DoctorFinding('memory-store', str(stats['status']), msg, detail=detail)
 
 
 def _check_memory_store(config) -> DoctorFinding:

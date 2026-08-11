@@ -64,10 +64,11 @@ If `daecore refresh` reports `chunks: 0`, the source paths in `daecore.toml` don
 daecore doctor
 ```
 
-Runs a battery of checks across install/runtime, config, env-vs-toml shadow, embedder/reranker/classifier cache, GPU provider, index file + schema, sample query, MCP wiring, and memory-store state.
+Runs a battery of checks across install/runtime, environment variables, config, embedder/reranker/classifier cache, GPU provider, index file + schema + generation, host wiring, and memory-store state.
 
 - **All OK** → setup is good; move to Step 5.
-- **WARN only** → non-blocking, but tell the user what each WARN means (typically: missing model cache → run `daecore setup`, or no GPU provider → fine for query-time, slower for cold rebuilds).
+- **INFO** → useful context, not a defect (for example, a machine with no GPU or an operator-customized host file). It may include optional guidance, but it never blocks setup or triggers `--fix`.
+- **WARN only** → non-blocking, but tell the user what each WARN means (typically: missing model cache → run `daecore setup`, or GPU hardware present without the matching runtime → fine for query-time, slower for cold rebuilds).
 - **Any FAIL** → block. Fix before continuing. Common FAILs:
   - schema mismatch → run `daecore refresh` to rebuild
   - sqlite-vec import → reinstall daecore

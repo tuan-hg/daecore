@@ -531,7 +531,7 @@ def _plan_codex(
             engine=WholeFileSentinelEngine('.js'),
             scope='user',
             strip_render=True,
-        )
+        ),
     ]
     tmpl_path = template_root() / 'codex' / 'config.toml.patch'
     tmpl = render(tmpl_path.read_text(encoding='utf-8'), codex_params)

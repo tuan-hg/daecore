@@ -84,7 +84,6 @@ def _reembed_harness(tmp_path, monkeypatch):
     storage.open_db(str(base)).close()
 
     from daecore.retrieval.build import identity
-
     from tests._helpers.chunk_geometry import character_geometry
 
     monkeypatch.setattr(indexer, '_existing_index_is_populated', lambda _p: True)

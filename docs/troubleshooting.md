@@ -9,9 +9,9 @@ A quick lookup for common errors. If your problem isn't here, run
 daecore doctor
 ```
 
-Runs the full check battery (Python version, sqlite-vec, config, env-shadow,
-embedder/reranker cache, GPU, index file, schema, sample-query, index
-generations, residency, and more).
+Runs the full check battery (Python version, sqlite-vec, config, environment,
+embedder/reranker/classifier cache, GPU, index file, schema, index
+generations, keystore, residency, and more).
 Exits 1 when a blocking issue or required activation is present. The default
 view lists only findings that need attention, with an exact action where one is
 known; `--all` shows the complete checklist.
@@ -218,7 +218,7 @@ use, so the process can look idle while the model downloads.
 (it pre-downloads). For repeated indexing without re-download, `HF_HOME`
 or `HUGGINGFACE_HUB_CACHE` should point at a persistent location.
 
-### `daecore doctor` warns `residency-skip`: an automatic index rebuild was deferred
+### `daecore doctor` warns `build-residency`: an automatic index rebuild was deferred
 
 **Cause:** the daemon planned a background whole-index rebuild, but the
 memory probe found that the embedder and classifier cannot fit beside live
@@ -238,7 +238,7 @@ maintenance automatically — no flag needed — stopping the daemon for the
 window and restarting it afterward. A successful whole-index rebuild clears
 the marker.
 
-### `daecore doctor` fails `generation-publication`: publication did not complete
+### `daecore doctor` fails `index-generation`: publication did not complete
 
 **Cause:** a refresh was interrupted between the atomic pointer flip and
 the post-flip source reconciliation (crash, power loss, Ctrl-C). The

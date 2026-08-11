@@ -10,6 +10,24 @@ from daecore.doctor.signals import DoctorFinding as DoctorFinding
 
 _EVENT_HISTORY_ACTIONABLE_WINDOW = timedelta(minutes=30)
 
+DOCTOR_STATUS_RANK: dict[str, int] = {
+    'SKIP': 0,
+    'OK': 1,
+    'INFO': 2,
+    'WARN': 3,
+    'FAIL': 4,
+    'ACTIVATION': 5,
+}
+"""One fail-closed severity order shared by every composite check."""
+
+
+def doctor_status_rank(status: str) -> int:
+    """Return the canonical rank, rejecting an unknown status loudly."""
+    try:
+        return DOCTOR_STATUS_RANK[status]
+    except KeyError as exc:
+        raise ValueError(f'unknown doctor status: {status!r}') from exc
+
 
 def coarse_age(seconds: float) -> str:
     """Format an elapsed duration with one shared minute/hour/day policy."""
@@ -121,7 +139,14 @@ ARG_CONFIG: str = 'config'          # check takes (config,)
 ARG_PROJECT_ROOT: str = 'project_root'  # check takes (project_root,)
 ARG_MEMORY_STATS: str = 'memory_stats'  # check takes (memory_stats,) — precomputed by orchestrator
 ARG_CONFIG_PROJECT_ROOT: str = 'config_project_root'  # check takes (config, project_root)
+# Check takes (targets,) — the full WorkspaceTarget sequence in one call —
+# and returns a LIST of findings, stamping workspace labels itself. For
+# checks that partition one pass into install-global and per-workspace
+# rows (a per-target dispatch would re-derive the same user-scope facts
+# once per workspace).
+ARG_TARGETS: str = 'targets'
 
 _VALID_ARG_KINDS: frozenset[str] = frozenset({
     ARG_NONE, ARG_CONFIG, ARG_PROJECT_ROOT, ARG_MEMORY_STATS, ARG_CONFIG_PROJECT_ROOT,
+    ARG_TARGETS,
 })

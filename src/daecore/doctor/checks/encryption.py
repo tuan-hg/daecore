@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from daecore.doctor.checks._common import (
@@ -46,7 +48,66 @@ def _encrypted_store_presence(config=None) -> tuple[str, str | None]:
     return ('present', None) if found else ('absent', None)
 
 
-def _check_keychain_unreachable_at_startup(config=None) -> DoctorFinding:
+@dataclass(frozen=True, slots=True)
+class _KeystoreSnapshot:
+    presence: str
+    presence_error: str | None
+    tpm_opted_in: bool
+    allow_weak: bool
+    backend: str | None = None
+    key_available: bool = False
+    warning: str | None = None
+    resolve_error: BaseException | None = None
+
+
+def _capture_keystore_snapshot(config) -> _KeystoreSnapshot:
+    """Resolve store presence and probe the key backend once, without minting."""
+    presence, presence_error = _encrypted_store_presence(config)
+    tpm_opted_in = (home() / '.tpm_opted_in').exists()
+    allow_weak = os.environ.get(
+        'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', '',
+    ).strip().lower() in {'1', 'true', 'yes', 'on'}
+    try:
+        from daecore.security import sqlcipher_keystore as keystore
+
+        verdict = keystore.resolve_key(
+            config=None, encryption_required=False, create=False,
+        )
+    except Exception as exc:  # noqa: BLE001 — captured for all three arms
+        return _KeystoreSnapshot(
+            presence=presence,
+            presence_error=presence_error,
+            tpm_opted_in=tpm_opted_in,
+            allow_weak=allow_weak,
+            resolve_error=exc,
+        )
+    return _KeystoreSnapshot(
+        presence=presence,
+        presence_error=presence_error,
+        tpm_opted_in=tpm_opted_in,
+        allow_weak=allow_weak,
+        backend=verdict.backend.value,
+        key_available=verdict.key is not None,
+        warning=verdict.warning,
+    )
+
+
+def _presence_skip(name: str, snapshot: _KeystoreSnapshot) -> DoctorFinding | None:
+    if snapshot.presence == 'error':
+        return DoctorFinding(
+            name, 'SKIP',
+            f'store presence could not be determined ({snapshot.presence_error}); '
+            'see the memory-store finding',
+        )
+    if snapshot.presence == 'absent':
+        return DoctorFinding(
+            name, 'SKIP',
+            'no encrypted store yet — the keystore chain is exercised when one exists',
+        )
+    return None
+
+
+def _keychain_unreachable_finding(snapshot: _KeystoreSnapshot) -> DoctorFinding:
     """FAIL when the keystore chain cannot deliver a master key.
 
     Probes :func:`daecore.security.sqlcipher_keystore.resolve_key` with
@@ -58,30 +119,17 @@ def _check_keychain_unreachable_at_startup(config=None) -> DoctorFinding:
     the chain returned a key — an existing encrypted home starts only its
     locked diagnostic plane and refuses every content-bearing tool.
 
-    Skips (never probes) when no encrypted store exists yet: on first use
-    the chain provisions and seals a master key, and doctor must diagnose,
-    not provision — the verdict starts mattering once there is a store to
-    open. The optional ``config`` threads through to the presence probe so a
-    store routed via ``config.memory_root`` is not read as absent.
+    A store-less home still participates in the shared ``create=False`` probe
+    so the machine-derived tier can be refused before the first store is
+    created. This arm itself then skips because an unavailable key cannot lock
+    data that does not exist. The optional ``config`` threads through to the
+    presence probe so a store routed via ``config.memory_root`` is not read as
+    absent.
     """
-    enc_presence, enc_err = _encrypted_store_presence(config)
-    if enc_presence == 'error':
-        return DoctorFinding(
-            'keychain-unreachable-at-startup', 'SKIP',
-            f'store presence could not be determined ({enc_err}); '
-            'see the memory-store finding',
-        )
-    if enc_presence == 'absent':
-        return DoctorFinding(
-            'keychain-unreachable-at-startup', 'SKIP',
-            'no encrypted store yet — the keystore chain is exercised when one exists',
-        )
-    try:
-        from daecore.security import sqlcipher_keystore as _keystore
-        verdict = _keystore.resolve_key(
-            config=None, encryption_required=False, create=False,
-        )
-    except Exception as exc:  # noqa: BLE001 — keystore probe never crashes doctor
+    if skipped := _presence_skip('keychain-unreachable-at-startup', snapshot):
+        return skipped
+    if snapshot.resolve_error is not None:
+        exc = snapshot.resolve_error
         # FAIL, not WARN: an unreachable keystore chain means the daemon
         # cannot decrypt content — every content-bearing tool refuses. A
         # doctor run (and install's terminating doctor gate) must exit
@@ -89,20 +137,20 @@ def _check_keychain_unreachable_at_startup(config=None) -> DoctorFinding:
         return DoctorFinding(
             'keychain-unreachable-at-startup', 'FAIL',
             f'keystore probe raised {type(exc).__name__}: {exc}. '
-            f'Daemon content access would remain locked. Run '
-            f'`daecore doctor` for keystore backend diagnosis.',
+            f'Daemon content access would remain locked. Install or repair '
+            f'the OS keychain / TPM backend, then restart the daemon.',
             payload=EncStoreFailure(
                 failure_mode='keychain_unreachable_at_startup',
                 detail=f'keystore probe raised {type(exc).__name__}: {exc}',
             ),
         )
-    if verdict.backend is _keystore.KeystoreBackend.UNAVAILABLE or verdict.key is None:
-        warning = verdict.warning or 'no backend in the chain returned a key'
+    if snapshot.backend == 'unavailable' or not snapshot.key_available:
+        warning = snapshot.warning or 'no backend in the chain returned a key'
         return DoctorFinding(
             'keychain-unreachable-at-startup', 'FAIL',
             f'keystore verdict: UNAVAILABLE ({warning}). Daemon content '
-            f'access would remain locked. Run `daecore '
-            f'doctor` for keystore backend diagnosis.',
+            f'access would remain locked. Install or repair the OS keychain '
+            f'/ TPM backend, then restart the daemon.',
             payload=EncStoreFailure(
                 failure_mode='keychain_unreachable_at_startup',
                 detail=str(warning),
@@ -110,85 +158,8 @@ def _check_keychain_unreachable_at_startup(config=None) -> DoctorFinding:
         )
     return DoctorFinding(
         'keychain-unreachable-at-startup', 'OK',
-        f'keystore backend reachable ({verdict.backend.value})',
+        f'keystore backend reachable ({snapshot.backend})',
     )
-
-
-def _check_project_key_decrypt_fail(config=None) -> DoctorFinding:
-    """FAIL if any ``<home>/projects/*/project_key.enc`` cannot be decrypted.
-
-    Check name ``project-key-decrypt-fail`` matches the catalog entry
-    ``F-encstore-project-key-decrypt-fail``. The current
-    implementation derives per-project keys via HKDF on the fly (no
-    ``project_key.enc`` is persisted in the happy path), so this check is
-    a no-op when none are present on disk. The check still has value when
-    a future operator workflow opts to persist them, or when a test
-    injects a synthetic corrupt file — operators are surfaced the
-    affected project ids so they can scope investigation.
-
-    Resolution: prefer ``config.memory_root.parent`` when a config is
-    supplied (parity with ``_load_ecs_marker_and_resolve_key`` in
-    ``memory/store.py``), else fall back to :func:`home`. The default
-    ``config=None`` keeps the no-arg call from the existing test suite
-    working unchanged.
-    """
-    home_root: Path | None = None
-    if config is not None:
-        memory_root = getattr(config, 'memory_root', None)
-        if memory_root is not None:
-            home_root = Path(memory_root).parent
-    if home_root is None:
-        home_root = home()
-    projects_dir = home_root / 'projects'
-    if not projects_dir.exists():
-        return DoctorFinding('project-key-decrypt-fail', 'OK', 'no projects directory yet')
-    failing: list[str] = []
-    affected_ids: list[str] = []
-    found = 0
-    for project_dir in sorted(projects_dir.iterdir()):
-        if not project_dir.is_dir():
-            continue
-        key_path = project_dir / 'project_key.enc'
-        if not key_path.exists():
-            continue
-        found += 1
-        try:
-            blob = key_path.read_bytes()
-        except OSError as exc:
-            failing.append(f'{project_dir.name} (read error: {exc})')
-            affected_ids.append(project_dir.name)
-            continue
-        if not blob or len(blob) < 32:
-            failing.append(project_dir.name)
-            affected_ids.append(project_dir.name)
-            continue
-        # Header-shape probe: a valid Fernet envelope always starts with
-        # version byte 0x80 (per cryptography.fernet token format). The
-        # actual master key is not available in the doctor context, so a
-        # real decrypt is unavailable; a well-formed-header probe is
-        # the operator-safe heuristic for "obviously-corrupt random bytes
-        # were dropped here". A future doctor pass that has the master
-        # key in RSS can escalate this to a real decrypt attempt.
-        if not blob.startswith(b'\x80'):
-            failing.append(project_dir.name)
-            affected_ids.append(project_dir.name)
-    if failing:
-        # FAIL: a corrupt project key blocks that project's store outright.
-        return DoctorFinding(
-            'project-key-decrypt-fail', 'FAIL',
-            f'{len(failing)} project_key.enc file(s) failed integrity probe: '
-            f'{", ".join(failing[:10])}. Inspect the affected projects; key '
-            f'corruption blocks per-project store access.',
-            payload=EncStoreFailure(
-                failure_mode='project_key_decrypt_fail',
-                project_id=affected_ids[0] if len(affected_ids) == 1 else None,
-                affected_projects=tuple(affected_ids),
-                detail=f'{len(failing)} project_key.enc file(s) failed integrity probe',
-            ),
-        )
-    if found == 0:
-        return DoctorFinding('project-key-decrypt-fail', 'OK', 'no persisted project_key.enc files (deterministic derivation)')
-    return DoctorFinding('project-key-decrypt-fail', 'OK', f'{found} project_key.enc file(s) probe OK')
 
 
 def _check_page_checksum_mismatch() -> DoctorFinding:
@@ -245,7 +216,7 @@ def _check_page_checksum_mismatch() -> DoctorFinding:
     if verdict.key is None:
         return DoctorFinding(
             'page-checksum-mismatch', 'SKIP',
-            'master key unavailable — see keychain-unreachable-at-startup',
+            'master key unavailable — see the keystore finding',
         )
     # If the keystore degraded to MACHINE_DERIVED or UNAVAILABLE, the
     # derived per-project key will not match the key that encrypted the
@@ -375,7 +346,7 @@ def _check_page_checksum_mismatch() -> DoctorFinding:
             f'check: {", ".join(breach[:10])}. Stop using the affected '
             'project(s) and restore a known-good backup with '
             '`daecore store restore <backup-dir>` or `daecore store import archive '
-            '<archive>`. F-encstore-sqlcipher-page-checksum-mismatch.',
+            '<archive>`.',
             payload=EncStoreFailure(
                 failure_mode='page_checksum_mismatch',
                 project_id=affected_ids[0] if len(affected_ids) == 1 else None,
@@ -403,7 +374,7 @@ def _check_page_checksum_mismatch() -> DoctorFinding:
     )
 
 
-def _check_tpm_unavailable_after_opt_in() -> DoctorFinding:
+def _tpm_unavailable_finding(snapshot: _KeystoreSnapshot) -> DoctorFinding:
     """WARN if the operator opted into TPM but the chain no longer resolves it.
 
     Detection: ``<home>/.tpm_opted_in`` marker exists AND the current
@@ -411,35 +382,18 @@ def _check_tpm_unavailable_after_opt_in() -> DoctorFinding:
     rotation, TPM clearing, and TPM-SDK regressions —
     F-encstore-tpm-unavailable-after-opt-in.
 
-    Never mint key material during a diagnostic: only probe the tier when an
-    encrypted store already exists (its key was sealed at creation, so a
-    GET-ONLY resolve reads it without minting) — on Windows, resolving the
-    chain with the default ``create=True`` would otherwise seal a fresh DPAPI
-    key on a store-less home. A store-less home has nothing to protect yet,
-    so SKIP; the sibling keystore checks gate on this same probe for the
-    same reason.
+    Never mint key material during a diagnostic: the shared snapshot always
+    calls the chain with ``create=False``. A store-less home still needs the
+    tier verdict because the same chain governs creation of its first store.
     """
-    marker = home() / '.tpm_opted_in'
-    if not marker.exists():
-        return DoctorFinding('tpm-unavailable-after-opt-in', 'OK', 'TPM not opted in')
-    presence, presence_err = _encrypted_store_presence()
-    if presence == 'error':
+    if not snapshot.tpm_opted_in:
         return DoctorFinding(
-            'tpm-unavailable-after-opt-in', 'SKIP',
-            f'store presence could not be determined ({presence_err}); '
-            'see the memory-store finding',
+            'tpm-unavailable-after-opt-in', 'SKIP', 'TPM was not opted in',
         )
-    if presence == 'absent':
-        return DoctorFinding(
-            'tpm-unavailable-after-opt-in', 'SKIP',
-            'no encrypted store yet — the keystore chain is exercised when one exists',
-        )
-    try:
-        from daecore.security import sqlcipher_keystore as _keystore
-        verdict = _keystore.resolve_key(
-            config=None, encryption_required=False, create=False,
-        )
-    except Exception as exc:  # noqa: BLE001
+    if skipped := _presence_skip('tpm-unavailable-after-opt-in', snapshot):
+        return skipped
+    if snapshot.resolve_error is not None:
+        exc = snapshot.resolve_error
         return DoctorFinding(
             'tpm-unavailable-after-opt-in', 'WARN',
             f'TPM opt-in marker present but keystore probe raised '
@@ -450,7 +404,7 @@ def _check_tpm_unavailable_after_opt_in() -> DoctorFinding:
                 detail=f'keystore probe raised {type(exc).__name__}: {exc}',
             ),
         )
-    if verdict.backend is _keystore.KeystoreBackend.TPM:
+    if snapshot.backend == 'tpm':
         return DoctorFinding(
             'tpm-unavailable-after-opt-in', 'OK',
             'TPM backend still resolving',
@@ -458,16 +412,16 @@ def _check_tpm_unavailable_after_opt_in() -> DoctorFinding:
     return DoctorFinding(
         'tpm-unavailable-after-opt-in', 'WARN',
         f'TPM opt-in marker present but current backend is '
-        f'{verdict.backend.value}. Hardware change or TPM clear likely. '
+        f'{snapshot.backend}. Hardware change or TPM clear likely. '
         f'Recover via the key-escrow recovery flow.',
         payload=EncStoreFailure(
             failure_mode='tpm_unavailable_after_opt_in',
-            detail=f'current backend tier: {verdict.backend.value}',
+            detail=f'current backend tier: {snapshot.backend}',
         ),
     )
 
 
-def _check_machine_derived_tier_refused(config=None) -> DoctorFinding:
+def _machine_derived_tier_finding(snapshot: _KeystoreSnapshot) -> DoctorFinding:
     """ERROR when only machine-derived is available without an override.
 
     A MACHINE_DERIVED verdict while ``DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK`` is
@@ -478,24 +432,27 @@ def _check_machine_derived_tier_refused(config=None) -> DoctorFinding:
     ``config`` threads through to the presence probe so a store routed via
     ``config.memory_root`` is not read as absent.
     """
-    import os as _os
-    env_truthy = {'1', 'true', 'yes', 'on'}
-    allow_weak = _os.environ.get(
-        'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', '',
-    ).strip().lower() in env_truthy
-    if allow_weak:
+    if snapshot.allow_weak:
         return DoctorFinding(
             'machine-derived-tier-refused', 'OK',
             'machine-derived tier explicitly allowed via _ALLOW_WEAK override',
         )
-    # Never mint key material during a diagnostic. The non-required probe
-    # reveals which tier would be selected without creating a key.
-    try:
-        from daecore.security import sqlcipher_keystore as _keystore
-        verdict = _keystore.resolve_key(
-            config=None, encryption_required=False, create=False,
+    if snapshot.backend == 'machine_derived':
+        return DoctorFinding(
+            'machine-derived-tier-refused', 'FAIL',
+            'only the machine-derived fallback key is available. Daemon '
+            'refuses to start the content plane. '
+            'Install/configure a TPM or OS keychain backend, or set '
+            'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1 for local dev only.',
+            payload=EncStoreFailure(
+                failure_mode='machine_derived_tier_refused',
+                detail='current backend tier: MACHINE_DERIVED',
+            ),
         )
-    except Exception as exc:  # noqa: BLE001
+    if skipped := _presence_skip('machine-derived-tier-refused', snapshot):
+        return skipped
+    if snapshot.resolve_error is not None:
+        exc = snapshot.resolve_error
         return DoctorFinding(
             'machine-derived-tier-refused', 'WARN',
             f'keystore probe raised {type(exc).__name__}: {exc}',
@@ -504,22 +461,9 @@ def _check_machine_derived_tier_refused(config=None) -> DoctorFinding:
                 detail=f'keystore probe raised {type(exc).__name__}: {exc}',
             ),
         )
-    if verdict.backend is _keystore.KeystoreBackend.MACHINE_DERIVED:
-        return DoctorFinding(
-            'machine-derived-tier-refused', 'FAIL',
-            'only the machine-derived fallback key is available. Daemon '
-            'refuses to start the content plane. '
-            'Install/configure a TPM or OS keychain backend, or set '
-            'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1 for local dev only. '
-            'F-encstore-machine-derived-tier-refused.',
-            payload=EncStoreFailure(
-                failure_mode='machine_derived_tier_refused',
-                detail='current backend tier: MACHINE_DERIVED',
-            ),
-        )
     return DoctorFinding(
         'machine-derived-tier-refused', 'OK',
-        f'strong keystore backend resolving ({verdict.backend.value})',
+        f'strong keystore backend resolving ({snapshot.backend})',
     )
 
 
@@ -817,3 +761,57 @@ def _check_plaintext_at_rest(config=None) -> DoctorFinding:
         'plaintext-at-rest', 'OK',
         'no plaintext memory-content or derived-index artifacts were found',
     )
+
+def _check_keystore(config) -> DoctorFinding:
+    """One verdict for key material: backend reachability, TPM opt-in, tier.
+
+    Three probes share the same ``resolve_key`` surface and previously
+    rendered three rows. The worst arm wins; the merged row re-uses the
+    worst arm's message AND its structured payload, because
+    ``_serialize_finding`` publishes that payload into ``doctor --json`` —
+    dropping it would silently strip ``failure_mode`` from the machine
+    surface while the human row still read correctly.
+    """
+    snapshot = _capture_keystore_snapshot(config)
+    keychain = _keychain_unreachable_finding(snapshot)
+    tpm = _tpm_unavailable_finding(snapshot)
+    tier = _machine_derived_tier_finding(snapshot)
+    arms = (keychain, tier, tpm)
+    from daecore.doctor.checks._common import doctor_status_rank
+
+    worst = max(arms, key=lambda f: doctor_status_rank(f.status))
+    if worst.status in ('FAIL', 'ACTIVATION', 'WARN'):
+        secondary = [
+            finding.message
+            for finding in arms
+            if finding is not worst
+            and finding.status in ('FAIL', 'ACTIVATION', 'WARN')
+        ]
+        payload = worst.payload
+        if isinstance(payload, EncStoreFailure):
+            related = tuple(
+                finding.payload
+                for finding in arms
+                if finding is not worst
+                and isinstance(finding.payload, EncStoreFailure)
+            )
+            if related:
+                payload = replace(payload, related_failures=related)
+        return DoctorFinding(
+            'keystore', worst.status, worst.message,
+            payload=payload,
+            detail='; '.join(dict.fromkeys(secondary)) or worst.detail,
+        )
+    if worst.status == 'OK':
+        healthy = next(f for f in arms if f.status == 'OK')
+        # A SKIP arm could not read its evidence, so the OK is narrower than it
+        # looks. Separately, that SKIP was a visible row naming what it could
+        # not reach; folding it into a bare OK turned "two of three probes
+        # answered" into a confident all-clear. Carried as a caveat, the same
+        # way the index-generation row carries its unverifiable arms.
+        caveats = [f.message for f in arms if f.status == 'SKIP']
+        message = healthy.message
+        if caveats:
+            message += ' (' + '; '.join(caveats) + ')'
+        return DoctorFinding('keystore', 'OK', message)
+    return DoctorFinding('keystore', 'SKIP', keychain.message)

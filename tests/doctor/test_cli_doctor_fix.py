@@ -49,24 +49,6 @@ class DoctorFixOrchestratorTests:
         captured = capsys.readouterr()
         assert 'all fixable findings resolved' in captured.out
 
-    def test_warn_with_auto_tier_fix_succeeds_in_dry_run(self, capsys, tmp_path):
-        checks = [
-            DoctorFinding('setup-split-scope', 'WARN', 'stale ref in stop-chain.js'),
-        ]
-        rc = _doctor_run_fix(
-            checks=checks,
-            memory_stats={},
-            config=None,
-            targets=[WorkspaceTarget(root=tmp_path)],
-            yes=False,
-            dry_run=True,
-        )
-        assert rc == 0
-        out = capsys.readouterr().out
-        assert 'setup-split-scope' in out
-        assert '(auto) would fix' in out
-        assert '(auto) fixed' not in out
-        assert 'dry-run' in out
 
     def test_warn_with_prompt_tier_dry_run_needs_no_yes(self, capsys, tmp_path):
         checks = [
@@ -264,7 +246,7 @@ class DoctorFixOrchestratorTests:
 
     def test_warn_with_unfixable_tier_marks_unresolved(self, capsys, tmp_path):
         checks = [
-            DoctorFinding('live-reindex', 'WARN', 'watchdog not installed'),
+            DoctorFinding('live-reindex-watcher', 'WARN', 'watchdog not installed'),
         ]
         rc = _doctor_run_fix(
             checks=checks,
@@ -280,14 +262,16 @@ class DoctorFixOrchestratorTests:
         # one section line with the count, one line per finding naming the
         # converging action without the repeated "--fix cannot resolve" prose.
         assert '1 manual action(s)' in out
-        assert 'live-reindex' in out
+        assert 'live-reindex-watcher' in out
         assert '--fix cannot resolve automatically' not in out
 
     def test_mixed_auto_and_prompt_dry_run_reports_plan_without_approval(
         self, capsys, tmp_path,
     ):
         checks = [
-            DoctorFinding('setup-split-scope', 'WARN', 'stale'),
+            DoctorFinding(
+                'host-templates', 'WARN', 'stale', payload={'arms': ['split-scope']},
+            ),
             DoctorFinding('reranker', 'WARN', 'HF cache miss'),
         ]
         rc = _doctor_run_fix(

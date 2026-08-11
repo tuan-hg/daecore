@@ -1,11 +1,10 @@
-"""Tests for the three MCP-wiring doctor remediations.
+"""Tests for the daemon MCP-wiring doctor remediation.
 
 Covers:
-  - daemon-pidfile: skipped when no daemon, skipped when pidfile reappears,
-    prompt-required when PID discovery fails, dry-run returns fixed without
-    writing, writes pidfile with observed PID and _recovered=True flag.
-  - mcp-json-paths: returns prompt-required with setup --refresh-templates hint.
-  - mcp-json-template-hash: returns prompt-required with setup hint.
+  - daemon-pidfile arm: skipped when no daemon, skipped when pidfile
+    reappears, prompt-required when PID discovery fails, dry-run returns
+    fixed without writing, writes pidfile with observed PID and
+    _recovered=True flag.
 """
 from __future__ import annotations
 
@@ -25,8 +24,6 @@ if str(SRC) not in sys.path:
 from daecore.doctor.remediation import (  # noqa: E402
     RemediationContext,
     _remediate_daemon_pidfile,
-    _remediate_mcp_json_paths,
-    _remediate_mcp_json_template_hash,
 )
 
 # ---------------------------------------------------------------------------
@@ -153,46 +150,11 @@ class RemediateDaemonPidfileTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# _remediate_mcp_json_paths
-# ---------------------------------------------------------------------------
-
-class RemediateMcpJsonPathsTests(unittest.TestCase):
-    """Tests for ``_remediate_mcp_json_paths``."""
-
-    def test_returns_prompt_required_with_setup_refresh_templates_hint(self):
-        outcome = _remediate_mcp_json_paths(_ctx(Path('/tmp')))
-        self.assertEqual(outcome.status, 'prompt-required')
-        self.assertIn('daecore setup --refresh-templates', outcome.detail)
-        self.assertIn('.mcp.json', outcome.detail)
-
-    def test_also_mentions_setup_check(self):
-        outcome = _remediate_mcp_json_paths(_ctx(Path('/tmp')))
-        self.assertIn('daecore setup --check', outcome.detail)
-
-
-# ---------------------------------------------------------------------------
-# _remediate_mcp_json_template_hash
-# ---------------------------------------------------------------------------
-
-class RemediateMcpJsonTemplateHashTests(unittest.TestCase):
-    """Tests for ``_remediate_mcp_json_template_hash``."""
-
-    def test_returns_prompt_required_with_setup_hint(self):
-        outcome = _remediate_mcp_json_template_hash(_ctx(Path('/tmp')))
-        self.assertEqual(outcome.status, 'prompt-required')
-        self.assertIn('daecore setup --refresh-templates', outcome.detail)
-
-    def test_mentions_force_flag_for_hand_edits(self):
-        outcome = _remediate_mcp_json_template_hash(_ctx(Path('/tmp')))
-        self.assertIn('--force', outcome.detail)
-
-
-# ---------------------------------------------------------------------------
 # Registry integration — dispatch routes correctly
 # ---------------------------------------------------------------------------
 
 class RegistryIntegrationTests(unittest.TestCase):
-    """Confirm the three checks are reachable via dispatch()."""
+    """Confirm the daemon + host-templates entries are reachable via dispatch()."""
 
     def test_daemon_pidfile_auto_tier_runs_without_yes(self):
         from daecore.doctor.remediation import dispatch
@@ -201,32 +163,17 @@ class RegistryIntegrationTests(unittest.TestCase):
             # No daemon bound → skipped (valid outcome from the fn)
             with mock.patch('socket.create_connection', side_effect=OSError('refused')), \
                  mock.patch.dict(os.environ, {'DAECORE_DAEMON_PORT': '7424'}):
-                outcome = dispatch('daemon-pidfile', 'WARN',
+                outcome = dispatch('daemon', 'WARN',
                                    ctx=RemediationContext(project_root=td_path))
         # Skipped is a valid outcome when daemon vanished between check and fix
         self.assertIn(outcome.status, ('skipped', 'fixed', 'error', 'prompt-required'))
 
-    def test_mcp_json_paths_prompt_tier_requires_yes(self):
+    def test_host_templates_prompt_tier_requires_yes(self):
         from daecore.doctor.remediation import dispatch
         ctx = RemediationContext(project_root=Path('/tmp'), yes=False)
-        outcome = dispatch('mcp-json-paths', 'FAIL', ctx=ctx)
+        outcome = dispatch('host-templates', 'FAIL', ctx=ctx)
         self.assertEqual(outcome.status, 'prompt-required')
         # Without --yes the PROMPT tier short-circuits at the dispatcher
-        self.assertIn('--yes', outcome.detail)
-
-    def test_mcp_json_paths_prompt_tier_runs_with_yes(self):
-        from daecore.doctor.remediation import dispatch
-        ctx = RemediationContext(project_root=Path('/tmp'), yes=True)
-        outcome = dispatch('mcp-json-paths', 'FAIL', ctx=ctx)
-        # fn returns prompt-required (user must run setup --refresh-templates)
-        self.assertEqual(outcome.status, 'prompt-required')
-        self.assertIn('daecore setup --refresh-templates', outcome.detail)
-
-    def test_mcp_json_template_hash_prompt_tier_requires_yes(self):
-        from daecore.doctor.remediation import dispatch
-        ctx = RemediationContext(project_root=Path('/tmp'), yes=False)
-        outcome = dispatch('mcp-json-template-hash', 'WARN', ctx=ctx)
-        self.assertEqual(outcome.status, 'prompt-required')
         self.assertIn('--yes', outcome.detail)
 
 

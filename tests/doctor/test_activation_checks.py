@@ -2,7 +2,7 @@
 
   - ``_check_salience_relay``       — configured-but-unwired UserPromptSubmit relay
   - ``_check_reconciler_readback``  — reads reconciler_state.json, maps BREACH/DRIFT
-  - ``_check_mcp_json_template_hash`` — host configured, no .mcp.json is a
+  - ``_mcp_json_template_hash_finding`` — host configured, no .mcp.json is a
     healthy user-scope-wired state, NOT an activation gap (regression
     coverage for the retired false-positive)
 """
@@ -21,9 +21,11 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.doctor.checks import (  # noqa: E402
-    _check_mcp_json_template_hash,
     _check_reconciler_readback,
     _check_salience_relay,
+)
+from daecore.doctor.checks.mcp_surface import (  # noqa: E402
+    _mcp_json_template_hash_finding,
 )
 
 
@@ -434,23 +436,19 @@ class TestReconcilerReadback:
 
 
 class TestMcpWiringActivation:
-    def test_ok_when_host_configured_but_no_mcp_json(self, tmp_path):
+    def test_nothing_when_host_configured_but_no_mcp_json(self, tmp_path):
         # A .claude/ host with no project .mcp.json is the NORMAL
         # user-scope-wired state (daecore setup wires the Claude MCP server
         # at USER scope by default; a project .mcp.json only exists under
         # --scope project), not an activation gap. This was previously a
-        # false-positive ACTIVATION finding.
+        # false-positive ACTIVATION finding; as a host-templates arm it now
+        # contributes nothing at all.
         (tmp_path / '.claude').mkdir()
-        finding = _check_mcp_json_template_hash(tmp_path)
-        assert finding.name == 'mcp-json-template-hash'
-        assert finding.status == 'OK'
-        assert 'user scope' in finding.message
+        assert _mcp_json_template_hash_finding(tmp_path) is None
 
-    def test_ok_when_no_host_and_no_mcp_json(self, tmp_path):
-        # Bare directory, no .claude host -> nothing to activate -> OK.
-        finding = _check_mcp_json_template_hash(tmp_path)
-        assert finding.status == 'OK'
-        assert 'no .mcp.json' in finding.message
+    def test_nothing_when_no_host_and_no_mcp_json(self, tmp_path):
+        # Bare directory, no .claude host -> nothing to activate -> silent.
+        assert _mcp_json_template_hash_finding(tmp_path) is None
 
 
 @pytest.fixture(autouse=True)

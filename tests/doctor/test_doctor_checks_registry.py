@@ -29,7 +29,7 @@ from daecore.doctor import checks  # noqa: E402
 
 
 def _check_function_names() -> set[str]:
-    """Return the set of all ``_check_*`` functions defined in ``checks``.
+    """Return all check functions defined by the domain modules.
 
     The ``memory-store`` slot in the registry uses
     ``_check_memory_store_from_stats`` directly because the orchestrator
@@ -38,17 +38,19 @@ def _check_function_names() -> set[str]:
     registered, so this helper excludes both ``_from_stats`` AND the
     plain ``_check_memory_store`` wrapper.
     """
+    import importlib
+    import pkgutil
+
     out: set[str] = set()
-    for name, obj in inspect.getmembers(checks, inspect.isfunction):
-        if obj.__module__ != checks.__name__:
-            continue
-        if not name.startswith('_check_'):
-            continue
-        if name.endswith('_from_stats'):
-            continue
-        if name == '_check_memory_store':
-            continue
-        out.add(name)
+    prefix = checks.__name__ + '.'
+    for module_info in pkgutil.iter_modules(checks.__path__):
+        module = importlib.import_module(prefix + module_info.name)
+        for name, obj in inspect.getmembers(module, inspect.isfunction):
+            if obj.__module__ != module.__name__ or not name.startswith('_check_'):
+                continue
+            if name.endswith('_from_stats') or name == '_check_memory_store':
+                continue
+            out.add(name)
     return out
 
 
@@ -72,42 +74,8 @@ def test_registry_names_are_unique():
         f'duplicate registry names: {[n for n in names if names.count(n) > 1]}'
     )
     assert 'setup-ledger-writer' not in names
-    assert 'setup-context-binding' in names
-
-
-def test_every_submodule_check_is_reexported_and_stamped():
-    """A ``_check_*`` moved into a submodule must be re-exported AND stamped.
-
-    The facade stamps re-exported check functions to its own ``__name__``;
-    the registry pins above only see functions carrying that stamp. A check
-    left off the facade's hand-maintained stamp tuple is therefore invisible
-    to them — re-exported or not — and an unregistered check would ship
-    silently. This sweep walks the real submodules and requires both halves
-    for every check function defined in the package family.
-    """
-    import importlib
-    import pkgutil
-
-    package_prefix = checks.__name__ + '.'
-    for mod_info in pkgutil.iter_modules(checks.__path__):
-        sub = importlib.import_module(package_prefix + mod_info.name)
-        for name, obj in inspect.getmembers(sub, inspect.isfunction):
-            if not name.startswith('_check_'):
-                continue
-            # Skip functions imported into the submodule from outside the
-            # checks package (their __module__ is neither the facade nor a
-            # checks submodule).
-            if obj.__module__ != checks.__name__ and not obj.__module__.startswith(
-                package_prefix
-            ):
-                continue
-            assert getattr(checks, name, None) is obj, (
-                f'{mod_info.name}.{name} is not re-exported by the facade'
-            )
-            assert obj.__module__ == checks.__name__, (
-                f'{mod_info.name}.{name} is missing from the facade '
-                f'__module__ stamp tuple'
-            )
+    assert 'host-templates' in names
+    assert 'host-runtime' in names
 
 
 def test_find_check_resolves_every_registered_name():
@@ -127,14 +95,14 @@ def test_registry_order_is_stable():
     Bootstrap checks (``python``, ``runtime-install``, ``sqlite-vec``)
     must come first so a fundamentally broken install fails fast;
     observability checks
-    (``read-audit-rate``) come last so a healthy install still surfaces
+    (``mcp-traffic``) come last so a healthy install still surfaces
     log anomalies after the structural checks pass.
     """
     names = [n for n, _, _ in checks.CHECK_REGISTRY]
     assert names[0] == 'python'
     assert names[1] == 'runtime-install'
     assert names[2] == 'sqlite-vec'
-    assert names[-1] == 'read-audit-rate'
+    assert names[-1] == 'mcp-traffic'
 
 
 def test_every_arg_kind_is_recognised():
@@ -146,6 +114,7 @@ def test_every_arg_kind_is_recognised():
     valid = {
         checks.ARG_NONE, checks.ARG_CONFIG, checks.ARG_PROJECT_ROOT,
         checks.ARG_MEMORY_STATS, checks.ARG_CONFIG_PROJECT_ROOT,
+        checks.ARG_TARGETS,
     }
     for name, _fn, arg_kind in checks.CHECK_REGISTRY:
         assert arg_kind in valid, (

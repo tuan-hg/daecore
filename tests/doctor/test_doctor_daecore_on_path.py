@@ -15,13 +15,8 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.doctor import checks as checks_mod  # noqa: E402
-from daecore.doctor.checks import _check_daecore_on_path  # noqa: E402
+from daecore.doctor.checks import setup_drift as checks_mod  # noqa: E402
+from daecore.doctor.checks.setup_drift import _check_daecore_on_path  # noqa: E402
 
 
 @pytest.fixture
@@ -77,8 +72,11 @@ class DaecoreOnPathTests:
         finding = _check_daecore_on_path()
         assert finding.status == 'WARN'
         assert 'fresh shell' in finding.message
-        assert 'SetEnvironmentVariable' in finding.message
         assert str(fake_shim.parent) in finding.message
+        # The registry command rides in verbose/JSON detail.
+        assert 'SetEnvironmentVariable' not in finding.message
+        assert 'SetEnvironmentVariable' in finding.detail
+        assert str(fake_shim.parent) in finding.detail
 
     def test_unreadable_registry_does_not_block_ok(self, monkeypatch, tmp_path):
         # POSIX (or an unreadable registry) returns None — the persistence
@@ -111,8 +109,8 @@ class DaecoreOnPathTests:
         assert str(shim) in finding.message
         assert 'not on PATH' in finding.message
         if sys.platform == 'win32':
-            assert 'SetEnvironmentVariable' in finding.message
-            assert str(shim.parent) in finding.message
+            assert 'SetEnvironmentVariable' not in finding.message
+            assert 'SetEnvironmentVariable' in finding.detail and str(shim.parent) in finding.detail
         else:
             assert 'pipx ensurepath' in finding.message or 'shell PATH' in finding.message
 

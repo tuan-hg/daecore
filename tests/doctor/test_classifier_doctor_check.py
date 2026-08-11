@@ -1,20 +1,14 @@
 """Doctor coverage for the classifier check + the reranker no-false-warn fix."""
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from types import SimpleNamespace
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
 
 from daecore.doctor import checks  # noqa: E402
 from daecore.doctor.checks import (  # noqa: E402
     _check_classifier_cache,
     _check_reranker_cache,
 )
+from daecore.inference import accelerator  # noqa: E402
 from daecore.inference import comprehension_classifier as cc  # noqa: E402
 
 
@@ -82,7 +76,7 @@ class RerankerNoFalseWarnTests:
     @staticmethod
     def _providers(monkeypatch, *providers):
         monkeypatch.setattr(
-            checks,
+            accelerator,
             'detect_accelerator_status',
             lambda: SimpleNamespace(providers=tuple(providers)),
         )
@@ -148,7 +142,7 @@ class RerankerNoFalseWarnTests:
         def _boom():
             raise RuntimeError('probe unavailable')
 
-        monkeypatch.setattr(checks, 'detect_accelerator_status', _boom)
+        monkeypatch.setattr(accelerator, 'detect_accelerator_status', _boom)
 
         cfg = SimpleNamespace(reranker_model=name)
         finding = _check_reranker_cache(cfg)

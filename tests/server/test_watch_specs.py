@@ -7,7 +7,6 @@ use proportional to workspaces rather than sources.
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 

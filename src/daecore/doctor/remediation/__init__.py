@@ -19,10 +19,7 @@ unsentinel'd file at a Daecore-owned path is never touched.
 """
 from __future__ import annotations
 
-# Kept as package attributes: tests patch the GPU pip flow through the
-# package (`remediation.subprocess.run`, `remediation.os.name`).
-import os  # noqa: F401
-import subprocess  # noqa: F401
+import dataclasses
 from dataclasses import dataclass
 from typing import Any
 
@@ -46,15 +43,12 @@ from daecore.doctor.remediation.daemon_health import (  # noqa: F401
     _DaemonPidfilePlan,
     _find_pid_owning_port,
     _pid_exists,
+    _remediate_daemon,
     _remediate_daemon_health_stale_fp,
     _remediate_daemon_pidfile,
     _resolve_daemon_health_plan,
     _resolve_daemon_pidfile_plan,
     _terminate_pid,
-)
-from daecore.doctor.remediation.mcp_wiring import (  # noqa: F401
-    _remediate_mcp_json_paths,
-    _remediate_mcp_json_template_hash,
 )
 from daecore.doctor.remediation.models import (  # noqa: F401
     _remediate_warm_classifier,
@@ -66,6 +60,7 @@ from daecore.doctor.remediation.runtime import (  # noqa: F401
 )
 from daecore.doctor.remediation.setup_drift import (  # noqa: F401
     _next_orphan_backup_path,
+    _remediate_host_templates,
     _remediate_setup_drift,
     _remediate_setup_sentinel_orphans,
 )
@@ -76,7 +71,6 @@ from daecore.doctor.remediation.setup_drift import (  # noqa: F401
 from daecore.inference.accelerator import (  # noqa: F401
     choose_runtime_install,
     detect_accelerator_status,
-    format_runtime_install_hint,
 )
 
 # Registry — check name → entry.
@@ -137,12 +131,13 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
             'review fs_virtualization_acknowledged if install was forced.'
         ),
     ),
-    'daemon-health': RemediationEntry(
+    'daemon': RemediationEntry(
         tier=SafetyTier.AUTO,
-        fn=_remediate_daemon_health_stale_fp,
+        fn=_remediate_daemon,
         description=(
-            'Auto-clear stale daemon fingerprint via a host-align marker check; '
-            'when no marker is present, run `daecore runtime hosts --apply` first.'
+            'Recover daemon.pid from the bound port\'s observed PID, and '
+            'replace a live daemon serving a stale runtime fingerprint; each '
+            'repair runs only when its own condition is present at fix time.'
         ),
     ),
     'live-reindex-watcher': RemediationEntry(
@@ -150,18 +145,12 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_unfixable,
         description=(
             'Run `daecore restart` — the watcher does not self-restart and '
-            'only re-enters its boot path on a daemon start. If doctor still '
-            'reports it after a restart, check the `live-reindex` finding for '
-            'a missing `watchdog` dependency and repair the runtime with '
-            '`daecore update --full`. Restarting the daemon from `--fix` is '
-            'not safe to automate: it interrupts in-flight recalls and any '
-            'background rebuild.'
+            'only re-enters its boot path on a daemon start. When the finding '
+            'names a missing `watchdog` dependency instead, repair the '
+            'runtime with `daecore update` first. Restarting the '
+            'daemon from `--fix` is not safe to automate: it interrupts '
+            'in-flight recalls and any background rebuild.'
         ),
-    ),
-    'codex-cli-config-home': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Set CODEX_HOME for the process that launches Codex, or run daecore setup for Codex.',
     ),
     # Config/model/index checks — keep doctor --fix read-only until a
     # dedicated refresh/install remediation contract is designed.
@@ -170,36 +159,43 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_unfixable,
         description='Create or correct a `daecore.toml` source override (optional), or run `daecore refresh` to (re)index via convention discovery.',
     ),
-    'env-shadow': RemediationEntry(
+    'environment': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Unset or correct the DAECORE_* environment variables shadowing daecore.toml.',
+        description='Unset or rename unknown DAECORE_* environment variables, and unset or correct any that shadow daecore.toml model settings.',
     ),
     'embedder': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description='Run daecore runtime warm or daecore setup to install the configured embedder bundle.',
     ),
-    'setup-split-scope': RemediationEntry(
-        tier=SafetyTier.AUTO,
-        fn=_remediate_setup_drift,
-        description='Re-run setup to scrub stale dispatcher references.',
+    # Host wiring, consolidated. `host-templates` composes drift arms with
+    # different repair safety, so its registered tier is the WORST arm
+    # (PROMPT); `resolve_remediation` downgrades a row to AUTO when the
+    # finding's payload proves only sentinel-scoped arms are present.
+    'host-templates': RemediationEntry(
+        tier=SafetyTier.PROMPT,
+        fn=_remediate_host_templates,
+        description=(
+            'Re-render the owned host templates for the drifted root — backs '
+            'up orphan hook files first when sentinel issues are present. '
+            'CUSTOMIZED files stay operator-owned and are left untouched; if '
+            'drift persists there, run `daecore setup --refresh-templates`.'
+        ),
     ),
-    'setup-sentinel-orphans': RemediationEntry(
-        tier=SafetyTier.AUTO,
-        fn=_remediate_setup_sentinel_orphans,
-        description='Back up orphan hook files, then re-run setup.',
-    ),
-    'setup-context-binding': RemediationEntry(
+    'host-runtime': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description=(
-            'Run `daecore setup --refresh-templates`, then start a fresh '
-            'session in each installed host so the SessionStart bridge can '
-            'record a validated receipt and handoff acknowledgement.'
+            'Run `daecore status`, and once the daemon reports healthy start '
+            'a fresh session in the degraded host — receipts supersede only '
+            'from new sessions, and degradation describes the daemon/corpus '
+            'at bind time. For Codex, set CODEX_HOME in the environment that '
+            'launches it (or run `daecore setup --host codex`); only a stale '
+            'hook itself needs `daecore setup --refresh-templates`.'
         ),
     ),
-    'setup-schema-version': RemediationEntry(
+    'store-schema': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description=(
@@ -240,13 +236,15 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_unfixable,
         description='Run daecore refresh to build or repair the SQLite index.',
     ),
-    'generation-pointer': RemediationEntry(
+    'index-generation': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Run `daecore refresh` to rebuild the index and reinstall the '
-                    'generation pointer. --fix never writes a pointer directly: only '
-                    'a verified build may publish one, and an unverified pointer is '
-                    'exactly the state that fails closed.',
+        description='Run `daecore refresh` to rebuild the index — a verified build '
+                    'reinstalls the generation pointer, replaces a generation that '
+                    'failed integrity verification, and detects and completes an '
+                    'interrupted publication. --fix never writes a pointer or '
+                    'reconciles publication state directly: an unverified pointer '
+                    'is exactly the state that fails closed.',
     ),
     'generation-artifacts': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -255,20 +253,6 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     'reclaimed by the next prune; run `daecore refresh` to trigger one. '
                     'Inspect quarantined build candidates before removing them — they '
                     'are retained as evidence of a rejected build.',
-    ),
-    'generation-integrity': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Run `daecore refresh` to rebuild the index; the build publishes a '
-                    'new generation only after the artifact itself verifies, so the '
-                    'failing generation is replaced rather than repaired in place.',
-    ),
-    'generation-publication': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Run `daecore refresh` to detect the interrupted publication and '
-                    'complete it; doctor never reconciles publication state as part '
-                    'of --fix.',
     ),
     'schema': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -340,46 +324,18 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     'the baseline resets automatically when the embedder/classifier '
                     'stack changes.',
     ),
-    'residency-decision': RemediationEntry(
+    'build-residency': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Advisory only. If the served index recorded mid-build memory '
+        description='Advisory only. Run `daecore refresh` to perform a deferred '
+                    'rebuild; if the served index recorded mid-build memory '
                     'pressure or an offline-required mode, inspect the build host '
-                    'headroom and re-run `daecore refresh`; a healthy recorded mode '
-                    'needs no action.',
-    ),
-    'residency-skip': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Run `daecore refresh` to perform the deferred index rebuild; '
-                    'it enters the exclusive offline maintenance path automatically '
-                    'when the host cannot build it live.',
-    ),
-    'sample-query': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Run daecore refresh and inspect index/source configuration if queries stay unavailable.',
+                    'headroom first. A healthy recorded mode needs no action.',
     ),
     'memory-store': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description='Run daecore install --check-records and review generated-memory store errors.',
-    ),
-    # MCP-wiring checks — daemon pidfile recovery and .mcp.json freshness.
-    'daemon-pidfile': RemediationEntry(
-        tier=SafetyTier.AUTO,
-        fn=_remediate_daemon_pidfile,
-        description='Write daemon.pid from the bound port\'s observed PID.',
-    ),
-    'mcp-json-paths': RemediationEntry(
-        tier=SafetyTier.PROMPT,
-        fn=_remediate_mcp_json_paths,
-        description='Stale .mcp.json paths — operator runs `daecore setup --refresh-templates`.',
-    ),
-    'mcp-json-template-hash': RemediationEntry(
-        tier=SafetyTier.PROMPT,
-        fn=_remediate_mcp_json_template_hash,
-        description='Template hash drift — operator runs `daecore setup --refresh-templates`.',
     ),
     'daecore-on-path': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -404,14 +360,6 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         ),
     ),
     # Operator-owned signals — --fix surfaces them but cannot resolve.
-    'live-reindex': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description=(
-            'The active runtime is missing the base `watchdog` dependency. '
-            'Run `daecore update --full` to enable live reindex.'
-        ),
-    ),
     'event-log-errors': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
@@ -422,27 +370,10 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_unfixable,
         description='Flagged records need operator review before quarantine clearance.',
     ),
-    'env-vars': RemediationEntry(
+    'mcp-traffic': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Unset or rename unknown DAECORE_* environment variables.',
-    ),
-    'mcp-rate-limit': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Inspect mcp_events.jsonl, stop runaway retry loops, or tune DAECORE_MCP_RATE_LIMIT_PER_MIN.',
-    ),
-    'setup-template-drift': RemediationEntry(
-        tier=SafetyTier.PROMPT,
-        fn=_remediate_setup_drift,
-        description='Re-render the owned host templates to clear stale setup files. '
-                    'CUSTOMIZED files stay operator-owned and are left untouched — if '
-                    'drift persists there, run `daecore setup --refresh-templates`.',
-    ),
-    'read-audit-rate': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Inspect the agent loop that is producing the read-audit rate anomaly.',
+        description='Inspect mcp_events.jsonl and stop runaway agent retry/recall loops; for limiter pressure, tune DAECORE_MCP_RATE_LIMIT_PER_MIN.',
     ),
     'salience-fire-unverified': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -471,12 +402,12 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description=(
-            'Inspect the reported index/key condition, then restart the daemon '
-            'to resume canonical projection-outbox draining. An obligation at '
-            'the retry cap points at its own record: inspect last_error, then '
-            'supersede or forget the record whose content cannot project — a '
-            'restart does not clear a content-specific failure. --fix cannot '
-            'safely discard or replay durable obligations.'
+            'Inspect the reported index/key condition. For uncapped work, '
+            'restart the daemon to ensure projection draining is running. An '
+            'obligation at the durable retry cap is not reset by restart: '
+            'inspect last_error, repair the cause, then supersede or forget the '
+            'affected record to create a fresh obligation. --fix cannot safely '
+            'discard or replay durable obligations.'
         ),
     ),
     'reconciler-readback': RemediationEntry(
@@ -497,30 +428,15 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     # F-encstore-* doctor signals. All UNFIXABLE because the failures
     # require operator intervention against keystore / TPM / store
     # integrity surfaces; --fix has no safe automated path.
-    'keychain-unreachable-at-startup': RemediationEntry(
+    'keystore': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Run `daecore doctor` for keystore backend diagnosis; install or repair the OS keychain / TPM backend, then restart the daemon.',
-    ),
-    'project-key-decrypt-fail': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Inspect each affected project_key.enc; restore from `daecore store backup` or re-derive via `daecore master rotate-key` when the rotate verb ships.',
+        description='Install or repair the OS keychain / TPM backend, then restart the daemon. When only the machine-derived tier is available, `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1` accepts the weak tier for local development only; a TPM-bound key lost to a hardware change needs the escrow recovery flow.',
     ),
     'page-checksum-mismatch': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description='BREACH signal — stop writes to the affected project; restore a known-good backup with `daecore store restore <backup-dir>` or `daecore store import archive <archive>`; review the host for media failure before re-enabling.',
-    ),
-    'tpm-unavailable-after-opt-in': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Run the escrow recovery flow; the TPM-bound master key cannot be recovered after a hardware change without escrow.',
-    ),
-    'machine-derived-tier-refused': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Install or configure a TPM or OS keychain backend so `resolve_key` returns a strong verdict, or set `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1` for local development only.',
     ),
     # Internal smoke entry — exercises the INTERACTIVE dispatch path so
     # the tier remains covered even when no real INTERACTIVE check is
@@ -551,6 +467,7 @@ def dispatch(
     status: str,
     *,
     ctx: RemediationContext,
+    payload: Any = None,
 ) -> RemediationOutcome:
     """Run the remediation for ``check_name`` honoring its safety tier.
 
@@ -564,7 +481,20 @@ def dispatch(
         return RemediationOutcome(
             status='noop', detail='check not applicable; no action',
         )
+    if status == 'INFO':
+        return RemediationOutcome(
+            status='noop', detail='informational; no repair needed',
+        )
     entry = classify(check_name)
+    # Same convention as `resolve_remediation`, honoured on this path too: a
+    # single surface that ignored a declared manual action would silently
+    # reintroduce the prompt it exists to remove.
+    manual = manual_actions_from_payload(payload)
+    if manual:
+        return RemediationOutcome(
+            status='skipped',
+            detail=f'{" ".join(manual)} Requires operator action; --fix cannot resolve automatically.',
+        )
     if entry.tier == SafetyTier.UNFIXABLE:
         return RemediationOutcome(
             status='skipped',
@@ -591,6 +521,30 @@ def dispatch(
     return entry.fn(ctx)
 
 
+def manual_actions_from_payload(payload: Any) -> tuple[str, ...]:
+    """Operator instructions a finding declared ``--fix`` cannot carry out.
+
+    THE single reading of the ``manual_actions`` payload convention. Any check
+    may set ``payload={'manual_actions': [...]}`` on a finding to say "this
+    particular state needs a human, and here are the exact words". The
+    remediation layer then refuses without prompting and prints those words
+    instead of the registry's generic description.
+
+    The convention exists because a merged row's repairability varies by which
+    arm fired: the row is registered with the tier its *repairable* arms need,
+    and a finding that knows better says so per occurrence. Nothing here is
+    specific to any one check — a standalone check can declare it just as well
+    as a composed one, and adding a new unrepairable state needs no change in
+    this module.
+    """
+    if not isinstance(payload, dict):
+        return ()
+    declared = payload.get('manual_actions') or ()
+    if isinstance(declared, str):
+        declared = (declared,)
+    return tuple(str(a).strip() for a in declared if str(a).strip())
+
+
 @dataclass(frozen=True)
 class ResolvedRemediation:
     """One finding's tier, callable, and any material selection frozen up front."""
@@ -603,6 +557,7 @@ class ResolvedRemediation:
     payload: Any = None
     planning_error: str | None = None
     execution_key: str | None = None
+    manual_actions: tuple[str, ...] = ()
 
 
 def resolve_remediation(
@@ -611,10 +566,37 @@ def resolve_remediation(
     *,
     ctx: RemediationContext,
     cache: dict[str, Any] | None = None,
+    payload: Any = None,
 ) -> ResolvedRemediation:
-    """Resolve one doctor action without applying it or asking for approval."""
+    """Resolve one doctor action without applying it or asking for approval.
+
+    ``payload`` is the finding's structured payload when the caller has one;
+    checks that compose arms of differing repair safety use it to carry which
+    arms are present so the tier can be resolved per row.
+    """
     entry = classify(check_name)
-    if status == 'OK' or entry.tier in {SafetyTier.UNFIXABLE, SafetyTier.INTERACTIVE}:
+    # Checked before the tier is honoured, and for every check alike: a finding
+    # that declared its own manual actions has told us this occurrence cannot
+    # be converged, whatever the registered tier says about the check in
+    # general. Refusing HERE is what removes the useless approval prompt — the
+    # operator is never asked to authorise a repair that cannot run — and the
+    # declared instruction replaces a registry description written for the
+    # repairable case.
+    manual = manual_actions_from_payload(payload)
+    if manual and status not in ('OK', 'SKIP', 'INFO'):
+        return ResolvedRemediation(
+            check_name,
+            status,
+            dataclasses.replace(entry, tier=SafetyTier.UNFIXABLE),
+            _remediate_unfixable,
+            manual_actions=manual,
+        )
+    # OK/SKIP/INFO findings are never fix-actionable, so no material selection
+    # (hardware probes, plan builds) runs for them.
+    if (
+        status in ('OK', 'SKIP', 'INFO')
+        or entry.tier in {SafetyTier.UNFIXABLE, SafetyTier.INTERACTIVE}
+    ):
         return ResolvedRemediation(check_name, status, entry, entry.fn)
     if entry.fn is None and check_name != 'gpu':
         return ResolvedRemediation(check_name, status, entry, None)
@@ -639,87 +621,28 @@ def resolve_remediation(
             kind='gpu',
             payload=(accelerator_status, runtime_plan),
         )
-    if check_name == 'daemon-pidfile':
-        try:
-            pidfile_plan = _resolve_daemon_pidfile_plan()
-        except Exception as exc:  # noqa: BLE001 - planning fails closed
-            return ResolvedRemediation(
-                check_name,
-                status,
-                entry,
-                entry.fn,
-                kind='daemon-pidfile',
-                planning_error=(
-                    'daemon pidfile remediation planning failed: '
-                    f'{type(exc).__name__}: {exc}'
-                ),
-            )
-        return ResolvedRemediation(
-            check_name,
-            status,
-            entry,
-            entry.fn,
-            kind='daemon-pidfile',
-            payload=pidfile_plan,
-        )
-    if check_name == 'daemon-health' and not ctx.dry_run:
-        try:
-            daemon_health_plan = _resolve_daemon_health_plan(ctx)
-        except Exception as exc:  # noqa: BLE001 - planning fails closed
-            return ResolvedRemediation(
-                check_name,
-                status,
-                entry,
-                entry.fn,
-                kind='daemon-health',
-                planning_error=(
-                    'daemon health remediation planning failed: '
-                    f'{type(exc).__name__}: {exc}'
-                ),
-            )
-        return ResolvedRemediation(
-            check_name,
-            status,
-            entry,
-            entry.fn,
-            kind='daemon-health',
-            payload=daemon_health_plan,
-        )
-    if check_name == 'setup-split-scope':
-        # The setup plan (and its one-shot apply) is scoped per workspace root:
-        # a multi-workspace doctor pass plans and applies once per root rather
-        # than reusing the first root's plan everywhere.
-        setup_key = f'setup-drift@{ctx.project_root}'
-        try:
-            cache = cache if cache is not None else {}
-            if setup_key not in cache:
-                from daecore.doctor.remediation.setup_drift import _resolve_setup_plan
+    if check_name == 'host-templates':
+        # Per-arm safety: a row whose drift consists only of the idempotent
+        # sentinel-scoped repairs (orphan backup, dispatcher scrub) keeps the
+        # approval-free AUTO tier those repairs have always had; any template
+        # or config drift in the row keeps the registered PROMPT tier because
+        # the re-render may rewrite working-but-stale files. The remediation
+        # itself re-probes at fix time, so the execution key dedups repairs
+        # per root (the unlabeled user-scope row and a same-root workspace
+        # row converge through one setup pass).
+        from daecore.doctor.checks.setup_drift import HOST_TEMPLATE_AUTO_ARMS
 
-                cache[setup_key] = _resolve_setup_plan(ctx)
-            setup_plan = cache[setup_key]
-            if isinstance(setup_plan, int):
-                raise RuntimeError(f'setup planning exited with code {setup_plan}')
-        except Exception as exc:  # noqa: BLE001 - planning fails closed
-            return ResolvedRemediation(
-                check_name,
-                status,
-                entry,
-                entry.fn,
-                kind='setup-drift',
-                planning_error=(
-                    'setup remediation planning failed: '
-                    f'{type(exc).__name__}: {exc}'
-                ),
-                execution_key=setup_key,
-            )
+        arms: set[str] = set()
+        if isinstance(payload, dict):
+            arms = {str(arm) for arm in payload.get('arms', ())}
+        if arms and arms <= HOST_TEMPLATE_AUTO_ARMS:
+            entry = dataclasses.replace(entry, tier=SafetyTier.AUTO)
         return ResolvedRemediation(
             check_name,
             status,
             entry,
             entry.fn,
-            kind='setup-drift',
-            payload=setup_plan,
-            execution_key=setup_key,
+            execution_key=f'host-templates@{ctx.project_root}',
         )
     # Freeze the actual callable. A registry edit during an interactive prompt
     # cannot redirect the approved action to a different implementation.
@@ -738,15 +661,24 @@ def apply_resolved_remediation(
         return RemediationOutcome(
             status='noop', detail='check not applicable; no action',
         )
+    if plan.finding_status == 'INFO':
+        return RemediationOutcome(
+            status='noop', detail='informational; no repair needed',
+        )
     if plan.planning_error:
         return RemediationOutcome(status='error', detail=plan.planning_error)
     if plan.entry.tier == SafetyTier.UNFIXABLE:
+        # A declared instruction wins over the registry description: the
+        # description generalizes over the check, the instruction names what
+        # this row actually found.
+        detail = (
+            ' '.join(plan.manual_actions)
+            if plan.manual_actions
+            else plan.entry.description
+        )
         return RemediationOutcome(
             status='skipped',
-            detail=(
-                f'{plan.entry.description} Requires operator action; '
-                '--fix cannot resolve automatically.'
-            ),
+            detail=f'{detail} Requires operator action; --fix cannot resolve automatically.',
         )
     if plan.entry.tier == SafetyTier.INTERACTIVE:
         return RemediationOutcome(
@@ -786,33 +718,21 @@ def apply_resolved_remediation(
             status='skipped',
             detail=f'no remediation registered for {plan.check_name!r}',
         )
-    if plan.kind == 'daemon-pidfile':
-        return _apply_daemon_pidfile_plan(ctx, plan.payload)
-    if plan.kind == 'daemon-health':
-        return _apply_daemon_health_plan(ctx, plan.payload)
-    if plan.kind == 'setup-drift':
-        from daecore.setup.cli import apply_setup_plan
-
-        rc = apply_setup_plan(plan.payload)
-        if rc == 0:
-            return RemediationOutcome(
-                'fixed',
-                'dry-run: would refresh setup and remove stale project-scope '
-                'Daecore hook refs'
-                if ctx.dry_run else 'setup re-render succeeded',
-            )
-        return RemediationOutcome('error', f'setup re-render exited with code {rc}')
     return plan.fn(ctx)
 
 
-def has_bi_temporal_skew_detected(store) -> bool:
-    """Return True when any record in ``store`` carries a skew-detected signal.
+def bi_temporal_skew_evidence(store) -> list[str]:
+    """Stable identities of every event carrying the skew-detected signal.
 
     The signal is set by ``Engine.remember()`` on the CREATED event metadata
     whenever a caller-supplied ``valid_at`` is earlier than the resolved
-    local ``observed_at``. Because events.jsonl is the
-    durable append-only history, the signal survives daemon restarts and
-    fresh ``MemoryStore`` instances pointing at the same memory root.
+    local ``observed_at``. Because the event history is durable and
+    append-only, the signal survives daemon restarts and fresh
+    ``MemoryStore`` instances pointing at the same memory root — which is
+    exactly why the doctor finding needs an evidence-keyed acknowledgment:
+    nothing an operator can safely do clears the historical flag. The
+    returned identities (``record_id@created_at``, sorted) are that evidence
+    key — a NEW skew event changes the set and re-fires the finding.
 
     The store accepts any object exposing ``list_events()`` returning event
     records with a ``.metadata`` dict.
@@ -820,12 +740,20 @@ def has_bi_temporal_skew_detected(store) -> bool:
     try:
         events = store.list_events()
     except Exception:  # noqa: BLE001
-        return False
+        return []
+    flagged: list[str] = []
     for event in events:
         metadata = getattr(event, 'metadata', None) or {}
         if metadata.get('bi_temporal_skew_detected') is True:
-            return True
-    return False
+            created = getattr(event, 'created_at', None)
+            stamp = created.isoformat() if hasattr(created, 'isoformat') else str(created or '')
+            flagged.append(f'{getattr(event, "record_id", "?")}@{stamp}')
+    return sorted(flagged)
+
+
+def has_bi_temporal_skew_detected(store) -> bool:
+    """True when any record in ``store`` carries a skew-detected signal."""
+    return bool(bi_temporal_skew_evidence(store))
 
 
 __all__ = [
@@ -837,8 +765,10 @@ __all__ = [
     'SafetyTier',
     'ResolvedRemediation',
     'apply_resolved_remediation',
+    'bi_temporal_skew_evidence',
     'classify',
     'dispatch',
+    'manual_actions_from_payload',
     'resolve_remediation',
     'has_bi_temporal_skew_detected',
 ]

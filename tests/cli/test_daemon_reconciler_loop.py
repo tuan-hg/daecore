@@ -153,11 +153,10 @@ class StartReconcilerLoopTests(unittest.TestCase):
         )
         with patch.multiple(
             'daecore.doctor.checks.encryption',
-            _check_keychain_unreachable_at_startup=lambda config=None: ok,
-            _check_project_key_decrypt_fail=lambda config=None: ok,
+            _keychain_unreachable_finding=lambda config=None: ok,
             _check_page_checksum_mismatch=lambda: breach,
-            _check_tpm_unavailable_after_opt_in=lambda: ok,
-            _check_machine_derived_tier_refused=lambda config=None: ok,
+            _tpm_unavailable_finding=lambda: ok,
+            _machine_derived_tier_finding=lambda config=None: ok,
         ):
             ev = encryption.evaluate()
         self.assertEqual(ev.state, ReconcilerState.BREACH_SIGNAL)

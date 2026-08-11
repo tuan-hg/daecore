@@ -108,21 +108,27 @@ def _check_corpus_classifier_stamps(config) -> DoctorFinding:
     memory without re-embedding. Doctor never runs that explicit offline
     operation and the advisory does not change the exit code.
 
-    SKIP whenever the suggestion does not apply: an already-stamped index, no
-    index to stamp, or no staged bundle to stamp with (deterministic stamps
-    are the correct state for that install). Pure reads — no network, and no
-    staging triggered by asking.
+    OK when the index already carries a classifier anchor (the healthy
+    stamped state — previously folded into SKIP, so a `--all` run on a fully
+    stamped corpus never showed this check passing). SKIP only when the
+    question does not apply at all: no index to stamp, or no staged bundle to
+    stamp with (deterministic stamps are the correct state for that install).
+    Pure reads — no network, and no staging triggered by asking.
     """
-    from daecore.cli.drift_commands import corpus_restamp_advisory
+    from daecore.cli.drift_commands import corpus_restamp_state
 
-    advisory = corpus_restamp_advisory(config)
-    if advisory is None:
+    state, text = corpus_restamp_state(config)
+    if state == 'advised':
+        return DoctorFinding('corpus-classifier-stamps', 'WARN', text)
+    if state == 'stamped':
         return DoctorFinding(
-            'corpus-classifier-stamps', 'SKIP',
-            'no corpus re-stamp applies (no index, no staged classifier, or '
-            'the index is already stamped)',
+            'corpus-classifier-stamps', 'OK',
+            f'corpus facets stamped by classifier {text}',
         )
-    return DoctorFinding('corpus-classifier-stamps', 'WARN', advisory)
+    return DoctorFinding(
+        'corpus-classifier-stamps', 'SKIP',
+        'no corpus re-stamp applies (no index or no staged classifier)',
+    )
 
 
 def _check_seed_drift() -> DoctorFinding:

@@ -90,54 +90,38 @@ class RegistryShapeTests:
         assert entry.fn is not None
 
     def test_known_checks_have_expected_tier_breakdown(self):
-        assert classify('setup-split-scope').tier == SafetyTier.AUTO
-        assert classify('setup-sentinel-orphans').tier == SafetyTier.AUTO
-        assert classify('setup-schema-version').tier == SafetyTier.UNFIXABLE
+        assert classify('store-schema').tier == SafetyTier.UNFIXABLE
         assert classify('reranker').tier == SafetyTier.PROMPT
         assert classify('gpu').tier == SafetyTier.PROMPT
-        assert classify('live-reindex').tier == SafetyTier.UNFIXABLE
+        assert classify('live-reindex-watcher').tier == SafetyTier.UNFIXABLE
         assert classify('event-log-errors').tier == SafetyTier.UNFIXABLE
-        # MCP-wiring checks
-        assert classify('daemon-pidfile').tier == SafetyTier.AUTO
-        assert classify('mcp-json-paths').tier == SafetyTier.PROMPT
-        assert classify('mcp-json-template-hash').tier == SafetyTier.PROMPT
+        assert classify('daemon').tier == SafetyTier.AUTO
         # A missing relay can live inside customized settings. A broad automatic
         # setup pass cannot safely select that one edit, so Doctor must surface
         # the interactive refresh path instead of claiming it repaired the host.
         assert classify('salience-relay').tier == SafetyTier.UNFIXABLE
-        assert classify('setup-template-drift').tier == SafetyTier.PROMPT
-        assert classify('setup-template-drift').fn is _remediate_setup_drift
+        # host-templates registers at its WORST arm's tier (PROMPT); rows made
+        # only of sentinel-scoped arms resolve down to AUTO via the payload.
+        assert classify('host-templates').tier == SafetyTier.PROMPT
+        assert classify('host-runtime').tier == SafetyTier.UNFIXABLE
 
-    def test_fixable_setup_remediations_route_through_sentinel_scoped_engines(self):
-        setup_auto = {
-            name: entry
-            for name, entry in REMEDIATION_REGISTRY.items()
-            if name.startswith('setup-') and entry.tier == SafetyTier.AUTO
-        }
+    def test_host_templates_routes_through_sentinel_scoped_engines(self):
+        from daecore.doctor.remediation import _remediate_host_templates
 
-        assert set(setup_auto) == {
-            'setup-split-scope',
-            'setup-sentinel-orphans',
-        }
-        assert {entry.fn for entry in setup_auto.values()} <= {
-            _remediate_setup_drift,
-            _remediate_setup_sentinel_orphans,
-        }
-
+        assert classify('host-templates').fn is _remediate_host_templates
 
 class DispatcherTests:
     def test_ok_status_returns_noop_without_running_fn(self, tmp_path):
         ctx = RemediationContext(project_root=tmp_path, dry_run=True)
-        outcome = dispatch('setup-split-scope', 'OK', ctx=ctx)
+        outcome = dispatch('host-templates', 'OK', ctx=ctx)
         assert outcome.status == 'noop'
 
     def test_auto_tier_runs_in_dry_run(self, tmp_path):
+        # `daemon` is the registered AUTO composite; its dry-run either fixes
+        # or reports no applicable arm — never prompts.
         ctx = RemediationContext(project_root=tmp_path, dry_run=True)
-        outcome = dispatch('setup-split-scope', 'WARN', ctx=ctx)
-        # dry_run path returns the fixed status without exposing hidden cleanup flags.
-        assert outcome.status == 'fixed'
-        assert 'dry-run' in outcome.detail
-        assert '--migrate' not in outcome.detail
+        outcome = dispatch('daemon', 'WARN', ctx=ctx)
+        assert outcome.status in ('fixed', 'skipped')
 
     def test_prompt_tier_refuses_without_yes(self, tmp_path):
         ctx = RemediationContext(project_root=tmp_path, dry_run=False, yes=False)
@@ -152,7 +136,7 @@ class DispatcherTests:
 
     def test_unfixable_tier_returns_skipped(self, tmp_path):
         ctx = RemediationContext(project_root=tmp_path)
-        outcome = dispatch('live-reindex', 'WARN', ctx=ctx)
+        outcome = dispatch('live-reindex-watcher', 'WARN', ctx=ctx)
         assert outcome.status == 'skipped'
         assert 'operator action' in outcome.detail.lower()
         assert 'watchdog' in outcome.detail.lower()
@@ -458,6 +442,11 @@ class GpuRuntimeRemediationTests:
     def test_gpu_runtime_promotes_via_update_accelerator(
         self, monkeypatch, tmp_path,
     ):
+        # The switch delegates to the promotion flow: side-by-side venv,
+        # daemon stopped, provider verified, atomic flip. In-place pip
+        # surgery on the live venv cannot succeed on Windows while the
+        # daemon holds the ONNX DLLs, and a failed in-place switch left a
+        # half-uninstalled runtime.
         self._nvidia_cpu_status(monkeypatch)
         calls = self._record_promotion(monkeypatch, returncode=0)
 
@@ -500,6 +489,8 @@ class GpuRuntimeRemediationTests:
     def test_promotion_drift_exit_still_counts_as_switched(
         self, monkeypatch, tmp_path,
     ):
+        # Exit 3 (DRIFT) means the promotion landed and a data migration
+        # remains pending — the accelerator switch itself succeeded.
         self._nvidia_cpu_status(monkeypatch)
         self._record_promotion(monkeypatch, returncode=3)
 

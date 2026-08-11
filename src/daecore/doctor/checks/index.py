@@ -5,8 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from daecore import envconf
-from daecore.doctor.checks._common import DoctorFinding
+from daecore.doctor.checks._common import DoctorFinding, doctor_status_rank
 from daecore.storage.index_generations import resolve_index_path
 
 
@@ -184,6 +183,9 @@ def _check_ingestion_report(config) -> DoctorFinding:
             'emitted_chunks': sum(item.emitted_chunks for item in verified),
         }
         if payload['zero_chunk_files']:
+            # Stays a WARN: the named report identifies the files, and an
+            # operator can fix or exclude them. A corpus that legitimately
+            # holds such files reads it as a standing note.
             return DoctorFinding(
                 'ingestion-report',
                 'WARN',
@@ -310,23 +312,13 @@ def _check_config(config) -> DoctorFinding:
         # is written at install time. Surfacing this as WARN would noise
         # up every fresh install — only a present-but-invalid toml
         # warrants operator attention.
-        return DoctorFinding('config', 'OK', 'no daecore.toml — using package default')
+        return DoctorFinding(
+            'config', 'OK',
+            'package defaults active (no daecore.toml needed — sources are '
+            'discovered by convention)',
+        )
     n_sources = len(config.sources)
     return DoctorFinding('config', 'OK', f'{config.config_path} ({n_sources} source[s])')
-
-
-def _check_env_shadow(config) -> DoctorFinding:
-    """Surface any env-var that's overriding the toml-declared model."""
-    shadows = []
-    env_embed = envconf.get('DAECORE_EMBED_MODEL')
-    env_rerank = envconf.get('DAECORE_RERANKER')
-    if env_embed:
-        shadows.append(f'DAECORE_EMBED_MODEL={env_embed}')
-    if env_rerank:
-        shadows.append(f'DAECORE_RERANKER={env_rerank}')
-    if not shadows:
-        return DoctorFinding('env-shadow', 'OK', 'no env-vars overriding toml')
-    return DoctorFinding('env-shadow', 'WARN', '; '.join(shadows) + ' (env overrides toml)')
 
 
 def _summarize_names(count_label: str, entries: list[str], *, max_inline: int = 4) -> tuple[str, str | None]:
@@ -487,6 +479,7 @@ def _check_source_quality(config) -> DoctorFinding:
             oversized = {}
 
         short_dominant: list[str] = []
+        short_labels: list[str] = []
         single_chunk: list[str] = []
         for (ws_id, src_name), (n, short_n) in sorted(
             per_source.items(), key=lambda kv: _label(kv[0][0], kv[0][1])
@@ -498,6 +491,7 @@ def _check_source_quality(config) -> DoctorFinding:
                 short_dominant.append(
                     f'{_label(ws_id, src_name)} ({100 * short_n // n}% short)'
                 )
+                short_labels.append(_label(ws_id, src_name))
 
         # Declared arms: run against each registered workspace's own toml.
         # An explicitly loaded config outside the registry checks itself (its
@@ -609,6 +603,11 @@ def _check_source_quality(config) -> DoctorFinding:
                 'source-quality', 'FAIL', '; '.join(problems), detail=detail,
             )
         if problems:
+            # Shape heuristics: a legitimately-shaped corpus (deliberately
+            # tiny sources, terse-note collections) trips them and keeps
+            # tripping them. The detail names which source belongs to which
+            # arm, so the row stays readable as a standing description of the
+            # corpus rather than a defect claim.
             return DoctorFinding(
                 'source-quality', 'WARN', '; '.join(problems), detail=detail,
             )
@@ -924,7 +923,7 @@ def _residency_skip_age_clause(recorded_at) -> str:
     return f' (recorded {coarse_age(secs)} ago)'
 
 
-def _check_residency_skip(config) -> DoctorFinding:
+def _residency_skip_finding(config) -> DoctorFinding:
     """Surface a daemon-recorded residency skip.
 
     When an automatic background rebuild cannot fit the models on this host, the
@@ -941,14 +940,14 @@ def _check_residency_skip(config) -> DoctorFinding:
     from daecore.operations.resource_posture import read_daemon_residency_skip
     record = read_daemon_residency_skip(config)
     if not isinstance(record, dict):
-        return DoctorFinding('residency-skip', 'OK', 'no deferred index rebuild recorded')
+        return DoctorFinding('build-residency', 'OK', 'no deferred index rebuild recorded')
     note = str(record.get('note') or 'an automatic index rebuild was deferred')
     return DoctorFinding(
-        'residency-skip', 'WARN', f'{note}{_residency_skip_age_clause(record.get("recorded_at"))}',
+        'build-residency', 'WARN', f'{note}{_residency_skip_age_clause(record.get("recorded_at"))}',
     )
 
 
-def _check_residency_decision(config) -> DoctorFinding:
+def _residency_decision_finding(config) -> DoctorFinding:
     """Surface the residency decision recorded on the SERVED index.
 
     The build pipeline persists the residency decision (mode/rule/reason/…, plus
@@ -971,28 +970,28 @@ def _check_residency_decision(config) -> DoctorFinding:
     """
     p = _index_snapshot_path(config)
     if not p.exists():
-        return DoctorFinding('residency-decision', 'SKIP', 'no index')
+        return DoctorFinding('build-residency', 'SKIP', 'no index')
     from daecore import storage
     try:
         conn = storage.open_db(str(p))
     except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL
-        return DoctorFinding('residency-decision', 'SKIP', f'open_db failed: {e}')
+        return DoctorFinding('build-residency', 'SKIP', f'open_db failed: {e}')
     try:
         raw = storage.get_meta(conn, 'residency_decision')
     except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL
-        return DoctorFinding('residency-decision', 'SKIP', f'meta read failed: {e}')
+        return DoctorFinding('build-residency', 'SKIP', f'meta read failed: {e}')
     finally:
         conn.close()
     if not raw:
         return DoctorFinding(
-            'residency-decision', 'SKIP', 'no residency decision recorded (older index)',
+            'build-residency', 'SKIP', 'no residency decision recorded (older index)',
         )
     try:
         rec = json.loads(raw)
     except (ValueError, TypeError):
-        return DoctorFinding('residency-decision', 'SKIP', 'unreadable residency decision')
+        return DoctorFinding('build-residency', 'SKIP', 'unreadable residency decision')
     if not isinstance(rec, dict):
-        return DoctorFinding('residency-decision', 'SKIP', 'unreadable residency decision')
+        return DoctorFinding('build-residency', 'SKIP', 'unreadable residency decision')
     mode = str(rec.get('mode') or 'unknown')
     mid = rec.get('mid_build')
     pressure = isinstance(mid, dict) and (
@@ -1000,7 +999,7 @@ def _check_residency_decision(config) -> DoctorFinding:
     )
     if mode == 'offline-required':
         return DoctorFinding(
-            'residency-decision', 'WARN',
+            'build-residency', 'WARN',
             'the served index records residency mode `offline-required`, which a '
             'live/served build should never reach — it should have run '
             'sequentially or under the exclusive offline maintenance path; '
@@ -1008,37 +1007,45 @@ def _check_residency_decision(config) -> DoctorFinding:
         )
     if pressure:
         return DoctorFinding(
-            'residency-decision', 'WARN',
+            'build-residency', 'WARN',
             f'the served index built under residency mode `{mode}` recorded a '
             'mid-build memory-pressure annotation (the embedder working set no '
             'longer fit at the model boundary); a spill may have slowed the build.',
         )
     if mode in ('coresident', 'sequential', 'sequential-cpu-classifier'):
         return DoctorFinding(
-            'residency-decision', 'OK', f'served index built under residency mode `{mode}`',
+            'build-residency', 'OK', f'served index built under residency mode `{mode}`',
         )
     return DoctorFinding(
-        'residency-decision', 'SKIP', f'unrecognized residency mode `{mode}`',
+        'build-residency', 'SKIP', f'unrecognized residency mode `{mode}`',
     )
 
 
-def _check_sample_query(config) -> DoctorFinding:
-    """Run one tiny query to confirm the searcher pipeline is wired."""
-    p = _index_snapshot_path(config)
-    if not p.exists():
-        return DoctorFinding('sample-query', 'SKIP', 'no index')
-    from daecore import storage
-    try:
-        conn = storage.open_db(str(p))
-        try:
-            chunks = storage.get_chunk_count(conn)
-        finally:
-            conn.close()
-    except Exception as e:
-        return DoctorFinding('sample-query', 'FAIL', f'pre-query check failed: {e}')
-    if chunks == 0:
-        return DoctorFinding('sample-query', 'SKIP', 'index empty')
-    # Skip the actual embedding+search to keep doctor fast (<1s typical).
-    # `doctor` only needs to confirm the wiring is plausible; full
-    # search rehearsal lives in `daecore search`.
-    return DoctorFinding('sample-query', 'OK', f'{chunks} chunks ready')
+def _check_build_residency(config) -> DoctorFinding:
+    """Residency posture of the served index plus any deferred rebuild.
+
+    One row answers "did model residency constrain the index this host
+    serves?": the residency decision recorded on the SERVED index, and the
+    daemon's durable rebuild-deferral marker. Advisory-only — the worst
+    combined status is WARN, and a decision-side SKIP (no index, older
+    build) composes with a quiet deferral probe rather than hiding it.
+    """
+    decision = _residency_decision_finding(config)
+    deferral = _residency_skip_finding(config)
+    arms = (decision, deferral)
+    worst = max(arms, key=lambda finding: doctor_status_rank(finding.status))
+    actionable = [
+        finding.message
+        for finding in arms
+        if doctor_status_rank(finding.status) >= doctor_status_rank('INFO')
+    ]
+    if actionable:
+        return DoctorFinding(
+            'build-residency', worst.status, '; '.join(actionable),
+        )
+    if decision.status == 'OK':
+        return DoctorFinding('build-residency', 'OK', decision.message)
+    return DoctorFinding(
+        'build-residency', 'SKIP',
+        f'{decision.message}; no deferred index rebuild recorded',
+    )

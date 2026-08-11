@@ -56,6 +56,62 @@ Notable changes to Daecore are recorded here. The format follows
   notice per day, newly bound agent sessions receive an inform-only notice,
   and `DAECORE_UPDATE_CHECK=0` disables both passive surfaces.
 
+- **Changed: `daecore doctor` reports 47 checks instead of 63, and several
+  renamed (2026-08-08).** The report had grown a row per probe rather than a
+  row per question, so probes that share one evidence surface argued with
+  each other on screen: a cold daemon printed two rows that both read as
+  failures (`daemon-pidfile` and `daemon-health`, each saying "no daemon
+  listening; … n/a") for what is the normal launcher-started state, and the
+  three generation probes SKIP-cascaded into each other whenever the pointer
+  was the thing at fault. Probes that answer one question now compose into
+  one row whose status is the worst arm's, keeping the causality visible.
+  Renamed rows: `daemon-pidfile` + `daemon-health` → `daemon`;
+  `generation-pointer` + `generation-integrity` + `generation-publication` →
+  `index-generation`; `keychain-unreachable-at-startup` +
+  `tpm-unavailable-after-opt-in` + `machine-derived-tier-refused` →
+  `keystore`; `residency-decision` + `residency-skip` → `build-residency`;
+  `mcp-rate-limit` + `read-audit-rate` → `mcp-traffic`; `env-vars` +
+  `env-shadow` → `environment`; `setup-schema-version` → `store-schema`;
+  `live-reindex` folded into `live-reindex-watcher`. The setup and MCP
+  wiring rows (`setup-template-drift`, `setup-sentinel-orphans`,
+  `setup-split-scope`, `setup-context-binding`, `mcp-json-paths`,
+  `mcp-json-template-hash`, `codex-cli-config-home`) became `host-templates`
+  for static file state and `host-runtime` for behavioral evidence;
+  `host-templates` reports user-scope drift once for the whole install
+  rather than once per registered workspace. Removed: `sample-query`, which
+  counted chunks and never ran a query, and `project-key-decrypt-fail`,
+  which probed a file the current key derivation does not persist. Scripts
+  parsing `doctor --json` by check name need updating; the renames are
+  mechanical. The Doctor JSON schema is now version 2 so consumers can reject
+  the old check-name set explicitly.
+
+- **Changed: useful context that is not a defect now reports INFO rather than
+  WARN (2026-08-08).** A machine with no GPU, an append-only history carrying
+  an imported-timestamp skew flag, and superseded index files the next prune
+  reclaims do not mean the installation is unhealthy. Operator-customized host
+  files are also INFO because the edits may be intentional. An INFO row may
+  include optional guidance, but it does not count as a warning or failure and
+  `--fix` never prompts or applies a repair for it.
+
+- **Fixed: `doctor --fix` no longer asks permission to run a repair that
+  cannot work (2026-08-08).** Merging checks into one row merged states with
+  different repair capability. A Codex config with a TOML syntax error is one
+  the setup engine cannot heal — it splices its own block in and then
+  validates the result, which still carries the operator's error, so planning
+  raises before anything is written. Merged into the repairable host-templates
+  row, that state started prompting for a re-render and then failing. A
+  finding can now declare the operator instruction for a state `--fix` cannot
+  converge; the repair is skipped without asking and the check's own
+  instruction is printed in the manual-actions list, in place of a
+  description written for the repairable case. The declaration is per finding
+  rather than per check, so a row that also carries genuine template drift
+  still names exactly what needs a hand.
+
+- **Fixed: `doctor --fix --json` is refused before Doctor runs any checks
+  (2026-08-08).** The incompatible flags were previously rejected only after
+  the full battery, making an operator wait through daemon, Codex, and
+  encrypted-store probes for a usage error. The refusal now happens first.
+
 - **Changed: setup host discovery trusts one repository and has one read-only
   path (2026-08-10).** Reading a workspace's `CLAUDE.md` files runs `git ls-files`,
   which refuses a repository whose directory owner differs from the current

@@ -2,7 +2,7 @@
 
 When ``align_hosts(apply=True)`` rewrites at least one host config, it
 also (1) writes a state marker at ``<DAECORE_HOME>/state/last-host-align.json``
-so the doctor's ``daemon-health`` check can auto-clear the stale-fingerprint
+so the doctor's ``daemon`` check can auto-clear the stale-fingerprint
 WARN, and (2) probes the running daemon (if any) for restart so it picks
 up the unified fingerprint without waiting for the next MCP host reconnect.
 
@@ -75,7 +75,7 @@ def align_hosts(
     Side effects when ``apply=True`` and at least one host changed:
 
     - Drops a state marker at ``<DAECORE_HOME>/state/last-host-align.json``
-      so the ``daemon-health`` doctor check can auto-clear its stale
+      so the ``daemon`` doctor check can auto-clear its stale
       runtime-fingerprint WARN on the next probe.
     - Triggers a daemon-restart probe so the launcher picks up the
       unified fingerprint immediately (no-op when no daemon is running).
@@ -265,7 +265,7 @@ def align_marker_path() -> Path:
 
 
 def _write_align_marker(changed: int, fingerprint: str | None) -> Path | None:
-    """Persist ``last-host-align.json`` so daemon-health can auto-clear.
+    """Persist ``last-host-align.json`` so the daemon check can auto-clear.
 
     The marker carries the host-align timestamp + fingerprint so the
     next ``daecore doctor`` run can short-circuit the stale-fingerprint

@@ -1,16 +1,16 @@
-"""Unit coverage for the 4 setup-layer doctor checks.
+"""Unit coverage for the setup-layer doctor probes and their composites.
 
-Each check is read-only and returns `(name, status, message)`. The tests
-construct realistic on-disk + memory-store scenarios in `tmp_path` and
-verify the right status is emitted for each. Companion to
-`test_setup_merge.py`; same fixture style.
+The static host-wiring probes (`_split_scope_finding`, the template-drift
+scan, sentinel classification) report drift-or-nothing; `_check_host_templates`
+composes them into scope-partitioned rows and `_check_host_runtime` composes
+the behavioral probes. The tests construct realistic on-disk + memory-store
+scenarios in `tmp_path` and verify the right findings are emitted for each.
+Companion to `test_setup_merge.py`; same fixture style.
 """
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -20,28 +20,15 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.doctor.checks import (  # noqa: E402,I001
-    _check_setup_context_binding as _doctor_check_setup_context_binding,
-    _check_setup_schema_version as _doctor_check_setup_schema_version,
-    _check_setup_sentinel_orphans as _doctor_check_setup_sentinel_orphans,
-    _check_setup_split_scope as _doctor_check_setup_split_scope,
-    _check_setup_template_drift as _doctor_check_setup_template_drift,
+    WorkspaceTarget,
+    _check_host_runtime,
+    _check_host_templates,
 )
-from daecore.setup.merge import WholeFileSentinelEngine  # noqa: E402
-from daecore.agent_use.binding import (  # noqa: E402
-    FINGERPRINT_VERSION,
-    POLICY_ID,
-    RECEIPT_SCHEMA_VERSION,
-    ConversationContextReceipt,
+from daecore.doctor.checks.setup_drift import (  # noqa: E402
+    _TemplateDriftScan,
+    _split_scope_finding,
 )
-
-
-class _Cfg:
-    """Stub config with the surface `_doctor_check_setup_schema_version` reads.
-
-    The schema check only reaches into config indirectly via the
-    `~/.daecore/memory/records.jsonl` path (resolved from `Path.home()`),
-    so the stub is intentionally minimal.
-    """
+from daecore.doctor.signals import DoctorFinding  # noqa: E402
 
 
 @pytest.fixture
@@ -54,7 +41,7 @@ def fake_home(monkeypatch, tmp_path):
 
 
 class SplitScopeTests:
-    def test_ok_when_no_chain_dispatcher(self, fake_home, tmp_path):
+    def test_nothing_when_no_chain_dispatcher(self, fake_home, tmp_path):
         project = tmp_path / 'project'
         project.mkdir()
         # User-scope hooks but no chain dispatcher → not a split-scope risk.
@@ -63,10 +50,7 @@ class SplitScopeTests:
             '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
             encoding='utf-8',
         )
-        _finding_1 = _doctor_check_setup_split_scope(project)
-        name, status, _msg = _finding_1.name, _finding_1.status, _finding_1.message
-        assert name == 'setup-split-scope'
-        assert status == 'OK'
+        assert _split_scope_finding(project) is None
 
     def test_warn_when_dispatcher_references_daecore_hook(self, fake_home, tmp_path):
         project = tmp_path / 'project'
@@ -84,15 +68,15 @@ class SplitScopeTests:
             '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
             encoding='utf-8',
         )
-        _finding_2 = _doctor_check_setup_split_scope(project)
-        _name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
-        assert status == 'WARN'
-        assert 'stop-chain.js' in msg
-        assert 'stop-daecore-write-nudge' in msg
-        assert 'daecore setup --scope project' in msg
-        assert '--migrate' not in msg
+        finding = _split_scope_finding(project)
+        assert finding.name == 'host-templates'
+        assert finding.status == 'WARN'
+        assert 'stop-chain.js' in finding.message
+        assert 'stop-daecore-write-nudge' in finding.message
+        assert 'daecore setup --scope project' in finding.message
+        assert '--migrate' not in finding.message
 
-    def test_ok_when_dispatcher_has_no_daecore_refs(self, fake_home, tmp_path):
+    def test_nothing_when_dispatcher_has_no_daecore_refs(self, fake_home, tmp_path):
         """Post-migrate state: dispatcher exists but no daecore stems remain.
 
         Closes the predicate gap surfaced 2026-05-18 when an operator scrubs
@@ -113,12 +97,9 @@ class SplitScopeTests:
             '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
             encoding='utf-8',
         )
-        _finding_3 = _doctor_check_setup_split_scope(project)
-        _name, status, msg = _finding_3.name, _finding_3.status, _finding_3.message
-        assert status == 'OK'
-        assert 'no scope mismatch detected' in msg
+        assert _split_scope_finding(project) is None
 
-    def test_ok_when_user_hooks_absent(self, fake_home, tmp_path):
+    def test_nothing_when_user_hooks_absent(self, fake_home, tmp_path):
         """Project-scope-only install: no user-scope hooks exist → not split."""
         project = tmp_path / 'project'
         (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
@@ -127,42 +108,136 @@ class SplitScopeTests:
             encoding='utf-8',
         )
         # No user-scope hook files created.
-        _finding_4 = _doctor_check_setup_split_scope(project)
-        _name, status, _msg = _finding_4.name, _finding_4.status, _finding_4.message
-        assert status == 'OK'
+        assert _split_scope_finding(project) is None
 
 
-class SentinelOrphanTests:
-    def test_ok_when_no_install_present(self, fake_home, tmp_path):
-        project = tmp_path / 'project'
-        project.mkdir()
-        _finding_5 = _doctor_check_setup_sentinel_orphans(project)
-        _name, status, _msg = _finding_5.name, _finding_5.status, _finding_5.message
-        assert status == 'OK'
+def _empty_scan(*_a, **_k):
+    return _TemplateDriftScan(owned_hosts=('claude',))
 
-    def test_warn_when_hook_exists_without_sentinel(self, fake_home, tmp_path):
+
+@pytest.fixture
+def no_template_drift(monkeypatch):
+    """Pin the plan-engine scan empty so composite tests isolate other arms."""
+    from daecore.doctor.checks import setup_drift as checks_mod
+
+    monkeypatch.setattr(checks_mod, '_template_drift_scan', _empty_scan)
+
+
+class HostTemplatesComposeTests:
+    """`_check_host_templates` — scope partitioning + arm payloads."""
+
+    @staticmethod
+    def _targets(tmp_path, *names):
+        targets = []
+        for name in names:
+            root = tmp_path / name
+            root.mkdir(exist_ok=True)
+            targets.append(WorkspaceTarget(root=root, label=name, workspace_id=f'ws-{name}'))
+        return targets
+
+    def test_healthy_install_renders_one_ok_row(
+        self, fake_home, tmp_path, no_template_drift,
+    ):
+        rows = _check_host_templates(self._targets(tmp_path, 'a', 'b'))
+        assert len(rows) == 1
+        assert rows[0].status == 'OK'
+        assert rows[0].workspace is None
+        assert 'claude' in rows[0].message
+        assert 'current' in rows[0].message
+
+    def test_no_owned_hosts_is_skip(self, fake_home, tmp_path, monkeypatch):
+        from daecore.doctor.checks import setup_drift as checks_mod
+
+        monkeypatch.setattr(
+            checks_mod, '_template_drift_scan', lambda root: _TemplateDriftScan(),
+        )
+        rows = _check_host_templates(self._targets(tmp_path, 'a'))
+        assert len(rows) == 1
+        assert rows[0].status == 'SKIP'
+        assert 'no Daecore-owned host files installed' in rows[0].message
+
+    def test_setup_layer_unimportable_is_one_skip_row(
+        self, fake_home, tmp_path, monkeypatch,
+    ):
+        from daecore.doctor.checks import setup_drift as checks_mod
+
+        monkeypatch.setattr(
+            checks_mod, '_template_drift_scan',
+            lambda root: _TemplateDriftScan(unavailable='ImportError: setup gone'),
+        )
+        rows = _check_host_templates(self._targets(tmp_path, 'a', 'b'))
+        assert len(rows) == 1
+        assert rows[0].status == 'SKIP'
+        assert 'not importable' in rows[0].message
+
+    def test_user_scope_drift_reports_once_across_workspaces(
+        self, fake_home, tmp_path, monkeypatch,
+    ):
+        from daecore.doctor.checks import setup_drift as checks_mod
+
+        monkeypatch.setattr(
+            checks_mod, '_template_drift_scan',
+            lambda root: _TemplateDriftScan(
+                user_stale=('[claude] ~/.claude/settings.json',),
+                owned_hosts=('claude',),
+            ),
+        )
+        rows = _check_host_templates(self._targets(tmp_path, 'a', 'b'))
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.status == 'WARN'
+        assert row.workspace is None and row.workspace_id is None
+        assert row.message.count('settings.json') == 1
+        assert row.payload == {'arms': ['template-drift']}
+        assert '--refresh-templates' in row.message
+
+    def test_project_scope_drift_reports_per_workspace(
+        self, fake_home, tmp_path, monkeypatch,
+    ):
+        from daecore.doctor.checks import setup_drift as checks_mod
+
+        def scan(root):
+            if root.name == 'b':
+                return _TemplateDriftScan(
+                    project_stale=('[codex] .codex/config.toml',),
+                    owned_hosts=('codex',),
+                )
+            return _TemplateDriftScan(owned_hosts=('claude',))
+
+        monkeypatch.setattr(checks_mod, '_template_drift_scan', scan)
+        rows = _check_host_templates(self._targets(tmp_path, 'a', 'b'))
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.status == 'WARN'
+        assert row.workspace == 'b'
+        assert row.workspace_id == 'ws-b'
+        assert '.codex/config.toml' in row.message
+        assert row.payload == {'arms': ['template-drift']}
+
+    def test_user_scope_orphan_reports_once_with_auto_arm(
+        self, fake_home, tmp_path, no_template_drift,
+    ):
         """The 2026-05-14 silent-fail class — pre-marker install lingering."""
-        project = tmp_path / 'project'
-        project.mkdir()
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
         stop_hook.parent.mkdir(parents=True)
         stop_hook.write_text(
             "#!/usr/bin/env node\n'use strict';\nconsole.log('legacy');\n",
             encoding='utf-8',
         )
-        _finding_6 = _doctor_check_setup_sentinel_orphans(project)
-        _name, status, msg = _finding_6.name, _finding_6.status, _finding_6.message
-        assert status == 'WARN'
-        assert 'stop-daecore-write-nudge.js' in msg
-        assert 'daecore setup' in msg
+        rows = _check_host_templates(self._targets(tmp_path, 'a', 'b'))
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.status == 'WARN'
+        assert row.workspace is None
+        assert row.message.count('stop-daecore-write-nudge.js') == 1
+        assert 'daecore setup' in row.message
+        assert row.payload == {'arms': ['sentinel-orphans']}
 
-    def test_warn_when_retired_hook_still_carries_valid_old_sentinel(
-        self, fake_home, tmp_path,
+    def test_retired_sentinel_surfaces_as_orphan_arm(
+        self, fake_home, tmp_path, no_template_drift,
     ):
         from daecore.sentinel import SentinelKey, render_owned_block
 
-        project = tmp_path / 'project'
-        project.mkdir()
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
         stop_hook.parent.mkdir(parents=True)
         key = SentinelKey.parse('claude.hooks.stop-write-nudge')
@@ -176,56 +251,14 @@ class SentinelOrphanTests:
             ),
             encoding='utf-8',
         )
-        _finding_7 = _doctor_check_setup_sentinel_orphans(project)
-        _name, status, msg = _finding_7.name, _finding_7.status, _finding_7.message
-        assert status == 'WARN'
-        assert 'retired sentinel' in msg
+        rows = _check_host_templates(self._targets(tmp_path, 'a'))
+        assert len(rows) == 1
+        assert rows[0].status == 'WARN'
+        assert 'retired sentinel' in rows[0].message
 
-    def test_ok_when_hook_was_written_by_whole_file_setup_engine(self, fake_home, tmp_path):
-        project = tmp_path / 'project'
-        project.mkdir()
-        session_hook = (
-            fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js'
-        )
-        session_hook.parent.mkdir(parents=True)
-        template = (
-            '#!/usr/bin/env node\n'
-            '// daecore-setup-template: v{{daecore_version}} sha:{{template_hash}} '
-            'content_hash:{{installed_hash}}\n'
-            '// _daecore_owned: claude.hooks.session-start-banner@1\n'
-            "console.log('ok');\n"
-        )
-        plan = WholeFileSentinelEngine('.js').plan(
-            None,
-            template,
-            '0.1.0',
-            template_hash='1234abcd',
-        )
-        assert plan.payload is not None
-        session_hook.write_text(plan.payload, encoding='utf-8')
-
-        _finding_8 = _doctor_check_setup_sentinel_orphans(project)
-        _name, status, _msg = _finding_8.name, _finding_8.status, _finding_8.message
-        assert status == 'OK'
-
-    def test_warn_when_hook_carries_ownership_without_marker(self, fake_home, tmp_path):
-        project = tmp_path / 'project'
-        project.mkdir()
-        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-        stop_hook.parent.mkdir(parents=True)
-        stop_hook.write_text(
-            '// _daecore_owned: claude.hooks.stop-write-nudge@1\n'
-            "'use strict';\nconsole.log('partial');\n",
-            encoding='utf-8',
-        )
-        _finding_9 = _doctor_check_setup_sentinel_orphans(project)
-        _name, status, msg = _finding_9.name, _finding_9.status, _finding_9.message
-        assert status == 'WARN'
-        assert 'ownership_without_marker' in msg
-
-    def test_warn_when_hook_carries_wrong_sentinel_key(self, fake_home, tmp_path):
-        project = tmp_path / 'project'
-        project.mkdir()
+    def test_wrong_sentinel_key_surfaces_detail(
+        self, fake_home, tmp_path, no_template_drift,
+    ):
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
         stop_hook.parent.mkdir(parents=True)
         stop_hook.write_text(
@@ -233,206 +266,96 @@ class SentinelOrphanTests:
             "'use strict';\nconsole.log('wrong owner');\n",
             encoding='utf-8',
         )
-        _finding_10 = _doctor_check_setup_sentinel_orphans(project)
-        _name, status, msg = _finding_10.name, _finding_10.status, _finding_10.message
-        assert status == 'WARN'
-        assert 'expected claude.hooks.stop-write-nudge' in msg
+        rows = _check_host_templates(self._targets(tmp_path, 'a'))
+        assert len(rows) == 1
+        assert 'expected claude.hooks.stop-write-nudge' in rows[0].message
 
-    def test_warn_when_hook_carries_malformed_sentinel(self, fake_home, tmp_path):
-        project = tmp_path / 'project'
-        project.mkdir()
-        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-        stop_hook.parent.mkdir(parents=True)
-        stop_hook.write_text(
-            '// _daecore_owned: bad@key@1\n'
-            "'use strict';\nconsole.log('malformed');\n",
+    def test_project_mcp_json_fail_is_a_labeled_fail_row(
+        self, fake_home, tmp_path, no_template_drift,
+    ):
+        targets = self._targets(tmp_path, 'a', 'b')
+        (targets[1].root / '.mcp.json').write_text('{bad json', encoding='utf-8')
+        rows = _check_host_templates(targets)
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.status == 'FAIL'
+        assert row.workspace == 'b'
+        assert 'unparseable' in row.message
+        assert row.payload == {'arms': ['mcp-json']}
+
+    def test_mixed_arms_partition_user_and_workspace_rows(
+        self, fake_home, tmp_path, no_template_drift,
+    ):
+        """One fixture, two scopes: the marker-less user hook is a user-scope
+        sentinel issue (one unlabeled row), while the broken .mcp.json and the
+        unresolvable dispatcher ref are workspace facts (one labeled row whose
+        status is the worst arm and whose payload names every arm)."""
+        targets = self._targets(tmp_path, 'a')
+        root = targets[0].root
+        (root / '.mcp.json').write_text('{bad json', encoding='utf-8')
+        (root / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
+        (root / '.claude' / 'hooks' / 'chains' / 'stop-chain.js').write_text(
+            "['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge']\n",
             encoding='utf-8',
         )
-        _finding_11 = _doctor_check_setup_sentinel_orphans(project)
-        _name, status, msg = _finding_11.name, _finding_11.status, _finding_11.message
-        assert status == 'WARN'
-        assert 'stop-daecore-write-nudge.js' in msg
-
-
-class ContextBindingTests:
-    @staticmethod
-    def _install_hook(fake_home: Path, adapter: str = 'claude-code') -> None:
-        if adapter == 'claude-code':
-            target = (
-                fake_home / '.claude' / 'hooks' / 'session'
-                / 'session-daecore-first-banner.js'
-            )
-        elif adapter == 'codex-cli':
-            target = fake_home / '.codex' / 'hooks' / 'daecore-context-bind.js'
-        else:
-            target = fake_home / '.cursor' / 'hooks' / 'daecore-context-bind.js'
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("spawnSync(command, ['_context-bind']);\n", encoding='utf-8')
-
-    @staticmethod
-    def _write_receipt(
-        fake_home: Path,
-        adapter: str = 'claude-code',
-        *,
-        degraded: bool = False,
-    ) -> None:
-        timestamp = '2026-07-22T12:00:00.000000Z'
-        receipt = ConversationContextReceipt(
-            receipt_schema_version=RECEIPT_SCHEMA_VERSION,
-            policy_id=POLICY_ID,
-            receipt_id=f'receipt-{adapter}',
-            host_adapter_id=adapter,
-            host_version='1.0.0',
-            adapter_contract_version='agent-use.v3.2',
-            fingerprint_version=FINGERPRINT_VERSION,
-            session_fingerprint='a' * 64,
-            workspace_ref='workspace-1',
-            served_generation=1,
-            generation_token='generation-1',
-            orientation_refs=(),
-            orientation_digest='b' * 64,
-            delivery_mode='additional_context',
-            status='degraded' if degraded else 'fresh',
-            degradation_codes=('orientation-unavailable',) if degraded else (),
-            snapshot_captured_at=timestamp,
-            handoff_attempt_count=1,
-            handed_off_count=1,
-            last_handoff_status='handed_off',
-            last_handoff_at=timestamp,
-            created_at=timestamp,
-            refreshed_at=None,
-            last_seen_at=timestamp,
+        (fake_home / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
+        (fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').write_text(
+            '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
+            encoding='utf-8',
         )
-        target = fake_home / '.daecore' / 'conversation-receipts.jsonl'
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(receipt.as_mapping()) + '\n', encoding='utf-8')
+        rows = _check_host_templates(targets)
+        assert len(rows) == 2
+        user_row, ws_row = rows
+        assert user_row.workspace is None
+        assert user_row.status == 'WARN'
+        assert user_row.payload == {'arms': ['sentinel-orphans']}
+        assert ws_row.workspace == 'a'
+        assert ws_row.status == 'FAIL'
+        assert ws_row.payload == {'arms': ['mcp-json', 'split-scope']}
 
-    def test_skip_without_installed_v3_hook(self, fake_home, tmp_path):
-        finding = _doctor_check_setup_context_binding(tmp_path)
-        assert finding.status == 'SKIP'
-
-    def test_warn_when_installed_hook_has_no_receipt(self, fake_home, tmp_path):
-        self._install_hook(fake_home)
-        finding = _doctor_check_setup_context_binding(tmp_path)
-        assert finding.status == 'WARN'
-        assert 'no validated receipts' in finding.message
-
-    def test_warn_when_installed_hook_is_not_v3(self, fake_home, tmp_path):
-        target = (
-            fake_home / '.claude' / 'hooks' / 'session'
-            / 'session-daecore-first-banner.js'
-        )
-        target.parent.mkdir(parents=True)
-        target.write_text("console.log('old banner');\n", encoding='utf-8')
-        finding = _doctor_check_setup_context_binding(tmp_path)
-        assert finding.status == 'WARN'
-        assert 'does not invoke' in finding.message
-
-    def test_ok_after_validated_handoff(self, fake_home, tmp_path):
-        self._install_hook(fake_home)
-        self._write_receipt(fake_home)
-        finding = _doctor_check_setup_context_binding(tmp_path)
-        assert finding.status == 'OK'
-        assert 'latest handoff succeeded' in finding.message
-
-    def test_warn_when_latest_receipt_is_degraded(self, fake_home, tmp_path):
-        self._install_hook(fake_home)
-        self._write_receipt(fake_home, degraded=True)
-        finding = _doctor_check_setup_context_binding(tmp_path)
-        assert finding.status == 'WARN'
-        assert 'latest receipt degraded' in finding.message
-
-
-class SchemaVersionTests:
-    """Encrypted-store schema drift (WARN/OK/get-only) is pinned in
-    tests/doctor/test_encstore_signals.py::SetupSchemaVersionECSTests; the
-    retired plaintext-JSONL read path has no coverage because it no longer
-    exists."""
-
-    def test_skip_when_store_absent(self, fake_home):
-        _finding_y1 = _doctor_check_setup_schema_version(_Cfg())
-        _name, status, _msg = _finding_y1.name, _finding_y1.status, _finding_y1.message
-        assert status == 'SKIP'
-
-
-class SetupTemplateDriftExemptionTests:
-    """~/.claude.json is Claude-owned and continuously rewritten, so a
-    CUSTOMIZED (hash-only) drift there is cosmetic and exempt; a genuinely
-    missing/older entry still surfaces, and other hosts are unaffected."""
-
-    @staticmethod
-    def _patch_plan(monkeypatch, plans):
-        from types import SimpleNamespace
-
-        from daecore.setup.cli import HOST_NAMES
-        monkeypatch.setattr(
-            'daecore.setup.config.load_setup_config',
-            lambda *a, **k: SimpleNamespace(
-                daemon_port=7424, daemon_bind_host='127.0.0.1', codex_approval_mode='approve',
-            ),
-        )
-        monkeypatch.setattr(
-            'daecore.setup.detection.detect_all',
-            lambda *a, **k: {h: SimpleNamespace(detected=True) for h in HOST_NAMES},
-        )
-        monkeypatch.setattr('daecore.setup.render.build_render_params', lambda **k: object())
-        monkeypatch.setattr('daecore.setup.plan.build_plan', lambda **k: plans)
-
-    @staticmethod
-    def _plan(host, name, action):
-        from types import SimpleNamespace
-        target = Path.home() / name
-        return SimpleNamespace(
-            host=host, enabled=True,
-            items=[SimpleNamespace(target_path=target,
-                                   merge_plan=SimpleNamespace(action=action))],
-        )
-
-    def test_claude_json_customized_drift_is_exempt(self, monkeypatch, tmp_path):
-        from daecore.setup.merge import MergeAction
-        self._patch_plan(monkeypatch, [
-            self._plan('claude', '.claude.json', MergeAction.CUSTOMIZED),
-            self._plan('codex', '.codex/config.toml', MergeAction.CUSTOMIZED),
-        ])
-        finding = _doctor_check_setup_template_drift(tmp_path)
-        assert finding.status == 'WARN'
-        assert 'config.toml' in finding.message
-        assert '.claude.json' not in finding.message
-
-    def test_claude_json_missing_entry_still_flags(self, monkeypatch, tmp_path):
-        from daecore.setup.merge import MergeAction
-        self._patch_plan(monkeypatch, [
-            SimpleNamespace(
-                host='claude',
-                enabled=True,
-                items=[
-                    SimpleNamespace(
-                        target_path=Path.home() / '.claude.json',
-                        merge_plan=SimpleNamespace(action=MergeAction.MERGE_KEYS),
-                    ),
-                    SimpleNamespace(
-                        target_path=Path.home() / '.claude/CLAUDE.md',
-                        merge_plan=SimpleNamespace(action=MergeAction.NOOP),
-                    ),
-                ],
-            ),
-        ])
-        finding = _doctor_check_setup_template_drift(tmp_path)
-        # A MISSING daecore entry (MERGE_KEYS, not CUSTOMIZED) is real → not exempt.
-        assert finding.status == 'WARN'
-        assert '.claude.json' in finding.message
-
-    def test_detected_but_unowned_host_is_out_of_scope(
-        self, monkeypatch, tmp_path,
+    def test_unlabeled_single_target_rows_carry_no_workspace(
+        self, fake_home, tmp_path, no_template_drift,
     ):
-        """Detection proves availability, not consent or Daecore ownership."""
-        from daecore.setup.merge import MergeAction
+        root = tmp_path / 'solo'
+        root.mkdir()
+        (root / '.mcp.json').write_text('{bad json', encoding='utf-8')
+        rows = _check_host_templates([WorkspaceTarget(root=root)])
+        assert len(rows) == 1
+        assert rows[0].workspace is None
+        assert rows[0].workspace_id is None
 
-        self._patch_plan(monkeypatch, [
-            self._plan('cursor', '.cursor/rules/daecore.mdc', MergeAction.CREATE),
-        ])
 
-        finding = _doctor_check_setup_template_drift(tmp_path)
+class HostRuntimeComposeTests:
+    """`_check_host_runtime` — receipts arm + live codex arm composition."""
 
-        assert finding.status == 'OK'
-        assert 'all installed host templates are current' in finding.message
+    def _run(self, monkeypatch, binding: DoctorFinding, codex: DoctorFinding | None):
+        from daecore.doctor.checks import mcp_surface
+        from daecore.doctor.checks import setup_drift as checks_mod
+
+        monkeypatch.setattr(checks_mod, '_context_binding_finding', lambda: binding)
+        monkeypatch.setattr(mcp_surface, '_codex_runtime_finding', lambda roots: codex)
+        return _check_host_runtime()
+
+    def test_binding_only_passes_through(self, monkeypatch):
+        binding = DoctorFinding('host-runtime', 'OK', 'validated: claude-code (today)')
+        assert self._run(monkeypatch, binding, None) is binding
+
+    def test_skip_binding_with_wired_codex_uses_codex_arm(self, monkeypatch):
+        binding = DoctorFinding('host-runtime', 'SKIP', 'no AgentUse V3 context-binding hook is installed')
+        codex = DoctorFinding('host-runtime', 'OK', 'codex: `codex mcp list` shows Daecore')
+        assert self._run(monkeypatch, binding, codex) is codex
+
+    def test_codex_warn_decides_the_row(self, monkeypatch):
+        binding = DoctorFinding('host-runtime', 'OK', 'validated: claude-code (today)')
+        codex = DoctorFinding('host-runtime', 'WARN', 'codex: Set CODEX_HOME=...')
+        finding = self._run(monkeypatch, binding, codex)
+        assert finding.status == 'WARN'
+        assert 'validated: claude-code' in finding.message
+        assert 'Set CODEX_HOME' in finding.message
+
+    def test_binding_warn_outranks_codex_ok(self, monkeypatch):
+        binding = DoctorFinding('host-runtime', 'WARN', 'latest session: codex-cli (handoff failed)')
+        codex = DoctorFinding('host-runtime', 'OK', 'codex: `codex mcp list` shows Daecore')
+        finding = self._run(monkeypatch, binding, codex)
+        assert finding.status == 'WARN'
+        assert 'handoff failed' in finding.message

@@ -90,9 +90,9 @@ class EncryptionReconcilerRetrofitTests(unittest.TestCase):
         from daecore.archon.reconcilers import EncryptionReconciler, ReconcilerState
         findings = [
             {
-                'name': 'keychain-unreachable',
+                'name': 'keystore',
                 'status': 'FAIL',
-                'payload': {'failure_mode': 'keychain_unreachable'},
+                'payload': {'failure_mode': 'keychain_unreachable_at_startup'},
             },
         ]
         r = EncryptionReconciler(ecs_findings_supplier=lambda: findings)
@@ -122,9 +122,9 @@ class EncryptionReconcilerRetrofitTests(unittest.TestCase):
         for status in ('ACTIVATION', 'WARN'):
             findings = [
                 {
-                    'name': 'project-key-decrypt-fail',
+                    'name': 'plaintext-at-rest',
                     'status': status,
-                    'payload': {'failure_mode': 'project_key_decrypt_fail'},
+                    'payload': {'failure_mode': 'plaintext_at_rest'},
                 },
             ]
             r = EncryptionReconciler(ecs_findings_supplier=lambda f=findings: f)

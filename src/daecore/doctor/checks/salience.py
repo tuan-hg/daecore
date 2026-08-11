@@ -177,10 +177,16 @@ def _check_salience_relay(config, project_root: Path) -> DoctorFinding:
             'the host. Run `daecore setup --host claude --refresh-templates` '
             'interactively and review the host-settings change.',
         )
+    # A single wired host IS the designed install (one scope, never both), so
+    # the healthy row must not read as a partial rollout ("1 of 2 hosts").
+    scopes = sorted({
+        'user' if Path(h).parent == Path.home() else 'project'
+        for h in wired
+    })
     return DoctorFinding(
         'salience-relay', 'OK',
-        f'UserPromptSubmit salience relay wired into {len(wired)} of '
-        f'{len(hosts)} configured host(s)',
+        f'UserPromptSubmit salience relay wired at {" + ".join(scopes)} scope '
+        '(single-scope install is the designed state)',
     )
 
 

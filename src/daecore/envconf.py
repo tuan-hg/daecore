@@ -1,7 +1,7 @@
 """Declarative ``DAECORE_*`` env-var registry.
 
 Every env var Daecore reads must appear in :data:`REGISTRY`. The doctor
-``_check_unknown_env_vars`` walks ``os.environ`` and warns on any
+``_check_environment`` walks ``os.environ`` and warns on any
 ``DAECORE_*`` key not in the registry — typos like
 ``DAECORE_RERANK_MOD=cross-encoder`` would otherwise be silently ignored.
 

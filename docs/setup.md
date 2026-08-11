@@ -408,8 +408,9 @@ package into its venv:
 ```
 
 The doctor run reports this case as a `WARN` under the
-`daecore-on-path` check with the exact remediation command inlined, so
-a follow-up run after the manual fix below should show `OK`.
+`daecore-on-path` check; `daecore doctor --verbose` prints the exact
+remediation command, which is also reproduced below. A follow-up run
+after the manual fix should show `OK`.
 
 Manual remediation — run once in any current PowerShell, then reopen
 PowerShell:

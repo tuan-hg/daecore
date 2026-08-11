@@ -296,22 +296,6 @@ def _finding(name, status, message='ok') -> DoctorFinding:
     return DoctorFinding(name=name, status=status, message=message)
 
 
-def test_doctor_json_clean_run_envelope_and_exit_zero():
-    checks = [_finding('python', 'OK'), _finding('config', 'OK')]
-    with mock.patch('daecore.doctor.checks.run_all_checks', return_value=(checks, {})):
-        code, obj = _run_json(dc.cmd_doctor, _doctor_args())
-
-    assert code == exit_codes.OK
-    assert obj['schema_version'] == 1
-    assert obj['ok'] is True
-    assert obj['status'] == 'ok'
-    assert obj['summary'] == {'ok': 2, 'warn': 0, 'fail': 0, 'skip': 0, 'activation': 0}
-    assert obj['checks'] == [
-        {'name': 'python', 'status': 'OK', 'message': 'ok'},
-        {'name': 'config', 'status': 'OK', 'message': 'ok'},
-    ]
-
-
 def test_doctor_json_with_fail_is_still_ok_true_but_exit_one():
     checks = [_finding('python', 'OK'), _finding('gpu', 'FAIL', 'no GPU runtime')]
     with mock.patch('daecore.doctor.checks.run_all_checks', return_value=(checks, {})):
@@ -332,7 +316,7 @@ def test_doctor_json_activation_also_forces_exit_one_with_ok_true():
     # ACTIVATION (applicable-but-inactive) is doctor's other loud state --
     # zero FAILs but still a problem, and a distinct code path from the FAIL
     # branch in cmd_doctor's exit-code ternary.
-    checks = [_finding('daemon-health', 'ACTIVATION', 'stale runtime fingerprint')]
+    checks = [_finding('daemon', 'ACTIVATION', 'stale runtime fingerprint')]
     with mock.patch('daecore.doctor.checks.run_all_checks', return_value=(checks, {})):
         code, obj = _run_json(dc.cmd_doctor, _doctor_args())
 
@@ -349,7 +333,7 @@ def test_doctor_json_check_runner_failure_emits_error_envelope_and_exit_one():
         code, obj = _run_json(dc.cmd_doctor, _doctor_args())
 
     assert code == exit_codes.FAILED
-    assert obj['schema_version'] == 1
+    assert obj['schema_version'] == 2
     assert obj['ok'] is False
     assert 'index unreadable' in obj['error']
     assert 'checks' not in obj  # an internal error has no partial report
@@ -377,10 +361,12 @@ def test_doctor_json_config_load_failure_is_a_domain_fail_not_an_internal_error(
         code, obj = _run_json(dc.cmd_doctor, _doctor_args())
 
     assert code == exit_codes.FAILED
-    assert obj['schema_version'] == 1
+    assert obj['schema_version'] == 2
     assert obj['ok'] is True
     assert obj['status'] == 'fail'
-    assert obj['summary'] == {'ok': 0, 'warn': 0, 'fail': 1, 'skip': 0}
+    assert obj['summary'] == {
+        'ok': 0, 'warn': 0, 'fail': 1, 'skip': 0, 'info': 0, 'activation': 0,
+    }
     assert obj['checks'] == [{'name': 'config', 'status': 'FAIL', 'message': 'bad toml'}]
     assert obj['memory'] is None
 

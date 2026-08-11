@@ -6,15 +6,15 @@ file (see :mod:`daecore.storage.index_generations`). That scheme closes the
 stale-sidecar corruption class, but it introduces states an operator could
 previously observe only by listing the index directory by hand:
 
-  - ``generation-pointer``     — which generation is served, and the
+  - ``index-generation``       — one row composed from three probes sharing
+    the pointer resolution: which generation is served (including the
     fail-closed state where generations are activated but the pointer no
-    longer resolves (every read refuses until a rebuild heals it).
+    longer resolves), the served generation's own SQLite verdict, and
+    whether its publication actually completed or was interrupted after
+    the pointer flip.
   - ``generation-artifacts``   — reclaimable residue: superseded generations
     beyond retention, the retired legacy file, sidecars orphaned from their
     database, and quarantined build candidates held for forensics.
-  - ``generation-integrity``   — the served generation's own SQLite verdict.
-  - ``generation-publication`` — whether the served generation's publication
-    actually completed, or was interrupted after the pointer flip.
 
 Every row is a pure read of already-persisted state and tolerant by
 construction: an unexpected read error degrades to SKIP with the reason
@@ -26,16 +26,17 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from daecore.doctor.checks._common import DoctorFinding, coarse_age
+from daecore.doctor.checks._common import DoctorFinding, coarse_age, doctor_status_rank
 from daecore.storage.index_generations import (
     DEFAULT_KEEP,
     GenerationActivationError,
+    GenerationSnapshot,
     IndexIntegrityError,
+    capture_generation_snapshot,
     generation_activation_marker,
     numeric_generations,
     orphaned_generation_sidecars,
     pointer_path,
-    read_pointer,
     verify_index_file,
 )
 
@@ -90,7 +91,16 @@ def _uncheckpointed_wal(path: Path) -> bool:
         return False
 
 
-def _check_generation_pointer(config) -> DoctorFinding:
+def _snapshot(config) -> GenerationSnapshot:
+    pinned = getattr(config, '_doctor_index_snapshot', None)
+    if isinstance(pinned, GenerationSnapshot):
+        return pinned
+    return capture_generation_snapshot(_index_base(config))
+
+
+def _generation_pointer_finding(
+    config, snapshot: GenerationSnapshot,
+) -> DoctorFinding:
     """Which generation is served, and whether the pointer still resolves.
 
     Outcomes:
@@ -109,47 +119,29 @@ def _check_generation_pointer(config) -> DoctorFinding:
         installation, which is a normal state and not an operator problem.
     """
     base = _index_base(config)
-    try:
-        pointer = read_pointer(base)
-    except GenerationActivationError:
+    if snapshot.generation is not None:
         return DoctorFinding(
-            'generation-pointer',
-            'FAIL',
-            'index generations are activated but the generation pointer is '
-            'missing, malformed, or names a generation that is no longer on '
-            'disk; reads fail closed until it is reinstalled — run `daecore '
-            'refresh` to rebuild the index and heal the pointer',
-        )
-    except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
-        return DoctorFinding(
-            'generation-pointer',
-            'SKIP',
-            f'the generation pointer could not be read: {type(exc).__name__}',
-            detail=f'{type(exc).__name__}: {exc}',
-        )
-    if pointer is not None:
-        return DoctorFinding(
-            'generation-pointer', 'OK', f'serving generation {pointer.generation}',
+            'index-generation', 'OK', f'serving generation {snapshot.generation}',
         )
     try:
         stray_pointer = pointer_path(base).exists()
     except OSError as exc:
         return DoctorFinding(
-            'generation-pointer',
+            'index-generation',
             'SKIP',
             f'the generation pointer could not be read: {type(exc).__name__}',
             detail=f'{type(exc).__name__}: {exc}',
         )
     if stray_pointer:
         return DoctorFinding(
-            'generation-pointer',
+            'index-generation',
             'FAIL',
             'a generation pointer is present but does not resolve to a '
             'generation on disk; run `daecore refresh` to rebuild the index '
             'and reinstall the pointer',
         )
     return DoctorFinding(
-        'generation-pointer', 'OK', 'no generation published yet',
+        'index-generation', 'OK', 'no generation published yet',
     )
 
 
@@ -162,9 +154,8 @@ def _check_generation_artifacts(config) -> DoctorFinding:
     Every arm is advisory: these files are reclaimed on the next prune, and
     quarantined candidates are deliberately retained as forensic evidence.
     """
-    base = _index_base(config)
     try:
-        pointer = read_pointer(base)
+        snapshot = _snapshot(config)
     except GenerationActivationError:
         return DoctorFinding(
             'generation-artifacts',
@@ -179,6 +170,7 @@ def _check_generation_artifacts(config) -> DoctorFinding:
             f'generation files could not be listed: {type(exc).__name__}',
             detail=f'{type(exc).__name__}: {exc}',
         )
+    base = _index_base(config)
 
     try:
         generations = numeric_generations(base)
@@ -196,8 +188,8 @@ def _check_generation_artifacts(config) -> DoctorFinding:
     survivors = {
         number for number, _path in sorted(generations, reverse=True)[:max(DEFAULT_KEEP, 1)]
     }
-    if pointer is not None:
-        survivors.add(pointer.generation)
+    if snapshot.generation is not None:
+        survivors.add(snapshot.generation)
     superseded = [number for number, _path in generations if number not in survivors]
 
     problems: list[str] = []
@@ -220,9 +212,12 @@ def _check_generation_artifacts(config) -> DoctorFinding:
         )
 
     if problems:
+        # INFO, not WARN: the row's own prose says the system self-reclaims
+        # (next prune) and the remediation is advisory-only — a status that
+        # demands attention for a self-resolving state is a permanent nag.
         return DoctorFinding(
             'generation-artifacts',
-            'WARN',
+            'INFO',
             '; '.join(problems)
             + ' — superseded files are reclaimed by the next prune, and '
             'quarantined candidates are kept as evidence until the janitor '
@@ -235,11 +230,13 @@ def _check_generation_artifacts(config) -> DoctorFinding:
     )
 
 
-def _check_generation_integrity(config) -> DoctorFinding:
+def _generation_integrity_finding(
+    config, snapshot: GenerationSnapshot,
+) -> DoctorFinding:
     """SQLite's own verdict on the SERVED generation.
 
     Outcomes:
-      - SKIP — nothing is served (``generation-pointer`` owns that state; a
+      - SKIP — nothing is served (the pointer arm owns that state; a
         second FAIL row would only duplicate it).
       - SKIP — the index key or keystore is unavailable, or the evidence-only
         prober refused the file (a locked database, uncheckpointed WAL data).
@@ -252,32 +249,16 @@ def _check_generation_integrity(config) -> DoctorFinding:
     from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
     from daecore.storage.index_key import IndexKeyUnavailable
 
-    base = _index_base(config)
-    try:
-        pointer = read_pointer(base)
-    except GenerationActivationError:
+    if snapshot.generation is None:
         return DoctorFinding(
-            'generation-integrity',
-            'SKIP',
-            'no generation resolves, so there is nothing to verify',
-        )
-    except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
-        return DoctorFinding(
-            'generation-integrity',
-            'SKIP',
-            f'the served generation could not be resolved: {type(exc).__name__}',
-            detail=f'{type(exc).__name__}: {exc}',
-        )
-    if pointer is None:
-        return DoctorFinding(
-            'generation-integrity', 'SKIP', 'no generation is served yet',
+            'index-generation', 'SKIP', 'no generation is served yet',
         )
 
     try:
-        verify_index_file(pointer.path)
+        verify_index_file(snapshot.path)
     except (IndexKeyUnavailable, KeystoreUnavailableError) as exc:
         return DoctorFinding(
-            'generation-integrity',
+            'index-generation',
             'SKIP',
             'the index key is unavailable, so integrity could not be verified',
             detail=f'{type(exc).__name__}: {exc}',
@@ -290,36 +271,38 @@ def _check_generation_integrity(config) -> DoctorFinding:
         # failure time also covers a flush that landed mid-verification.
         # Everything else stays a corruption verdict: this fails LOUD, so a
         # future change to the helper cannot silently mask real corruption.
-        if _uncheckpointed_wal(pointer.path):
+        if _uncheckpointed_wal(snapshot.path):
             return DoctorFinding(
-                'generation-integrity',
+                'index-generation',
                 'SKIP',
                 'the served generation has uncheckpointed WAL data, so its '
                 'integrity could not be verified',
                 detail=f'{type(exc).__name__}: {exc}',
             )
         return DoctorFinding(
-            'generation-integrity',
+            'index-generation',
             'FAIL',
-            f'generation {pointer.generation} failed integrity verification; '
+            f'generation {snapshot.generation} failed integrity verification; '
             f'run `daecore refresh` to rebuild the index',
             detail=str(exc),
         )
     except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
         return DoctorFinding(
-            'generation-integrity',
+            'index-generation',
             'SKIP',
             f'integrity verification could not run: {type(exc).__name__}',
             detail=f'{type(exc).__name__}: {exc}',
         )
     return DoctorFinding(
-        'generation-integrity',
+        'index-generation',
         'OK',
-        f'generation {pointer.generation} passed integrity verification',
+        f'generation {snapshot.generation} passed integrity verification',
     )
 
 
-def _check_generation_publication(config) -> DoctorFinding:
+def _generation_publication_finding(
+    config, snapshot: GenerationSnapshot,
+) -> DoctorFinding:
     """Whether the SERVED generation's publication ran to completion.
 
     Publication state is recorded inside the generation itself and survives
@@ -338,25 +321,9 @@ def _check_generation_publication(config) -> DoctorFinding:
     """
     from daecore import storage
 
-    base = _index_base(config)
-    try:
-        pointer = read_pointer(base)
-    except GenerationActivationError:
+    if snapshot.generation is None:
         return DoctorFinding(
-            'generation-publication',
-            'SKIP',
-            'no generation resolves, so there is no publication state to read',
-        )
-    except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
-        return DoctorFinding(
-            'generation-publication',
-            'SKIP',
-            f'the served generation could not be resolved: {type(exc).__name__}',
-            detail=f'{type(exc).__name__}: {exc}',
-        )
-    if pointer is None:
-        return DoctorFinding(
-            'generation-publication', 'SKIP', 'no generation is served yet',
+            'index-generation', 'SKIP', 'no generation is served yet',
         )
 
     # The served generation can receive committed projection writes after
@@ -365,10 +332,10 @@ def _check_generation_publication(config) -> DoctorFinding:
     # prohibited on the connection — the same treatment `read_index_profile`
     # gives the active generation.
     try:
-        conn = storage.open_db(str(pointer.path))
+        conn = storage.open_db(str(snapshot.path))
     except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
         return DoctorFinding(
-            'generation-publication',
+            'index-generation',
             'SKIP',
             f'the served generation could not be opened: {type(exc).__name__}',
             detail=f'{type(exc).__name__}: {exc}',
@@ -389,7 +356,7 @@ def _check_generation_publication(config) -> DoctorFinding:
         )
     except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
         return DoctorFinding(
-            'generation-publication',
+            'index-generation',
             'SKIP',
             f'publication state could not be read: {type(exc).__name__}',
             detail=f'{type(exc).__name__}: {exc}',
@@ -399,28 +366,92 @@ def _check_generation_publication(config) -> DoctorFinding:
 
     if row is None:
         return DoctorFinding(
-            'generation-publication',
+            'index-generation',
             'OK',
-            f'generation {pointer.generation} records no incomplete publication',
+            f'generation {snapshot.generation} records no incomplete publication',
         )
     phase = str(row[0])
     recorded_generation = row[1]
-    if recorded_generation is None or int(recorded_generation) != pointer.generation:
+    if recorded_generation is None or int(recorded_generation) != snapshot.generation:
         return DoctorFinding(
-            'generation-publication',
+            'index-generation',
             'OK',
-            f'generation {pointer.generation} records no incomplete publication',
+            f'generation {snapshot.generation} records no incomplete publication',
         )
     if phase == _PUBLICATION_COMPLETE:
         return DoctorFinding(
-            'generation-publication',
+            'index-generation',
             'OK',
-            f'generation {pointer.generation} completed publication',
+            f'generation {snapshot.generation} completed publication',
         )
     return DoctorFinding(
-        'generation-publication',
+        'index-generation',
         'FAIL',
-        f'generation {pointer.generation} is being served but its publication '
+        f'generation {snapshot.generation} is being served but its publication '
         f'did not complete (recorded phase `{phase}`); run '
         f'`daecore refresh --all` to detect and complete it',
+    )
+
+def _check_index_generation(config) -> DoctorFinding:
+    """One verdict for the served generation: pointer, artifact, publication.
+
+    The three probes share one pointer resolution and previously SKIP-cascaded
+    into each other as separate rows. A single row keeps the causality: an
+    unusable pointer means nothing downstream can be verified; a served
+    generation carries SQLite's own verdict on its artifact; and a recorded
+    non-terminal publication phase on a generation that is already served is
+    crash residue visible only here.
+    """
+    try:
+        snapshot = _snapshot(config)
+    except GenerationActivationError:
+        return DoctorFinding(
+            'index-generation',
+            'FAIL',
+            'index generations are activated but the generation pointer is '
+            'missing, malformed, or names a generation that is no longer on '
+            'disk; reads fail closed until it is reinstalled — run `daecore '
+            'refresh` to rebuild the index and heal the pointer',
+        )
+    except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
+        return DoctorFinding(
+            'index-generation',
+            'SKIP',
+            f'the generation pointer could not be read: {type(exc).__name__}',
+            detail=f'{type(exc).__name__}: {exc}',
+        )
+    pointer = _generation_pointer_finding(config, snapshot)
+    if pointer.status != 'OK' or pointer.message == 'no generation published yet':
+        return DoctorFinding(
+            'index-generation', pointer.status, pointer.message,
+            detail=pointer.detail,
+        )
+    integrity = _generation_integrity_finding(config, snapshot)
+    publication = _generation_publication_finding(config, snapshot)
+    arms = (integrity, publication)
+    worst = max(arms, key=lambda finding: doctor_status_rank(finding.status))
+    if doctor_status_rank(worst.status) >= doctor_status_rank('INFO'):
+        actionable = [
+            finding for finding in arms
+            if doctor_status_rank(finding.status) >= doctor_status_rank('INFO')
+        ]
+        details = '; '.join(f.detail for f in actionable if f.detail)
+        return DoctorFinding(
+            'index-generation', worst.status,
+            '; '.join(f.message for f in actionable),
+            detail=details or None,
+        )
+    caveats = [f.message for f in (integrity, publication) if f.status == 'SKIP']
+    caveat_details = [
+        f.detail for f in (integrity, publication)
+        if f.status == 'SKIP' and f.detail
+    ]
+    message = pointer.message
+    if caveats:
+        message += ' (' + '; '.join(caveats) + ')'
+    return DoctorFinding(
+        'index-generation',
+        'OK',
+        message,
+        detail='; '.join(caveat_details) or None,
     )

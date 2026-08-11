@@ -180,7 +180,7 @@ def _terminate_pid(pid: int, timeout: float = 5.0) -> None:
 
 
 def _remediate_daemon_health_stale_fp(ctx: RemediationContext) -> RemediationOutcome:
-    """Clear ``daemon-health`` by replacing the live stale daemon, not a marker."""
+    """Clear the daemon's stale-fingerprint arm by replacing the live process."""
     if ctx.dry_run:
         return RemediationOutcome(
             status='fixed',
@@ -494,3 +494,48 @@ def _apply_daemon_pidfile_plan(
     return RemediationOutcome(
         'fixed', f'wrote {plan.pidfile} from observed PID {plan.owning_pid}',
     )
+
+def _remediate_daemon(ctx: RemediationContext) -> RemediationOutcome:
+    """Composite repair for the merged ``daemon`` row.
+
+    Re-probes each arm's own precondition at fix time and runs only the
+    applicable sub-repairs: pidfile recovery when the pidfile arm is not
+    healthy, stale-daemon replacement when /health is degraded. Each
+    sub-repair additionally re-verifies reality itself, so a condition
+    that cleared between check and fix lands on 'skipped'.
+    """
+    from daecore.doctor.checks.daemon_health import (
+        _capture_daemon_snapshot,
+        _daemon_http_health_finding,
+        _daemon_pidfile_finding,
+    )
+
+    outcomes: list[tuple[str, RemediationOutcome]] = []
+    try:
+        snapshot = _capture_daemon_snapshot()
+        pidfile_status = _daemon_pidfile_finding(snapshot).status
+    except Exception as exc:  # noqa: BLE001 - a broken probe must surface, not crash
+        return RemediationOutcome(
+            'error', f'daemon pidfile probe failed: {type(exc).__name__}: {exc}',
+        )
+    if pidfile_status != 'OK':
+        outcomes.append(('pidfile', _remediate_daemon_pidfile(ctx)))
+    try:
+        health_status = _daemon_http_health_finding(snapshot).status
+    except Exception as exc:  # noqa: BLE001 - a broken probe must surface, not crash
+        return RemediationOutcome(
+            'error', f'daemon health probe failed: {type(exc).__name__}: {exc}',
+        )
+    if health_status != 'OK':
+        outcomes.append(('health', _remediate_daemon_health_stale_fp(ctx)))
+    if not outcomes:
+        return RemediationOutcome(
+            'skipped', 'no daemon condition present at fix time',
+        )
+    detail = '; '.join(
+        f'{label}: {outcome.detail}' for label, outcome in outcomes
+    )
+    for status in ('error', 'prompt-required', 'fixed'):
+        if any(outcome.status == status for _label, outcome in outcomes):
+            return RemediationOutcome(status, detail)
+    return RemediationOutcome('skipped', detail)

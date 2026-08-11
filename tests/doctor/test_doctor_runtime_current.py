@@ -68,7 +68,7 @@ class RuntimeCurrentCheckTests(unittest.TestCase):
             name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
             self.assertEqual(name, 'runtime-current')
             self.assertEqual(status, 'OK')
-            self.assertIn('no runtime pointer', msg)
+            self.assertIn('managed runtime not configured', msg)
 
     def test_ok_when_pointer_targets_existing_dir(self):
         with _Sandbox() as home_dir:

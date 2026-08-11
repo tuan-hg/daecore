@@ -81,8 +81,8 @@ def test_default_groups_by_section_with_severity_order_inside(
 
     assert code == exit_codes.FAILED
     assert output.index("Models & acceleration") < output.index("classifier")
-    assert output.index("classifier") < output.index("gpu")
-    assert output.index("gpu") < output.index("Index & retrieval")
+    assert output.index("classifier") < output.index("GPU acceleration")
+    assert output.index("GPU acceleration") < output.index("Index & retrieval")
     assert output.index("Index & retrieval") < output.index("schema")
 
 

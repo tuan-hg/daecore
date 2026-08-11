@@ -9,8 +9,6 @@ Checks covered:
 
   - ``keychain-unreachable-at-startup`` — monkeypatch ``resolve_key`` to
     return an UNAVAILABLE verdict; WARN.
-  - ``project-key-decrypt-fail`` — write random bytes to a synthetic
-    ``project_key.enc`` file; WARN.
   - ``page-checksum-mismatch`` — open a real encrypted store with the
     SqlcipherBackend, then corrupt a single byte mid-file; FAIL (breach).
   - ``machine-derived-tier-refused`` — monkeypatch ``resolve_key`` to return
@@ -24,8 +22,8 @@ Checks covered:
   - ``keychain-unreachable-at-startup`` / ``tpm-unavailable-after-opt-in``
     — a store.enc present but no keystore artifact must probe with
     ``create=False`` and never mint/seal a fresh key as a side effect of
-    the read-only diagnostic; the TPM check must also SKIP (never even
-    calling ``resolve_key``) on a store-less home.
+    the read-only diagnostic; a store-less home still gets the same read-only
+    tier probe so MACHINE_DERIVED can be refused before first use.
   - ``_encrypted_store_presence`` must honor ``config.memory_root`` so a
     store routed via ``DAECORE_MEMORY_HOME`` outside ``DAECORE_HOME`` is
     still read as present.
@@ -174,9 +172,8 @@ class KeychainUnreachableTests(_EncstoreSignalsBase):
         refuses, so doctor (and install's terminating doctor gate) must exit
         non-zero rather than pass the run with an advisory.
         """
-        # An encrypted store must exist for the probe to run at all: on a
-        # store-less home the check skips (resolving the chain there would
-        # mint and seal a master key — a health check must not provision).
+        # An encrypted store makes an unavailable key a locking failure. The
+        # shared probe is always read-only, including before this store exists.
         store_dir = os.path.join(self._home, 'projects', 'default')
         os.makedirs(store_dir, exist_ok=True)
         with open(os.path.join(store_dir, 'store.enc'), 'wb') as fh:
@@ -186,15 +183,19 @@ class KeychainUnreachableTests(_EncstoreSignalsBase):
             key=None,
             warning='no backend reachable on this host',
         ))
-        from daecore.doctor.checks import (
-            _check_keychain_unreachable_at_startup,
+        from daecore.doctor.checks.encryption import (
+            _capture_keystore_snapshot,
+            _keychain_unreachable_finding,
         )
         from daecore.doctor.signals import EncStoreFailure
-        finding = _check_keychain_unreachable_at_startup()
+        finding = _keychain_unreachable_finding(_capture_keystore_snapshot(None))
         self.assertEqual(finding.name, 'keychain-unreachable-at-startup')
         self.assertEqual(finding.status, 'FAIL')
         self.assertIn('UNAVAILABLE', finding.message)
-        self.assertIn('daecore doctor', finding.message)
+        # The message must name a real repair, not circularly advise running
+        # doctor from inside doctor.
+        self.assertIn('Install or repair the OS keychain', finding.message)
+        self.assertNotIn('Run `daecore doctor`', finding.message)
         # Structured failure-mode signal, readable without regex-parsing the
         # English message.
         self.assertIsInstance(finding.payload, EncStoreFailure)
@@ -223,8 +224,11 @@ class KeychainUnreachableTests(_EncstoreSignalsBase):
             ),
         )
 
-        from daecore.doctor.checks import _check_keychain_unreachable_at_startup
-        finding = _check_keychain_unreachable_at_startup()
+        from daecore.doctor.checks.encryption import (
+            _capture_keystore_snapshot,
+            _keychain_unreachable_finding,
+        )
+        finding = _keychain_unreachable_finding(_capture_keystore_snapshot(None))
 
         self.assertTrue(calls, 'resolve_key must still be probed once a store exists')
         self.assertIs(
@@ -236,29 +240,6 @@ class KeychainUnreachableTests(_EncstoreSignalsBase):
             'a read-only diagnostic must never mint/seal key material as a side effect',
         )
         self.assertIn(finding.status, ('SKIP', 'FAIL'))
-
-
-class ProjectKeyDecryptFailTests(_EncstoreSignalsBase):
-    def test_project_key_decrypt_fail_check_fires(self) -> None:
-        """Random-byte project_key.enc file → FAIL with project_id listed."""
-        project_id = 'proj-corrupt-key'
-        project_dir = self._home / 'projects' / project_id
-        project_dir.mkdir(parents=True, exist_ok=True)
-        # Random bytes that explicitly do not start with the Fernet
-        # header byte 0x80 → header probe fails.
-        (project_dir / 'project_key.enc').write_bytes(b'\x00' * 64)
-
-        from daecore.doctor.checks import _check_project_key_decrypt_fail
-        from daecore.doctor.signals import EncStoreFailure
-        finding = _check_project_key_decrypt_fail()
-        self.assertEqual(finding.name, 'project-key-decrypt-fail')
-        self.assertEqual(finding.status, 'FAIL')
-        self.assertIn(project_id, finding.message)
-        # Structured payload names the affected project id directly.
-        self.assertIsInstance(finding.payload, EncStoreFailure)
-        self.assertEqual(finding.payload.failure_mode, 'project_key_decrypt_fail')
-        self.assertEqual(finding.payload.project_id, project_id)
-        self.assertEqual(finding.payload.affected_projects, (project_id,))
 
 
 class PageChecksumMismatchTests(_EncstoreSignalsBase):
@@ -510,7 +491,7 @@ class PageChecksumWeakKeystoreTests(_EncstoreSignalsBase):
 
 
 class SetupSchemaVersionECSTests(_EncstoreSignalsBase):
-    """setup-schema-version must inspect encrypted stores.
+    """store-schema must inspect encrypted stores.
 
     Without ECS-awareness the check would silently SKIP on encrypted-
     default installs (no ``records.jsonl``) and let schema drift on
@@ -545,7 +526,7 @@ class SetupSchemaVersionECSTests(_EncstoreSignalsBase):
             backend.close()
         return project_dir / 'store.enc'
 
-    def test_setup_schema_version_detects_ecs_drift(self) -> None:
+    def test_store_schema_detects_ecs_drift(self) -> None:
         """A stale encrypted_schema_version → WARN with affected_projects.
 
         Synthesize a store, then UPDATE the daecore_meta row to a non-
@@ -576,10 +557,10 @@ class SetupSchemaVersionECSTests(_EncstoreSignalsBase):
             repo_root=self._home,
         )
 
-        from daecore.doctor.checks import _check_setup_schema_version
+        from daecore.doctor.checks import _check_store_schema
         from daecore.doctor.signals import EncStoreFailure
-        finding = _check_setup_schema_version(config)
-        self.assertEqual(finding.name, 'setup-schema-version')
+        finding = _check_store_schema(config)
+        self.assertEqual(finding.name, 'store-schema')
         self.assertEqual(finding.status, 'WARN')
         self.assertIsInstance(finding.payload, EncStoreFailure)
         self.assertEqual(
@@ -587,7 +568,7 @@ class SetupSchemaVersionECSTests(_EncstoreSignalsBase):
         )
         self.assertIn(project_id, finding.payload.affected_projects)
 
-    def test_setup_schema_version_passes_on_matching_ecs_store(self) -> None:
+    def test_store_schema_passes_on_matching_ecs_store(self) -> None:
         """Fresh store with the runtime-stamped version → OK."""
         self._seed_ecs_store('proj-schema-clean')
 
@@ -607,16 +588,16 @@ class SetupSchemaVersionECSTests(_EncstoreSignalsBase):
 
         _encrypted_mod.open_encrypted_db = tracking_open
         try:
-            from daecore.doctor.checks import _check_setup_schema_version
-            finding = _check_setup_schema_version(config)
+            from daecore.doctor.checks import _check_store_schema
+            finding = _check_store_schema(config)
         finally:
             _encrypted_mod.open_encrypted_db = original_open
-        self.assertEqual(finding.name, 'setup-schema-version')
+        self.assertEqual(finding.name, 'store-schema')
         self.assertEqual(finding.status, 'OK')
         self.assertIn('encrypted_schema_version', finding.message)
         self.assertEqual(modes, ['recovery-ro'])
 
-    def test_setup_schema_version_key_probe_is_get_only(self) -> None:
+    def test_store_schema_key_probe_is_get_only(self) -> None:
         """A diagnostic schema probe must never provision key material."""
         self._seed_ecs_store('proj-schema-get-only')
         calls: list[dict] = []
@@ -628,9 +609,9 @@ class SetupSchemaVersionECSTests(_EncstoreSignalsBase):
 
         import types as _types
 
-        from daecore.doctor.checks import _check_setup_schema_version
+        from daecore.doctor.checks import _check_store_schema
 
-        finding = _check_setup_schema_version(_types.SimpleNamespace(
+        finding = _check_store_schema(_types.SimpleNamespace(
             memory_root=self._home / 'memory',
             repo_root=self._home,
         ))
@@ -639,7 +620,7 @@ class SetupSchemaVersionECSTests(_EncstoreSignalsBase):
         self.assertTrue(calls)
         self.assertIs(calls[0].get('create'), False)
 
-    def test_setup_schema_version_reports_guard_refusal_without_crashing(self) -> None:
+    def test_store_schema_reports_guard_refusal_without_crashing(self) -> None:
         self._seed_ecs_store('proj-schema-unsafe')
 
         import types as _types
@@ -658,60 +639,22 @@ class SetupSchemaVersionECSTests(_EncstoreSignalsBase):
 
         _encrypted_mod.open_encrypted_db = refuse
         try:
-            from daecore.doctor.checks import _check_setup_schema_version
-            finding = _check_setup_schema_version(config)
+            from daecore.doctor.checks import _check_store_schema
+            finding = _check_store_schema(config)
         finally:
             _encrypted_mod.open_encrypted_db = original_open
 
-        self.assertEqual(finding.name, 'setup-schema-version')
+        self.assertEqual(finding.name, 'store-schema')
         self.assertEqual(finding.status, 'WARN')
         self.assertIn('StoreFsUnsafeError', finding.message)
-
-
-class ProjectKeyDecryptFailConfigTests(_EncstoreSignalsBase):
-    """B2.4: ``_check_project_key_decrypt_fail`` honors ``config.memory_root``.
-
-    Existing tests already exercise isolation via DAECORE_HOME. This
-    regression test pins that when a caller passes a config object the
-    check probes ``config.memory_root.parent`` rather than ``home()``.
-    """
-
-    def test_project_key_decrypt_fail_honors_config_memory_root(self) -> None:
-        import tempfile
-        import types as _types
-
-        # Independent root proving the check did not look at
-        # DAECORE_HOME — even when DAECORE_HOME points at a clean dir
-        # the check must still report the synthetic corruption planted
-        # under the config-provided root.
-        other_home = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-config-'))
-        try:
-            project_id = 'proj-config-rooted'
-            project_dir = other_home / 'projects' / project_id
-            project_dir.mkdir(parents=True, exist_ok=True)
-            (project_dir / 'project_key.enc').write_bytes(b'\x00' * 64)
-
-            config = _types.SimpleNamespace(memory_root=other_home / 'memory')
-
-            from daecore.doctor.checks import _check_project_key_decrypt_fail
-            from daecore.doctor.signals import EncStoreFailure
-            finding = _check_project_key_decrypt_fail(config)
-            self.assertEqual(finding.name, 'project-key-decrypt-fail')
-            self.assertEqual(finding.status, 'FAIL')
-            self.assertIn(project_id, finding.message)
-            self.assertIsInstance(finding.payload, EncStoreFailure)
-            self.assertEqual(finding.payload.project_id, project_id)
-        finally:
-            shutil.rmtree(other_home, ignore_errors=True)
 
 
 class MachineDerivedTierRefusedTests(_EncstoreSignalsBase):
     def test_machine_derived_tier_refused_check_fires(self) -> None:
         """MACHINE_DERIVED verdict without the weak-key override → FAIL.
 
-        Gated on an encrypted store being present: the check reads the EXISTING
-        store's key tier (which was sealed at creation, so resolving is a get,
-        not a mint), so seed a store.enc first."""
+        This case seeds an encrypted store to also exercise the established
+        store path; the store-less refusal is pinned separately below."""
         proj = self._home / 'projects' / 'default'
         proj.mkdir(parents=True, exist_ok=True)
         (proj / 'store.enc').touch()
@@ -719,9 +662,12 @@ class MachineDerivedTierRefusedTests(_EncstoreSignalsBase):
             backend=self._keystore.KeystoreBackend.MACHINE_DERIVED,
             key=self._sentinel_master,
         ))
-        from daecore.doctor.checks import _check_machine_derived_tier_refused
+        from daecore.doctor.checks.encryption import (
+            _capture_keystore_snapshot,
+            _machine_derived_tier_finding,
+        )
         from daecore.doctor.signals import EncStoreFailure
-        finding = _check_machine_derived_tier_refused()
+        finding = _machine_derived_tier_finding(_capture_keystore_snapshot(None))
         self.assertEqual(finding.name, 'machine-derived-tier-refused')
         self.assertEqual(finding.status, 'FAIL')
         self.assertIn('machine-derived', finding.message)
@@ -730,86 +676,46 @@ class MachineDerivedTierRefusedTests(_EncstoreSignalsBase):
         self.assertEqual(finding.payload.failure_mode, 'machine_derived_tier_refused')
 
     def test_check_answers_on_store_less_home_never_minting(self) -> None:
-        """Encryption is unconditional: a store-less home still gets a
-        verdict, but the diagnostic must never seal/mint key material just
-        to answer (the probe stays get-only)."""
+        """A store-less home skips after a read-only strong-tier probe."""
         # No store.enc seeded; a strong-tier verdict is already provisioned.
         self._set_verdict(self._keystore.KeystoreVerdict(
             backend=self._keystore.KeystoreBackend.TPM,
             key=self._sentinel_master,
         ))
-        from daecore.doctor.checks import _check_machine_derived_tier_refused
-        finding = _check_machine_derived_tier_refused()
-        self.assertEqual(finding.status, 'OK')
+        from daecore.doctor.checks.encryption import (
+            _capture_keystore_snapshot,
+            _machine_derived_tier_finding,
+        )
+        finding = _machine_derived_tier_finding(_capture_keystore_snapshot(None))
+        self.assertEqual(finding.status, 'SKIP')
         # And no key material was sealed under the home as a side effect.
         self.assertFalse((self._home / '.keystore').exists())
 
-
-class TpmUnavailableAfterOptInTests(_EncstoreSignalsBase):
-    """``tpm-unavailable-after-opt-in`` must gate on store presence and probe
-    with ``create=False`` — like the sibling keystore checks, a read-only
-    diagnostic must never mint/seal key material as a side effect."""
-
-    def test_skips_without_probing_when_store_absent(self) -> None:
-        """Marker present but no encrypted store anywhere -> SKIP, and
-        resolve_key must never even be called (mirrors the store-less-home
-        guard on machine-derived-tier-refused)."""
-        (self._home / '.tpm_opted_in').touch()
-        # No store.enc anywhere under self._home.
-
-        calls: list[dict] = []
-
-        def tracking_fake(**kwargs):
-            calls.append(kwargs)
-            return self._healthy_verdict
-        self._keystore.resolve_key = tracking_fake
-
-        from daecore.doctor.checks import _check_tpm_unavailable_after_opt_in
-        finding = _check_tpm_unavailable_after_opt_in()
-
-        self.assertEqual(finding.status, 'SKIP')
-        self.assertEqual(
-            calls, [],
-            'a store-less home must SKIP before ever probing the keystore chain',
-        )
-        self.assertFalse((self._home / '.keystore').exists())
-
-    def test_never_mints_when_store_present_but_keystore_absent(self) -> None:
-        """Marker + store.enc present, no keystore artifact -> probe must
-        pass create=False and must not seal a fresh key.
-
-        On the unfixed check (no presence gate, default create=True) this
-        would hit the Windows DPAPI branch's first-call seal; the fake mints
-        into <home>/.keystore/ whenever `create` is not explicitly False so
-        the test pins the invariant without touching a real OS keychain."""
-        (self._home / '.tpm_opted_in').touch()
-        store_dir = self._home / 'projects' / 'default'
-        store_dir.mkdir(parents=True, exist_ok=True)
-        (store_dir / 'store.enc').write_bytes(b'')
-        self.assertFalse((self._home / '.keystore').exists())
-
+    def test_store_less_machine_derived_tier_still_fails_without_minting(self) -> None:
+        """The weak-tier refusal applies before the first encrypted store exists."""
         calls: list[dict] = []
         self._keystore.resolve_key = _make_mint_tracking_resolver(
-            self._home, calls,
+            self._home,
+            calls,
             self._keystore.KeystoreVerdict(
-                backend=self._keystore.KeystoreBackend.UNAVAILABLE, key=None,
-                warning='synthetic: nothing provisioned yet',
+                backend=self._keystore.KeystoreBackend.MACHINE_DERIVED,
+                key=self._sentinel_master,
             ),
         )
 
-        from daecore.doctor.checks import _check_tpm_unavailable_after_opt_in
-        finding = _check_tpm_unavailable_after_opt_in()
+        from daecore.doctor.checks.encryption import (
+            _capture_keystore_snapshot,
+            _machine_derived_tier_finding,
+        )
 
-        self.assertTrue(calls, 'resolve_key must still be probed once a store exists')
-        self.assertIs(
-            calls[0].get('create'), False,
-            'tpm-unavailable-after-opt-in must probe with create=False (get-only)',
-        )
-        self.assertFalse(
-            (self._home / '.keystore').exists(),
-            'a read-only diagnostic must never mint/seal key material as a side effect',
-        )
-        self.assertIn(finding.status, ('SKIP', 'WARN'))
+        finding = _machine_derived_tier_finding(_capture_keystore_snapshot(None))
+
+        self.assertEqual(finding.status, 'FAIL')
+        self.assertEqual(len(calls), 1)
+        self.assertIs(calls[0].get('create'), False)
+        self.assertFalse((self._home / '.keystore').exists())
+
+
 
 
 class EncryptedStorePresenceHonorsConfigTests(_EncstoreSignalsBase):
@@ -860,8 +766,13 @@ class EncryptedStorePresenceHonorsConfigTests(_EncstoreSignalsBase):
             (project_dir / 'store.enc').write_bytes(b'')
             config = _types.SimpleNamespace(memory_root=other_root / 'memory')
 
-            from daecore.doctor.checks import _check_keychain_unreachable_at_startup
-            finding = _check_keychain_unreachable_at_startup(config)
+            from daecore.doctor.checks.encryption import (
+                _capture_keystore_snapshot,
+                _keychain_unreachable_finding,
+            )
+            finding = _keychain_unreachable_finding(
+                _capture_keystore_snapshot(config),
+            )
             self.assertNotEqual(
                 finding.status, 'SKIP',
                 'a store routed via config.memory_root must not read as '
@@ -897,20 +808,20 @@ class NoFindingsOnHealthyStoreTests(_EncstoreSignalsBase):
         finally:
             backend.close()
 
-        from daecore.doctor.checks import (
-            _check_keychain_unreachable_at_startup,
-            _check_machine_derived_tier_refused,
+        from daecore.doctor.checks.encryption import (
+            _capture_keystore_snapshot,
             _check_page_checksum_mismatch,
-            _check_project_key_decrypt_fail,
-            _check_tpm_unavailable_after_opt_in,
+            _keychain_unreachable_finding,
+            _machine_derived_tier_finding,
+            _tpm_unavailable_finding,
         )
 
+        snapshot = _capture_keystore_snapshot(None)
         checks = [
-            _check_keychain_unreachable_at_startup(),
-            _check_project_key_decrypt_fail(),
+            _keychain_unreachable_finding(snapshot),
             _check_page_checksum_mismatch(),
-            _check_tpm_unavailable_after_opt_in(),
-            _check_machine_derived_tier_refused(),
+            _tpm_unavailable_finding(snapshot),
+            _machine_derived_tier_finding(snapshot),
         ]
         offenders = [
             f for f in checks

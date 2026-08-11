@@ -23,10 +23,10 @@ from daecore.config import (  # noqa: E402
     LiveReindexConfig,
     SourceConfig,
 )
-from daecore.doctor.checks import _check_live_reindex as _doctor_check_live_reindex  # noqa: E402
 from daecore.doctor.checks import (  # noqa: E402
     _check_overlapping_sources as _doctor_check_overlapping_sources,  # noqa: E402
 )
+from daecore.doctor.checks import live_reindex  # noqa: E402
 
 
 def _cfg(repo: Path, sources: tuple, *, live_enabled: bool = True) -> Config:
@@ -48,20 +48,20 @@ class LiveReindexDoctorTests(unittest.TestCase):
     def test_disabled_is_ok(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = _cfg(Path(tmp).resolve(), (), live_enabled=False)
-            _finding_1 = _doctor_check_live_reindex(cfg)
+            _finding_1 = live_reindex._check_live_reindex_watcher(cfg)
             name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
-            self.assertEqual(name, 'live-reindex')
+            self.assertEqual(name, 'live-reindex-watcher')
             self.assertEqual(status, 'OK')
             self.assertIn('disabled', msg)
 
-    def test_enabled_with_watchdog_present_is_ok(self):
+    def test_enabled_with_watchdog_present_probes_past_the_dependency_arm(self):
+        # A present dependency reaches the real watcher probes.
         with tempfile.TemporaryDirectory() as tmp:
             cfg = _cfg(Path(tmp).resolve(), (), live_enabled=True)
-            _finding_2 = _doctor_check_live_reindex(cfg)
+            _finding_2 = live_reindex._check_live_reindex_watcher(cfg)
             _name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
-            self.assertEqual(status, 'OK')
-            self.assertIn('quiet 10000ms', msg)
-            self.assertIn('max-wait 60000ms', msg)
+            self.assertIn(status, ('OK', 'INFO'))
+            self.assertNotIn('watchdog', msg)
 
 
 class OverlappingSourcesDoctorTests(unittest.TestCase):

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from daecore.doctor.checks._common import DoctorFinding
 from daecore.paths import effective_home
+from daecore.setup.fs_probe import read_virtualization_ack
+from daecore.storage.fs_safety import probe_path_safety
 
 
 def _check_python() -> DoctorFinding:
@@ -36,7 +38,7 @@ def _check_runtime_current() -> DoctorFinding:
 
     Outcomes:
 
-    - ``OK`` when no pointer exists (auto-update not configured — normal
+    - ``OK`` when no pointer exists (side-by-side updates not yet used — normal
       on fresh installs).
     - ``OK`` when the pointer resolves to an existing target.
     - ``FAIL`` when the pointer exists but the target is gone (BROKEN).
@@ -51,7 +53,11 @@ def _check_runtime_current() -> DoctorFinding:
             msg += '; repair target available'
         return DoctorFinding('runtime-current', 'FAIL', msg)
     if h.current_target is None:
-        return DoctorFinding('runtime-current', 'OK', 'no runtime pointer (auto-update not configured)')
+        return DoctorFinding(
+            'runtime-current', 'OK',
+            'managed runtime not configured — the CLI runs its installed '
+            'package directly',
+        )
     return DoctorFinding('runtime-current', 'OK', f'pointer → {h.current_target}')
 
 
@@ -63,27 +69,37 @@ def _check_sqlite_vec() -> DoctorFinding:
     return DoctorFinding('sqlite-vec', 'OK', 'importable')
 
 
-def _check_unknown_env_vars() -> DoctorFinding:
-    """Warn on ``DAECORE_*`` env vars not in the envconf registry.
+def _check_environment() -> DoctorFinding:
+    """One verdict for the process environment's DAECORE_* variables.
 
-    A typo (``DAECORE_RERANK_MOD=cross-encoder``) would otherwise be
-    silently ignored. This check enumerates the registry and reports
-    any ``DAECORE_*`` keys present in ``os.environ`` that the registry
-    does not know about.
-
-    Retired names are unknown rather than silently accepted.
+    Two facts share the row because both are process-global env hygiene: a
+    typo'd variable (``DAECORE_RERANK_MOD=cross-encoder``) would otherwise
+    be silently ignored (retired names are unknown rather than silently
+    accepted), and a forgotten model override changes retrieval behavior
+    with nothing in daecore.toml to show for it.
     """
     try:
         from daecore import envconf
     except ImportError:
-        return DoctorFinding('env-vars', 'SKIP', 'envconf module not importable')
+        return DoctorFinding('environment', 'SKIP', 'envconf module not importable')
 
+    problems: list[str] = []
     unknown = envconf.unknown_env_vars()
-
-    if not unknown:
-        return DoctorFinding('env-vars', 'OK', 'all DAECORE_* env vars are registered')
-
-    return DoctorFinding('env-vars', 'WARN', f'unknown: {", ".join(unknown)}')
+    if unknown:
+        problems.append(f'unknown DAECORE_* var(s): {", ".join(unknown)}')
+    shadows = [
+        f'{name}={envconf.get(name)}'
+        for name in ('DAECORE_EMBED_MODEL', 'DAECORE_RERANKER')
+        if envconf.get(name)
+    ]
+    if shadows:
+        problems.append('; '.join(shadows) + ' (env overrides toml)')
+    if not problems:
+        return DoctorFinding(
+            'environment', 'OK',
+            'all DAECORE_* env vars registered; none overriding toml models',
+        )
+    return DoctorFinding('environment', 'WARN', '; '.join(problems))
 
 
 def _check_scanner_flagged() -> DoctorFinding:
@@ -124,13 +140,22 @@ def _check_scanner_flagged() -> DoctorFinding:
     total = quarantine_count + remembered_flagged + remembered_unavailable
     if total == 0:
         return DoctorFinding('scanner-flagged', 'OK', 'no quarantine tombstones, no flagged or unscanned records')
+    # Only the non-zero populations render — "0 unscanned record(s)" is noise
+    # that makes a healthy axis read as part of the problem.
+    parts = [
+        text
+        for count, text in (
+            (quarantine_count, f'{quarantine_count} quarantine tombstone(s)'),
+            (remembered_flagged, f'{remembered_flagged} flagged remembered record(s)'),
+            (remembered_unavailable, f'{remembered_unavailable} unscanned record(s)'),
+        )
+        if count
+    ]
     return DoctorFinding(
         'scanner-flagged',
         'WARN',
-        f'{quarantine_count} quarantine tombstone(s), '
-        f'{remembered_flagged} flagged remembered record(s), '
-        f'{remembered_unavailable} unscanned record(s). '
-        'Review ~/.daecore/quarantine/ and run `daecore install --check-records`.',
+        ', '.join(parts)
+        + '. Review ~/.daecore/quarantine/ and run `daecore install --check-records`.',
     )
 
 
@@ -191,18 +216,14 @@ def _check_gpu() -> DoctorFinding:
 
 def _check_fs_virtualization(config) -> DoctorFinding:
     """Render the active-store filesystem verdict and acknowledgement scope."""
-    # The safety probes resolve through the checks package at call time;
-    # tests patch `checks.probe_path_safety` / `checks.read_virtualization_ack`.
-    from daecore.doctor import checks as _pkg
     from daecore.paths import home
-
-    acknowledgement = _pkg.read_virtualization_ack()
+    acknowledgement = read_virtualization_ack()
     targets = [('system_home', home())]
     store_home = effective_home(config)
     if store_home != targets[0][1]:
         targets.append(('effective_store_home', store_home))
     verdicts = [
-        (scope, _pkg.probe_path_safety(path))
+        (scope, probe_path_safety(path))
         for scope, path in targets
     ]
 
@@ -295,8 +316,11 @@ def _check_fs_virtualization(config) -> DoctorFinding:
             f'fs_virtualization_acknowledged remains recorded for {kind} at {path}.',
         )
 
+    # Healthy row reads as a verdict, not a probe dump; the rule/path
+    # evidence stays available under --verbose and in --json.
     return DoctorFinding(
         'fs-virtualization',
         'OK',
-        prefix + 'override_ack=not applicable. ' + verdict.detail,
+        'memory store is on a safe local filesystem',
+        detail=prefix + 'override_ack=not applicable. ' + verdict.detail,
     )

@@ -126,7 +126,7 @@ def test_skew_signal_persists_across_store_reopen(tmp_path: Path) -> None:
 
 
 def test_doctor_check_reports_skew_finding(tmp_path: Path) -> None:
-    """``_check_bi_temporal_skew`` returns WARN when the store has a skewed record."""
+    """Append-only skew history is informational, not actionable."""
     store = _store(tmp_path)
     _remember_typed(
         store, 'x', ['observation'],
@@ -138,7 +138,7 @@ def test_doctor_check_reports_skew_finding(tmp_path: Path) -> None:
     _finding_1 = _check_bi_temporal_skew(cfg)
     name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
     assert name == 'bi_temporal_skew_detected'
-    assert status == 'WARN'
+    assert status == 'INFO'
     assert 'valid_at' in msg.lower() or 'observed_at' in msg.lower()
 
 
@@ -158,8 +158,7 @@ def test_doctor_check_no_finding_when_no_skew(tmp_path: Path) -> None:
 def test_doctor_sweep_surfaces_bi_temporal_skew(tmp_path: Path) -> None:
     """End-to-end: ``run_all_checks`` returns the bi-temporal-skew finding.
 
-    Without registry wiring this would silently pass; the row must appear
-    with WARN status when the store has a skewed record.
+    Without registry wiring this row would silently disappear.
     """
     store = _store(tmp_path)
     _remember_typed(
@@ -176,4 +175,4 @@ def test_doctor_sweep_surfaces_bi_temporal_skew(tmp_path: Path) -> None:
     assert fn is not None
     finding = fn(cfg)
     assert finding.name == 'bi_temporal_skew_detected'
-    assert finding.status == 'WARN'
+    assert finding.status == 'INFO'

@@ -2,30 +2,40 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from daecore.doctor.checks._common import DoctorFinding, _store_presence
+from daecore.doctor.checks._common import (
+    DoctorFinding,
+    WorkspaceTarget,
+    _store_presence,
+    doctor_status_rank,
+)
 from daecore.doctor.setup_drift import HOOK_TARGETS, collect_setup_sentinel_issues
 from daecore.doctor.signals import EncStoreFailure
 from daecore.paths import home
 
 # === Setup-layer drift checks (read-only) ===
 #
-# These four checks surface drift between the canonical Daecore setup
-# templates and what is actually installed on the consumer's machine.
-# Each returns a :class:`DoctorFinding` consumed by the orchestrator.
-# Remediations are wired through :mod:`daecore.doctor.remediation`.
+# `host-templates` composes the static drift probes below (plan-engine
+# template currency, .mcp.json paths + hashes, static Codex transport,
+# sentinel integrity, dispatcher scope coherence) into scope-partitioned
+# rows; `host-runtime` composes the behavioral probes (conversation
+# receipts, live Codex wiring) into one install-global row. Each probe
+# returns a :class:`DoctorFinding` only when it has drift to report —
+# ``None`` is the absent-or-healthy case — so healthy installs render one
+# row per merged check instead of a ✓ per file.
 #
 # Status semantics:
 #   OK   — no drift
 #   WARN — drift detected, manual intervention suggested
-#   FAIL — drift detected AND state is operationally broken (e.g.,
-#          memory store from a newer Daecore version than this runtime
-#          can read)
-#   SKIP — check is not applicable (e.g., memory store absent)
+#   FAIL — drift detected AND state is operationally broken (e.g. a Codex
+#          config the Codex CLI refuses to load at all)
+#   SKIP — check is not applicable (e.g. nothing installed)
 
 
-def _check_setup_split_scope(project_root: Path) -> DoctorFinding:
+def _split_scope_finding(project_root: Path) -> DoctorFinding | None:
     """WARN when a chain dispatcher references daecore hooks that live user-scope.
 
     A project's ``.claude/hooks/chains/*`` dispatcher references hook
@@ -42,7 +52,7 @@ def _check_setup_split_scope(project_root: Path) -> DoctorFinding:
     )
     project_chains_dir = project_root / '.claude' / 'hooks' / 'chains'
     if not (user_hooks_present and project_chains_dir.is_dir()):
-        return DoctorFinding('setup-split-scope', 'OK', 'no scope mismatch detected')
+        return None
 
     # Hook stems without `.js` so the search matches both `'../sub/name'`
     # and `'../sub/name.js'` dispatcher import patterns.  Map stem → sub so
@@ -75,56 +85,489 @@ def _check_setup_split_scope(project_root: Path) -> DoctorFinding:
     if stale_targets:
         sample = ', '.join(stale_targets[:3])
         return DoctorFinding(
-            'setup-split-scope', 'WARN',
+            'host-templates', 'WARN',
             f'user-scope daecore hooks at {user_hooks_dir} but project chain '
             f'dispatcher still references project-scope paths ({sample}). '
             f'Remove stale dispatcher refs before relying on user-scope hooks, '
             f'or `daecore setup --scope project` to keep hooks project-scope '
             f'so the dispatcher reaches them.',
         )
-    return DoctorFinding('setup-split-scope', 'OK', 'no scope mismatch detected')
+    return None
 
 
-def _check_setup_sentinel_orphans(project_root: Path) -> DoctorFinding:
-    """WARN per Daecore-owned target file that lacks the ``_daecore_owned`` sentinel.
+@dataclass(frozen=True)
+class _TemplateDriftScan:
+    """One root's plan-engine drift verdict, partitioned by target scope.
 
-    A sentinel-missing file at an install target path is a silent-fail
-    surface: the install engine has no way to detect such a file needs
-    upgrading because it cannot recognise it as Daecore-owned. Scan
-    both user-scope and project-scope install targets across pre- and
-    post-rename naming.
+    CUSTOMIZED items (operator-edited daecore regions) are carried apart from
+    the other stale actions: hand-edits are a legitimate operator state, so a
+    row made only of them renders INFO with an acknowledgment path instead of
+    a WARN that can never converge without discarding the operator's edits.
     """
-    issues = collect_setup_sentinel_issues(project_root)
-    if not issues:
-        return DoctorFinding('setup-sentinel-orphans', 'OK', 'no orphan hook files')
-    rel = ', '.join(f'{issue.path}: {issue.detail}' for issue in issues[:3])
-    suffix = f' (+{len(issues) - 3} more)' if len(issues) > 3 else ''
-    return DoctorFinding(
-        'setup-sentinel-orphans', 'WARN',
-        f'{len(issues)} hook file(s) have invalid Daecore sentinel state: '
-        f'{rel}{suffix}. Back up + delete or repair, then re-run `daecore setup` '
-        f'(``--fix`` will automate this).',
+
+    user_stale: tuple[str, ...] = ()
+    project_stale: tuple[str, ...] = ()
+    user_customized: tuple[str, ...] = ()
+    project_customized: tuple[str, ...] = ()
+    owned_hosts: tuple[str, ...] = ()
+    error: str | None = None        # plan build failed for this root
+    unavailable: str | None = None  # setup layer unimportable (global SKIP)
+
+
+def _template_drift_scan(project_root: Path) -> _TemplateDriftScan:
+    """Plan-engine template currency for one root, split user/project scope.
+
+    Uses the same plan engine and host-resolution logic as
+    ``daecore setup --check`` so the two surfaces agree: every adapter is
+    planned read-only, then only hosts with Daecore-owned artifacts remain in
+    scope. Mere host detection does not imply selection or ownership. The same
+    stale-action set (CREATE, STALE_REFRESH, MERGE_SECTION, MERGE_KEYS,
+    CUSTOMIZED) then determines drift within an owned host.
+    """
+    # Lazy imports avoid a circular dependency at module load time
+    # (doctor -> setup is a layering inversion that is safe when deferred).
+    try:
+        from daecore import _version
+        from daecore.setup.cli import HOST_NAMES, _owned_hosts_from_plans
+        from daecore.setup.config import load_setup_config
+        from daecore.setup.detection import detect_all
+        from daecore.setup.merge import MergeAction
+        from daecore.setup.plan import build_plan
+        from daecore.setup.render import build_render_params
+    except Exception as exc:  # noqa: BLE001 -- import failure -> SKIP, not crash
+        return _TemplateDriftScan(unavailable=f'{type(exc).__name__}: {exc}')
+
+    _STALE_ACTIONS = frozenset({
+        MergeAction.CREATE,
+        MergeAction.STALE_REFRESH,
+        MergeAction.MERGE_SECTION,
+        MergeAction.MERGE_KEYS,
+        MergeAction.CUSTOMIZED,
+    })
+
+    try:
+        setup_config = load_setup_config(None)
+        signals = detect_all(project_root)
+        # Mirror ``setup --check`` exactly: inspect every adapter without
+        # mutating, then derive host scope from frozen merge actions. Detection
+        # proves only that a host is available; it is not consent or ownership.
+        enabled: dict[str, bool] = dict.fromkeys(HOST_NAMES, True)
+        # Mirror the bake rule: only a real, existing daecore.toml is baked
+        # into the rendered config; a convention-only workspace has none, and an
+        # empty value is tolerated by templates + loader. This keeps the drift
+        # render consistent with what `setup` actually writes.
+        _toml = (project_root / 'daecore.toml').resolve()
+        render_params = build_render_params(
+            daecore_version=_version.__version__,
+            daemon_port=setup_config.daemon_port,
+            daemon_bind_host=setup_config.daemon_bind_host,
+            config_path=str(_toml) if _toml.exists() else '',
+            codex_approval_mode=setup_config.codex_approval_mode,
+        )
+        plans = build_plan(
+            signals=signals,
+            enabled_hosts=enabled,
+            setup_config=setup_config,
+            render_params=render_params,
+            project_root=project_root,
+            agents_md_strategy='prefer-plural',
+        )
+        owned_hosts = _owned_hosts_from_plans(plans)
+        for host_plan in plans:
+            if host_plan.host not in owned_hosts:
+                host_plan.enabled = False
+                host_plan.skip_reason = 'no Daecore-owned host artifact found'
+    except Exception as exc:  # noqa: BLE001 -- plan error -> WARN, not crash
+        return _TemplateDriftScan(error=f'{type(exc).__name__}: {exc}')
+
+    home_dir = Path.home()
+    user_stale: list[str] = []
+    project_stale: list[str] = []
+    user_customized: list[str] = []
+    project_customized: list[str] = []
+    for host_plan in plans:
+        if not host_plan.enabled:
+            continue
+        for item in host_plan.items:
+            action = item.merge_plan.action
+            if action not in _STALE_ACTIONS:
+                continue
+            # Claude Code owns and continuously rewrites ~/.claude.json (it holds the
+            # user-scope MCP entry). Its re-serialization re-drifts the daecore region's
+            # content hash even when the entry is present and correct, so a CUSTOMIZED
+            # (hash-only) drift there is cosmetic and never clears — skip it. A missing
+            # or template-version-stale entry (CREATE / MERGE_KEYS / STALE_REFRESH) is
+            # still real and surfaces normally.
+            if (
+                host_plan.host == 'claude'
+                and item.target_path.name == '.claude.json'
+                and action == MergeAction.CUSTOMIZED
+            ):
+                continue
+            customized = action == MergeAction.CUSTOMIZED
+            # Record the host + a short path so the operator knows
+            # which file needs attention without a wall of text.
+            try:
+                rel = item.target_path.relative_to(home_dir)
+                label = f'[{host_plan.host}] ~/{rel}'
+                (user_customized if customized else user_stale).append(label)
+                continue
+            except ValueError:
+                pass
+            try:
+                label = str(item.target_path.relative_to(project_root))
+            except ValueError:
+                label = str(item.target_path)
+            label = f'[{host_plan.host}] {label}'
+            (project_customized if customized else project_stale).append(label)
+
+    return _TemplateDriftScan(
+        user_stale=tuple(user_stale),
+        project_stale=tuple(project_stale),
+        user_customized=tuple(user_customized),
+        project_customized=tuple(project_customized),
+        owned_hosts=tuple(sorted(owned_hosts)),
     )
 
 
-def _check_setup_context_binding(project_root: Path) -> DoctorFinding:
-    """Verify the installed V3 SessionStart hook reaches validated receipts."""
+# Arms whose repair is the idempotent sentinel-scoped engine pass (orphan
+# backup + re-render of broken/orphaned files). Rows made ONLY of these keep
+# the approval-free AUTO tier their standalone checks had; any other arm in
+# the row means the repair may rewrite a working-but-stale file → PROMPT.
+HOST_TEMPLATE_AUTO_ARMS: frozenset[str] = frozenset({
+    'sentinel-orphans', 'split-scope',
+})
 
+@dataclass
+class _HostTemplateBucket:
+    """Drift accumulated for one scope (user-global or one workspace)."""
+
+    stale_labels: list[str] = field(default_factory=list)
+    customized_labels: list[str] = field(default_factory=list)
+    orphan_details: list[str] = field(default_factory=list)
+    frags: list[str] = field(default_factory=list)
+    critical_frags: list[str] = field(default_factory=list)
+    arms: set[str] = field(default_factory=set)
+    manual: list[str] = field(default_factory=list)
+    worst: int = 0
+
+    def add(self, status: str, arm: str, finding: DoctorFinding | None = None) -> None:
+        self.arms.add(arm)
+        self.worst = max(self.worst, doctor_status_rank(status))
+        # An arm may declare that ITS state needs a human. The row carries the
+        # declaration up so `--fix` refuses without prompting; nothing here
+        # knows which arm or which host that might be.
+        if finding is not None:
+            from daecore.doctor.remediation import manual_actions_from_payload
+
+            self.manual.extend(manual_actions_from_payload(finding.payload))
+            if doctor_status_rank(status) >= doctor_status_rank('FAIL'):
+                self.critical_frags.append(finding.message)
+
+    def row_payload(self) -> dict:
+        payload: dict = {'arms': sorted(self.arms)}
+        if self.manual:
+            payload['manual_actions'] = list(dict.fromkeys(self.manual))
+        return payload
+
+    def empty(self) -> bool:
+        return not (
+            self.stale_labels or self.customized_labels
+            or self.orphan_details or self.frags
+        )
+
+    def render(self) -> tuple[str, str, str | None]:
+        """(status, message, detail) for this bucket's row."""
+        if self.customized_labels and not (
+            self.stale_labels or self.orphan_details or self.frags
+        ):
+            # Hand-edited daecore regions with nothing else wrong: a
+            # legitimate operator state, reported as INFO rather than as a
+            # WARN only discarding the edits could clear.
+            labels = sorted(self.customized_labels)
+            sample = ', '.join(labels[:5])
+            suffix = f' (+{len(labels) - 5} more)' if len(labels) > 5 else ''
+            message = (
+                f'{len(labels)} operator-customized host file(s) differ from '
+                f'the template: {sample}{suffix} — review with `daecore setup '
+                f'--check`'
+            )
+            return 'INFO', message, None
+        parts: list[str] = []
+        stale = self.stale_labels + [
+            f'{label} (customized)' for label in self.customized_labels
+        ]
+        if stale:
+            sample = ', '.join(stale[:5])
+            suffix = f' (+{len(stale) - 5} more)' if len(stale) > 5 else ''
+            parts.append(
+                f'{len(stale)} host file(s) differ from the current '
+                f'templates: {sample}{suffix} — run `daecore setup '
+                f'--refresh-templates` to update'
+            )
+        if self.orphan_details:
+            sample = ', '.join(self.orphan_details[:3])
+            suffix = f' (+{len(self.orphan_details) - 3} more)' if len(self.orphan_details) > 3 else ''
+            parts.append(
+                f'{len(self.orphan_details)} hook file(s) have invalid Daecore '
+                f'sentinel state: {sample}{suffix} — back up + repair via '
+                f'`daecore setup` (`--fix` automates this)'
+            )
+        parts.extend(self.frags)
+        parts = list(dict.fromkeys([
+            *self.critical_frags,
+            *(part for part in parts if part not in self.critical_frags),
+        ]))
+        status = 'FAIL' if self.worst >= doctor_status_rank('FAIL') else 'WARN'
+        if len(parts) > 2:
+            message = '; '.join(parts[:2]) + f' (+{len(parts) - 2} more finding(s))'
+            return status, message, '; '.join(parts)
+        return status, '; '.join(parts), None
+
+
+def _check_host_templates(targets: list[WorkspaceTarget]) -> list[DoctorFinding]:
+    """Is every installed host file current, intact, and coherently scoped?
+
+    One pass over the workspace targets composes the static host-wiring
+    probes: plan-engine template currency, project ``.mcp.json`` path
+    resolution and template/content-hash currency, static Codex config
+    transport safety, hook sentinel integrity, and chain-dispatcher scope
+    coherence.
+
+    Findings are partitioned by target scope: drift in user-scope files
+    (``~/.claude/*``, ``~/.codex/*``, ``~/.claude.json``) is reported ONCE
+    in an unlabeled row no matter how many workspaces are registered; drift
+    in project files surfaces as one labeled row per affected workspace.
+    Absent optional files contribute nothing, so a healthy install renders
+    a single OK row for the whole surface.
+
+    Each drift row carries a ``{'arms': [...]}`` payload so ``--fix`` can
+    keep sentinel-scoped repairs on the AUTO tier (see
+    :data:`HOST_TEMPLATE_AUTO_ARMS`) while template re-renders stay PROMPT.
+    """
+    from daecore.doctor.checks.mcp_surface import (
+        _codex_config_transport_finding,
+        _mcp_json_paths_finding,
+        _mcp_json_template_hash_finding,
+    )
+
+    home_dir = Path.home()
+
+    def _user_scope(path: Path) -> bool:
+        try:
+            path.relative_to(home_dir)
+        except ValueError:
+            return False
+        return True
+
+    user = _HostTemplateBucket()
+    user_seen: set[str] = set()
+    owned_hosts: set[str] = set()
+    any_scan_ran = False
+    setup_unavailable: str | None = None
+    rows: list[DoctorFinding] = []
+
+    # The user-scope Codex config is one file — probe it once, not per root.
+    # Resolved through the shared helper, not `home_dir`: Codex reads
+    # `$CODEX_HOME` when set, and scanning `~/.codex` regardless meant a
+    # custom-home install never had its config read here at all, while the
+    # live-wiring check deferred its own finding to this scan.
+    from daecore.paths import codex_config_home
+
+    codex_user = _codex_config_transport_finding(
+        codex_config_home() / 'config.toml',
+    )
+    if codex_user is not None:
+        user.frags.append(codex_user.message)
+        user.add(codex_user.status, 'codex-config', codex_user)
+
+    for target in targets:
+        root = target.root
+        ws = _HostTemplateBucket()
+
+        scan = _template_drift_scan(root)
+        if scan.unavailable is not None:
+            # Recorded and skipped, never returned from inside the loop: the
+            # user-scope bucket is filled BEFORE this loop, so an early return
+            # here dropped a statically-broken Codex config — a FAIL the Codex
+            # CLI refuses to launch on — and reported only the SKIP. A broken
+            # setup layer and a broken host config are exactly the compound
+            # failure this check exists to surface; the quiet half must not
+            # swallow the loud one.
+            setup_unavailable = setup_unavailable or scan.unavailable
+            continue
+        any_scan_ran = True
+        if scan.error is not None:
+            ws.frags.append(
+                f'could not compute setup plan ({scan.error}); run '
+                f'`daecore setup --check` manually to verify template state'
+            )
+            ws.add('WARN', 'template-drift')
+        owned_hosts.update(scan.owned_hosts)
+        for label in scan.user_stale:
+            if label not in user_seen:
+                user_seen.add(label)
+                user.stale_labels.append(label)
+                user.add('WARN', 'template-drift')
+        for label in scan.project_stale:
+            ws.stale_labels.append(label)
+            ws.add('WARN', 'template-drift')
+        for label in scan.user_customized:
+            if label not in user_seen:
+                user_seen.add(label)
+                user.customized_labels.append(label)
+                user.add('INFO', 'template-customized')
+        for label in scan.project_customized:
+            ws.customized_labels.append(label)
+            ws.add('INFO', 'template-customized')
+
+        for probe in (
+            _mcp_json_paths_finding,
+            _mcp_json_template_hash_finding,
+        ):
+            found = probe(root)
+            if found is not None:
+                ws.frags.append(found.message)
+                ws.add(found.status, 'mcp-json', found)
+
+        codex_project = _codex_config_transport_finding(root / '.codex' / 'config.toml')
+        if codex_project is not None:
+            ws.frags.append(codex_project.message)
+            ws.add(codex_project.status, 'codex-config', codex_project)
+
+        split = _split_scope_finding(root)
+        if split is not None:
+            ws.frags.append(split.message)
+            ws.add(split.status, 'split-scope', split)
+
+        for issue in collect_setup_sentinel_issues(root):
+            if _user_scope(issue.path):
+                if str(issue.path) not in user_seen:
+                    user_seen.add(str(issue.path))
+                    user.orphan_details.append(issue.detail)
+                    user.add('WARN', 'sentinel-orphans')
+            else:
+                ws.orphan_details.append(issue.detail)
+                ws.add('WARN', 'sentinel-orphans')
+
+        if not ws.empty():
+            status, message, detail = ws.render()
+            rows.append(DoctorFinding(
+                'host-templates', status, message,
+                payload=ws.row_payload(),
+                detail=detail,
+                workspace=target.label,
+                workspace_id=target.workspace_id,
+            ))
+
+    if not user.empty():
+        status, message, detail = user.render()
+        # The unlabeled row leads: user-scope facts apply to the whole install.
+        rows.insert(0, DoctorFinding(
+            'host-templates', status, message,
+            payload=user.row_payload(),
+            detail=detail,
+        ))
+
+    if setup_unavailable is not None:
+        # Alongside whatever the non-plan probes DID establish, not instead of
+        # it: the drift scan is only one arm of this row.
+        rows.append(DoctorFinding(
+            'host-templates', 'SKIP',
+            f'setup layer not importable ({setup_unavailable}); '
+            'template drift not checked',
+        ))
+    if rows:
+        return rows
+    if not any_scan_ran:
+        return [DoctorFinding('host-templates', 'SKIP', 'no workspace targets to scan')]
+    if owned_hosts:
+        return [DoctorFinding(
+            'host-templates', 'OK',
+            f'{", ".join(sorted(owned_hosts))} — all installed host files current',
+        )]
+    return [DoctorFinding(
+        'host-templates', 'SKIP',
+        'no Daecore-owned host files installed',
+    )]
+
+
+def _registry_project_roots() -> list[Path]:
+    """Enabled workspace roots from the registry; empty when unreadable."""
+    try:
+        from daecore.workspace.registry import load_registry_cached
+
+        registry = load_registry_cached()
+        if registry is not None:
+            return [
+                Path(entry.root_path)
+                for entry in registry.enabled_workspaces()
+            ]
+    except Exception:  # noqa: BLE001 - the workspace-registry check owns that surface
+        pass
+    return []
+
+
+_RECEIPT_ATTENTION_DAYS = 7
+"""A host whose latest receipt is older than this is dormant, not actionable.
+
+Only a NEW session in a host can supersede its latest receipt, so without a
+bound one stale degraded receipt from a rarely-used host keeps the whole
+install amber indefinitely for an operator who lives in another host."""
+
+
+def _receipt_age_days(receipt) -> float | None:
+    """Days since the receipt was last seen, or None when unparseable."""
+    from datetime import UTC, datetime
+
+    try:
+        seen = datetime.fromisoformat(
+            str(receipt.last_seen_at).replace('Z', '+00:00'),
+        )
+    except ValueError:
+        return None
+    if seen.tzinfo is None:
+        seen = seen.replace(tzinfo=UTC)
+    return max(0.0, (datetime.now(UTC) - seen).total_seconds() / 86400.0)
+
+
+def _context_binding_finding(
+    project_roots: Sequence[Path] | None = None,
+) -> DoctorFinding:
+    """Verify installed V3 SessionStart hooks reach validated receipts.
+
+    Install-global and judged per HOST, never per workspace: receipts live
+    in one home-scoped file, and hook installs are user-scope plus the
+    registered workspace roots. Only a host actively producing degraded or
+    unhanded sessions inside the attention window is actionable; a dormant
+    host (stale receipts, or none at all — the operator simply does not use
+    it) is reported without warning, because nothing short of using that
+    host can clear it.
+    """
     from daecore.agent_use.binding import read_receipts
+
+    if project_roots is None:
+        project_roots = _registry_project_roots()
 
     hook_candidates = {
         'claude-code': (
             Path.home() / '.claude' / 'hooks' / 'session'
             / 'session-daecore-first-banner.js',
-            project_root / '.claude' / 'hooks' / 'session'
-            / 'session-daecore-first-banner.js',
+            *(
+                root / '.claude' / 'hooks' / 'session'
+                / 'session-daecore-first-banner.js'
+                for root in project_roots
+            ),
         ),
         'codex-cli': (
             Path.home() / '.codex' / 'hooks' / 'daecore-context-bind.js',
         ),
         'cursor-agent': (
             Path.home() / '.cursor' / 'hooks' / 'daecore-context-bind.js',
-            project_root / '.cursor' / 'hooks' / 'daecore-context-bind.js',
+            *(
+                root / '.cursor' / 'hooks' / 'daecore-context-bind.js'
+                for root in project_roots
+            ),
         ),
     }
     installed: dict[str, Path] = {}
@@ -134,7 +577,7 @@ def _check_setup_context_binding(project_root: Path) -> DoctorFinding:
             installed[adapter] = target
     if not installed:
         return DoctorFinding(
-            'setup-context-binding',
+            'host-runtime',
             'SKIP',
             'no AgentUse V3 context-binding hook is installed',
         )
@@ -145,7 +588,7 @@ def _check_setup_context_binding(project_root: Path) -> DoctorFinding:
             text = path.read_text(encoding='utf-8')
         except OSError as exc:
             return DoctorFinding(
-                'setup-context-binding',
+                'host-runtime',
                 'WARN',
                 f'could not inspect {adapter} context-binding hook: {exc}',
             )
@@ -153,7 +596,7 @@ def _check_setup_context_binding(project_root: Path) -> DoctorFinding:
             stale.append(adapter)
     if stale:
         return DoctorFinding(
-            'setup-context-binding',
+            'host-runtime',
             'WARN',
             'installed SessionStart hook does not invoke the AgentUse V3 '
             f'context-binding bridge for: {", ".join(sorted(stale))}. '
@@ -165,13 +608,13 @@ def _check_setup_context_binding(project_root: Path) -> DoctorFinding:
         receipts = read_receipts(receipts_path)
     except Exception as exc:  # noqa: BLE001 - malformed state must become a finding
         return DoctorFinding(
-            'setup-context-binding',
+            'host-runtime',
             'WARN',
             f'conversation receipt state is not valid: {type(exc).__name__}: {exc}',
         )
     if not receipts:
         return DoctorFinding(
-            'setup-context-binding',
+            'host-runtime',
             'WARN',
             f'V3 hooks are installed but {receipts_path} has no validated receipts. '
             'Start a fresh host session after running `daecore setup`.',
@@ -180,44 +623,99 @@ def _check_setup_context_binding(project_root: Path) -> DoctorFinding:
     by_host: dict[str, list] = {}
     for receipt in receipts:
         by_host.setdefault(receipt.host_adapter_id, []).append(receipt)
-    missing = sorted(set(installed) - set(by_host))
-    if missing:
-        return DoctorFinding(
-            'setup-context-binding',
-            'WARN',
-            'no validated conversation receipt exists for installed host(s): '
-            f'{", ".join(missing)}. Start each host in a fresh session.',
-        )
 
-    latest = [by_host[adapter][-1] for adapter in sorted(installed)]
-    unhanded = [
-        receipt.host_adapter_id
-        for receipt in latest
-        if receipt.last_handoff_status != 'handed_off'
-    ]
-    degraded = [
-        receipt.host_adapter_id
-        for receipt in latest
-        if receipt.status == 'degraded' or receipt.degradation_codes
-    ]
-    if unhanded or degraded:
-        details: list[str] = []
-        if unhanded:
-            details.append(f'no successful latest handoff: {", ".join(unhanded)}')
-        if degraded:
-            details.append(f'latest receipt degraded: {", ".join(degraded)}')
-        return DoctorFinding(
-            'setup-context-binding',
-            'WARN',
-            '; '.join(details) + '. Re-run setup and start a fresh session.',
-        )
+    actionable: list[str] = []
+    healthy: list[str] = []
+    dormant: list[str] = []
+    unused = sorted(set(installed) - set(by_host))
+    for adapter in sorted(set(installed) & set(by_host)):
+        latest = by_host[adapter][-1]
+        age = _receipt_age_days(latest)
+        recent = age is not None and age <= _RECEIPT_ATTENTION_DAYS
+        degraded = latest.status == 'degraded' or latest.degradation_codes
+        unhanded = latest.last_handoff_status != 'handed_off'
+        if recent and (degraded or unhanded):
+            causes: list[str] = []
+            if unhanded:
+                causes.append('handoff failed')
+            if degraded:
+                causes.append(
+                    'degraded: '
+                    + (', '.join(latest.degradation_codes) or latest.status)
+                )
+            actionable.append(f'{adapter} ({"; ".join(causes)})')
+        elif recent:
+            healthy.append(
+                f'{adapter} (today)'
+                if age < 1
+                else f'{adapter} ({age:.0f}d ago)'
+            )
+        else:
+            dormant.append(adapter)
 
+    if actionable:
+        return DoctorFinding(
+            'host-runtime',
+            'WARN',
+            f'latest session: {"; ".join(actionable)} — start a fresh '
+            'session in that host once `daecore status` reports the daemon '
+            'healthy; degraded receipts describe the daemon/corpus at bind '
+            'time, not the templates.',
+        )
+    parts: list[str] = []
+    if healthy:
+        parts.append('validated: ' + ', '.join(healthy))
+    if dormant:
+        parts.append('dormant: ' + ', '.join(dormant))
+    if unused:
+        parts.append('unused: ' + ', '.join(unused))
     return DoctorFinding(
-        'setup-context-binding',
+        'host-runtime',
         'OK',
-        f'{len(receipts)} validated conversation receipt(s); latest handoff '
-        f'succeeded for {len(installed)} installed host(s)',
+        '; '.join(parts) or f'{len(receipts)} conversation receipt(s) recorded',
     )
+
+
+def _check_host_runtime(
+    targets: Sequence[WorkspaceTarget] | None = None,
+) -> DoctorFinding:
+    """Behavioral host-integration evidence, once per install, judged per host.
+
+    Two arms compose into one row:
+
+      - conversation receipts — installed V3 SessionStart hooks reaching
+        validated receipts, with dormant/unused hosts non-actionable;
+      - live Codex wiring — CODEX_HOME coherence and ``codex mcp list``,
+        which only Codex needs because it resolves its config outside the
+        workspace.
+
+    An absent arm (Codex not wired for Daecore) contributes nothing; the
+    worst present arm decides the row's status.
+    """
+    from daecore.doctor.checks.mcp_surface import _codex_runtime_finding
+
+    project_roots = (
+        list(dict.fromkeys(target.root for target in targets))
+        if targets is not None
+        else _registry_project_roots()
+    )
+    binding = (
+        _context_binding_finding(project_roots)
+        if targets is not None
+        else _context_binding_finding()
+    )
+    codex = _codex_runtime_finding(project_roots)
+    if codex is None:
+        return binding
+    if binding.status == 'SKIP':
+        # No V3 hooks anywhere, but Codex is wired — the codex arm is the row.
+        return codex
+    status = (
+        binding.status
+        if doctor_status_rank(binding.status) >= doctor_status_rank(codex.status)
+        else codex.status
+    )
+    return DoctorFinding('host-runtime', status, f'{binding.message}; {codex.message}')
 
 
 def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
@@ -254,7 +752,7 @@ def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
         from daecore.storage.fs_safety import StoreFsUnsafeError
     except ImportError as exc:
         return DoctorFinding(
-            'setup-schema-version', 'SKIP',
+            'store-schema', 'SKIP',
             f'encrypted-store dependency unavailable: {exc}',
         )
     try:
@@ -266,7 +764,7 @@ def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
         )
     except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
         return DoctorFinding(
-            'setup-schema-version', 'SKIP',
+            'store-schema', 'SKIP',
             f'cannot resolve master key for ECS schema probe: {exc}',
         )
     # Conservative: same rule as page-checksum-mismatch — weaker tier or
@@ -278,7 +776,7 @@ def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
         or verdict.backend is _keystore.KeystoreBackend.UNAVAILABLE
     ):
         return DoctorFinding(
-            'setup-schema-version', 'SKIP',
+            'store-schema', 'SKIP',
             'ECS schema-version probe skipped: keystore returned weaker '
             'tier than required to derive per-project key',
         )
@@ -327,7 +825,7 @@ def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
         affected_ids = tuple(pid for pid, _v in drift)
         first = '; '.join(f'{p}={v}' for p, v in drift[:3])
         return DoctorFinding(
-            'setup-schema-version', 'WARN',
+            'store-schema', 'WARN',
             f'{len(drift)} encrypted store(s) report encrypted_schema_version '
             f'!= {ENCRYPTED_SCHEMA_VERSION}: {first}'
             f'{" (+more)" if len(drift) > 3 else ""}. Setup will not convert '
@@ -345,18 +843,18 @@ def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
         )
     if probe_errors:
         return DoctorFinding(
-            'setup-schema-version', 'WARN',
+            'store-schema', 'WARN',
             f'{len(probe_errors)} encrypted store(s) could not be probed for '
             f'encrypted_schema_version: {", ".join(probe_errors[:5])}',
         )
     return DoctorFinding(
-        'setup-schema-version', 'OK',
+        'store-schema', 'OK',
         f'{len(enc_stores)} encrypted store(s) at '
         f'encrypted_schema_version={ENCRYPTED_SCHEMA_VERSION}',
     )
 
 
-def _check_setup_schema_version(config) -> DoctorFinding:
+def _check_store_schema(config) -> DoctorFinding:
     """Report encrypted-store schema drift from the current runtime.
 
     This is the read-only counterpart to install's encrypted-store probe.
@@ -372,7 +870,7 @@ def _check_setup_schema_version(config) -> DoctorFinding:
     finding = _ecs_schema_version_probe(home_root)
     if finding is not None:
         return finding
-    return DoctorFinding('setup-schema-version', 'SKIP', 'no memory store on disk')
+    return DoctorFinding('store-schema', 'SKIP', 'no memory store on disk')
 
 
 def _check_bi_temporal_skew(config) -> DoctorFinding:
@@ -418,142 +916,23 @@ def _check_bi_temporal_skew(config) -> DoctorFinding:
             f'memory store unavailable: {type(exc).__name__}: {exc}',
         )
 
-    from daecore.doctor.remediation import has_bi_temporal_skew_detected
+    from daecore.doctor.remediation import bi_temporal_skew_evidence
 
-    if has_bi_temporal_skew_detected(store):
+    flagged = bi_temporal_skew_evidence(store)
+    if flagged:
+        # The flag lives in append-only event history, so no operator action
+        # can clear it. WARN is reserved for states an action can change, so
+        # this reports the fact and names what it means for the record set.
         return DoctorFinding(
-            'bi_temporal_skew_detected', 'WARN',
-            'Source-provided valid_at predates local observed_at on one or '
-            'more records; cross-machine restore likely. Operator review '
-            'recommended — verify the imported timestamps are correct.',
+            'bi_temporal_skew_detected', 'INFO',
+            f'Source-provided valid_at predates local observed_at on '
+            f'{len(flagged)} record event(s); cross-machine restore likely. '
+            'The imported timestamps are worth reviewing; the history itself '
+            'is append-only and stays as recorded.',
         )
     return DoctorFinding(
         'bi_temporal_skew_detected', 'OK',
         'no bi-temporal skew detected on restored records',
-    )
-
-
-def _check_setup_template_drift(project_root: Path) -> DoctorFinding:
-    """WARN when installed host files differ from the current templates.
-
-    Uses the same plan engine and host-resolution logic as
-    ``daecore setup --check`` so the two surfaces agree: every adapter is
-    planned read-only, then only hosts with Daecore-owned artifacts remain in
-    scope. Mere host detection does not imply selection or ownership. The same
-    stale-action set (CREATE, STALE_REFRESH, MERGE_SECTION, MERGE_KEYS,
-    CUSTOMIZED) then determines drift within an owned host.
-
-    Advisory-only (no --fix) because ``--refresh-templates`` may prompt
-    for CUSTOMIZED files and is safer driven interactively.
-    """
-    # Lazy imports avoid a circular dependency at module load time
-    # (doctor -> setup is a layering inversion that is safe when deferred).
-    try:
-        from daecore import _version
-        from daecore.setup.cli import HOST_NAMES, _owned_hosts_from_plans
-        from daecore.setup.config import load_setup_config
-        from daecore.setup.detection import detect_all
-        from daecore.setup.merge import MergeAction
-        from daecore.setup.plan import build_plan
-        from daecore.setup.render import build_render_params
-    except Exception as exc:  # noqa: BLE001 -- import failure -> SKIP, not crash
-        return DoctorFinding(
-            'setup-template-drift', 'SKIP',
-            f'setup layer not importable ({type(exc).__name__}: {exc}); skipping drift check',
-        )
-
-    _STALE_ACTIONS = frozenset({
-        MergeAction.CREATE,
-        MergeAction.STALE_REFRESH,
-        MergeAction.MERGE_SECTION,
-        MergeAction.MERGE_KEYS,
-        MergeAction.CUSTOMIZED,
-    })
-
-    try:
-        setup_config = load_setup_config(None)
-        signals = detect_all(project_root)
-        # Mirror ``setup --check`` exactly: inspect every adapter without
-        # mutating, then derive host scope from frozen merge actions. Detection
-        # proves only that a host is available; it is not consent or ownership.
-        enabled: dict[str, bool] = dict.fromkeys(HOST_NAMES, True)
-        # Mirror the bake rule: only a real, existing daecore.toml is baked
-        # into the rendered config; a convention-only workspace has none, and an
-        # empty value is tolerated by templates + loader. This keeps the drift
-        # render consistent with what `setup` actually writes.
-        _toml = (project_root / 'daecore.toml').resolve()
-        render_params = build_render_params(
-            daecore_version=_version.__version__,
-            daemon_port=setup_config.daemon_port,
-            daemon_bind_host=setup_config.daemon_bind_host,
-            config_path=str(_toml) if _toml.exists() else '',
-            codex_approval_mode=setup_config.codex_approval_mode,
-        )
-        plans = build_plan(
-            signals=signals,
-            enabled_hosts=enabled,
-            setup_config=setup_config,
-            render_params=render_params,
-            project_root=project_root,
-            agents_md_strategy='prefer-plural',
-        )
-        owned_hosts = _owned_hosts_from_plans(plans)
-        for host_plan in plans:
-            if host_plan.host not in owned_hosts:
-                host_plan.enabled = False
-                host_plan.skip_reason = 'no Daecore-owned host artifact found'
-    except Exception as exc:  # noqa: BLE001 -- plan error -> WARN, not crash
-        return DoctorFinding(
-            'setup-template-drift', 'WARN',
-            f'could not compute setup plan ({type(exc).__name__}: {exc}); '
-            'run `daecore setup --check` manually to verify template state',
-        )
-
-    stale: list[str] = []
-    for host_plan in plans:
-        if not host_plan.enabled:
-            continue
-        for item in host_plan.items:
-            action = item.merge_plan.action
-            if action not in _STALE_ACTIONS:
-                continue
-            # Claude Code owns and continuously rewrites ~/.claude.json (it holds the
-            # user-scope MCP entry). Its re-serialization re-drifts the daecore region's
-            # content hash even when the entry is present and correct, so a CUSTOMIZED
-            # (hash-only) drift there is cosmetic and never clears — skip it. A missing
-            # or template-version-stale entry (CREATE / MERGE_KEYS / STALE_REFRESH) is
-            # still real and surfaces normally.
-            if (
-                host_plan.host == 'claude'
-                and item.target_path.name == '.claude.json'
-                and action == MergeAction.CUSTOMIZED
-            ):
-                continue
-            # Record the host + a short path so the operator knows
-            # which file needs attention without a wall of text.
-            try:
-                rel = item.target_path.relative_to(Path.home())
-                label = f'~/{rel}'
-            except ValueError:
-                try:
-                    label = str(item.target_path.relative_to(Path.cwd()))
-                except ValueError:
-                    label = str(item.target_path)
-            stale.append(f'[{host_plan.host}] {label}')
-
-    if not stale:
-        return DoctorFinding(
-            'setup-template-drift', 'OK',
-            'all installed host templates are current',
-        )
-
-    sample = ', '.join(stale[:5])
-    suffix = f' (+{len(stale) - 5} more)' if len(stale) > 5 else ''
-    return DoctorFinding(
-        'setup-template-drift', 'WARN',
-        f'{len(stale)} host file(s) differ from the current templates: '
-        f'{sample}{suffix}. '
-        'Run `daecore setup --refresh-templates` to update.',
     )
 
 
@@ -660,25 +1039,24 @@ def _check_daecore_on_path() -> DoctorFinding:
     import shutil
     import sys
 
-    # The registry and shim probes resolve through the checks package at call
-    # time; tests patch `checks._persisted_windows_path_entries` and
-    # `checks._shim_predates_redirect_entry` to script PATH states.
-    from daecore.doctor import checks as _pkg
-
     found = shutil.which('daecore')
     if found:
         bin_dir = str(Path(found).parent)
-        persisted = _pkg._persisted_windows_path_entries()
+        persisted = _persisted_windows_path_entries()
         if persisted is not None and bin_dir.rstrip('\\').lower() not in persisted:
+            # The exact registry-persisting PowerShell one-liner is a wall of
+            # text on the default screen; it renders under --verbose/--json.
             return DoctorFinding(
                 'daecore-on-path',
                 'WARN',
                 f'daecore resolves at {found} in THIS session, but {bin_dir} '
                 f'is not on the persisted user/machine PATH — a fresh shell '
-                f'will report "daecore is not recognized". '
-                f'{_windows_path_remediation(bin_dir)}',
+                f'will report "daecore is not recognized". Persist it to the '
+                f'user PATH (`daecore doctor --verbose` shows the exact '
+                f'PowerShell command).',
+                detail=_windows_path_remediation(bin_dir),
             )
-        if _pkg._shim_predates_redirect_entry(Path(found)):
+        if _shim_predates_redirect_entry(Path(found)):
             return DoctorFinding(
                 'daecore-on-path',
                 'WARN',
@@ -715,7 +1093,7 @@ def _check_daecore_on_path() -> DoctorFinding:
         )
 
     bin_dir = str(on_disk.parent)
-    persisted = _pkg._persisted_windows_path_entries()
+    persisted = _persisted_windows_path_entries()
     if persisted is not None and bin_dir.rstrip('\\').lower() in persisted:
         return DoctorFinding(
             'daecore-on-path',
@@ -724,18 +1102,24 @@ def _check_daecore_on_path() -> DoctorFinding:
             f'session predates the PATH change — fresh shells resolve it.',
         )
     if sys.platform == 'win32':
-        remediation = _windows_path_remediation(bin_dir)
+        remediation = (
+            'Persist it to the user PATH (`daecore doctor --verbose` shows '
+            'the exact PowerShell command).'
+        )
+        remediation_detail = _windows_path_remediation(bin_dir)
     else:
         remediation = (
             f'Add {bin_dir} to your shell PATH (or run `pipx ensurepath` '
             f'and reopen the shell).'
         )
+        remediation_detail = None
 
     return DoctorFinding(
         'daecore-on-path',
         'WARN',
         f'daecore shim exists at {on_disk} but is not on PATH for the '
         f'current process. A fresh shell would not find `daecore <verb>` — '
-        f'invoke via `python -m daecore <verb>` until the PATH fix below '
-        f'lands. {remediation}',
+        f'invoke via `python -m daecore <verb>` until the PATH is fixed. '
+        f'{remediation}',
+        detail=remediation_detail,
     )

@@ -1,16 +1,10 @@
 """Doctor coverage for filesystem virtualization risk."""
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.doctor import checks  # noqa: E402
+from daecore.doctor.checks import runtime as checks  # noqa: E402
 from daecore.doctor.signals import DoctorFinding  # noqa: E402
 from daecore.storage.fs_safety import FsSafetyVerdict  # noqa: E402
 
@@ -23,8 +17,11 @@ def test_fs_virtualization_ok_when_home_is_local_and_no_ack(monkeypatch, tmp_pat
     assert checks._check_fs_virtualization(None) == DoctorFinding(
         'fs-virtualization',
         'OK',
-        f'Filesystem safety rule=ok; final_path={tmp_path}; '
-        'override_ack=not applicable. local filesystem',
+        'memory store is on a safe local filesystem',
+        detail=(
+            f'Filesystem safety rule=ok; final_path={tmp_path}; '
+            'override_ack=not applicable. local filesystem'
+        ),
     )
 
 
@@ -178,12 +175,13 @@ def test_fs_virtualization_fails_when_system_home_is_unsafe_after_relocation(
 
 
 def test_safe_run_check_degrades_fs_refusal_without_crash_label():
+    from daecore.doctor import safe_run_check
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
     def _check_store_reader():
         raise StoreFsUnsafeError('rule=cloud-tag; relocate first')
 
-    finding = checks.safe_run_check(_check_store_reader)
+    finding = safe_run_check(_check_store_reader)
 
     assert finding.status == 'SKIP'
     assert 'cloud-tag' in finding.message

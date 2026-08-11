@@ -29,7 +29,6 @@ from dataclasses import dataclass
 
 from daecore import storage
 from daecore.retrieval.build.contract import BuildSemanticContract
-from daecore.retrieval.build.vectors import BuildCancelled
 from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
     WalCheckpointCadence,
@@ -38,6 +37,7 @@ from daecore.retrieval.build.state import (
     read_stage,
     verify_stage_membership,
 )
+from daecore.retrieval.build.vectors import BuildCancelled
 from daecore.storage.schema import FACET_STAMP_COLUMNS
 
 # One planning batch targets this many rows but always extends to the end of

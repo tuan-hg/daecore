@@ -507,18 +507,18 @@ def _start_reconciler_loop(
         # resolves the effective home itself (config=None) and never mints key
         # material.
         from daecore.doctor.checks.encryption import (
-            _check_keychain_unreachable_at_startup,
-            _check_machine_derived_tier_refused,
+            _capture_keystore_snapshot,
             _check_page_checksum_mismatch,
-            _check_project_key_decrypt_fail,
-            _check_tpm_unavailable_after_opt_in,
+            _keychain_unreachable_finding,
+            _machine_derived_tier_finding,
+            _tpm_unavailable_finding,
         )
+        snapshot = _capture_keystore_snapshot(None)
         battery = (
-            lambda: _check_keychain_unreachable_at_startup(None),
-            lambda: _check_project_key_decrypt_fail(None),
+            lambda: _keychain_unreachable_finding(snapshot),
             _check_page_checksum_mismatch,
-            _check_tpm_unavailable_after_opt_in,
-            lambda: _check_machine_derived_tier_refused(None),
+            lambda: _tpm_unavailable_finding(snapshot),
+            lambda: _machine_derived_tier_finding(snapshot),
         )
         findings = []
         for probe in battery:

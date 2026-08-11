@@ -63,12 +63,12 @@ def _resolve_setup_plan(
 def _remediate_setup_drift(ctx: RemediationContext) -> RemediationOutcome:
     """Re-run setup's hidden cleanup path to clear drift findings.
 
-    Covers ``setup-split-scope`` and ``setup-sentinel-orphans`` style
-    findings whose root cause is a stale template + stale dispatcher
-    reference combo from a prior install. This deliberately uses normal setup
-    semantics, not ``--refresh-templates`` or ``--force``: AUTO may create,
-    merge, or refresh sentinel-owned non-customized content, but CUSTOMIZED
-    regions remain untouched for an operator-directed repair.
+    Covers the host-templates arms whose root cause is a stale template +
+    stale dispatcher reference combo from a prior install. This deliberately
+    uses normal setup semantics, not ``--refresh-templates`` or ``--force``:
+    the repair may create, merge, or refresh sentinel-owned non-customized
+    content, but CUSTOMIZED regions remain untouched for an
+    operator-directed repair.
     """
     try:
         plan = _resolve_setup_plan(ctx)
@@ -267,6 +267,22 @@ def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOut
         status='fixed',
         detail=('dry-run: ' if ctx.dry_run else '') + '; '.join(parts),
     )
+
+
+def _remediate_host_templates(ctx: RemediationContext) -> RemediationOutcome:
+    """Composite repair for the merged host-templates row.
+
+    Re-probes at fix time: when sentinel issues are present the orphan
+    backup flow runs first (setup refuses sentinel-less files, so a bare
+    re-render cannot heal them); otherwise a normal sentinel-scoped setup
+    pass re-converges template drift, stale ``.mcp.json`` / Codex config
+    content, and stale dispatcher references for this root. Both paths are
+    idempotent, and CUSTOMIZED regions stay operator-owned either way.
+    """
+    issues = collect_setup_sentinel_issues(ctx.project_root)
+    if issues:
+        return _remediate_setup_sentinel_orphans(ctx)
+    return _remediate_setup_drift(ctx)
 
 
 def _next_orphan_backup_path(path: Path) -> Path:

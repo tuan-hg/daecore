@@ -1,55 +1,16 @@
-"""Generation-health doctor matrix — pointer, artifacts, integrity, publication.
+"""Generation-health checks for pointer, artifacts, integrity, and publication.
 
-The generational index scheme (``storage.index_generations``) is the corruption
-fix: each build writes ``index.db.gen-NNNN`` and installs it with one atomic
-pointer flip. Its failure states were observable only by reading the filesystem
-by hand. These four checks make each one a doctor row.
+The pointer, integrity, and publication arms share one snapshot and compose
+the registered ``index-generation`` row. Artifact retention remains a separate
+row. The suite pins the consequential distinctions:
 
-Fault models pinned here, one per verdict branch (each test dies if its branch
-is deleted or inverted):
-
-``generation-pointer``
-  - The FAIL-CLOSED state (activation marker present, pointer missing /
-    malformed / dangling) reads as healthy or crashes doctor. This is the state
-    in which every read refuses to serve, so a silent OK is the worst possible
-    verdict. Its message must name ``daecore refresh`` — the only recovery —
-    so remediation wording cannot drift away from the one command that heals it.
-  - A pointer naming a deleted generation with no activation marker reads as a
-    healthy pre-generational home (``read_pointer`` returns ``None`` there,
-    which is indistinguishable from "nothing built yet" unless the pointer file
-    itself is stat'd).
-  - A genuinely pre-generational home reads as broken (false alarm on every
-    fresh install).
-  - The check reads ``config.index_path`` instead of ``_doctor_index_base``,
-    so under doctor's snapshot proxy (which repoints ``index_path`` at the
-    RESOLVED generation file) it looks for a pointer beside a generation file
-    and finds none.
-
-``generation-artifacts``
-  - The healthy current+predecessor layout (``DEFAULT_KEEP`` == 2) warns, making
-    the row permanently noisy and therefore ignored.
-  - Superseded generations accreting beyond retention go unreported (disk
-    starvation).
-  - A quarantined candidate's ``-wal``/``-shm`` sidecars are counted as
-    separate candidates, inflating the count 3x.
-  - The legacy bare ``index.db`` lingering after activation goes unreported —
-    it is dead weight that any pointer-skipping read would silently serve.
-  - A sidecar orphaned from its generation file goes unreported; nothing else
-    ever revisits those (rediscovery keys on bare filenames).
-
-``generation-integrity``
-  - A key-unavailable / keystore-down environment is reported as CORRUPTION,
-    which would push an operator to destroy a legitimately-built generation
-    over a transient keystore hiccup. It must SKIP.
-  - Real corruption in the SERVED generation reads as OK.
-  - It double-FAILs the missing-pointer state that ``generation-pointer``
-    already owns.
-
-``generation-publication``
-  - A generation whose publication never completed (crash between the pointer
-    flip and reconciliation) serves silently as if healthy.
-  - Absence of publication state is treated as failure, which would FAIL every
-    legacy and every fully-completed-then-cleaned generation.
+- activated missing, malformed, or dangling pointers fail closed and name
+  ``daecore refresh``;
+- fresh pre-generational homes remain healthy;
+- retained generations, quarantine sidecars, legacy indexes, and orphans are
+  counted without double-counting;
+- unavailable keys skip integrity verification, while real corruption fails;
+- incomplete publication fails, but absent legacy publication state does not.
 """
 from __future__ import annotations
 
@@ -60,13 +21,14 @@ from pathlib import Path
 
 import pytest
 
-from daecore.doctor.checks import (
-    _check_generation_artifacts,
-    _check_generation_integrity,
-    _check_generation_pointer,
-    _check_generation_publication,
-)
 from daecore.doctor.checks._common import coarse_age
+from daecore.doctor.checks.generations import (
+    _check_generation_artifacts,
+    _check_index_generation,
+    _generation_integrity_finding,
+    _generation_publication_finding,
+    _snapshot,
+)
 from daecore.storage.index_generations import (
     commit_generation,
     generation_activation_marker,
@@ -129,7 +91,7 @@ def test_pointer_ok_names_the_served_generation_number(tmp_path):
     base = tmp_path / 'index.db'
     _publish(base, 1)
 
-    finding = _check_generation_pointer(_Cfg(base))
+    finding = _check_index_generation(_Cfg(base))
 
     assert finding.status == 'OK'
     assert '1' in finding.message
@@ -141,7 +103,7 @@ def test_pointer_fail_closed_when_activated_pointer_is_missing(tmp_path):
     pointer_path(base).unlink()
     assert generation_activation_marker(base).exists()
 
-    finding = _check_generation_pointer(_Cfg(base))
+    finding = _check_index_generation(_Cfg(base))
 
     assert finding.status == 'FAIL'
     # Remediation-drift kill: this is the only command that heals the state.
@@ -154,7 +116,7 @@ def test_pointer_fail_closed_when_activated_pointer_is_malformed(tmp_path):
     # Truncated JSON — the classic torn/partial-write shape.
     pointer_path(base).write_text('{"generation": 1, "filen', encoding='utf-8')
 
-    finding = _check_generation_pointer(_Cfg(base))
+    finding = _check_index_generation(_Cfg(base))
 
     assert finding.status == 'FAIL'
     assert 'daecore refresh' in finding.message
@@ -165,7 +127,7 @@ def test_pointer_fail_closed_when_activated_pointer_is_dangling(tmp_path):
     target = _publish(base, 1)
     target.unlink()  # valid pointer JSON, but its generation file is gone
 
-    finding = _check_generation_pointer(_Cfg(base))
+    finding = _check_index_generation(_Cfg(base))
 
     assert finding.status == 'FAIL'
     assert 'daecore refresh' in finding.message
@@ -186,7 +148,7 @@ def test_pointer_fails_when_unactivated_pointer_target_is_missing(tmp_path):
     )
     assert not generation_activation_marker(base).exists()
 
-    finding = _check_generation_pointer(_Cfg(base))
+    finding = _check_index_generation(_Cfg(base))
 
     assert finding.status == 'FAIL'
 
@@ -194,7 +156,7 @@ def test_pointer_fails_when_unactivated_pointer_target_is_missing(tmp_path):
 def test_pointer_is_quiet_on_a_pre_generational_home(tmp_path):
     base = tmp_path / 'index.db'
 
-    finding = _check_generation_pointer(_Cfg(base))
+    finding = _check_index_generation(_Cfg(base))
 
     assert finding.status == 'OK'
 
@@ -208,7 +170,7 @@ def test_pointer_resolves_the_logical_base_under_doctors_snapshot_proxy(tmp_path
     base = tmp_path / 'index.db'
     target = _publish(base, 1)
 
-    finding = _check_generation_pointer(_Cfg(target, base=base))
+    finding = _check_index_generation(_Cfg(target, base=base))
 
     assert finding.status == 'OK'
     assert '1' in finding.message
@@ -220,11 +182,11 @@ def test_pointer_skips_rather_than_crashing_on_an_unexpected_read_error(
     base = tmp_path / 'index.db'
     _publish(base, 1)
     monkeypatch.setattr(
-        'daecore.doctor.checks.generations.read_pointer',
+        'daecore.doctor.checks.generations.capture_generation_snapshot',
         lambda _base: (_ for _ in ()).throw(RuntimeError('disk went away')),
     )
 
-    finding = _check_generation_pointer(_Cfg(base))
+    finding = _check_index_generation(_Cfg(base))
 
     assert finding.status == 'SKIP'
 
@@ -243,7 +205,7 @@ def test_artifacts_ok_on_the_healthy_current_plus_predecessor_layout(tmp_path):
     assert finding.status == 'OK'
 
 
-def test_artifacts_warns_with_a_count_of_generations_beyond_retention(tmp_path):
+def test_artifacts_reports_a_count_of_generations_beyond_retention(tmp_path):
     base = tmp_path / 'index.db'
     for n in (1, 2, 3):
         _valid_db(generation_path(base, n))
@@ -254,11 +216,11 @@ def test_artifacts_warns_with_a_count_of_generations_beyond_retention(tmp_path):
 
     finding = _check_generation_artifacts(_Cfg(base))
 
-    assert finding.status == 'WARN'
+    assert finding.status == 'INFO'
     assert '3' in finding.message
 
 
-def test_artifacts_warns_on_a_lingering_legacy_index_after_activation(tmp_path):
+def test_artifacts_reports_a_lingering_legacy_index_after_activation(tmp_path):
     base = tmp_path / 'index.db'
     _publish(base, 1)
     # The pre-generation bare file, still on disk — a PLAINTEXT relic from
@@ -267,11 +229,11 @@ def test_artifacts_warns_on_a_lingering_legacy_index_after_activation(tmp_path):
 
     finding = _check_generation_artifacts(_Cfg(base))
 
-    assert finding.status == 'WARN'
+    assert finding.status == 'INFO'
     assert 'legacy' in finding.message.lower()
 
 
-def test_artifacts_warns_on_a_sidecar_orphaned_from_its_generation(tmp_path):
+def test_artifacts_reports_a_sidecar_orphaned_from_its_generation(tmp_path):
     base = tmp_path / 'index.db'
     _publish(base, 1)
     # A -wal with no generation file: crash debris between a victim's unlinks.
@@ -282,7 +244,7 @@ def test_artifacts_warns_on_a_sidecar_orphaned_from_its_generation(tmp_path):
 
     finding = _check_generation_artifacts(_Cfg(base))
 
-    assert finding.status == 'WARN'
+    assert finding.status == 'INFO'
     assert 'sidecar' in finding.message.lower()
 
 
@@ -301,7 +263,7 @@ def test_artifacts_counts_quarantined_candidates_not_their_sidecars(tmp_path):
 
     finding = _check_generation_artifacts(_Cfg(base))
 
-    assert finding.status == 'WARN'
+    assert finding.status == 'INFO'
     assert 'quarantine' in finding.message.lower()
     assert '1 ' in finding.message
     assert '3' not in finding.message
@@ -313,7 +275,7 @@ def test_artifacts_skips_rather_than_crashing_on_an_unexpected_read_error(
     base = tmp_path / 'index.db'
     _publish(base, 1)
     monkeypatch.setattr(
-        'daecore.doctor.checks.generations.read_pointer',
+        'daecore.doctor.checks.generations.capture_generation_snapshot',
         lambda _base: (_ for _ in ()).throw(RuntimeError('disk went away')),
     )
 
@@ -329,7 +291,8 @@ def test_integrity_ok_on_a_healthy_served_generation(tmp_path):
     base = tmp_path / 'index.db'
     _publish(base, 1)
 
-    finding = _check_generation_integrity(_Cfg(base))
+    config = _Cfg(base)
+    finding = _generation_integrity_finding(config, _snapshot(config))
 
     assert finding.status == 'OK'
 
@@ -366,7 +329,8 @@ def test_integrity_fails_when_the_served_generation_fails_quick_check(tmp_path):
     commit_generation(base, target)
     _corrupt_an_interior_page(target)
 
-    finding = _check_generation_integrity(_Cfg(base))
+    config = _Cfg(base)
+    finding = _generation_integrity_finding(config, _snapshot(config))
 
     assert finding.status == 'FAIL', finding
     assert 'daecore refresh' in finding.message
@@ -385,7 +349,8 @@ def test_integrity_fails_when_the_generation_cannot_decrypt_with_the_home_key(tm
     target = _publish(base, 1)
     target.write_bytes(b'this is not a database' * 64)
 
-    finding = _check_generation_integrity(_Cfg(base))
+    config = _Cfg(base)
+    finding = _generation_integrity_finding(config, _snapshot(config))
 
     assert finding.status == 'FAIL', finding
     assert 'daecore refresh' in finding.message
@@ -409,7 +374,8 @@ def test_integrity_skips_when_the_index_key_is_unavailable(tmp_path, monkeypatch
         'daecore.doctor.checks.generations.verify_index_file', _no_key,
     )
 
-    finding = _check_generation_integrity(_Cfg(base))
+    config = _Cfg(base)
+    finding = _generation_integrity_finding(config, _snapshot(config))
 
     assert finding.status == 'SKIP'
     assert 'corrupt' not in finding.message.lower()
@@ -434,7 +400,8 @@ def test_integrity_skips_when_the_generation_has_uncheckpointed_wal(tmp_path):
         conn.commit()
         assert Path(f'{target}-wal').stat().st_size, 'fixture must leave WAL data'
 
-        finding = _check_generation_integrity(_Cfg(base))
+        config = _Cfg(base)
+        finding = _generation_integrity_finding(config, _snapshot(config))
     finally:
         conn.close()
 
@@ -446,7 +413,8 @@ def test_integrity_skips_when_no_generation_is_served(tmp_path):
     """``generation-pointer`` owns that FAIL; this row must not double-report."""
     base = tmp_path / 'index.db'
 
-    finding = _check_generation_integrity(_Cfg(base))
+    config = _Cfg(base)
+    finding = _generation_integrity_finding(config, _snapshot(config))
 
     assert finding.status == 'SKIP'
 
@@ -472,7 +440,8 @@ def test_publication_is_quiet_when_no_state_was_ever_recorded(tmp_path):
     base = tmp_path / 'index.db'
     _publish(base, 1)
 
-    finding = _check_generation_publication(_Cfg(base))
+    config = _Cfg(base)
+    finding = _generation_publication_finding(config, _snapshot(config))
 
     assert finding.status == 'OK'
 
@@ -482,7 +451,8 @@ def test_publication_ok_when_the_served_generation_completed(tmp_path):
     target = _publish(base, 1)
     _record_phase(target, 'complete', generation=1)
 
-    finding = _check_generation_publication(_Cfg(base))
+    config = _Cfg(base)
+    finding = _generation_publication_finding(config, _snapshot(config))
 
     assert finding.status == 'OK'
 
@@ -499,7 +469,8 @@ def test_publication_fails_when_the_served_generation_never_completed(tmp_path):
     _record_phase(target, 'pre-flip-complete', generation=1)
     commit_generation(base, target)
 
-    finding = _check_generation_publication(_Cfg(base))
+    config = _Cfg(base)
+    finding = _generation_publication_finding(config, _snapshot(config))
 
     assert finding.status == 'FAIL'
     assert 'daecore refresh' in finding.message
@@ -513,7 +484,8 @@ def test_publication_ignores_state_inherited_from_an_older_generation(tmp_path):
     _record_phase(target, 'pre-flip-complete', generation=1)
     commit_generation(base, target)
 
-    finding = _check_generation_publication(_Cfg(base))
+    config = _Cfg(base)
+    finding = _generation_publication_finding(config, _snapshot(config))
 
     assert finding.status == 'OK'
     assert 'no incomplete publication' in finding.message
@@ -524,7 +496,8 @@ def test_publication_skips_when_the_served_generation_cannot_be_opened(tmp_path)
     target = _publish(base, 1)
     target.write_bytes(b'not a database')
 
-    finding = _check_generation_publication(_Cfg(base))
+    config = _Cfg(base)
+    finding = _generation_publication_finding(config, _snapshot(config))
 
     assert finding.status == 'SKIP'
 
@@ -532,6 +505,7 @@ def test_publication_skips_when_the_served_generation_cannot_be_opened(tmp_path)
 def test_publication_skips_when_no_generation_is_served(tmp_path):
     base = tmp_path / 'index.db'
 
-    finding = _check_generation_publication(_Cfg(base))
+    config = _Cfg(base)
+    finding = _generation_publication_finding(config, _snapshot(config))
 
     assert finding.status == 'SKIP'

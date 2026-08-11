@@ -1,10 +1,11 @@
-"""B7 coverage — ``_check_setup_split_scope`` dispatcher-resolution predicate.
+"""Coverage for the ``_split_scope_finding`` dispatcher-resolution predicate.
 
-The check raises WARN only when a chain dispatcher in the project tree
-names a Daecore-owned hook stem *and* the project-scope hook file is
-absent — i.e., the dispatcher reference would not resolve. When the
-project-scope file is present alongside a user-scope install, the layout
-is a dual-install (intentional) and the WARN must stay off.
+The probe (an arm of the host-templates check) reports WARN only when a
+chain dispatcher in the project tree names a Daecore-owned hook stem *and*
+the project-scope hook file is absent — i.e., the dispatcher reference
+would not resolve. When the project-scope file is present alongside a
+user-scope install, the layout is a dual-install (intentional) and the
+probe must report nothing.
 
 These cases pin the predicate against silent regressions to a structural
 "any-project-chain-with-user-hook" rule.
@@ -69,7 +70,7 @@ class SplitScopePredicateTests:
         but cannot resolve it because the project-scope file doesn't
         exist, so the user-scope hook never runs through this dispatcher.
         """
-        from daecore.doctor.checks import _check_setup_split_scope
+        from daecore.doctor.checks.setup_drift import _split_scope_finding
 
         _seed_user_scope_hook(fake_home, 'stop', 'stop-daecore-write-nudge.js')
         project = tmp_path / 'project'
@@ -82,9 +83,9 @@ class SplitScopePredicateTests:
             "];\n",
         )
 
-        _finding = _check_setup_split_scope(project)
+        _finding = _split_scope_finding(project)
         name, status, msg = _finding.name, _finding.status, _finding.message
-        assert name == 'setup-split-scope'
+        assert name == 'host-templates'
         assert status == 'WARN'
         assert 'stop-daecore-write-nudge' in msg
         assert 'stop-chain.js' in msg
@@ -96,10 +97,10 @@ class SplitScopePredicateTests:
 
         Operator chose user-scope by default but also kept a project
         copy. The dispatcher in ``.claude/hooks/chains/`` finds the
-        project-scope hook, so there's no silent-fail; WARN must stay
-        off.
+        project-scope hook, so there's no silent-fail; the probe must
+        report nothing.
         """
-        from daecore.doctor.checks import _check_setup_split_scope
+        from daecore.doctor.checks.setup_drift import _split_scope_finding
 
         _seed_user_scope_hook(fake_home, 'stop', 'stop-daecore-write-nudge.js')
         project = tmp_path / 'project'
@@ -119,11 +120,7 @@ class SplitScopePredicateTests:
             "];\n",
         )
 
-        _finding = _check_setup_split_scope(project)
-        name, status, msg = _finding.name, _finding.status, _finding.message
-        assert name == 'setup-split-scope'
-        assert status == 'OK'
-        assert 'no scope mismatch detected' in msg
+        assert _split_scope_finding(project) is None
 
     def test_no_warn_when_dispatcher_has_no_daecore_stems(
         self, fake_home, tmp_path,
@@ -131,10 +128,10 @@ class SplitScopePredicateTests:
         """Dispatcher with only non-daecore entries doesn't trip the WARN.
 
         Post-migrate state: operator scrubbed every Daecore stem from
-        the dispatcher. The check should not flag based on the layout
+        the dispatcher. The probe should not flag based on the layout
         alone — only on dispatcher refs that name a Daecore hook stem.
         """
-        from daecore.doctor.checks import _check_setup_split_scope
+        from daecore.doctor.checks.setup_drift import _split_scope_finding
 
         _seed_user_scope_hook(fake_home, 'stop', 'stop-daecore-write-nudge.js')
         project = tmp_path / 'project'
@@ -147,19 +144,16 @@ class SplitScopePredicateTests:
             "];\n",
         )
 
-        _finding = _check_setup_split_scope(project)
-        status, msg = _finding.status, _finding.message
-        assert status == 'OK'
-        assert 'no scope mismatch detected' in msg
+        assert _split_scope_finding(project) is None
 
     def test_no_warn_when_user_scope_install_absent(self, fake_home, tmp_path):
         """No user-scope hooks installed → check has nothing to flag.
 
-        Even with a dispatcher that names a daecore stem, the check
+        Even with a dispatcher that names a daecore stem, the probe
         intentionally short-circuits when there is no user-scope install
         to disagree with the project-scope hooks.
         """
-        from daecore.doctor.checks import _check_setup_split_scope
+        from daecore.doctor.checks.setup_drift import _split_scope_finding
 
         # NOTE: no _seed_user_scope_hook call — fake_home has no hooks.
         project = tmp_path / 'project'
@@ -169,13 +163,11 @@ class SplitScopePredicateTests:
             "['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge']\n",
         )
 
-        _finding_4 = _check_setup_split_scope(project)
-        _name, status, _msg = _finding_4.name, _finding_4.status, _finding_4.message
-        assert status == 'OK'
+        assert _split_scope_finding(project) is None
 
     def test_warn_message_includes_remediation_hint(self, fake_home, tmp_path):
         """The WARN message must guide operators to the fix."""
-        from daecore.doctor.checks import _check_setup_split_scope
+        from daecore.doctor.checks.setup_drift import _split_scope_finding
 
         _seed_user_scope_hook(fake_home, 'stop', 'stop-daecore-write-nudge.js')
         project = tmp_path / 'project'
@@ -185,7 +177,7 @@ class SplitScopePredicateTests:
             "['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge']\n",
         )
 
-        _finding_5 = _check_setup_split_scope(project)
+        _finding_5 = _split_scope_finding(project)
         _name, status, msg = _finding_5.name, _finding_5.status, _finding_5.message
         assert status == 'WARN'
         assert 'daecore setup --scope project' in msg

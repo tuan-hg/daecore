@@ -20,6 +20,12 @@ import json
 
 from daecore.doctor.signals import DoctorFinding
 
+try:
+    import watchdog as _watchdog  # noqa: F401
+    _WATCHDOG_AVAILABLE = True
+except ImportError:
+    _WATCHDOG_AVAILABLE = False
+
 _LIFECYCLE = ('watcher_started', 'watcher_failed')
 
 # A maintenance fence legitimately holds live updates for a full rebuild;
@@ -97,6 +103,18 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
             'OK',
             'live reindex is disabled by configuration',
             payload={'enabled': False},
+        )
+
+    # Precondition arm: without the base `watchdog` dependency the watcher
+    # cannot exist, so every downstream probe would only restate this fact.
+    if not _WATCHDOG_AVAILABLE:
+        return DoctorFinding(
+            'live-reindex-watcher',
+            'WARN',
+            '[live_reindex].enabled=true but the active runtime is missing '
+            'its `watchdog` dependency; live reindex is disabled. Repair the '
+            'managed runtime with `daecore update`.',
+            payload={'enabled': True, 'watchdog_available': False},
         )
 
     from daecore.sentinel.lifecycle import sentinel_state
@@ -192,7 +210,7 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
         'serving_daemon_pid': daemon_pid,
     }
     if daemon_pid is None:
-        # `daemon-health` owns whether the daemon is up. Without one there is
+        # the `daemon` check owns whether the daemon is up. Without one there is
         # no watcher to report on, and calling that healthy is the failure this
         # check exists to prevent.
         return DoctorFinding(
@@ -329,35 +347,4 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
     )
 
 
-def _check_live_reindex(config) -> DoctorFinding:
-    """Live reindex needs the base ``watchdog`` runtime dependency.
-
-    Without this, ``[live_reindex] enabled = true`` silently degrades to
-    "no auto-refresh" with only a stderr line at daecore-mcp boot. The
-    user might not see that line until they wonder why edits aren't
-    picked up.
-    """
-    if not config.live_reindex.enabled:
-        return DoctorFinding('live-reindex', 'OK', 'disabled in [live_reindex]')
-    # `_WATCHDOG_AVAILABLE` is read through the checks package at call time;
-    # tests patch `checks._WATCHDOG_AVAILABLE` to simulate a missing runtime dep.
-    from daecore.doctor import checks as _pkg
-
-    if not _pkg._WATCHDOG_AVAILABLE:
-        return DoctorFinding(
-            'live-reindex',
-            'WARN',
-            '[live_reindex].enabled=true but the active runtime is missing '
-            'its `watchdog` dependency; live reindex is disabled. Repair the '
-            'managed runtime with `daecore update`.',
-        )
-    quiet = getattr(config.live_reindex, 'quiet_window_ms', '?')
-    max_wait = getattr(config.live_reindex, 'max_wait_ms', '?')
-    return DoctorFinding(
-        'live-reindex',
-        'OK',
-        f'watchdog ready (quiet {quiet}ms, max-wait {max_wait}ms)',
-    )
-
-
-__all__ = ['_check_live_reindex', '_check_live_reindex_watcher']
+__all__ = ['_check_live_reindex_watcher']

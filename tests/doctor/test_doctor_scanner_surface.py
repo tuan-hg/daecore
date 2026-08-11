@@ -1,11 +1,4 @@
-"""Doctor scanner-surface tests — pins the three-state contract for
-_doctor_check_scanner_flagged() and the _count_unavailable_records() helper.
-
-States under test:
-  OK   — scanner imports, zero flagged + zero unavailable on disk
-  WARN — scanner imports but counts > 0 (combined breakdown in message)
-  WARN — scanner ImportError at check time (not SKIP)
-"""
+"""Scanner health: clean, flagged/unavailable, and import-failure states."""
 from __future__ import annotations
 
 import sys
@@ -156,6 +149,7 @@ class DoctorScannerWarnCombinedTests:
         assert name == 'scanner-flagged'
         assert status == 'WARN'
         assert '1' in msg
+        assert all(token not in msg for token in ('unscanned', '0 '))
 
     def test_doctor_warn_with_unavailable_count(self, tmp_path, monkeypatch):
         """WARN is returned with unavailable count when records carry the unavailable marker."""
@@ -167,6 +161,7 @@ class DoctorScannerWarnCombinedTests:
         assert name == 'scanner-flagged'
         assert status == 'WARN'
         assert '1' in msg
+        assert all(token not in msg for token in ('flagged remembered', '0 '))
 
     def test_doctor_warn_with_combined_counts(self, tmp_path, monkeypatch):
         """WARN message contains both flagged and unavailable counts when both > 0."""

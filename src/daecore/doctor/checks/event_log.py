@@ -4,20 +4,24 @@ Reads the rotated ``mcp_events`` / ``daemon_events`` / ``reindex_events``
 logs and surfaces only currently-actionable errors under the latching /
 transient suppression policy documented on :data:`_LATCHING_RECOVERY`.
 
-``home`` resolves through the checks package at call time: tests patch
-``checks.home`` to point these readers at a fixture home.
+The MCP traffic composite parses one bounded event tail and derives both rate
+signals from that same immutable window.
 """
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from daecore import envconf
 from daecore.doctor.checks._common import (
     DoctorFinding,
     _is_current_actionable_event,
+    _parse_event_datetime,
     _path_mtime_utc,
+    doctor_status_rank,
 )
+from daecore.paths import home
 
 # Error-event suppression policy for default ``daecore doctor`` output.
 #
@@ -87,11 +91,7 @@ def _event_log_errors(n_lines: int = 500) -> list[dict]:
         _MCP_EVENTS = 'mcp_events.jsonl'
         _DAEMON_EVENTS = 'daemon_events.jsonl'
         _REINDEX_EVENTS = 'reindex_events.jsonl'
-    # `home` resolves through the package attribute so patched fixture homes
-    # are honored.
-    from daecore.doctor import checks as _pkg
-
-    root = _pkg.home()
+    root = home()
     now = datetime.now(UTC)
     results: list[dict] = []
     from daecore.observability.rotate import read_rotated_lines, rotated_log_paths
@@ -125,7 +125,7 @@ def _event_log_errors(n_lines: int = 500) -> list[dict]:
 def _unresolved_latching(lines: list[str], fname: str, file_mtime: datetime | None) -> list[dict]:
     """Latching faults from the FULL log, kept until a later recovery clears them.
 
-    A latching fault (watcher death) fires once and
+    A latching fault (watcher death, failed explicit update) fires once and
     never re-emits, so its record can sit arbitrarily far back; truncating to the
     tail before resolving latch state would drop a still-unresolved fault and
     report a false OK. The substring pre-filter keeps the full scan from
@@ -238,29 +238,33 @@ def _check_event_log_errors() -> DoctorFinding:
     )
 
 
-def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> DoctorFinding:
-    """Warn when over-cap MCP events exceed 5% of current audited calls."""
+@dataclass(frozen=True, slots=True)
+class _McpTrafficSnapshot:
+    log_exists: bool
+    rows: tuple[dict, ...] = ()
+    read_error: OSError | None = None
+
+
+def _capture_mcp_traffic_snapshot(n_lines: int = 1000) -> _McpTrafficSnapshot:
+    """Read and parse one current MCP event window for both traffic arms."""
     try:
         from daecore.observability.event_log import _MCP_EVENTS
     except ImportError:
         _MCP_EVENTS = 'mcp_events.jsonl'
 
-    from daecore.doctor import checks as _pkg
-
-    path = _pkg.home() / _MCP_EVENTS
+    path = home() / _MCP_EVENTS
     from daecore.observability.rotate import read_rotated_lines, rotated_log_paths
 
     if not rotated_log_paths(path):
-        return DoctorFinding('mcp-rate-limit', 'OK', 'no mcp_events.jsonl')
+        return _McpTrafficSnapshot(log_exists=False)
 
     try:
         lines = read_rotated_lines(path, tail=n_lines, errors='replace')
     except OSError as exc:
-        return DoctorFinding('mcp-rate-limit', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
+        return _McpTrafficSnapshot(log_exists=True, read_error=exc)
 
-    total = 0
-    rate_limited = 0
     now = datetime.now(UTC)
+    current: list[dict] = []
     for segment, _line_number, line in lines:
         line = line.strip()
         if not line:
@@ -279,17 +283,30 @@ def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> DoctorFinding:
             obj['_file_mtime'] = file_mtime
         if not _is_current_actionable_event(obj, now=now):
             continue
-        total += 1
-        if kind == 'rate_limited':
-            rate_limited += 1
+        current.append(obj)
+    return _McpTrafficSnapshot(log_exists=True, rows=tuple(current))
+
+
+def _mcp_rate_limit_finding(snapshot: _McpTrafficSnapshot) -> DoctorFinding:
+    """Warn when over-cap MCP events exceed 5% of current audited calls."""
+    if snapshot.read_error is not None:
+        return DoctorFinding(
+            'mcp-traffic', 'SKIP',
+            f'could not read mcp_events.jsonl: {snapshot.read_error}',
+        )
+    if not snapshot.log_exists:
+        return DoctorFinding('mcp-traffic', 'OK', 'no mcp_events.jsonl')
+
+    total = len(snapshot.rows)
+    rate_limited = sum(1 for row in snapshot.rows if row.get('kind') == 'rate_limited')
 
     if total == 0:
-        return DoctorFinding('mcp-rate-limit', 'OK', 'no current MCP read/rate-limit events')
+        return DoctorFinding('mcp-traffic', 'OK', 'no current MCP read/rate-limit events')
     ratio = rate_limited / total
     if ratio > 0.05:
         cap = envconf.get('DAECORE_MCP_RATE_LIMIT_PER_MIN')
         return DoctorFinding(
-            'mcp-rate-limit',
+            'mcp-traffic',
             'WARN',
             f'mcp_rate_limit_rate_anomaly: {rate_limited}/{total} recent MCP '
             f'events were rate_limited ({ratio:.1%}; threshold=5%). '
@@ -299,7 +316,64 @@ def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> DoctorFinding:
             'DAECORE_MCP_RATE_LIMIT_PER_MIN.',
         )
     return DoctorFinding(
-        'mcp-rate-limit',
+        'mcp-traffic',
         'OK',
         f'rate_limited events: {rate_limited}/{total} ({ratio:.1%})',
     )
+
+
+def _read_audit_rate_finding(snapshot: _McpTrafficSnapshot) -> DoctorFinding:
+    """Surface a per-minute read-audit bucket above 100 current calls."""
+    if snapshot.read_error is not None:
+        return DoctorFinding(
+            'mcp-traffic', 'SKIP',
+            f'could not read mcp_events.jsonl: {snapshot.read_error}',
+        )
+    if not snapshot.log_exists:
+        return DoctorFinding('mcp-traffic', 'OK', 'no mcp_events.jsonl')
+
+    buckets: dict[str, int] = {}
+    for row in snapshot.rows:
+        if row.get('kind') != 'read_audit':
+            continue
+        timestamp = row.get('timestamp', '')
+        minute = _parse_event_datetime(timestamp)
+        key = minute.strftime('%Y-%m-%dT%H:%M') if minute else 'unknown'
+        buckets[key] = buckets.get(key, 0) + 1
+
+    if not buckets:
+        return DoctorFinding('mcp-traffic', 'OK', 'no current read_audit events')
+    max_per_min = max(buckets.values())
+    if max_per_min > 100:
+        return DoctorFinding(
+            'mcp-traffic',
+            'INFO',
+            f'read_audit_rate_anomaly: {max_per_min} read_audit calls in one minute '
+            '(threshold=100). Possible agent loop or misconfigured recall.',
+        )
+    return DoctorFinding('mcp-traffic', 'OK', f'max read_audit rate: {max_per_min}/min')
+
+def _check_mcp_traffic() -> DoctorFinding:
+    """Limiter pressure and read-audit volume from one MCP event tail.
+
+    Both facts come from the same ``mcp_events.jsonl`` window — the share of
+    audited calls the rate limiter refused, and the per-minute read-audit
+    peak — so one row carries them. The worst probe status wins; INFO
+    (audit volume) never outranks WARN (limiter pressure).
+    """
+    snapshot = _capture_mcp_traffic_snapshot()
+    limiter = _mcp_rate_limit_finding(snapshot)
+    audit = _read_audit_rate_finding(snapshot)
+    arms = (limiter, audit)
+    worst = max(arms, key=lambda f: doctor_status_rank(f.status))
+    if doctor_status_rank(worst.status) >= doctor_status_rank('INFO'):
+        parts = [
+            finding.message
+            for finding in arms
+            if doctor_status_rank(finding.status) >= doctor_status_rank('INFO')
+        ]
+        return DoctorFinding('mcp-traffic', worst.status, '; '.join(parts))
+    if worst.status == 'SKIP':
+        return DoctorFinding('mcp-traffic', 'SKIP', limiter.message)
+    ok_source = limiter if limiter.status == 'OK' else audit
+    return DoctorFinding('mcp-traffic', 'OK', ok_source.message)

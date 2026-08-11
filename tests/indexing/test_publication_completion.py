@@ -208,12 +208,11 @@ class _DoctorCfg:
 
 def _publication_finding(cfg):
     """The doctor row for the served generation, read exactly as doctor reads it."""
-    from daecore.doctor.checks import _check_generation_publication
+    from daecore.doctor.checks import generations as checks
     from daecore.storage.index_generations import resolve_index_path
 
-    return _check_generation_publication(
-        _DoctorCfg(resolve_index_path(cfg.index_path), Path(cfg.index_path))
-    )
+    doctor_cfg = _DoctorCfg(resolve_index_path(cfg.index_path), Path(cfg.index_path))
+    return checks._generation_publication_finding(doctor_cfg, checks._snapshot(doctor_cfg))
 
 
 def _interrupt_publication(cfg) -> None:
@@ -955,12 +954,11 @@ def test_the_doctor_publication_row_tracks_a_real_build_through_interruption(
     # generation after the build's own checkpoint, and an uncheckpointed WAL
     # tail makes the evidence-only integrity prober refuse the file -- turning a
     # healthy home's `generation-integrity` row from OK into a permanent SKIP.
-    from daecore.doctor.checks import _check_generation_integrity
+    from daecore.doctor.checks import generations as checks
     from daecore.storage.index_generations import resolve_index_path
 
-    integrity = _check_generation_integrity(
-        _DoctorCfg(resolve_index_path(cfg.index_path), Path(cfg.index_path))
-    )
+    doctor_cfg = _DoctorCfg(resolve_index_path(cfg.index_path), Path(cfg.index_path))
+    integrity = checks._generation_integrity_finding(doctor_cfg, checks._snapshot(doctor_cfg))
     assert integrity.status == "OK", integrity
 
     _interrupt_publication(cfg)

@@ -474,7 +474,7 @@ def test_defer_reschedules_without_consuming_bounded_attempts():
     queue.enqueue('a.md', scope='ws-a', payload='v1')
     # Far more deliveries than max_attempts: each defer re-files the path
     # (never dirty, never blocked) and pushes not_before by retry_max.
-    for step in range(5):
+    for _ in range(5):
         clock.now += 5.0
         queue.drain_ready(now=clock.now)
     snapshot = queue.snapshot()

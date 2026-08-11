@@ -189,7 +189,7 @@ class TestRunFixRouting:
 
         seen: list[Path] = []
 
-        def _resolve(check_name, status, *, ctx, cache=None):
+        def _resolve(check_name, status, *, ctx, cache=None, payload=None):
             seen.append(ctx.project_root)
             return rem.ResolvedRemediation(
                 check_name, status, rem.classify(check_name), None,
@@ -216,7 +216,7 @@ class TestRunFixRouting:
         ]
         findings = [
             DoctorFinding(
-                'setup-split-scope', 'FAIL', 'drifted',
+                'host-templates', 'FAIL', 'drifted',
                 workspace=t.label, workspace_id=t.workspace_id,
             )
             for t in targets
@@ -232,7 +232,7 @@ class TestRunFixRouting:
         root = tmp_path / 'only'
         root.mkdir()
         targets = [WorkspaceTarget(root=root)]
-        findings = [DoctorFinding('setup-split-scope', 'FAIL', 'drifted')]
+        findings = [DoctorFinding('host-templates', 'FAIL', 'drifted')]
         assert self._route(monkeypatch, targets, findings) == [root]
 
     def test_duplicate_routing_keys_abort_before_any_repair(self, tmp_path):

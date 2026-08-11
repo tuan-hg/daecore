@@ -108,8 +108,8 @@ It does not rename or remove unrelated MCP servers.
 
   If Daecore appears only with `CODEX_HOME` set, persist that environment
   variable in the launcher/shell that starts Codex and restart Codex.
-  `daecore doctor` includes a `codex-cli-config-home` check for this
-  exact mismatch.
+  `daecore doctor` includes a `host-runtime` check for this exact
+  mismatch.
 - **Daecore appears in `codex mcp list` but tools are absent in the
   current chat** — MCP tools are loaded when Codex starts. Re-run
   `daecore setup --host codex --refresh-templates`, confirm `codex mcp list`

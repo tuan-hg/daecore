@@ -69,8 +69,8 @@ def _check_reranker_cache(config) -> DoctorFinding:
             # "run `daecore runtime warm`" hint would loop forever. The gpu
             # check owns the hardware story; this check steps aside.
             try:
-                from daecore.doctor import checks as _pkg
-                available = list(_pkg.detect_accelerator_status().providers)
+                from daecore.inference.accelerator import detect_accelerator_status
+                available = list(detect_accelerator_status().providers)
             except Exception:  # noqa: BLE001 — probe failure keeps the staging report
                 available = None
             if available is not None and spec.required_provider not in available:

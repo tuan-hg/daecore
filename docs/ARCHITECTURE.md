@@ -317,7 +317,7 @@ moved intact to a journal-bound preserved path before the source is restored.
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore report stats` | Index health snapshot |
 | `daecore report ingestion [--workspace ID] [--path PATH] [--json]` | Verify the current generation's stored ingestion report and inspect filtered discovery, admission, and parser evidence |
-| `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, GPU runtime, schema, ingestion-report integrity, sample query, MCP wiring, and memory-store state |
+| `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, GPU runtime, schema, ingestion-report integrity, index generation, host wiring, and memory-store state |
 | `daecore memory maintain --format json` | Dev-only memory maintenance report; hidden from default `--help` but callable by name |
 
 Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in
