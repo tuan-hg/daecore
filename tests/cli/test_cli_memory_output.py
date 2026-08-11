@@ -16,6 +16,7 @@ import pytest
 from daecore import cli
 from daecore.cli import exit_codes
 from daecore.cli import memory_commands as memory
+from daecore.cli.memory_commands import verbs
 
 # Tests whose seeding or direct handler calls reach guarded store writers
 # without the parser's admission step opt into this ambient coordinator
@@ -52,6 +53,19 @@ def _sync_report(*, errors=()):
         scanner_flagged=0,
         scanner_unavailable=0,
         errors=tuple(errors),
+    )
+
+
+@pytest.fixture
+def registered_maintenance_workspace(monkeypatch):
+    monkeypatch.setattr(
+        verbs,
+        '_registered_workspace_for',
+        lambda root: SimpleNamespace(
+            root_path=str(root),
+            display_name=Path(root).name or 'workspace',
+            disabled=False,
+        ),
     )
 
 
@@ -2482,7 +2496,7 @@ def test_maintain_fail_on_error_is_operation_failure_not_usage(
 
 @pytest.mark.parametrize("apply_safe", [False, True])
 def test_maintain_command_emits_complete_report_and_optional_safe_artifacts(
-    monkeypatch, capsys, apply_safe,
+    monkeypatch, capsys, apply_safe, registered_maintenance_workspace,
 ):
     from contextlib import nullcontext
 
@@ -2524,7 +2538,7 @@ def test_maintain_command_emits_complete_report_and_optional_safe_artifacts(
 
 
 def test_maintain_apply_safe_lock_contention_is_designed_failure(
-    monkeypatch, capsys,
+    monkeypatch, capsys, registered_maintenance_workspace,
 ):
     monkeypatch.setattr(
         memory, "_load_config", lambda _args: SimpleNamespace(repo_root=Path("repo"))
@@ -2556,7 +2570,7 @@ def test_maintain_apply_safe_lock_contention_is_designed_failure(
 
 
 def test_maintain_apply_safe_interrupt_reports_uncertain_artifact_state(
-    monkeypatch, capsys,
+    monkeypatch, capsys, registered_maintenance_workspace,
 ):
     from contextlib import nullcontext
 
@@ -2595,7 +2609,7 @@ def test_maintain_apply_safe_interrupt_reports_uncertain_artifact_state(
 
 
 def test_maintain_apply_safe_disk_full_reports_partial_artifact_state(
-    monkeypatch, capsys,
+    monkeypatch, capsys, registered_maintenance_workspace,
 ):
     from contextlib import nullcontext
 
@@ -2639,7 +2653,7 @@ def test_maintain_apply_safe_disk_full_reports_partial_artifact_state(
 
 
 def test_maintain_apply_safe_concurrent_commands_do_not_overlap(
-    monkeypatch, tmp_path,
+    monkeypatch, tmp_path, registered_maintenance_workspace,
 ):
     config = SimpleNamespace(repo_root=tmp_path)
     started = threading.Event()
@@ -2964,12 +2978,13 @@ def test_reclassify_backup_disk_full_prevents_reclassification_and_preserves_sco
     )
     before = store.list_records(include_inactive=True)[0].to_dict()
     if not all_workspaces:
-        monkeypatch.setattr(
-            "daecore.workspace.identity.identify_workspace",
-            lambda _root: SimpleNamespace(
-                display_name="test workspace", workspace_id=workspace_id,
-            ),
-        )
+        from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+        register_workspace(WorkspaceEntry(
+            workspace_id=workspace_id,
+            display_name="test workspace",
+            root_path=str(Path.cwd()),
+        ))
     monkeypatch.setattr(
         "daecore.inference.comprehension_classifier.load_default",
         lambda: SimpleNamespace(version="test"),

@@ -16,6 +16,18 @@ def _memory_store(args, config=None):
     return MemoryStore(config if config is not None else _pkg._load_config(args))
 
 
+def _registered_workspace_for(root: Path):
+    """Return the registered workspace containing ``root``, if any.
+
+    Repo-anchored maintenance artifacts must never fall back to an arbitrary
+    launch directory. Registry read failures propagate so mutating callers can
+    name the broken authority instead of reporting it as an absent workspace.
+    """
+    from daecore.workspace.registry import load_registry_cached
+
+    return load_registry_cached().workspace_for_path(root)
+
+
 def _record_json(record) -> dict:
     return record.to_dict()
 

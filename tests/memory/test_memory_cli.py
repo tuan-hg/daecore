@@ -75,6 +75,57 @@ def _config(args):
     return _load_config(args)
 
 
+def _register_local_workspace(tmp_path: Path) -> None:
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-local',
+        display_name='local',
+        root_path=str(tmp_path),
+    ))
+
+
+def test_scoped_reclassify_refuses_a_disabled_workspace_before_loading_config(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    from daecore import cli
+    from daecore.workspace.registry import set_workspace_disabled
+
+    args = _args(tmp_path, monkeypatch)
+    _register_local_workspace(tmp_path)
+    set_workspace_disabled('ws-local', True)
+    monkeypatch.setattr(
+        'daecore.cli.memory_commands._load_config',
+        lambda _args: pytest.fail('disabled reclassification loaded config'),
+    )
+
+    assert cli.cmd_reclassify(args) == 5
+    rendered = capsys.readouterr().err
+    assert 'Workspace is disabled' in rendered
+    assert 'daecore enable local' in rendered
+
+
+def test_scoped_reclassify_names_registry_corruption_before_loading_config(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    from daecore import cli
+
+    args = _args(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry_cached',
+        lambda: (_ for _ in ()).throw(ValueError('registry is malformed')),
+    )
+    monkeypatch.setattr(
+        'daecore.cli.memory_commands._load_config',
+        lambda _args: pytest.fail('corrupt registry reached config loading'),
+    )
+
+    assert cli.cmd_reclassify(args) == 1
+    rendered = capsys.readouterr().err
+    assert 'workspace registry unreadable' in rendered
+    assert 'registry is malformed' in rendered
+
+
 def _seed_unstamped(
     args,
     *,
@@ -154,13 +205,7 @@ def test_bare_reclassify_still_updates_global_memory_across_attributions(
     ):
         _seed_unstamped(args, record_id=record_id, workspace_id=workspace_id)
     _install_classifier(monkeypatch)
-    monkeypatch.setattr(
-        "daecore.workspace.identity.identify_workspace",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            workspace_id="ws-local",
-            display_name="local",
-        ),
-    )
+    _register_local_workspace(tmp_path)
 
     assert cli.cmd_reclassify(args) == 0
 
@@ -435,13 +480,7 @@ def test_scoped_reclassify_updates_only_selected_corpus_workspace(
         workspace_id="ws-foreign",
     )
     _install_classifier(monkeypatch)
-    monkeypatch.setattr(
-        "daecore.workspace.identity.identify_workspace",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            workspace_id="ws-local",
-            display_name="local",
-        ),
-    )
+    _register_local_workspace(tmp_path)
 
     assert cli.cmd_reclassify(args) == 0
 

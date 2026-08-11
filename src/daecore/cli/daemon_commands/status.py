@@ -41,7 +41,7 @@ def cmd_version(args):
     return exit_codes.OK
 
 
-_STATUS_JSON_SCHEMA = 1
+_STATUS_JSON_SCHEMA = 2
 
 
 def _read_served_generation() -> tuple[int | None, float | None]:
@@ -109,8 +109,27 @@ def cmd_status(args):
     def _gather_status():
         from daecore.sentinel.lifecycle import status as lifecycle_status
 
-        project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
+        # A project scope exists only for a registered workspace containing
+        # the target path. Deriving it from a bare cwd invents a scope in every
+        # unregistered directory and aliases the user's home sentinel as both
+        # the user and project switch.
+        requested_root = Path(
+            getattr(args, 'project_root', None) or Path.cwd()
+        ).resolve()
+        registry_error = None
+        try:
+            from daecore.workspace.registry import load_registry_cached
+
+            workspace = load_registry_cached().workspace_for_path(requested_root)
+        except (OSError, ValueError) as exc:
+            workspace = None
+            registry_error = f'workspace registry unreadable: {exc}'
+        project_root = (
+            Path(workspace.root_path).resolve() if workspace is not None else None
+        )
         report = lifecycle_status(project_root=project_root)
+        if registry_error is not None:
+            report.notes.append(registry_error)
 
         # --- Daemon visibility panel ---
         from daecore.doctor.live_status import build_snapshot as _build_snap
@@ -242,7 +261,8 @@ def cmd_status(args):
                 'disabled': report.project_disabled,
                 'sentinel_path': str(report.project_sentinel) if report.project_sentinel else None,
                 'sentinel_state': report.project_sentinel_state,
-                'project_root': str(project_root),
+                # None means the requested path has no registered project scope.
+                'project_root': str(project_root) if project_root else None,
             },
             'daecore_home': str(report.daecore_home),
             'memory_store_present': report.memory_store_present,

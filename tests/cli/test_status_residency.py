@@ -103,12 +103,12 @@ _SKIP = {
 }
 
 
-def test_json_residency_object_present_no_schema_bump(monkeypatch):
+def test_json_residency_object_remains_additive_under_current_status_schema(monkeypatch):
     p1, p2, p3 = _patches(_ALIVE, skip=None)
     with p1, p2, p3:
         code, obj = _run_json(_args())
     assert code == exit_codes.OK
-    assert obj['schema_version'] == 1  # additive change must NOT bump the envelope
+    assert obj['schema_version'] == 2
     assert obj['residency']['model_residency'] == {
         'embedder': True,
         'reranker': False,

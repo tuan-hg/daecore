@@ -363,6 +363,43 @@ def cmd_reclassify(args, *, config_override=None, flow=None) -> int:
 
     all_ws = getattr(args, 'all_workspaces', False)
     dry_run = bool(getattr(args, 'dry_run', False))
+    scoped_workspace = None
+    if not all_ws:
+        from daecore.cli.retrieval_commands import _refresh_workspace_root
+        from daecore.workspace.registry import load_registry_cached
+
+        scoped_root = _refresh_workspace_root(args)
+        try:
+            scoped_workspace = load_registry_cached().workspace_for_path(scoped_root)
+        except (OSError, ValueError) as exc:
+            term.step(
+                'fail', 'workspace registry unreadable', detail=str(exc),
+                stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+        if scoped_workspace is None:
+            term.step(
+                'fail', 'not inside a registered workspace',
+                detail=(
+                    f'{scoped_root} — corpus reclassification scopes to the '
+                    'containing workspace. Run it from a registered '
+                    'workspace, or pass --all to reclassify every workspace.'
+                ),
+                stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+        if scoped_workspace.disabled:
+            term.state_notice(
+                'Workspace is disabled',
+                detail=(
+                    f'{scoped_workspace.display_name} is excluded from '
+                    'corpus reclassification'
+                ),
+                action_label='enable',
+                action=f'daecore enable {scoped_workspace.display_name}',
+                stream=sys.stderr,
+            )
+            return exit_codes.DISABLED
 
     def _run(flow=None, *, finish_flow: bool = True, fence=None) -> int:
         config = config_override if config_override is not None else _pkg._load_config(args)
@@ -391,6 +428,7 @@ def cmd_reclassify(args, *, config_override=None, flow=None) -> int:
                 flow=flow,
                 finish_flow=finish_flow,
                 fence=fence,
+                scoped_workspace=scoped_workspace,
             )
 
     if dry_run:
@@ -507,7 +545,7 @@ def cmd_reclassify(args, *, config_override=None, flow=None) -> int:
 
 def _cmd_reclassify_locked(
     args, *, config_override=None, store_override=None, flow=None,
-    finish_flow: bool = True, fence=None,
+    finish_flow: bool = True, fence=None, scoped_workspace=None,
 ) -> int:
     """Re-stamp memory records AND corpus chunks in scope through the
     comprehension classifier, then (on an `--all` run) anchor the classifier
@@ -581,11 +619,10 @@ def _cmd_reclassify_locked(
         scope_label = 'global memory; all corpus workspaces'
         scope_workspace_id = None
     else:
-        from daecore.cli.retrieval_commands import _refresh_workspace_root
-        from daecore.workspace.identity import identify_workspace
-        ident = identify_workspace(_refresh_workspace_root(args))
-        scope_label = f'global memory; corpus {ident.display_name}'
-        scope_workspace_id = ident.workspace_id
+        if scoped_workspace is None:
+            raise ValueError('scoped reclassification has no registered workspace')
+        scope_label = f'global memory; corpus {scoped_workspace.display_name}'
+        scope_workspace_id = scoped_workspace.workspace_id
 
     corpus_rows, corpus_out_of_scope = _pkg._corpus_reclassify_scope(
         config, all_ws=all_ws, workspace_id=scope_workspace_id,

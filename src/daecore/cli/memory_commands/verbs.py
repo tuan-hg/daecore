@@ -8,6 +8,7 @@ from daecore import term
 from daecore.cli import data, exit_codes, machine
 from daecore.cli.memory_commands.common import (
     _record_json,
+    _registered_workspace_for,
     _render_store_busy,
     _render_store_io_failure,
     _render_store_preview_io_failure,
@@ -24,7 +25,59 @@ def cmd_maintain(args):
         write_safe_artifacts,
     )
 
+    workspace = None
+    if args.apply_safe:
+        from daecore.cli.retrieval_commands import _refresh_workspace_root
+
+        scoped_root = _refresh_workspace_root(args)
+        try:
+            workspace = _registered_workspace_for(scoped_root)
+        except (OSError, ValueError) as exc:
+            term.step(
+                'fail', 'workspace registry unreadable', detail=str(exc),
+                stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+        if workspace is None:
+            term.step(
+                'fail', 'not inside a registered workspace',
+                detail=(
+                    f'{scoped_root} — --apply-safe writes maintenance '
+                    'reports and golden-set candidates under the workspace '
+                    'root. Run it from an absorbed workspace '
+                    '(`daecore absorb <path>` registers one).'
+                ),
+                stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+        if workspace.disabled:
+            term.state_notice(
+                'Workspace is disabled',
+                detail=(
+                    f'{workspace.display_name} is excluded from maintenance writes'
+                ),
+                action_label='enable',
+                action=f'daecore enable {workspace.display_name}',
+                stream=sys.stderr,
+            )
+            return exit_codes.DISABLED
+
     config = _pkg._load_config(args)
+    if workspace is not None:
+        from pathlib import Path
+
+        workspace_root = Path(workspace.root_path).resolve()
+        if Path(config.repo_root).resolve() != workspace_root:
+            explicit_config = getattr(args, 'config', None)
+            if explicit_config:
+                import dataclasses
+
+                config = dataclasses.replace(config, repo_root=workspace_root)
+            else:
+                from daecore.config import load_config
+
+                config = load_config(repo_root=workspace_root)
+
     report = maintenance_report(
         config,
         query_limit=args.query_limit,
