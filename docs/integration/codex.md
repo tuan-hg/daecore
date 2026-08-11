@@ -130,8 +130,11 @@ It does not rename or remove unrelated MCP servers.
   Daecore tables in place; a remaining duplicate-key error means the file
   has a malformed or non-standard TOML shape that needs manual cleanup.
 - **Daemon never starts** — Codex calls the launcher on first MCP
-  invocation. Run `daecore serve --http` once manually to confirm the
-  daemon is healthy; then a Codex restart picks it up via TCP probe.
+  invocation. Run `daecore serve` once manually to confirm the daemon is
+  healthy — `serve` is hidden from default help because the launcher
+  normally spawns it, but it stays callable by name — then a Codex restart
+  picks it up via TCP probe. It binds 127.0.0.1:7424 by default; `--host`
+  and `--port` override that.
 - **`InvalidUnicodeValueError` during validation** — your config has
   a Daecore block with basic-string paths instead of literal-string;
   re-run `daecore setup --host codex --refresh-templates` to refresh.

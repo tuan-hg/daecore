@@ -16,15 +16,16 @@ daecore --help
 If the command isn't on PATH:
 
 ```bash
-pip install daecore
+pipx upgrade --install daecore
+daecore update
 ```
 
-For GPU-accelerated cold rebuilds (optional, ~20× speedup on large corpora):
+To select a GPU runtime explicitly:
 
 ```bash
-pip install 'daecore[gpu-directml]'   # Windows / any DX12 GPU
+daecore update --accelerator dml   # Windows DirectML
 # OR
-pip install 'daecore[gpu-cuda]'       # NVIDIA CUDA 12 + cuDNN 9
+daecore update --accelerator cuda  # NVIDIA CUDA
 ```
 
 ## Step 2: run `daecore install`

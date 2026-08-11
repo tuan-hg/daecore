@@ -440,7 +440,9 @@ before it could safely reopen the installation. The durable barrier prevents
 new writes, daemon background mutation, and content serving from racing a
 partially completed restore, import, migration, relocation, or uninstall.
 
-**Fix:** inspect the sealed state first:
+**Fix:** inspect the sealed state first. `maintenance` is an internal verb — it
+never appears in help, not even under `DAECORE_SHOW_DEV=1`, and is meant to be
+run only with the exact action Doctor or a structured refusal names, as below:
 
 ```bash
 daecore maintenance status

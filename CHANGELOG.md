@@ -112,6 +112,19 @@ Notable changes to Daecore are recorded here. The format follows
   the full battery, making an operator wait through daemon, Codex, and
   encrypted-store probes for a usage error. The refusal now happens first.
 
+- **Fixed: CLI flags that were accepted and then quietly disobeyed
+  (2026-08-08).** `report telemetry --days 0` selected a seven-day window on
+  `--oci` and the whole log on `--routing` — the same flag, on the same verb,
+  meaning opposite things, because both views resolved it with `days or
+  <default>`, which cannot tell "not given" from "given as 0". Zero now means
+  "no window" everywhere, each view keeps its own default, and a negative
+  window is refused instead of clamped. `runtime versions --limit 0` returned
+  nothing and rendered it as "no auto-update events recorded", telling an
+  operator with a full history that nothing had ever happened; a negative
+  limit printed MORE rows than the default, because the underlying slice read
+  it as "drop that many from the end". Both are refused now, at the verb and
+  in the reader.
+
 - **Changed: setup host discovery trusts one repository and has one read-only
   path (2026-08-10).** Reading a workspace's `CLAUDE.md` files runs `git ls-files`,
   which refuses a repository whose directory owner differs from the current
