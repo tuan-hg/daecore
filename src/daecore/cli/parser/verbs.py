@@ -53,20 +53,17 @@ def _wire_workspace_verbs(sub):
     )
     absorb_p = sub.add_parser(
         'absorb',
-        help='Register and index another workspace into the global index',
+        help='Review, register, and index a workspace in the shared index',
     )
     absorb_p.add_argument(
         'path',
         nargs='?',
-        help='Workspace root to absorb (default: the current directory)',
+        help='Workspace root to register (default: the current directory)',
     )
     absorb_p.add_argument(
         '--yes',
         action='store_true',
-        help=(
-            'Approve the same resolved workspace-registration and index plan '
-            'that an interactive yes would apply.'
-        ),
+        help='Approve the displayed registration-and-index plan without prompting',
     )
     discover_p = sub.add_parser(
         'discover',

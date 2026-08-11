@@ -42,7 +42,7 @@
 "tests/auto_init/test_walker_traversal.py": 107,
 "tests/chunking/test_counter.py": 44,
 "tests/chunking/test_geometry.py": 296,
-"tests/cli/test_absorb_command.py": 520,
+"tests/cli/test_absorb_command.py": 610,
 "tests/cli/test_absorb_ingestion_report.py": 53,
 "tests/cli/test_archon_commands.py": 244,
 "tests/cli/test_cli.py": 248,

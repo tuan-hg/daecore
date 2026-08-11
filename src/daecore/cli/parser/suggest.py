@@ -101,8 +101,9 @@ def _accept_config_after_subcommand(parser: argparse.ArgumentParser) -> None:
     default would resurface as a value when nested subparser namespaces merge
     back up the chain and overwrite one set at a shallower level. The help
     text is real (not suppressed), so the now-position-independent flag stays
-    documented on every subcommand it lands on. `update` is the exception
-    because it has no configuration input. No subcommand may define its
+    documented on every subcommand it lands on. `absorb` and `update` are the
+    exceptions: absorb reads only `<workspace>/daecore.toml` for reproducible
+    source resolution, while update has no configuration input. No subcommand may define its
     own ``--config``: a leaf owning the spelling would shadow this global flag
     in the postfix position, silently routing an intended daecore.toml path
     onto the leaf's dest (``runtime hosts`` did exactly that before its flag
@@ -113,7 +114,7 @@ def _accept_config_after_subcommand(parser: argparse.ArgumentParser) -> None:
     for action in parser._actions:  # noqa: SLF001 — walk the argparse subparser tree
         if isinstance(action, argparse._SubParsersAction):  # noqa: SLF001
             for sub_parser in action.choices.values():
-                if sub_parser.prog == 'daecore update':
+                if sub_parser.prog in {'daecore absorb', 'daecore update'}:
                     continue
                 if '--config' not in sub_parser._option_string_actions:  # noqa: SLF001
                     sub_parser.add_argument(

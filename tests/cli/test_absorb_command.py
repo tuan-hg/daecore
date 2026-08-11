@@ -10,6 +10,8 @@ downgrade is exercised and no assertion is coupled to an ANSI escape.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +20,8 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore.cli import cmd_absorb, exit_codes
+from daecore.cli import exit_codes
+from daecore.cli.absorb_commands import cmd_absorb
 from daecore.retrieval import indexer
 from daecore.storage.index_generations import index_exists
 from daecore.workspace.registry import load_registry, read_active_workspace
@@ -59,6 +62,34 @@ def _absorb(root: Path, **kw) -> int:
     ):
         os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
         return cmd_absorb(args)
+
+
+def test_absorb_refuses_global_config_in_both_argument_positions() -> None:
+    env = os.environ.copy()
+    env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')
+
+    def run(*argv: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, '-m', 'daecore', *argv],
+            cwd=Path(__file__).resolve().parents[2],
+            env=env,
+            text=True,
+            encoding='utf-8',
+            capture_output=True,
+            check=False,
+        )
+
+    help_result = run('absorb', '--help')
+    assert help_result.returncode == 0
+    assert '--config' not in help_result.stdout
+
+    prefixed = run('--config', 'alternate.toml', 'absorb')
+    assert prefixed.returncode != 0
+    assert 'absorb does not accept --config' in prefixed.stderr
+
+    postfix = run('absorb', '--config', 'alternate.toml')
+    assert postfix.returncode != 0
+    assert 'unrecognized arguments' in postfix.stderr
 
 
 def test_absorb_registers_and_builds(tmp_path, capsys):
@@ -161,6 +192,53 @@ def test_absorb_into_nonempty_registry_preserves_operator_use_choice(tmp_path):
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 2
     assert read_active_workspace() == workspace_a
+
+
+def test_absorb_refuses_a_disabled_registered_workspace_before_planning(
+    tmp_path, monkeypatch, capsys,
+):
+    from daecore.workspace.identity import identify_workspace
+    from daecore.workspace.registry import (
+        WorkspaceEntry,
+        register_workspace,
+        set_workspace_disabled,
+    )
+
+    root = tmp_path / "repo-disabled"
+    _make_workspace(
+        root,
+        doc_name="guide.md",
+        body="# Guide\n\nEnough durable content to make the workspace indexable.\n",
+    )
+    ident = identify_workspace(root)
+    register_workspace(WorkspaceEntry(
+        workspace_id=ident.workspace_id,
+        display_name=ident.display_name,
+        root_path=str(root),
+        sources_origin="toml",
+    ))
+    set_workspace_disabled(ident.workspace_id, True)
+
+    monkeypatch.setattr(
+        "daecore.config.load_config",
+        lambda *_args, **_kwargs: pytest.fail("disabled intake resolved sources"),
+    )
+    monkeypatch.setattr(
+        "daecore.cli.approval.approve_binary",
+        lambda **_kwargs: pytest.fail("disabled intake requested approval"),
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.indexer.build_workspace_index",
+        lambda *_args, **_kwargs: pytest.fail("disabled intake built an index"),
+    )
+
+    rc = cmd_absorb(SimpleNamespace(path=str(root), yes=True))
+
+    assert rc == exit_codes.DISABLED
+    assert load_registry().get(ident.workspace_id).disabled is True
+    rendered = capsys.readouterr().err
+    assert "Workspace is disabled" in rendered
+    assert f"daecore enable {ident.display_name}" in rendered
 
 
 def test_absorb_build_failure_keeps_registry_and_returns_1(tmp_path, capsys):
@@ -325,6 +403,8 @@ def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     assert not (root / "daecore.toml").exists(), (
         "absorb must not emit a daecore.toml -- convention discovery governs"
     )
+
+
 def test_absorb_sparse_repo_still_indexes(tmp_path, capsys):
     # A sparse repo with a single knowledge-root doc: the admission cascade
     # admits docs/only.md at Stage-1 (prose under a knowledge root), so absorb
@@ -377,6 +457,7 @@ def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
         body='# Guide\n\nEnough durable documentation to make this workspace indexable.\n',
     )
     captured = []
+    built = []
 
     def register(entry, *, expected_registry=None):
         assert expected_registry is not None
@@ -384,30 +465,39 @@ def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
         return SimpleNamespace(workspaces=(entry,))
 
     monkeypatch.setattr('daecore.workspace.registry.register_workspace', register)
-    monkeypatch.setattr(
-        'daecore.retrieval.indexer.build_workspace_index',
-        lambda *_args, **_kwargs: {
+
+    def build(*_args, **_kwargs):
+        built.append(True)
+        return {
             'chunk_count': 1,
             'workspaces': 1,
             'scoped': False,
-        },
+        }
+
+    monkeypatch.setattr(
+        'daecore.retrieval.indexer.build_workspace_index',
+        build,
     )
     monkeypatch.setattr(
         'daecore.cli.approval.sys.stdin',
         SimpleNamespace(isatty=lambda: True),
     )
-    monkeypatch.setattr('builtins.input', lambda: 'y')
     monkeypatch.setattr(
         'daecore.cli.absorb_commands.datetime',
         SimpleNamespace(now=lambda _tz: datetime(2026, 7, 12, 12, 0, 0)),
     )
 
+    monkeypatch.setattr('builtins.input', lambda: 'n')
+    declined_rc = cmd_absorb(SimpleNamespace(path=str(root), yes=False))
+    assert (declined_rc, captured, built) == (1, [], [])
+    monkeypatch.setattr('builtins.input', lambda: 'y')
     interactive_rc = cmd_absorb(SimpleNamespace(path=str(root), yes=False))
     yes_rc = cmd_absorb(SimpleNamespace(path=str(root), yes=True))
 
     assert interactive_rc == yes_rc == 0
     assert len(captured) == 2
     assert captured[0] == captured[1]
+    assert built == [True, True]
 
 
 @pytest.mark.parametrize('mutation', ['config', 'source-membership', 'source-content'])

@@ -2,12 +2,13 @@
 
 Absorb is the cross-repo ingestion verb: point it at any workspace (an
 explicit path, or the current directory) and daecore derives a stable
-`workspace_id` for it, resolves its sources (the repo's `daecore.toml` if
-present, else autodetect), shows a confirm panel, and on confirm registers
-the workspace in `~/.daecore/config.toml` and rebuilds the shared
+`workspace_id` for it, resolves its sources (the workspace's `daecore.toml` if
+present, otherwise convention discovery), shows the exact plan, and on approval
+registers the workspace in `~/.daecore/config.toml` and rebuilds the shared
 `~/.daecore/index.db` tagged by `workspace_id`. Recall then spans every
 absorbed workspace (merged) until per-workspace scoping lands.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -18,8 +19,6 @@ from pathlib import Path
 from typing import Any
 
 from daecore.cli import exit_codes
-
-_NOISE_DIRS = {'.git', 'node_modules', '.daecore', '__pycache__', '.venv', 'venv'}
 
 
 @dataclass(frozen=True)
@@ -47,19 +46,6 @@ def _close_config_snapshot(config: Any) -> None:
         snapshot_store.close()
 
 
-def _count_docs(root: Path) -> int:
-    """Cheap count of markdown docs under `root` (for the confirm panel)."""
-    count = 0
-    try:
-        for p in root.rglob('*.md'):
-            if _NOISE_DIRS & set(p.relative_to(root).parts):
-                continue
-            count += 1
-    except OSError:
-        pass
-    return count
-
-
 def _validate_absorb_plan(plan: AbsorbPlan) -> str | None:
     """Revalidate the identity, registry, config, and exact source file set."""
     from daecore.retrieval.indexer import _collect_source_files
@@ -76,10 +62,10 @@ def _validate_absorb_plan(plan: AbsorbPlan) -> str | None:
     except OSError as exc:
         return f'could not validate workspace config: {exc}'
     if (payload is not None) != plan.config_exists:
-        return 'daecore.toml existence changed after absorb plan resolution'
+        return 'workspace configuration existence changed after absorb plan resolution'
     actual_hash = hashlib.sha256(payload).hexdigest() if payload is not None else None
     if actual_hash != plan.config_hash:
-        return 'daecore.toml content changed after absorb plan resolution'
+        return 'workspace configuration changed after absorb plan resolution'
     try:
         current_files = tuple(sorted(_collect_source_files(plan.workspace_config)))
     except Exception as exc:  # noqa: BLE001 - source preflight fails closed
@@ -141,20 +127,34 @@ def _cmd_absorb(args, *, flow) -> int:
     ident = identify_workspace(root)
 
     existing = load_registry()
-    is_update = bool(existing and existing.get(ident.workspace_id))
+    registered = existing.get(ident.workspace_id)
+    is_update = registered is not None
     flow.stage('preflight', 'Workspace path', detail=str(root))
+    if registered is not None and registered.disabled:
+        term.state_notice(
+            'Workspace is disabled',
+            detail=f'{registered.display_name} is excluded from indexing',
+            action_label='enable',
+            action=f'daecore enable {registered.display_name}',
+            stream=sys.stderr,
+        )
+        flow.finish(
+            'failed',
+            detail='workspace intake is blocked until the workspace is enabled',
+        )
+        return exit_codes.DISABLED
 
     # Resolving sources walks the repo tree (autodetect) or parses+validates the
     # repo's daecore.toml, and counts its docs — perceptible, captured, blocking
     # work that emits no output of its own, so it gets a live spinner. The result
     # line carries the resolved counts the context panel then displays.
-    toml_path = root / 'daecore.toml'
     # `indexable` is the deliberate emptiness signal: a `daecore.toml` with zero
     # `[[sources]]` resolving to no files, or a convention-discovery run that
     # ADMITTED zero docs (a repo of only junk / no knowledge files). Emptiness
     # keys on the ADMITTED count, not the raw walker-candidate count -- a repo
     # whose only markdown is a telemetry dump has nothing worth registering.
     indexable = False
+    toml_path = root / 'daecore.toml'
     try:
         toml_payload = toml_path.read_bytes()
     except FileNotFoundError:
@@ -202,7 +202,7 @@ def _cmd_absorb(args, *, flow) -> int:
                 resolved_files = tuple(sorted(_collect_source_files(cfg)))
                 n_resolved = len(resolved_files)
                 if hashlib.sha256(toml_path.read_bytes()).hexdigest() != config_hash:
-                    raise ValueError('daecore.toml changed while resolving sources')
+                    raise ValueError('workspace configuration changed while resolving sources')
             except Exception as e:  # noqa: BLE001
                 _close_config_snapshot(cfg)
                 t.stop('fail', detail=f'{toml_path.name} invalid')
@@ -257,7 +257,7 @@ def _cmd_absorb(args, *, flow) -> int:
             t.stop('fail', detail='nothing to index')
             if config_exists:
                 why = (
-                    'no [[sources]] in daecore.toml' if n_sources == 0
+                    'no [[sources]] in the workspace configuration' if n_sources == 0
                     else 'the configured [[sources]] resolve to no files '
                          '(check path / glob / recursive)'
                 )
@@ -326,6 +326,10 @@ def _cmd_absorb(args, *, flow) -> int:
             ('workspace_id', ident.workspace_id),
             ('root', str(root)),
             ('identified by', identified_by),
+            (
+                'configuration',
+                str(plan.config_path) if plan.config_exists else 'convention discovery',
+            ),
             ('sources', f'{plan.source_count} ({sources_origin})'),
             ('docs', str(plan.document_count)),
             ('target index', str(plan.target_index)),
@@ -339,8 +343,8 @@ def _cmd_absorb(args, *, flow) -> int:
         # id is not portable — it changes if the directory moves, so a moved repo
         # re-absorbs as a fresh workspace rather than updating in place.
         term.step(
-            'skip',
-            'WARNING: workspace id is path-derived (not portable)',
+            'warn',
+            'workspace identity is path-derived and not portable',
             detail='no git remote or commit history; the id changes if the '
                    'directory moves. Init a git repo for a stable id.',
             stream=sys.stderr,
@@ -348,14 +352,16 @@ def _cmd_absorb(args, *, flow) -> int:
 
     from daecore.cli.approval import approve_binary
 
-    verb = 'Re-absorb' if plan.is_update else 'Absorb'
+    verb = 'Update' if plan.is_update else 'Register'
     flow.stage(
         'approval',
         'Approval',
         detail='--yes' if bool(getattr(args, 'yes', False)) else 'interactive confirmation',
     )
     decision = approve_binary(
-        prompt=f"{verb} '{plan.entry.display_name}' into your daecore?",
+        prompt=(
+            f"{verb} '{plan.entry.display_name}' and rebuild the shared index?"
+        ),
         assume_yes=bool(getattr(args, 'yes', False)),
         dry_run=False,
         stream=sys.stderr,

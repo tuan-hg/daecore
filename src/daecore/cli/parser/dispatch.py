@@ -337,6 +337,11 @@ def _dispatch() -> int:
     if bare_rc is not None:
         return bare_rc
     args = parser.parse_args()
+    if args.cmd == 'absorb' and getattr(args, 'config', None):
+        parser.error(
+            'absorb does not accept --config; place source configuration at '
+            '<workspace>/daecore.toml so future refreshes use the same plan'
+        )
     if args.cmd == 'update' and getattr(args, 'config', None):
         parser.error(
             'update does not accept --config; use --source <local-tree> to '
