@@ -14,11 +14,11 @@ from daecore.security.keys import validate_master_key_against_existing_artifacts
 
 
 def _resolve_idle_timeout(argparse_default: int) -> int:
-    """Resolve idle-timeout with env > daecore.toml [daemon] > argparse default.
+    """Resolve the shared daemon's install-global idle-timeout policy.
 
     Precedence (highest to lowest):
       1. DAECORE_IDLE_TIMEOUT_SEC environment variable
-      2. [daemon].idle_timeout_sec in daecore.toml
+      2. [daemon].idle_timeout_sec in ~/.daecore/daecore.toml
       3. argparse default (28800 = 8h)
     Value 0 disables idle shutdown regardless of source.
     """
@@ -37,11 +37,13 @@ def _resolve_idle_timeout(argparse_default: int) -> int:
         except ValueError:
             term.step(
                 'warn', f'DAECORE_IDLE_TIMEOUT_SEC={raw!r} is not an integer',
-                detail='falling back to daecore.toml or the command default',
+                detail='falling back to the global config or command default',
                 stream=sys.stderr,
             )
     try:
-        cfg = _pkg._load_config(None)
+        # The daemon is a cross-workspace singleton. Its idle budget cannot
+        # come from whichever workspace happened to launch it.
+        cfg = _pkg._load_daemon_config()
         if cfg.daemon.idle_timeout_sec is not None:
             return cfg.daemon.idle_timeout_sec
     except Exception:

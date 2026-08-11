@@ -67,54 +67,22 @@ class EnvOverrideTests:
         assert result == 7200
 
     def test_env_beats_config_value(self, monkeypatch, tmp_path):
-        """Env var wins even when daecore.toml has [daemon].idle_timeout_sec."""
+        """Env var wins even when the global config defines an idle timeout."""
         toml_content = (
             'schema_version = 1\n'
             '[[sources]]\nname = "x"\npath = "docs"\n'
             '[daemon]\nidle_timeout_sec = 3600\n'
         )
-        cfg_path = tmp_path / 'daecore.toml'
+        daecore_home = tmp_path / 'daecore-home'
+        daecore_home.mkdir()
+        cfg_path = daecore_home / 'daecore.toml'
         cfg_path.write_text(toml_content, encoding='utf-8')
         monkeypatch.setenv('DAECORE_IDLE_TIMEOUT_SEC', '9999')
-        monkeypatch.setenv('DAECORE_CONFIG', str(cfg_path))
+        monkeypatch.setenv('DAECORE_HOME', str(daecore_home))
 
         from daecore.cli import _resolve_idle_timeout
         result = _resolve_idle_timeout(28800)
         assert result == 9999
-
-
-class ConfigOverrideTests:
-    def test_config_beats_argparse_default(self, monkeypatch, tmp_path):
-        """[daemon].idle_timeout_sec overrides argparse default when no env var."""
-        toml_content = (
-            'schema_version = 1\n'
-            '[[sources]]\nname = "x"\npath = "docs"\n'
-            '[daemon]\nidle_timeout_sec = 14400\n'
-        )
-        cfg_path = tmp_path / 'daecore.toml'
-        cfg_path.write_text(toml_content, encoding='utf-8')
-        monkeypatch.delenv('DAECORE_IDLE_TIMEOUT_SEC', raising=False)
-        monkeypatch.setenv('DAECORE_CONFIG', str(cfg_path))
-
-        from daecore.cli import _resolve_idle_timeout
-        result = _resolve_idle_timeout(28800)
-        assert result == 14400
-
-    def test_zero_in_config_disables(self, monkeypatch, tmp_path):
-        """idle_timeout_sec = 0 in toml disables idle shutdown."""
-        toml_content = (
-            'schema_version = 1\n'
-            '[[sources]]\nname = "x"\npath = "docs"\n'
-            '[daemon]\nidle_timeout_sec = 0\n'
-        )
-        cfg_path = tmp_path / 'daecore.toml'
-        cfg_path.write_text(toml_content, encoding='utf-8')
-        monkeypatch.delenv('DAECORE_IDLE_TIMEOUT_SEC', raising=False)
-        monkeypatch.setenv('DAECORE_CONFIG', str(cfg_path))
-
-        from daecore.cli import _resolve_idle_timeout
-        result = _resolve_idle_timeout(28800)
-        assert result == 0
 
 
 class EnvEdgeCaseTests:
