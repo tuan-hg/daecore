@@ -223,20 +223,6 @@ def artifact_prune_authority():
 
 
 @pytest.fixture
-def auto_update_authority():
-    """Run auto-update tests under the registered scheduler policy."""
-    from daecore.operations.contract import Initiator
-    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
-    from daecore.operations.runtime import operation_scope
-
-    with operation_scope(
-        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['auto-update'],
-        initiator=Initiator.SCHEDULER,
-    ):
-        yield
-
-
-@pytest.fixture
 def daemon_scheduler_authority():
     """Run scheduler-state tests under the registered scheduler policy."""
     from daecore.operations.contract import Initiator

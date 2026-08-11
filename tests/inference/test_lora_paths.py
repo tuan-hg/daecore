@@ -1,33 +1,34 @@
-from __future__ import annotations
-
-import importlib
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_lora_embedder_source_tree_fallback_points_at_repo_models(monkeypatch, tmp_path):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("DAECORE_MODELS_HOME", raising=False)
-    monkeypatch.delenv("DAECORE_LORA_ONNX_DIR", raising=False)
+@pytest.fixture
+def clean_model_path_env(monkeypatch, tmp_path):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    for name in (
+        'DAECORE_MODELS_HOME', 'DAECORE_LORA_ONNX_DIR',
+        'DAECORE_LORA_RERANKER_DIR',
+    ):
+        monkeypatch.delenv(name, raising=False)
 
+
+def test_lora_embedder_source_tree_fallback(clean_model_path_env):
     from daecore.inference import lora_embedder
 
-    mod = importlib.reload(lora_embedder)
+    expected = ROOT / 'models' / 'bge-base-lora'
+    assert lora_embedder._resolve_default_onnx_dir() == expected
+    assert lora_embedder.DEFAULT_ONNX_DIR == expected
 
-    assert mod.DEFAULT_ONNX_DIR == ROOT / "models" / "bge-base-lora"
 
-
-def test_lora_reranker_source_tree_fallback_points_at_repo_models(monkeypatch, tmp_path):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("DAECORE_MODELS_HOME", raising=False)
-    monkeypatch.delenv("DAECORE_LORA_RERANKER_DIR", raising=False)
-
+def test_lora_reranker_source_tree_fallback(clean_model_path_env):
     from daecore.inference import lora_reranker
 
-    mod = importlib.reload(lora_reranker)
-
-    assert mod.DEFAULT_ONNX_DIR == ROOT / "models" / "gte-reranker-modernbert"
-    assert mod._bundle_dir_for_model_id("daecore/custom-reranker") == (
-        ROOT / "models" / "custom-reranker"
+    expected = ROOT / 'models' / 'gte-reranker-modernbert'
+    assert lora_reranker._resolve_default_onnx_dir() == expected
+    assert lora_reranker.DEFAULT_ONNX_DIR == expected
+    assert lora_reranker._bundle_dir_for_model_id('daecore/custom-reranker') == (
+        ROOT / 'models' / 'custom-reranker'
     )

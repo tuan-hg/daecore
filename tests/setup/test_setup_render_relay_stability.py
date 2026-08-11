@@ -83,6 +83,7 @@ class RendererEmitsStablePathTests:
         """No `DAECORE_SEED_VENV` (before first managed update; dev/editable
         runs) -- the existing venv-relative behavior is unchanged."""
         monkeypatch.delenv('DAECORE_SEED_VENV', raising=False)
+        monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
         fallback = (tmp_path / 'daecore.exe').as_posix()
         monkeypatch.setattr(
             render_mod, '_console_script',

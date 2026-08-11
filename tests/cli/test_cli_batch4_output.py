@@ -114,7 +114,7 @@ def test_console_missing_bundle_names_managed_repair(monkeypatch, tmp_path, caps
     assert ui_commands.cmd_ui(args) == exit_codes.OK
 
     captured = capsys.readouterr()
-    assert 'fix: daecore update --full' in captured.err
+    assert 'fix: daecore update' in captured.err
     assert 'pip install --upgrade' not in captured.err
     assert captured.out == ''
 
