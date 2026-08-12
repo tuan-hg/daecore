@@ -968,6 +968,220 @@ class SeedDrift:
     active_version: str
 
 
+@dataclass(frozen=True)
+class SeedLauncherStatus:
+    """Read-only status of the stable console handoff owned by pipx."""
+
+    launcher_executable: Path | None
+    seed_venv: Path | None
+    entry_path: Path | None
+    protocol_version: int | None
+    expected_protocol: int
+    wrapper_current: bool
+    current: bool
+    detail: str
+
+
+def _entry_protocol(path: Path) -> int | None:
+    """Read the launcher's integer protocol without executing seed code."""
+    import ast
+
+    try:
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+    except (OSError, SyntaxError, UnicodeError):
+        return None
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if (
+            isinstance(target, ast.Name)
+            and target.id == 'LAUNCHER_PROTOCOL_VERSION'
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, int)
+            and not isinstance(node.value.value, bool)
+        ):
+            return node.value.value
+    return None
+
+
+def _site_package_dirs(venv: Path) -> list[Path]:
+    candidates = [venv / 'Lib' / 'site-packages']
+    try:
+        candidates.extend(sorted((venv / 'lib').glob('python*/site-packages')))
+    except OSError:
+        pass
+    return candidates
+
+
+def _entry_module_path(venv: Path, *, require_existing: bool) -> Path | None:
+    candidates = _site_package_dirs(venv)
+    for site in candidates:
+        candidate = site / '_daecore_entry.py'
+        if candidate.is_file():
+            return candidate
+    if not require_existing:
+        for site in candidates:
+            if site.is_dir():
+                return site / '_daecore_entry.py'
+    return None
+
+
+def _launcher_seed_venv(launcher: Path) -> tuple[Path | None, bool, str]:
+    """Resolve a console wrapper's interpreter and owner from its bytes.
+
+    Distlib's Windows launcher stores the shebang immediately before its zip
+    payload; POSIX console scripts put the same shebang on line one. Anchor the
+    Windows marker to the zip header instead of searching from the end: arbitrary
+    zip metadata may contain the two bytes ``#!``.
+    """
+    try:
+        payload = launcher.read_bytes()
+    except OSError as exc:
+        return None, False, f'launcher is unreadable: {exc}'
+    wrapper_current = b'_daecore_entry' in payload
+    if payload.startswith(b'#!'):
+        marker = 0
+        end = payload.find(b'\n', marker)
+    else:
+        zip_header = payload.find(b'PK\x03\x04')
+        marker = payload.rfind(b'#!', 0, zip_header) if zip_header >= 0 else -1
+        end = payload.find(b'\n', marker) if marker >= 0 else -1
+        if end < 0 or end + 1 != zip_header:
+            marker = -1
+    if marker < 0:
+        return None, wrapper_current, 'launcher interpreter marker is missing'
+    if end < 0:
+        return None, wrapper_current, 'launcher interpreter marker is incomplete'
+    try:
+        raw_python = payload[marker + 2:end].decode('utf-8').strip().strip('"')
+    except UnicodeDecodeError:
+        return None, wrapper_current, 'launcher interpreter marker is not UTF-8'
+    if not raw_python:
+        return None, wrapper_current, 'launcher interpreter path is empty'
+    python = Path(raw_python)
+    return python.parent.parent, wrapper_current, 'launcher interpreter resolved'
+
+
+def _expected_launcher_protocol() -> int:
+    import _daecore_entry
+
+    value = getattr(_daecore_entry, 'LAUNCHER_PROTOCOL_VERSION', None)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise RuntimeError('the active runtime does not publish a launcher protocol')
+    return value
+
+
+def _recorded_seed_venv() -> Path | None:
+    """Resolve the pipx seed without consulting ambient command lookup.
+
+    Redirected runtimes receive the exact seed in ``DAECORE_SEED_VENV``. On
+    the first managed update there is no redirect yet, so accept the current
+    interpreter's venv only when pipx metadata names Daecore as its main app.
+    """
+    if seed_path := (os.environ.get(SEED_ENV_VAR) or '').strip():
+        return Path(seed_path)
+    candidate = Path(sys.executable).resolve().parent.parent
+    metadata_path = candidate / 'pipx_metadata.json'
+    try:
+        payload = json.loads(metadata_path.read_text(encoding='utf-8'))
+        apps = payload['main_package']['apps']
+    except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError):
+        return None
+    normalized = {str(app).lower() for app in apps} if isinstance(apps, list) else set()
+    return candidate if normalized.intersection({'daecore', 'daecore.exe'}) else None
+
+
+def inspect_seed_launcher(
+    *,
+    launcher_executable: str | Path | None = None,
+    expected_protocol: int | None = None,
+) -> SeedLauncherStatus:
+    """Inspect the stable pipx handoff without importing its Daecore package."""
+    expected = expected_protocol or _expected_launcher_protocol()
+    if launcher_executable is not None:
+        resolved = Path(launcher_executable)
+    elif (seed := _recorded_seed_venv()) is not None:
+        resolved = seed / (
+            'Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore'
+        )
+    else:
+        resolved = None
+    if resolved is None:
+        return SeedLauncherStatus(
+            None, None, None, None, expected, False, False,
+            'this invocation did not come through a managed pipx seed',
+        )
+    seed, wrapper_current, detail = _launcher_seed_venv(resolved)
+    if seed is None:
+        return SeedLauncherStatus(
+            resolved, None, None, None, expected, wrapper_current, False, detail,
+        )
+    entry = _entry_module_path(seed, require_existing=True)
+    protocol = _entry_protocol(entry) if entry is not None else None
+    current = wrapper_current and protocol == expected
+    if not wrapper_current:
+        detail = 'console wrapper does not target _daecore_entry'
+    elif entry is None:
+        detail = f'launcher entry module is missing from {seed}'
+    elif protocol is None:
+        detail = f'launcher protocol is unreadable at {entry}'
+    elif protocol != expected:
+        detail = f'launcher protocol {protocol} does not match required {expected}'
+    else:
+        detail = f'launcher protocol {protocol} is current'
+    return SeedLauncherStatus(
+        resolved, seed, entry, protocol, expected, wrapper_current, current, detail,
+    )
+
+
+def refresh_seed_launcher(
+    target_runtime: Path,
+    *,
+    launcher_executable: str | Path | None = None,
+) -> SeedLauncherStatus:
+    """Atomically refresh only the pipx handoff module from ``target_runtime``.
+
+    The pipx environment deliberately remains a seed. Its package version and
+    optional dependencies are not a second runtime contract; only the tiny
+    stdlib entry module and generated console wrapper must stay compatible.
+    """
+    source = _entry_module_path(target_runtime, require_existing=True)
+    if source is None:
+        raise RuntimeError(
+            f'the managed runtime at {target_runtime} has no _daecore_entry module'
+        )
+    expected = _entry_protocol(source)
+    if expected is None:
+        raise RuntimeError(f'the managed launcher module at {source} is invalid')
+    before = inspect_seed_launcher(
+        launcher_executable=launcher_executable,
+        expected_protocol=expected,
+    )
+    if before.seed_venv is None:
+        raise RuntimeError(before.detail)
+    if not before.wrapper_current:
+        raise RuntimeError(
+            f'{before.detail}; the stable console wrapper does not target '
+            '_daecore_entry — reinstall the pipx launcher once'
+        )
+    destination = _entry_module_path(before.seed_venv, require_existing=False)
+    if destination is None:
+        raise RuntimeError(
+            f'could not locate site-packages in launcher seed {before.seed_venv}'
+        )
+    require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
+    if not atomic_copy_file(source, destination):
+        raise RuntimeError(f'could not atomically refresh launcher module {destination}')
+    after = inspect_seed_launcher(
+        launcher_executable=before.launcher_executable,
+        expected_protocol=expected,
+    )
+    if not after.current:
+        raise RuntimeError(f'launcher verification failed: {after.detail}')
+    return after
+
+
 def _base_version(version: str) -> str:
     """PEP 440 public part. A `+local` label (e.g. the `+src<hash>` a
     source-tree install stamps) names a variant of the SAME release, so it
@@ -1147,6 +1361,7 @@ __all__ = [
     'CHANGELOG_URL',
     'DEFAULT_POLL_INTERVAL_SEC',
     'InstallOutcome',
+    'SeedLauncherStatus',
     'POLL_TIMEOUT_SEC',
     'PYPI_JSON_URL',
     'UPDATE_STATE_SCHEMA_VERSION',
@@ -1159,12 +1374,14 @@ __all__ = [
     'committed_revision',
     'default_runtime_root',
     'install_side_by_side',
+    'inspect_seed_launcher',
     'parse_version_tuple',
     'passive_update_checks_enabled',
     'poll_pypi_latest',
     'read_update_state',
     'read_update_history',
     'refresh_release_notice',
+    'refresh_seed_launcher',
     'start_release_notice_refresh',
     'update_in_progress',
     'update_state_path',

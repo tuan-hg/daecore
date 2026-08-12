@@ -6,6 +6,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 def _stub_sqlite_vec():
@@ -23,13 +24,14 @@ from daecore.config import (  # noqa: E402
     LiveReindexConfig,
     SourceConfig,
 )
+from daecore.daemon.sync_policy import SyncPolicy  # noqa: E402
 from daecore.doctor.checks import (  # noqa: E402
     _check_overlapping_sources as _doctor_check_overlapping_sources,  # noqa: E402
 )
 from daecore.doctor.checks import live_reindex  # noqa: E402
 
 
-def _cfg(repo: Path, sources: tuple, *, live_enabled: bool = True) -> Config:
+def _cfg(repo: Path, sources: tuple) -> Config:
     # config_path is non-None: the overlap check only evaluates declared
     # [[sources]] (registry toml workspaces, or an explicitly loaded config).
     return Config(
@@ -40,25 +42,34 @@ def _cfg(repo: Path, sources: tuple, *, live_enabled: bool = True) -> Config:
         reranker_model='jinaai/jina-reranker-v1-turbo-en',
         fusion=FusionConfig(),
         sources=sources,
-        live_reindex=LiveReindexConfig(enabled=live_enabled),
+        live_reindex=LiveReindexConfig(),
     )
+
+
+def _check_watcher(config: Config, *, automatic: bool):
+    policy = SyncPolicy(automatic=automatic, source='test')
+    with patch(
+        'daecore.daemon.sync_policy.read_sync_policy',
+        return_value=policy,
+    ):
+        return live_reindex._check_live_reindex_watcher(config)
 
 
 class LiveReindexDoctorTests(unittest.TestCase):
     def test_disabled_is_ok(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = _cfg(Path(tmp).resolve(), (), live_enabled=False)
-            _finding_1 = live_reindex._check_live_reindex_watcher(cfg)
+            cfg = _cfg(Path(tmp).resolve(), ())
+            _finding_1 = _check_watcher(cfg, automatic=False)
             name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
             self.assertEqual(name, 'live-reindex-watcher')
             self.assertEqual(status, 'OK')
-            self.assertIn('disabled', msg)
+            self.assertIn('off by operator policy', msg)
 
     def test_enabled_with_watchdog_present_probes_past_the_dependency_arm(self):
         # A present dependency reaches the real watcher probes.
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = _cfg(Path(tmp).resolve(), (), live_enabled=True)
-            _finding_2 = live_reindex._check_live_reindex_watcher(cfg)
+            cfg = _cfg(Path(tmp).resolve(), ())
+            _finding_2 = _check_watcher(cfg, automatic=True)
             _name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
             self.assertIn(status, ('OK', 'INFO'))
             self.assertNotIn('watchdog', msg)

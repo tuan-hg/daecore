@@ -82,7 +82,6 @@ def test_update_exposes_one_direct_operator_surface():
         "--accelerator",
         "--no-restart",
         "--skip-warm",
-        "--verbose",
     }
     for retired in ("--auto", "--check", "--json", "--full", "--project-root"):
         with pytest.raises(SystemExit) as exc:

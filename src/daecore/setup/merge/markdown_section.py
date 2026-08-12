@@ -130,7 +130,12 @@ class MarkdownSectionEngine:
         marker = parse_marker(marker_match.group('body')) if marker_match else None
 
         recorded_installed_hash = marker.installed_hash if marker else None
-        if marker and marker.matches_template(template_hash) and recorded_installed_hash == current_inner_hash:
+        if (
+            marker
+            and marker.matches_template(template_hash)
+            and recorded_installed_hash == current_inner_hash
+            and current_inner_hash == installed_hash
+        ):
             return MergePlan(
                 action=MergeAction.NOOP,
                 target_path=Path('<unbound>'),

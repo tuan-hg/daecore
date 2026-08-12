@@ -4,7 +4,6 @@ import contextlib
 import io
 import tempfile
 import unittest
-from argparse import Namespace
 from pathlib import Path
 from unittest import mock
 
@@ -120,44 +119,34 @@ class ResolveSourceTests(unittest.TestCase):
                     up.resolve_source(None)
 
 
-class ReconcilePendingConfigThreadingTests(unittest.TestCase):
-    """Use one resolved config for every reconciliation fingerprint leg."""
+class ReconcilePlanProbeTests(unittest.TestCase):
+    """The active runtime owns one global, plan-only fingerprint decision."""
 
-    def test_resolved_config_is_threaded_to_every_fingerprint_leg(self):
-        sentinel_config = object()
-        rules = ("rule-a", "rule-b")
-        seen: dict = {}
+    def test_exact_runtime_probe_threads_config_and_cwd(self):
+        completed = mock.Mock(
+            stdout='{"ok":true,"planned":[{"name":"schema"}]}',
+        )
+        with mock.patch.object(up.subprocess, 'run', return_value=completed) as run:
+            result = up._remaining_reconcile_rules(
+                'C:/runtime/daecore.exe',
+                'C:/workspace/daecore.toml',
+                'C:/unregistered-cwd',
+            )
 
-        def _fake_eligible(config):
-            seen["eligible"] = config
-            return rules
-
-        def _fake_stored_for(config):
-            seen["stored"] = config
-            return {"embedder_model": "stored"}
-
-        def _fake_package(rules_arg, config=None):
-            seen["package_rules"] = rules_arg
-            seen["package_config"] = config
-            return {"embedder_model": "package"}
-
-        def _fake_plan(stored, package, *, rules):
-            return ("rule-a",)
-
-        with (
-            mock.patch("daecore.cli.common._load_config", return_value=sentinel_config),
-            mock.patch("daecore.cli.drift_commands._eligible_rules", _fake_eligible),
-            mock.patch("daecore.cli.drift_commands._stored_fingerprints_for", _fake_stored_for),
-            mock.patch("daecore.cli.drift_commands._package_fingerprints", _fake_package),
-            mock.patch("daecore.cli.drift_planner.plan_reconciliations", _fake_plan),
-        ):
-            result = up._reconcile_pending(Namespace(config=None))
-
-        self.assertTrue(result)
-        self.assertIs(seen["eligible"], sentinel_config)
-        self.assertIs(seen["stored"], sentinel_config)
-        self.assertIs(seen["package_config"], sentinel_config)
-        self.assertEqual(seen["package_rules"], rules)
+        self.assertEqual(result, ['schema'])
+        run.assert_called_once_with(
+            [
+                'C:/runtime/daecore.exe',
+                '--config',
+                'C:/workspace/daecore.toml',
+                '_drift-plan',
+            ],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            cwd='C:/unregistered-cwd',
+        )
 
 
 class CwdWorkspaceLabelTests(unittest.TestCase):

@@ -114,14 +114,15 @@ class TestHelpScreens:
             assert result.returncode == 0, argv
             assert '{' not in result.stdout, argv
 
-    def test_group_help_matches_bare_screen_members(self):
-        helped = _run_cli('report', '--help')
-        bare = _run_cli('report')
+    def test_reports_help_lists_members_and_bare_reports_runs_stats(self):
+        helped = _run_cli('reports', '--help')
+        bare = _run_cli('reports')
         assert helped.returncode == 0
-        assert bare.returncode == 2
         for member in ('stats', 'ingestion', 'explain', 'inspect'):
             assert member in helped.stdout
-            assert member in bare.stderr
+        assert 'unknown command' not in bare.stderr
+        assert 'Install' in bare.stdout
+        assert 'stats report' in bare.stderr
 
     def test_designed_help_wraps_descriptions_to_terminal_width(self, monkeypatch):
         monkeypatch.setenv('COLUMNS', '60')

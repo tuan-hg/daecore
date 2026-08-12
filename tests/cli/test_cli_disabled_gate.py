@@ -95,14 +95,14 @@ def test_blocked_command_refuses_without_running_its_handler(
         ['daecore', 'enable', '--dry-run'],
         ['daecore', 'disable', '--dry-run'],
         ['daecore', 'doctor'],
-        ['daecore', 'report', 'stats'],
+        ['daecore', 'reports', 'stats'],
     ],
     ids=['status', 'version', 'enable', 'disable', 'doctor', 'report-stats'],
 )
 def test_allowlisted_command_still_dispatches(disabled_home, monkeypatch, argv):
     """The verbs that report or undo the disabled state must stay reachable.
 
-    Their exit code is their own business -- `report stats` legitimately fails
+    Their exit code is their own business -- `reports stats` legitimately fails
     with no index. What matters is that the handler RAN rather than being
     refused at the boundary.
     """
@@ -498,16 +498,16 @@ def test_doctor_fix_dry_run_still_dispatches_while_disabled(
 def test_telemetry_reset_refuses_while_disabled(
     disabled_home, monkeypatch, capsys,
 ):
-    """`report telemetry --reset` erases telemetry — incident evidence."""
+    """`reports telemetry --reset` erases telemetry — incident evidence."""
     code = _run(
-        ['daecore', 'report', 'telemetry', '--reset'],
+        ['daecore', 'reports', 'telemetry', '--reset'],
         monkeypatch,
-        handlers=_exploding_handlers('report'),
+        handlers=_exploding_handlers('reports'),
     )
 
     captured = capsys.readouterr()
     assert code == exit_codes.DISABLED
-    assert 'report telemetry --reset' in captured.err
+    assert 'reports telemetry --reset' in captured.err
 
 
 def test_mutating_leaves_run_when_enabled(tmp_path, monkeypatch):
@@ -519,7 +519,7 @@ def test_mutating_leaves_run_when_enabled(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for argv in (
         ['daecore', 'doctor', '--fix'],
-        ['daecore', 'report', 'telemetry', '--reset'],
+        ['daecore', 'reports', 'telemetry', '--reset'],
     ):
         reached = []
         handlers = _parser._build_command_handlers()

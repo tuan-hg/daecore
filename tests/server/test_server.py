@@ -125,6 +125,18 @@ class AutoToolRegistrationTests(unittest.TestCase):
 
 
 class HealthToolTests(unittest.TestCase):
+    def test_health_source_breakdown_is_bounded(self):
+        from daecore.server.tools.admin import _render_source_counts
+
+        rendered = _render_source_counts({
+            f'docs/source-{index:03}.md': index
+            for index in range(1, 41)
+        })
+
+        self.assertLessEqual(len(rendered.splitlines()), 22)
+        self.assertIn('20 other sources', rendered)
+        self.assertNotIn('docs/source-001.md', rendered)
+
     def test_health_proves_memory_plane_when_index_is_missing(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

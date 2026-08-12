@@ -49,6 +49,16 @@ def test_registry_descriptor_hash_is_stable_and_material(
     assert descriptor.as_dict()["minimum_posture"] == "live"
 
 
+def test_update_declares_the_data_it_now_converges() -> None:
+    descriptor = descriptor_for("daecore.cli.update")
+    assert descriptor is not None
+    claims = {(claim.authority, claim.effect) for claim in descriptor.authorities}
+    assert (Authority.RUNTIME, Effect.REPLACE) in claims
+    assert (Authority.INDEX_GENERATION, Effect.REPLACE) in claims
+    assert (Authority.CANONICAL_STORE, Effect.MUTATE) in claims
+    assert (Authority.HOST_INTEGRATION, Effect.MUTATE) in claims
+
+
 def test_operation_lifecycle_events_reach_the_registered_daemon_log(
     isolated_control: Path,
     tmp_path: Path,
@@ -78,6 +88,28 @@ def test_operation_lifecycle_events_reach_the_registered_daemon_log(
     assert rows[-1]["refusal_code"] == "operation.unknown"
     assert all("operation_type" in row for row in rows)
     assert all("operation_correlation_id" in row for row in rows[:-1])
+
+
+def test_successful_system_exit_is_traced_as_help_not_failure(
+    isolated_control: Path,
+    tmp_path: Path,
+) -> None:
+    event_path = tmp_path / "system-home" / "daemon_events.jsonl"
+
+    with pytest.raises(SystemExit) as raised:
+        with operation_scope("daecore.cli.setup", initiator=Initiator.CLI):
+            raise SystemExit(0)
+
+    assert raised.value.code == 0
+    rows = [
+        json.loads(line)
+        for line in event_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [row["kind"] for row in rows] == [
+        "operation.started",
+        "operation.completed",
+    ]
+    assert rows[-1]["outcome"] == "help"
 
 
 def test_shared_admission_leases_coexist_and_exclude_writer(

@@ -907,7 +907,10 @@ def _run(opts: CliOptions, *, flow=None) -> int:
         if flow is not None:
             flow.finish('failed', detail='uninstall state still requires recovery')
         return 1
-    if recovery.status in {RecoveryStatus.RECOVERED, RecoveryStatus.ROLLED_BACK}:
+    if (
+        recovery.applied
+        and recovery.status in {RecoveryStatus.RECOVERED, RecoveryStatus.ROLLED_BACK}
+    ):
         term.step(
             'ok',
             'prior uninstall recovery applied',

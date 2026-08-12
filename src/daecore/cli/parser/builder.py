@@ -13,7 +13,7 @@ from daecore.cli.parser.groups import (
     _wire_archon,
     _wire_group_parents,
     _wire_memory,
-    _wire_report,
+    _wire_reports,
     _wire_runtime,
     _wire_store,
     _wire_verify,
@@ -34,7 +34,7 @@ from daecore.cli.parser.visibility import (
     _CONFIG_HELP,
     _MAINTENANCE_COMMAND_VISIBILITY,
     _MEMORY_COMMAND_VISIBILITY,
-    _REPORT_COMMAND_VISIBILITY,
+    _REPORTS_COMMAND_VISIBILITY,
     _RUNTIME_COMMAND_VISIBILITY,
     _STORE_COMMAND_VISIBILITY,
     _TOP_LEVEL_VISIBILITY,
@@ -45,6 +45,7 @@ from daecore.cli.parser.visibility import (
     _inherit_subcommand_descriptions,
     _show_dev_commands,
 )
+from daecore.sentinel.lifecycle import _disabled_allowed_commands_text
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -75,8 +76,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         _WHILE_DISABLED_FLAG, dest='while_disabled', action='store_true',
         help='Run the command even while Daecore is disabled by a lifecycle '
-             'sentinel. Without it, commands other than enable/disable/status/'
-             'version/report/doctor refuse while disabled.',
+             'sentinel. Without it, commands other than '
+             f'{_disabled_allowed_commands_text()} refuse while disabled.',
     )
     show_dev = _show_dev_commands()
     # parser_class propagates the suggestion-aware error() to first-level
@@ -100,7 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
     # through the suggestion-aware error().
     (
         store_sub,
-        report_sub,
+        reports_sub,
         runtime_sub,
         maintenance_sub,
         verify_sub,
@@ -110,7 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
     # --- Standalone verbs + group members (top-level order lives here) --------
     _wire_workspace_verbs(sub)
     _wire_store(store_sub)
-    _wire_report(report_sub)
+    _wire_reports(reports_sub)
     _wire_runtime(runtime_sub)
     _wire_lifecycle_verbs(sub)
     _wire_versioning_verbs(sub)
@@ -129,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     _finalize_help_surface(memory_sub, show_dev, _MEMORY_COMMAND_VISIBILITY)
 
     _finalize_help_surface(store_sub, show_dev, _STORE_COMMAND_VISIBILITY)
-    _finalize_help_surface(report_sub, show_dev, _REPORT_COMMAND_VISIBILITY)
+    _finalize_help_surface(reports_sub, show_dev, _REPORTS_COMMAND_VISIBILITY)
     _finalize_help_surface(runtime_sub, show_dev, _RUNTIME_COMMAND_VISIBILITY)
     _finalize_help_surface(
         maintenance_sub,

@@ -80,7 +80,9 @@ serving       server ─→ retrieval, memory, storage, agentic, workspace,
               ui     ─→ storage, config, observability
 
 operator      cli · doctor · setup     (wide by design — they wire to the
-                                        subsystems they front; the
+                                        subsystems they front; CLI also owns
+                                        the lifecycle-sentinel command gate;
+                                        the
                                         coordinate-schema auditor — retained
                                         unregistered, reserved for a deeper
                                         audit mode — compares config,
@@ -148,7 +150,7 @@ Add a `daecore.toml` at the repo root to pin source coverage and retrieval postu
 
 ## Universal parser
 
-The parser is fully automatic — there is no `parser =` field for users to configure. At index time, each file is classified by shape and chunked by the appropriate internal handler. Each immutable index generation stores a content-free ingestion report alongside the chunks. `daecore doctor` verifies its aggregate integrity, while `daecore report ingestion` can show the stored discovery, admission, and parser disposition for a workspace or path.
+The parser is fully automatic — there is no `parser =` field for users to configure. At index time, each file is classified by shape and chunked by the appropriate internal handler. Each immutable index generation stores a content-free ingestion report alongside the chunks. `daecore doctor` verifies its aggregate integrity, while `daecore reports ingestion` can show the stored discovery, admission, and parser disposition for a workspace or path.
 
 The internal detected shapes are:
 
@@ -176,7 +178,7 @@ Always present:
 - `remember(content)` — generated-memory write path for reusable traps, decisions, constraints, observations, and handoff state. Confidence and tags are system-derived (classifier posterior + provenance), not agent-set. Content is free-form; a comprehension classifier stamps the facet set (trap / decision / constraint / mechanism / procedure; observation residual) from the content, and durability derives from the stamps. Records are attributed to the MCP producer, stamped with the workspace_id resolved from the caller's working directory (unattributed if it falls outside every registered workspace), stored under the portable memory home, and inserted as lower-trust candidates until lifecycle gates promote them. A success response is a confirmed persistence acknowledgement; lock, disk, or fsync failures return an explicit unpersisted-write error instead of silently dropping the memory.
 - `daecore store export --format portable FILE` / `daecore store import archive FILE [--force]` — cross-machine generated-memory backup path. Current encrypted homes use an inspectable tar.gz archive with the installation-global store's records, events, edges, bindings, and conversations, and export requires TTY confirmation plus fresh keychain re-authentication. Import refuses to overwrite the global memory store without `--force`, refuses to run while a live daemon holds the lifecycle lock, refuses unscanned content when the safety scanner is unavailable unless `--allow-unscanned` is passed, preserves unrelated project-scoped audit stores, commits replacement as one crash-safe unit, restores the exact destination snapshot on failure or interruption, and runs a full `daecore refresh`.
 - `daecore store backup DIR [--force]` / `daecore store restore DIR [--force] [--confirm-key-migration]` — same-host full backup path. Backup snapshots the currently served index generation with an encryption-preserving SQLite/SQLCipher copy and takes a pinned SQLCipher online snapshot of each encrypted store. The staged store is published only after checkpoint, cipher-integrity, and semantic table-digest checks. Restore holds the external maintenance lease and installation daemon lock across preflight, mutation, verification, and rollback; it refuses non-empty memory without `--force`, restores the index as a verified generation, and requires key-migration confirmation when the manifest names another machine. If automatic rollback fails, the recovery snapshot remains on disk and its path is reported. Backup schema 2 is the only supported archive schema.
-- `daecore report inspect record MEMORY_ID [--format json]` — operator-only generated-memory inspection path. It displays the record, metadata, linked records, coactivation edges, and lifecycle events, and appends an `inspect_invoked` audit event under the Daecore home. The shortcut `daecore report inspect MEMORY_ID` resolves to record inspection. This is intentionally not exposed through MCP.
+- `daecore reports inspect record MEMORY_ID [--format json]` — operator-only generated-memory inspection path. It displays the record, metadata, linked records, coactivation edges, and lifecycle events, and appends an `inspect_invoked` audit event under the Daecore home. The shortcut `daecore reports inspect MEMORY_ID` resolves to record inspection. This is intentionally not exposed through MCP.
 - `daecore store forget --workspace WORKSPACE | --before DATE | --all` / `daecore store recover --from SNAPSHOT` — operator-only recoverable deletion path for generated memory. Forget records the selected memory ids, requires exact typed confirmation, waits 24 hours before execution, writes `forget_*` audit events under the Daecore home, journals `executing` with the recovery snapshot before deleting records and related graph edges, and resumes interrupted executions idempotently from that journal. `daecore store forget --status` lists pending/in-flight operations; `--cancel ID` aborts during the delay window before execution begins.
 - `daecore verify events [--home PATH] [--format markdown|json]` (hidden from default help; `DAECORE_SHOW_DEV=1` reveals the `verify` group) — operator/CI lint for local event logs. It checks Daecore's semantic event-name registry and payload schemas for MCP, daemon, reindex, query, and audit logs without sending logs anywhere. Conversation receipts use their own bounded materialized-state owner.
 - `brief(task, max_corpus=10, max_memory=10, source_profile=None, format='markdown')` — composed context packet that combines corpus retrieval with eligible generated memory, including visibly labeled candidates, in one budget-aware bundle. It keeps the channels separate, renders corpus first for inspection, and prints each result's evidence-posture labels without manufacturing a cross-channel score. Default budget **10 corpus + 10 generated memory = 20 chunks total**. Corpus side pools all `[[sources]]` and picks top-`max_corpus` by composite score (no per-source quota). Corpus defaults to the request workspace and fails closed when no workspace resolves; memory remains installation-global. Automatic injectors may pass `source_profile="reflex_actionable"` to search learnings only, or `source_profile="reflex_planning"` to prefer decisions/rules/docs plus a small trap budget; handoffs are excluded from both profiles unless the caller requests handoff-specific recall directly.
@@ -244,9 +246,11 @@ re-embeds only chunks whose cache identity changed. The explicit
 facet, corpus-vector, and memory-vector reuse while retaining read-only access
 to the serving generation for identity and data-loss guards. This is not the
 durable paid-label identity: retrieval judgments bind to `qrel_target_id` and
-its source/revision/atom coordinates. When enabled, the daemon's live-reindex
-watcher applies observed source-file deltas; `refresh` remains the explicit
-reconciliation and full-build CLI surface.
+its source/revision/atom coordinates. The default-on automatic source watcher
+applies observed corpus and consented native-memory changes and replays edits
+or deletions that landed during a daemon replacement. `daecore sync` is the
+complete catch-up/control surface; `refresh` remains the explicit generation
+rebuild and repair surface, and only `refresh --all --cold` disables reuse.
 
 `remember` commits the canonical record and a payload-free projection outbox
 entry in one FULL-synchronous SQLCipher transaction. The success response is
@@ -303,20 +307,21 @@ moved intact to a journal-bound preserved path before the source is restored.
 | `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model warm, host setup, workspace intake (`absorb`), refresh, and doctor; prove daemon + MCP readiness before the final state |
 | `daecore runtime warm` | Stage and execute the configured embedder and reranker serving profiles |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
-| `daecore refresh [--incremental]` | Re-index source files; default is a full metadata rebuild with content-hash embedding reuse, `--incremental` applies source-file deltas |
+| `daecore sync [--auto \| --off \| --status]` | Catch up registered corpus sources and consented native-memory mirrors, or control and inspect automatic synchronization |
+| `daecore refresh [--all [--cold]]` | Explicitly rebuild or repair an index generation with compatible reuse; `--cold` requires `--all` and recomputes without prior build caches |
 | `daecore store export --format portable FILE` | Export a portable generated-memory archive |
 | `daecore store import archive FILE [--force] [--allow-unscanned]` | Restore a portable generated-memory archive and refresh the index |
 | `daecore store import list` | Inspect native-memory import families, consent, and source availability |
 | `daecore store import detach FAMILY [--dry-run] [--yes]` | Revoke consent and remove one reviewed native-memory family |
 | `daecore store backup DIR [--force]` | Create a coherent same-host backup directory |
 | `daecore store restore DIR [--force] [--confirm-key-migration]` | Restore a full backup directory |
-| `daecore report inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
+| `daecore reports inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
 | `daecore store forget --workspace WORKSPACE \| --before DATE \| --all` | Schedule generated-memory deletion after exact typed confirmation and a 24-hour delay |
 | `daecore store forget --status [ID]` / `daecore store forget --cancel ID` | List or cancel pending forget operations |
 | `daecore store recover --from SNAPSHOT` | Restore an executed pre-forget snapshot within the recovery window |
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
-| `daecore report stats` | Index health snapshot |
-| `daecore report ingestion [--workspace ID] [--path PATH] [--json]` | Verify the current generation's stored ingestion report and inspect filtered discovery, admission, and parser evidence |
+| `daecore reports [stats]` | Index health snapshot; `stats` is the default when omitted |
+| `daecore reports ingestion [--workspace ID] [--path PATH \| --all] [--json]` | Verify the current generation's stored ingestion report; the default file list is bounded to attention rows and `--all` requests full evidence |
 | `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, GPU runtime, schema, ingestion-report integrity, index generation, host wiring, and memory-store state |
 | `daecore memory maintain --format json` | Dev-only memory maintenance report; hidden from default `--help` but callable by name |
 

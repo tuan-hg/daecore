@@ -270,7 +270,7 @@ once per minute under steady state. Tests override via the
 RECONCILER_STATE_SNAPSHOT_FILENAME: str = 'reconciler_state.json'
 """Per-iteration snapshot file written under ``<home>/.archon/``.
 
-``daecore report inspect reconcilers`` reads this file to surface the live
+``daecore reports inspect reconcilers`` reads this file to surface the live
 state of every registered reconciler without crossing a process
 boundary. The file is rewritten atomically each iteration.
 """

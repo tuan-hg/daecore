@@ -144,12 +144,12 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description=(
-            'Run `daecore restart` — the watcher does not self-restart and '
-            'only re-enters its boot path on a daemon start. When the finding '
+            'Run `daecore sync --auto` — it first catches up every source, '
+            'then re-enters the watcher boot path. When the finding '
             'names a missing `watchdog` dependency instead, repair the '
-            'runtime with `daecore update` first. Restarting the '
-            'daemon from `--fix` is not safe to automate: it interrupts '
-            'in-flight recalls and any background rebuild.'
+            'runtime with `daecore update` first. Replacing the daemon from '
+            '`--fix` is not safe to automate: it interrupts in-flight recalls '
+            'and any background rebuild.'
         ),
     ),
     # Config/model/index checks — keep doctor --fix read-only until a
@@ -391,8 +391,8 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'plaintext-at-rest': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='A plaintext serving index is healed by a cold `daecore refresh '
-                    '--all` (generation commits refuse plaintext) plus `daecore '
+        description='A plaintext serving index is healed by `daecore refresh '
+                    '--all --cold` (generation commits refuse plaintext) plus `daecore '
                     'restart`; retired plaintext residue files are removed manually '
                     'once the encrypted store provably serves their content. --fix '
                     'has no safe automated path. Review the artifacts only through '
@@ -413,7 +413,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'reconciler-readback': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Run `daecore report inspect reconcilers` to review the reconciler drift / '
+        description='Run `daecore reports inspect reconcilers` to review the reconciler drift / '
                     'breach evidence; for a BREACH, run `daecore archon acknowledge` after '
                     'investigating the integrity break.',
     ),

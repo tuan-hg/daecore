@@ -30,7 +30,7 @@ def cmd_version(args):
     return exit_codes.OK
 
 
-_STATUS_JSON_SCHEMA = 2
+_STATUS_JSON_SCHEMA = 3
 
 
 def _read_served_generation() -> tuple[int | None, float | None]:
@@ -138,6 +138,22 @@ def cmd_status(args):
         _d_countdown = _snap.get('idle_countdown_sec')
         _d_locked = _snap.get('locked') or {}
         _d_live_updates = _snap.get('live_updates')
+        from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
+
+        try:
+            _sync_policy_record = read_sync_policy()
+            _sync_policy = {
+                'automatic': _sync_policy_record.automatic,
+                'source': _sync_policy_record.source,
+                'error': None,
+            }
+        except SyncPolicyError as exc:
+            _sync_policy = {
+                'automatic': False,
+                'source': 'unreadable',
+                'error': str(exc),
+            }
+            report.notes.append(str(exc))
         _maintenance = _snap.get('maintenance')
         if not _maintenance:
             from daecore.daemon.maintenance.status import read_maintenance_status
@@ -167,6 +183,7 @@ def cmd_status(args):
             _d_countdown,
             _d_locked,
             _d_live_updates,
+            _sync_policy,
             _maintenance,
             _d_model_residency,
             _residency_skip,
@@ -194,6 +211,7 @@ def cmd_status(args):
         _d_countdown,
         _d_locked,
         _d_live_updates,
+        _sync_policy,
         _maintenance,
         _d_model_residency,
         _residency_skip,
@@ -241,6 +259,7 @@ def cmd_status(args):
                 'last_flip': _last_flip,
             },
             'live_updates': _d_live_updates if _daemon_alive else None,
+            'sync': _sync_policy,
             'maintenance': _maintenance,
             'user': {
                 'disabled': report.user_disabled,
@@ -334,6 +353,16 @@ def cmd_status(args):
             term.panel('live updates', live_rows, stream=sys.stdout)
     else:
         term.step('skip', 'daemon', detail='not running', stream=sys.stdout)
+
+    term.step(
+        'info' if _sync_policy['error'] is None else 'warn',
+        'automatic sync',
+        detail=(
+            ('on' if _sync_policy['automatic'] else 'off')
+            + f" ({_sync_policy['source']})"
+        ),
+        stream=sys.stdout,
+    )
 
     if _maintenance.get('active'):
         maintenance_rows = [

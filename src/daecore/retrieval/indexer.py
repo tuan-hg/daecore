@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import os
 import re
 import sys
 import time
@@ -1286,7 +1287,7 @@ def _parse_source_path(source, path: Path, repo_root: Path):
             # runs keep every line for machine logs.
             extra={
                 'live_aggregate': 'non-clean parser outcomes',
-                'live_aggregate_hint': 'per-file detail via `daecore report ingestion`',
+                'live_aggregate_hint': 'per-file detail via `daecore reports ingestion`',
             },
         )
     return list(outcome.chunks), outcome
@@ -1603,6 +1604,16 @@ def _ingestion_entries_for_parse(config, source, path, outcome, chunks):
         # overlap is visible without duplicating or inventing admission votes.
         admission = None
 
+    parser_reason = outcome.reason if outcome is not None else "parser was not run"
+    parser_disposition = outcome.disposition if outcome is not None else "unsupported"
+    if (
+        outcome is not None
+        and outcome.disposition == "parsed"
+        and outcome.chunks
+        and not chunks
+    ):
+        parser_reason = "all_chunks_removed_by_security_filter"
+        parser_disposition = "empty"
     parser = IngestionReportEntry(
         workspace_id=workspace_id,
         entry_kind="parser",
@@ -1610,11 +1621,11 @@ def _ingestion_entries_for_parse(config, source, path, outcome, chunks):
         source_path=source_path,
         origin=source.origin,
         origin_subtype=source.origin_subtype,
-        reason=outcome.reason if outcome is not None else "parser was not run",
+        reason=parser_reason,
         parser_name=source.parser,
         parser_shape=outcome.verdict.shape if outcome is not None else None,
         parser_band=outcome.verdict.band if outcome is not None else None,
-        parser_disposition=outcome.disposition if outcome is not None else "unsupported",
+        parser_disposition=parser_disposition,
         input_content_sha256=input_hash,
         input_bytes=input_bytes,
         records_seen=outcome.records_seen if outcome is not None else 0,
@@ -2350,12 +2361,10 @@ def _part_order_key(section_path: str | None) -> int:
 def files_modified_since_indexed(config: Config) -> list[Path]:
     """Source files whose mtime is newer than the index's `indexed_at`.
 
-    Used by the live-reindex watcher to catch a small race window:
-    the period between warmup completing (when `indexed_at` was set
-    to "now") and `Observer.start()` firing. Edits made in that
-    window are not watchdog events — the file system event happened
-    before watcher registration. The mtime sweep replays them as
-    synthetic events at watcher startup.
+    Used by the automatic source watcher to recover edits made while no
+    observer was registered, including a managed daemon replacement. Edits in
+    that window are not watchdog events, so the startup sweep replays them as
+    synthetic events.
 
     Returns absolute paths. Empty list if the index doesn't exist
     yet or the timestamp can't be read (caller decides what to do).
@@ -2398,6 +2407,45 @@ def files_modified_since_indexed(config: Config) -> list[Path]:
     return out
 
 
+def files_changed_since_indexed(config: Config) -> list[Path]:
+    """Source paths changed or deleted since the served index was built.
+
+    Watchdog cannot replay events emitted while the daemon was stopped for a
+    managed runtime replacement. Existing files are recovered through the
+    indexed-at watermark; paths still present in the served generation but no
+    longer on disk recover deletions. Returned deleted paths need not exist —
+    the delta engine uses their stored workspace-relative identity to remove
+    the old rows.
+    """
+    changed: dict[str, Path] = {}
+    for path in files_modified_since_indexed(config):
+        resolved = Path(path).resolve()
+        changed.setdefault(os.path.normcase(str(resolved)), resolved)
+
+    from daecore.storage.index_generations import resolve_index_path
+
+    if not resolve_index_path(Path(config.index_path)).exists():
+        return list(changed.values())
+    current = _current_source_file_map(config)
+    indexed = _corpus_source_paths_in_index(
+        config, workspace_id=config.workspace_id,
+    )
+    if config.workspace_id is not None:
+        for source_path in set(current) - indexed:
+            resolved = current[source_path]
+            changed.setdefault(os.path.normcase(str(resolved)), resolved)
+    removed = indexed - set(current)
+    root = Path(config.repo_root).resolve()
+    for source_path in removed:
+        candidate = root.joinpath(*source_path.split('/')).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            continue
+        changed.setdefault(os.path.normcase(str(candidate)), candidate)
+    return list(changed.values())
+
+
 def _current_source_file_map(config: Config) -> dict[str, Path]:
     """Return current indexed source files keyed by stored source_path form."""
 
@@ -2423,18 +2471,39 @@ def _current_source_file_map(config: Config) -> dict[str, Path]:
     return out
 
 
-def _corpus_source_paths_in_index(config: Config) -> set[str]:
+_ALL_CORPUS_WORKSPACES = object()
+
+
+def _corpus_source_paths_in_index(
+    config: Config,
+    *,
+    workspace_id: str | None | object,
+) -> set[str]:
     """Corpus (doc-derived) source paths in the index, EXCLUDING memory rows.
 
     Memory projections carry non-file provenance and must not look like a
-    deleted source when compared against the current on-disk source set."""
+    deleted source when compared against the current on-disk source set.
+
+    ``None`` means no trustworthy workspace scope and returns no paths. Global
+    re-embed passes the private ``_ALL_CORPUS_WORKSPACES`` sentinel because it
+    deliberately compares every workspace. Startup replay passes one concrete
+    workspace id so a missing path elsewhere is never rebased under the wrong
+    root.
+    """
+    if workspace_id is None:
+        return set()
     conn = storage.open_db(str(config.index_path))
     try:
-        rows = conn.execute(
+        sql = (
             "SELECT DISTINCT source_path FROM chunks "
             "WHERE memory_id IS NULL AND source_path IS NOT NULL "
             "AND source_path <> ''"
-        ).fetchall()
+        )
+        params: tuple[str, ...] = ()
+        if workspace_id is not _ALL_CORPUS_WORKSPACES:
+            sql += " AND COALESCE(workspace_id, '') = ?"
+            params = (str(workspace_id),)
+        rows = conn.execute(sql, params).fetchall()
         return {str(row['source_path']) for row in rows}
     finally:
         try:
@@ -2457,7 +2526,10 @@ def _reembed_content_drift(config: Config) -> str | None:
     modified = files_modified_since_indexed(config)
     if modified:
         return f"{len(modified)} source file(s) changed since the last build"
-    removed = _corpus_source_paths_in_index(config) - set(
+    removed = _corpus_source_paths_in_index(
+        config,
+        workspace_id=_ALL_CORPUS_WORKSPACES,
+    ) - set(
         _current_source_file_map(config)
     )
     if removed:
@@ -2843,7 +2915,7 @@ def delta_update_for_file(
         new_embeddings: dict[str, bytes] = {}
         if to_insert:
             providers = _embedder_providers()
-            # `refresh --incremental` reaches this per-file delta path; the
+            # Watcher-driven sync reaches this per-file delta path; the
             # embedder cold-load here is the same multi-second wait as a full
             # rebuild. Spin on stderr so the wait is legible. On the daemon
             # watcher's non-TTY stream this degrades to a single `label …`
@@ -4389,7 +4461,7 @@ def build_global_index(
     Duration is stamped HERE, at the sole build core, so every caller
     (`daecore refresh`, `absorb`, the wrapper `build_index`) records it —
     stamping only in a wrapper left generational builds without the meta and
-    `report stats` showing an unknown build time. Stamped on full publication
+    `reports stats` showing an unknown build time. Stamped on full publication
     only: a withheld publication keeps the previous successful duration.
     """
     from daecore.storage import index_generations as gens

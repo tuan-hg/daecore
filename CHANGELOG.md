@@ -6,6 +6,59 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: ordinary source changes synchronize automatically, with one
+  installation-wide control (2026-08-11).** The daemon watches every enabled
+  registered workspace and consented native-memory mirror by default. A daemon
+  replacement, including one performed by `daecore update`, now catches edits
+  and deletions that landed while the watcher was briefly down. `daecore sync`
+  catches up all eligible sources now; `sync --auto` catches up first and only
+  then enables automatic synchronization; `sync --off` turns both automatic
+  lanes off without disabling the daemon or MCP; and `sync --status` shows the
+  saved policy. The retired per-workspace `[live_reindex].enabled` setting is
+  rejected with the exact file and key to remove so two controls cannot
+  disagree; no compatibility migration rewrites operator configuration. Changes to
+  `.daecoreignore` rebuild the affected workspace automatically after the new
+  policy validates. A pause left by the older manual-refresh behavior is
+  retried automatically at the next daemon start; `daecore sync` is the
+  explicit fallback if it still cannot converge.
+
+- **Changed: sync and rebuild are separate jobs (2026-08-11).** Normal edits do
+  not require a manual command. `daecore sync` is the catch-up control when an
+  operator wants one; `daecore refresh` is an explicit cache-aware rebuild or
+  repair; and `daecore refresh --all --cold` is the operator-only, from-scratch path
+  that reuses no prior build cache. Watchers, sync, and update never choose a
+  cold rebuild silently.
+
+- **Changed: the report command family is now the plural noun `daecore
+  reports` (2026-08-11).** Bare `daecore reports` opens the normal stats view,
+  while `reports stats`, `reports ingestion`, `reports explain`, `reports
+  inspect`, and the hidden diagnostic modes keep their existing jobs. The old
+  singular `daecore report` spelling is removed with no alias. The live command
+  census is 60 invocable commands, 42 visible in ordinary help. Machine clients
+  should note two intentional contract changes: status now includes saved sync
+  policy and watcher state, and ingestion reports default to a bounded list
+  that mixes admission and parser problems so neither can hide the other;
+  `--path` or `--all` requests the underlying evidence.
+
+- **Fixed: managed update now leaves one usable runtime and finishes required
+  data work before reporting success (2026-08-11).** The pipx executable is a
+  small, verified launcher for `runtime/current`; update repairs that launcher
+  after promotion instead of treating the older seed environment as a second
+  Daecore runtime. When a new schema, embedder, or classifier requires data
+  work, update runs the existing cache-aware owner, checks the result through
+  the promoted runtime, and fails if work remains. It never converts that work
+  into `refresh --all --cold`. Unless `--no-restart` was explicit, the promoted
+  daemon is brought back even when data convergence fails, so the watcher is
+  not left down.
+
+- **Fixed: the final audit pass closes several misleading success surfaces
+  (2026-08-11).** Setup no longer calls a changed managed Markdown section
+  unchanged; Doctor counts only active memory records and bounds long source
+  lists; a recovery receipt says recovery occurred only after the terminal
+  state confirms it; ingestion reports retain bounded evidence when every
+  source row is filtered or malformed; and successful `SystemExit` events are
+  recorded as completed rather than shown as crashes.
+
 - **Fixed: MCP recovery now reports a deliberate disable fence accurately
   (2026-08-09).** An unconfirmed call stopped by an operator disable sentinel
   names `daecore enable` as the recovery action. Transient reconnect failures
@@ -113,7 +166,7 @@ Notable changes to Daecore are recorded here. The format follows
   encrypted-store probes for a usage error. The refusal now happens first.
 
 - **Fixed: CLI flags that were accepted and then quietly disobeyed
-  (2026-08-08).** `report telemetry --days 0` selected a seven-day window on
+  (2026-08-08).** `reports telemetry --days 0` selected a seven-day window on
   `--oci` and the whole log on `--routing` — the same flag, on the same verb,
   meaning opposite things, because both views resolved it with `days or
   <default>`, which cannot tell "not given" from "given as 0". Zero now means
@@ -182,31 +235,32 @@ Notable changes to Daecore are recorded here. The format follows
   including under `--debug`.
 
 - **Changed: overlapping CLI commands consolidated or removed
-  (2026-08-10).** The invocable surface goes from 73 real commands to 59, and
-  default help from an even longer list to 41 operator commands. Retained behavior moved to
+  (2026-08-10).** Together with the later sync control, the invocable surface
+  goes from 73 real commands to 60, and default help to 42 operator commands.
+  Retained behavior moved to
   one owning command; `discover` was removed because `absorb` already shows the
   exact resolved plan before asking for approval:
 
   | Was | Now |
   |---|---|
   | `daecore discover` | removed; use the resolved plan and approval shown by `daecore absorb` |
-  | `daecore report info` | `daecore report stats` |
-  | `daecore report oci` / `routing` / `observability reset` | `daecore report telemetry --oci` / `--routing` / `--reset` |
+  | `daecore report info` | `daecore reports stats` |
+  | `daecore report oci` / `routing` / `observability reset` | `daecore reports telemetry --oci` / `--routing` / `--reset` |
   | `daecore memory budget` / `memory graph` | sections of `daecore memory map` |
   | `daecore memory synthesize` / `memory compact` | removed; opt-in daemon maintenance owns decay and synthesis, while `merge_memories` owns explicit consolidation |
   | `daecore memory bootstrap-golden` / `capture-context` / `eval-context` / `baseline` / `eval` / `export-training` | removed; use repository evaluation tooling and library owners |
   | `daecore version --limit` (update history) | `daecore runtime versions` |
   | `daecore refresh --rebuild-global` | `daecore refresh --all` |
 
-  `runtime hosts`, `report telemetry`, and `report near-dup-shadow` are now
+  `runtime hosts`, `reports telemetry`, and `reports near-dup-shadow` are now
   hidden from default help; like every developer verb they stay callable by name and appear under
   `DAECORE_SHOW_DEV=1`. Renames are a clean cut: an old name no longer parses.
-  `report stats --json` inherits the payload from `report info`, but now returns
+  `reports stats --json` inherits the payload from the retired `report info`, but now returns
   a non-zero exit for a reportable unhealthy state such as a missing index.
   `memory map --json` wraps the former budget and graph payloads in the standard
   machine envelope. Human and JSON stats both report a malformed config instead
   of crashing. Finally,
-  `report telemetry --reset` refuses `--days`/`--tool` instead of silently
+  `reports telemetry --reset` refuses `--days`/`--tool` instead of silently
   ignoring them. Evaluation and training-data preparation remain available to
   source-tree tooling through `eval/`, `daecore.eval`, and
   `daecore.memory.training`; live context-bundle capture and the installed CLI
@@ -214,13 +268,13 @@ Notable changes to Daecore are recorded here. The format follows
   `brief`, `search`, and `memory search` were deliberately left alone pending
   a design proposal.
 
-- **Fixed: `report stats` names all three models and works before the first
+- **Fixed: `reports stats` names all three models and works before the first
   index (2026-08-08).** The comprehension classifier reported only a yes/no
   while the embedder and reranker named themselves; it now reports its bundle
   id and version (or the path of a bring-your-own bundle) on the human panels
-  and as a `classifier` field on `report stats --json`. Separately, running the
+  and as a `classifier` field on `reports stats --json`. Separately, running the
   report before anything was indexed printed nothing but a refusal — the
-  install facts it absorbed from `report info` had to work on exactly that
+  install facts it absorbed from the retired `report info` had to work on exactly that
   install, so they now render first and the absent index is reported as the one
   actionable finding.
 

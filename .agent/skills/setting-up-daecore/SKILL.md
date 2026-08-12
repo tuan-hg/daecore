@@ -121,7 +121,7 @@ is available.
 
 - **User on Python < 3.12:** Daecore requires 3.12+. Tell them and stop.
 - **No GPU + huge corpus (>10K markdown files):** cold rebuild is CPU-bound and slow. Suggest the GPU extras.
-- **`daecore install` wrote a config but source paths match nothing:** `daecore report stats` shows `chunks: 0`. The CLI prints resolved paths — review them with the user, add a `[[sources]]` block to `daecore.toml` with the correct path + glob, re-run `daecore refresh`.
+- **`daecore install` wrote a config but source paths match nothing:** `daecore reports stats` shows `chunks: 0`. The CLI prints resolved paths — review them with the user, add a `[[sources]]` block to `daecore.toml` with the correct path + glob, re-run `daecore refresh`.
 - **Cross-encoder reranker fails to load mid-query:** Daecore logs a warning once and falls back to fusion-only ranking. Quality drop is small. Surface the warning to the user, suggest `daecore setup` to re-cache.
 
 ## What NOT to do

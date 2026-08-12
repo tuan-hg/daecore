@@ -24,7 +24,7 @@ from daecore.cli.parser.dispatch import (  # noqa: F401
     _build_command_handlers,
     _cmd_archon,
     _cmd_maintenance,
-    _cmd_report,
+    _cmd_reports,
     _cmd_store,
     _cmd_verify,
     _designed_bare_screens,
@@ -50,10 +50,9 @@ from daecore.cli.parser.suggest import (  # noqa: F401
 from daecore.cli.parser.visibility import (  # noqa: F401
     _ARCHON_COMMAND_VISIBILITY,
     _CONFIG_HELP,
-    _DISABLED_ALLOWED_COMMANDS,
     _MAINTENANCE_COMMAND_VISIBILITY,
     _MEMORY_COMMAND_VISIBILITY,
-    _REPORT_COMMAND_VISIBILITY,
+    _REPORTS_COMMAND_VISIBILITY,
     _RUNTIME_COMMAND_VISIBILITY,
     _STORE_COMMAND_VISIBILITY,
     _TOP_LEVEL_VISIBILITY,
@@ -69,3 +68,4 @@ from daecore.cli.parser.visibility import (  # noqa: F401
     _show_dev_commands,
     _unstable_json_help,
 )
+from daecore.sentinel.lifecycle import _DISABLED_ALLOWED_COMMANDS  # noqa: F401

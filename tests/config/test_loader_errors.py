@@ -165,6 +165,18 @@ class RetiredConfigTablesTests(ConfigLoaderTestBase):
         self.assertFalse(hasattr(config, 'overrides'))
         self.assertFalse(hasattr(config, 'roots'))
 
+    def test_live_reindex_enabled_is_rejected_with_the_file_to_edit(self) -> None:
+        with self.assertRaisesRegex(
+            ConfigError,
+            r'delete live_reindex\.enabled from .*daecore\.toml',
+        ):
+            self._load(
+                self._BASE
+                + '[live_reindex]\n'
+                + 'enabled = true\n'
+                + 'quiet_window_ms = 500\n'
+            )
+
 
 class DanglingEnvConfigTests(ConfigLoaderTestBase):
     """A dangling ``$DAECORE_CONFIG`` (set, but the file is missing) must NOT

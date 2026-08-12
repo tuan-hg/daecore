@@ -139,7 +139,7 @@ def test_json_generation_object_remains_additive_under_current_status_schema(hom
         code, obj = _run_json(_args())
 
     assert code == exit_codes.OK
-    assert obj['schema_version'] == 2
+    assert obj['schema_version'] == 3
     assert obj['generation'] == {'number': 3, 'last_flip': _recorded_flip(base)}
 
 

@@ -159,6 +159,36 @@ def test_action_hint_round_trip(tmp_path, monkeypatch):
     assert "retry" in finding.message
 
 
+def test_system_exit_operation_failure_is_not_actionable(tmp_path, monkeypatch):
+    _write_events(tmp_path / "daemon_events.jsonl", [{
+        "timestamp": _now_iso(),
+        "kind": "operation.failed",
+        "level": "error",
+        "operation_type": "daecore.cli.setup",
+        "error_type": "SystemExit",
+    }])
+
+    finding = _check(tmp_path, monkeypatch)
+
+    assert finding.status == "OK"
+
+
+def test_operation_failure_names_operation_and_error_type(tmp_path, monkeypatch):
+    _write_events(tmp_path / "daemon_events.jsonl", [{
+        "timestamp": _now_iso(),
+        "kind": "operation.failed",
+        "level": "error",
+        "operation_type": "daecore.cli.refresh",
+        "error_type": "RuntimeError",
+    }])
+
+    finding = _check(tmp_path, monkeypatch)
+
+    assert finding.status == "WARN"
+    assert "daecore.cli.refresh" in finding.message
+    assert "RuntimeError" in finding.message
+
+
 def test_unknown_error_kind_stays_visible_even_when_old(tmp_path, monkeypatch):
     """An unrecognised error kind is never aged out (fail toward over-surfacing)."""
     path = tmp_path / "mcp_events.jsonl"

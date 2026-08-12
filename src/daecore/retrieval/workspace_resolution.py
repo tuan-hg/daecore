@@ -837,6 +837,7 @@ def _resolve_workspace_config(
     import dataclasses
 
     from daecore.config import load_config
+    from daecore.config.schema import RetiredConfigKeyError
     from daecore.retrieval import indexer as _ix
     root = Path(entry.root_path)
     if not root.is_dir():
@@ -866,6 +867,8 @@ def _resolve_workspace_config(
     if toml_path.exists():
         try:
             cfg = load_config(toml_path, repo_root=root)
+        except RetiredConfigKeyError:
+            raise
         except Exception as e:  # noqa: BLE001
             print(
                 f"  daecore: bad daecore.toml at {root} ({e}); autodetecting",

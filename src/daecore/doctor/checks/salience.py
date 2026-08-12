@@ -241,7 +241,7 @@ def _check_reconciler_readback(config) -> DoctorFinding:
     contains (a pre-upgrade snapshot after a reconciler was removed) — are
     excluded from the drift/not-observing buckets and the counts: they are
     stale bookkeeping the next daemon iteration rewrites away, and `daecore
-    report inspect reconcilers` cannot explain a component the registry does
+    reports inspect reconcilers` cannot explain a component the registry does
     not hold. Their LOUD states still surface, though: a persisted breach
     claim does not stop mattering because its reporter was retired.
     """
@@ -323,7 +323,7 @@ def _check_reconciler_readback(config) -> DoctorFinding:
                 f'not observing: {", ".join(applicable_no_obs)} '
                 '(an expected monitor has no trustworthy observation — never IN_SYNC)'
             )
-        hint = 'run `daecore report inspect reconcilers` for evidence'
+        hint = 'run `daecore reports inspect reconcilers` for evidence'
         if loud:
             hint += ' (and `daecore archon acknowledge` on a confirmed breach)'
         return DoctorFinding(
@@ -336,7 +336,7 @@ def _check_reconciler_readback(config) -> DoctorFinding:
         return DoctorFinding(
             'reconciler-readback', 'WARN',
             f'reconciler DRIFT_DETECTED: {", ".join(sorted(drifted))} — '
-            'a reconciler reports drift; run `daecore report inspect reconcilers` to review.',
+            'a reconciler reports drift; run `daecore reports inspect reconcilers` to review.',
         )
     if inapplicable_no_obs and len(inapplicable_no_obs) == recognized_count:
         # Every recognized reconciler is a not-yet-applicable capability: the

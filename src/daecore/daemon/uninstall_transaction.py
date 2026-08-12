@@ -96,6 +96,7 @@ class RecoveryResult:
     transaction_id: str | None = None
     scope: str | None = None
     disposition: str | None = None
+    applied: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -106,6 +107,7 @@ class RecoveryResult:
             'transaction_id': self.transaction_id,
             'scope': self.scope,
             'disposition': self.disposition,
+            'applied': self.applied,
         }
 
 
@@ -647,7 +649,9 @@ def verify_host_postimages(intent: dict[str, Any]) -> tuple[bool, str]:
     return True, 'host postimages verified'
 
 
-def _terminal_result(record: UninstallTransaction) -> RecoveryResult:
+def _terminal_result(
+    record: UninstallTransaction, *, applied: bool = False,
+) -> RecoveryResult:
     scope = str(record.intent.get('scope') or '') or None
     if record.disposition in {'uninstalled', 'purged'}:
         return RecoveryResult(
@@ -657,6 +661,7 @@ def _terminal_result(record: UninstallTransaction) -> RecoveryResult:
             record.transaction_id,
             scope,
             record.disposition,
+            applied,
         )
     if record.disposition == 'rolled_back':
         return RecoveryResult(
@@ -666,6 +671,7 @@ def _terminal_result(record: UninstallTransaction) -> RecoveryResult:
             record.transaction_id,
             scope,
             record.disposition,
+            applied,
         )
     return RecoveryResult(
         RecoveryStatus.RECOVERED,
@@ -674,6 +680,7 @@ def _terminal_result(record: UninstallTransaction) -> RecoveryResult:
         record.transaction_id,
         scope,
         record.disposition,
+        applied,
     )
 
 
@@ -790,7 +797,7 @@ def recover_uninstall_transaction(
                 record.transaction_id,
                 disposition='rolled_back',
             )
-            return _terminal_result(completed)
+            return _terminal_result(completed, applied=True)
         if record.phase not in _RECOVERABLE_PHASES:
             raise TransactionIntegrityError(
                 f'cannot recover uninstall phase {record.phase!r}',
@@ -831,7 +838,7 @@ def recover_uninstall_transaction(
             record.transaction_id,
             disposition=disposition,
         )
-        return _terminal_result(completed)
+        return _terminal_result(completed, applied=True)
     except Exception as exc:  # noqa: BLE001 - recovery must stay structured
         reason = f'{type(exc).__name__}: {exc}'
         try:

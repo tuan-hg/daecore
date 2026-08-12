@@ -66,6 +66,7 @@ from daecore.config.schema import (
     MaintenanceConfig,
     McpConfig,
     MemoryConfig,
+    RetiredConfigKeyError,
     SalienceConfig,
     SourceConfig,
     SpatialBiasConfig,
@@ -885,8 +886,14 @@ def _build_config(
         seen_names.add(s.name)
 
     lr_section = data.get("live_reindex") or {}
+    if "enabled" in lr_section:
+        location = config_path or (repo_root / "daecore.toml")
+        raise RetiredConfigKeyError(
+            f"delete live_reindex.enabled from {location}; automatic source "
+            "sync is installation-wide and is controlled with "
+            "`daecore sync --auto` or `daecore sync --off`"
+        )
     live_reindex = LiveReindexConfig(
-        enabled=bool(lr_section.get("enabled", True)),
         quiet_window_ms=int(lr_section.get("quiet_window_ms", 10000)),
         max_wait_ms=int(lr_section.get("max_wait_ms", 60000)),
     )

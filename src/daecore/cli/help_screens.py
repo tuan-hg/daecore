@@ -34,7 +34,7 @@ _TAGLINE = 'local context infrastructure for AI agents'
 # so a new verb can never silently vanish from help.
 _ROOT_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('core', ('search', 'brief', 'remember')),
-    ('workspace', ('absorb', 'use', 'refresh')),
+    ('workspace', ('absorb', 'use', 'sync', 'refresh')),
     ('machine', (
         'install', 'setup', 'update', 'doctor', 'status',
         'restart', 'console', 'enable', 'disable', 'uninstall', 'version',
@@ -44,7 +44,7 @@ _GROUP_SECTION = 'command groups'
 _GROUP_ORDER = (
     'memory',
     'store',
-    'report',
+    'reports',
     'runtime',
     'maintenance',
     'verify',
@@ -54,7 +54,7 @@ _GROUP_ORDER = (
 # Front-door layout: the short list a first glance needs, not the full map.
 _FRONT_DOOR_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('getting started', ('install', 'absorb', 'doctor')),
-    ('everyday', ('search', 'brief', 'remember', 'refresh', 'update')),
+    ('everyday', ('search', 'brief', 'remember', 'sync', 'update')),
 )
 
 _INDENT = '  '

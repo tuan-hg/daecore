@@ -272,7 +272,10 @@ def _cmd_uninstall(args, *, flow):
             detail='a prior uninstall requires recovery; no new plan was applied',
         )
         return exit_codes.FAILED
-    if recovery.status in {RecoveryStatus.RECOVERED, RecoveryStatus.ROLLED_BACK}:
+    if (
+        recovery.applied
+        and recovery.status in {RecoveryStatus.RECOVERED, RecoveryStatus.ROLLED_BACK}
+    ):
         flow.stage(
             'preflight',
             'Prior uninstall recovery',

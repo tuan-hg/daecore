@@ -103,12 +103,13 @@ and flagged; it is never treated as deletion. Reappearing unchanged content
 restores the same record and its operator annotations. Pass `--confirm-detected`
 only when you explicitly want the command to consent and import newly detected
 native sources for the calling project (plus the user-wide Codex source).
-Already-consented sources are still reconciled installation-wide. The daemon
-runs startup and periodic reconciliation independently of corpus live reindex.
-When `[live_reindex].enabled = true`, it additionally watches already-consented
-native-memory directories and runs the same sync on
-created/modified/deleted file events, so a missed event cannot leave a stale
-mirror indefinitely.
+Already-consented sources are still reconciled installation-wide. Automatic
+source sync is installation-wide and on by default. The daemon watches both
+registered corpus workspaces and already-consented native-memory directories;
+startup and periodic native reconciliation remain independent of corpus event
+delivery. Use `daecore sync --off` to stop both automatic lanes without
+disabling MCP, `daecore sync --auto` to catch up before enabling them, and
+`daecore sync --status` to inspect the policy and live watcher state.
 
 Interactive installs show a multi-select before importing newly detected
 sources. Generic `--yes` never answers that materially different selection,

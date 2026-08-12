@@ -1,4 +1,4 @@
-"""`daecore report telemetry` — the unified query-log tuning verb.
+"""`daecore reports telemetry` — the unified query-log tuning verb.
 
 Three mutually exclusive modes: `--oci` (coordinate-ranking counterfactuals),
 `--routing` (composer-vs-facet adoption), `--reset` (clear the query log via
@@ -58,21 +58,21 @@ def test_telemetry_reset_returns_nonzero_on_truncate_failure(
 
 
 def test_telemetry_dispatch_wired() -> None:
-    # The subparser <-> handler contract: `report telemetry --reset` parses,
-    # the report group routes by report_func, and exactly one mode is required.
+    # The subparser <-> handler contract: `reports telemetry --reset` parses,
+    # the reports group routes by reports_func, and exactly one mode is required.
     from daecore.cli.parser import _build_command_handlers, build_parser
 
     parser = build_parser()
-    ns = parser.parse_args(['report', 'telemetry', '--reset'])
-    assert ns.cmd == 'report'
-    assert ns.report_cmd == 'telemetry'
+    ns = parser.parse_args(['reports', 'telemetry', '--reset'])
+    assert ns.cmd == 'reports'
+    assert ns.reports_cmd == 'telemetry'
     assert ns.reset is True
-    assert 'report' in _build_command_handlers()
+    assert 'reports' in _build_command_handlers()
 
     with pytest.raises(SystemExit):
-        build_parser().parse_args(['report', 'telemetry'])  # a mode is required
+        build_parser().parse_args(['reports', 'telemetry'])  # a mode is required
     with pytest.raises(SystemExit):
-        build_parser().parse_args(['report', 'telemetry', '--oci', '--reset'])
+        build_parser().parse_args(['reports', 'telemetry', '--oci', '--reset'])
 
 
 @pytest.mark.parametrize(
@@ -118,4 +118,4 @@ def test_retired_observability_group_is_not_parseable() -> None:
     from daecore.cli.parser import build_parser
 
     with pytest.raises(SystemExit):
-        build_parser().parse_args(['report', 'observability', 'reset'])
+        build_parser().parse_args(['reports', 'observability', 'reset'])

@@ -1580,6 +1580,7 @@ def test_recovery_receipt_survives_standalone_setup_lifecycle(
         True,
         'staged host changes were restored before setup',
         transaction_id='tx-setup-recovery',
+        applied=True,
     )
     monkeypatch.setattr(
         'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',
@@ -1606,6 +1607,36 @@ def test_recovery_receipt_survives_standalone_setup_lifecycle(
     assert 'prior uninstall recovery applied' in rendered
     assert 'staged host changes were restored before setup' in rendered
     assert rendered.count('  Ready —') == 1
+
+
+def test_terminal_scoped_recovery_does_not_print_an_applied_receipt(
+    monkeypatch, capsys,
+):
+    from daecore import term
+    from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
+    from daecore.setup import cli
+
+    recovery = RecoveryResult(
+        RecoveryStatus.RECOVERED,
+        True,
+        'scoped uninstall recovery is complete',
+        transaction_id='tx-old-complete',
+        applied=False,
+    )
+    monkeypatch.setattr(
+        'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',
+        lambda: recovery,
+    )
+    resolved = SimpleNamespace(has_actions=False)
+    monkeypatch.setattr(cli, 'resolve_setup_plan', lambda _opts, **_kwargs: resolved)
+    monkeypatch.setattr(cli, 'apply_setup_plan', lambda *_args, **_kwargs: 0)
+
+    with term.lifecycle('daecore setup') as flow:
+        rc = cli._run(SimpleNamespace(check=False), flow=flow)
+
+    rendered = capsys.readouterr().out
+    assert rc == 0
+    assert 'prior uninstall recovery applied' not in rendered
 
 
 import pytest  # noqa: E402

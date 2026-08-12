@@ -742,7 +742,7 @@ def _check_plaintext_at_rest(config=None) -> DoctorFinding:
             'plaintext-at-rest', 'ACTIVATION',
             'encrypted-only storage is active but plaintext durable artifacts '
             'remain: ' + ', '.join(exposed) + '. A plaintext serving '
-            'index heals with a cold `daecore refresh --all` — new generations '
+            'index heals with `daecore refresh --all --cold` — new generations '
             'are always encrypted — followed by `daecore restart`. Retired '
             'plaintext residue files (application-WAL, stamp ledgers, forget '
             'snapshots) have no automated path: preserve them until the '

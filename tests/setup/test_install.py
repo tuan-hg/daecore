@@ -3513,6 +3513,7 @@ class InstallDependencyGraphTests:
             True,
             'prepared uninstall staging was rolled back before mutation',
             transaction_id='tx-prior',
+            applied=True,
         )
         rc, _calls, _captured = self._run(
             tmp_path,

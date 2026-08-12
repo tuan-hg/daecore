@@ -196,22 +196,22 @@ def test_delegated_subcommand_config_overrides_global_config(
             },
         ),
         (
-            ['daecore', 'report', 'inspect', 'record', 'mem_123', '--format', 'json'],
+            ['daecore', 'reports', 'inspect', 'record', 'mem_123', '--format', 'json'],
             'cmd_inspect',
             {
-                'cmd': 'report',
-                'report_cmd': 'inspect',
+                'cmd': 'reports',
+                'reports_cmd': 'inspect',
                 'inspect_target': 'record',
                 'memory_id': 'mem_123',
                 'format': 'json',
             },
         ),
         (
-            ['daecore', 'report', 'inspect', 'mem_123'],
+            ['daecore', 'reports', 'inspect', 'mem_123'],
             'cmd_inspect',
             {
-                'cmd': 'report',
-                'report_cmd': 'inspect',
+                'cmd': 'reports',
+                'reports_cmd': 'inspect',
                 'inspect_target': 'mem_123',
                 'memory_id': None,
                 'format': 'markdown',

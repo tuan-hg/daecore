@@ -1,4 +1,4 @@
-"""`report stats` — how each leg decides whether an index exists.
+"""`reports stats` — how each leg decides whether an index exists.
 
 Split from `test_stats_capability.py`, which covers the capability panel and
 the model identities. This file covers the one question the two legs answered

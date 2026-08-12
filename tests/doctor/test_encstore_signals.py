@@ -866,6 +866,35 @@ class MemoryStoreStatsEncryptedBackendTests(_EncstoreSignalsBase):
         self.assertEqual(stats['tiers'], {'long': 1})
         self.assertIn('1 records, 1 active', finding.message)
 
+    def test_active_count_excludes_retired_revisions(self) -> None:
+        from types import SimpleNamespace
+
+        from daecore.doctor.checks.memory_store import _populate_memory_stats
+
+        current = SimpleNamespace(
+            attention='established', tier='long', is_current=True,
+        )
+        retired = SimpleNamespace(
+            attention='established', tier='long', is_current=False,
+        )
+        backend = SimpleNamespace(store_path=self._home / 'store.enc')
+        store = SimpleNamespace(
+            backend=backend,
+            list_records=lambda **_kwargs: [current, retired],
+            list_events=lambda: [],
+            list_edges=lambda: [],
+        )
+        stats = {
+            'status': 'OK', 'issues': [], 'files': {}, 'records': 0,
+            'events': 0, 'edges': 0, 'attention': {}, 'tiers': {},
+            'active_records': 0,
+        }
+
+        populated = _populate_memory_stats(store, stats)
+
+        self.assertEqual(populated['records'], 2)
+        self.assertEqual(populated['active_records'], 1)
+
 
 class PlaintextWalResiduesDeadletterPathTests(unittest.TestCase):
     """The one-time inventory recognizes the one production sidecar name."""

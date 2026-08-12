@@ -54,6 +54,7 @@ _TRANSIENT_ERROR_KINDS: frozenset[str] = frozenset({
     'mcp_tool_config_error',
     'mcp_tool_busy',
     'mcp_connection_failed',
+    'operation.failed',
     'error',  # per-file reindex failure: re-fires on the next edit of the file
 })
 _TELEMETRY_ONLY_KINDS: frozenset[str] = frozenset({
@@ -183,6 +184,11 @@ def _unresolved_transient(
         if not isinstance(row, dict) or not _is_error_row(row):
             continue
         kind = row.get('kind') if isinstance(row.get('kind'), str) else None
+        if kind == 'operation.failed' and row.get('error_type') == 'SystemExit':
+            # Argparse help/usage exits are command outcomes, not evidence that
+            # the installed system is unhealthy. Older runtimes traced both as
+            # failures and did not record the exit code, so suppress the class.
+            continue
         if kind in _TELEMETRY_ONLY_KINDS:
             continue
         if kind in _LATCHING_RECOVERY:
@@ -219,6 +225,14 @@ def _check_event_log_errors() -> DoctorFinding:
         ts = rec.get('timestamp') or rec.get('ts', '?')
         hint = rec.get('action_hint', '')
         msg = f"[{ts}] {kind}"
+        if kind == 'operation.failed':
+            operation = rec.get('operation_type')
+            error_type = rec.get('error_type')
+            if operation or error_type:
+                msg += (
+                    f" — {operation or 'unknown operation'}"
+                    f" ({error_type or 'unknown error'})"
+                )
         if hint:
             msg += f" — {hint}"
         lines.append(msg)

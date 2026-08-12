@@ -256,6 +256,173 @@ class UpdateStateTests:
         ) is False
         assert update.read_update_state(path) == replacement
 
+
+class SeedLauncherTests:
+    @staticmethod
+    def _site(venv: Path) -> Path:
+        site = venv / "Lib" / "site-packages"
+        site.mkdir(parents=True)
+        return site
+
+    def test_refresh_copies_and_verifies_only_the_entry_module(self, tmp_path):
+        seed = tmp_path / "seed"
+        target = tmp_path / "runtime" / "daecore-2"
+        seed_site = self._site(seed)
+        target_site = self._site(target)
+        (seed_site / "_daecore_entry.py").write_text(
+            "LAUNCHER_PROTOCOL_VERSION = 1\n", encoding="utf-8",
+        )
+        (target_site / "_daecore_entry.py").write_text(
+            "LAUNCHER_PROTOCOL_VERSION = 2\n", encoding="utf-8",
+        )
+        launcher = tmp_path / "daecore.exe"
+        launcher.write_bytes(
+            b"binary-prefix#!" + str(seed / "Scripts" / "python.exe").encode()
+            + b"\nPK\x03\x04from _daecore_entry import main\n"
+        )
+
+        before = update.inspect_seed_launcher(launcher_executable=launcher)
+        assert before.seed_venv == seed
+        assert before.protocol_version == 1
+        assert before.current is False
+
+        result = update.refresh_seed_launcher(
+            target, launcher_executable=launcher,
+        )
+
+        assert result.current is True
+        assert result.protocol_version == 2
+        assert (seed_site / "_daecore_entry.py").read_text(encoding="utf-8") == (
+            target_site / "_daecore_entry.py"
+        ).read_text(encoding="utf-8")
+
+    def test_refresh_refuses_a_wrapper_owned_by_the_old_cli(self, tmp_path):
+        seed = tmp_path / "seed"
+        target = tmp_path / "runtime" / "daecore-2"
+        seed_site = self._site(seed)
+        target_site = self._site(target)
+        old = "LAUNCHER_PROTOCOL_VERSION = 1\n"
+        (seed_site / "_daecore_entry.py").write_text(old, encoding="utf-8")
+        (target_site / "_daecore_entry.py").write_text(
+            "LAUNCHER_PROTOCOL_VERSION = 2\n", encoding="utf-8",
+        )
+        launcher = tmp_path / "daecore.exe"
+        launcher.write_bytes(
+            b"binary-prefix#!" + str(seed / "Scripts" / "python.exe").encode()
+            + b"\nPK\x03\x04from daecore.cli import main\n"
+        )
+
+        with pytest.raises(RuntimeError, match="does not target _daecore_entry"):
+            update.refresh_seed_launcher(target, launcher_executable=launcher)
+
+        assert (seed_site / "_daecore_entry.py").read_text(encoding="utf-8") == old
+
+    def test_inspection_uses_the_recorded_seed_not_ambient_path(
+        self, tmp_path, monkeypatch,
+    ):
+        seed = tmp_path / "seed"
+        seed_site = self._site(seed)
+        (seed_site / "_daecore_entry.py").write_text(
+            "LAUNCHER_PROTOCOL_VERSION = 2\n", encoding="utf-8",
+        )
+        launcher = seed / "Scripts" / "daecore.exe"
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_bytes(
+            b"binary-prefix#!" + str(seed / "Scripts" / "python.exe").encode()
+            + b"\nPK\x03\x04from _daecore_entry import main\n"
+        )
+        foreign = tmp_path / "foreign" / "daecore.exe"
+        foreign.parent.mkdir()
+        foreign.write_bytes(b"not the managed launcher")
+        monkeypatch.setenv(update.SEED_ENV_VAR, str(seed))
+        monkeypatch.setattr("shutil.which", lambda _name: str(foreign))
+
+        status = update.inspect_seed_launcher()
+
+        assert status.launcher_executable == launcher
+        assert status.seed_venv == seed
+        assert status.current is True
+
+    def test_inspection_does_not_hide_a_missing_recorded_seed_launcher(
+        self, tmp_path, monkeypatch,
+    ):
+        seed = tmp_path / "seed"
+        monkeypatch.setenv(update.SEED_ENV_VAR, str(seed))
+        monkeypatch.setattr("shutil.which", lambda _name: None)
+
+        status = update.inspect_seed_launcher()
+
+        assert status.launcher_executable == seed / "Scripts" / "daecore.exe"
+        assert status.current is False
+        assert "unreadable" in status.detail
+
+    def test_first_managed_update_recognizes_its_own_pipx_seed(
+        self, tmp_path, monkeypatch,
+    ):
+        seed = tmp_path / "seed"
+        seed_site = self._site(seed)
+        (seed_site / "_daecore_entry.py").write_text(
+            "LAUNCHER_PROTOCOL_VERSION = 2\n", encoding="utf-8",
+        )
+        launcher = seed / "Scripts" / "daecore.exe"
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_bytes(
+            b"binary-prefix#!" + str(seed / "Scripts" / "python.exe").encode()
+            + b"\nPK\x03\x04from _daecore_entry import main\n"
+        )
+        (seed / "pipx_metadata.json").write_text(json.dumps({
+            "main_package": {"apps": ["daecore.exe"]},
+        }), encoding="utf-8")
+        monkeypatch.delenv(update.SEED_ENV_VAR, raising=False)
+        monkeypatch.setattr(sys, "executable", str(seed / "Scripts" / "python.exe"))
+        monkeypatch.setattr("shutil.which", lambda _name: None)
+
+        status = update.inspect_seed_launcher()
+
+        assert status.launcher_executable == launcher
+        assert status.seed_venv == seed
+        assert status.current is True
+
+    def test_distlib_parser_ignores_shebang_bytes_inside_the_zip(self, tmp_path):
+        seed = tmp_path / "seed"
+        seed_site = self._site(seed)
+        (seed_site / "_daecore_entry.py").write_text(
+            "LAUNCHER_PROTOCOL_VERSION = 2\n", encoding="utf-8",
+        )
+        launcher = tmp_path / "daecore.exe"
+        launcher.write_bytes(
+            b"binary-prefix#!" + str(seed / "Scripts" / "python.exe").encode()
+            + b"\nPK\x03\x04from _daecore_entry import main\n"
+            + b"zip-metadata#!not-an-interpreter\n"
+        )
+
+        status = update.inspect_seed_launcher(launcher_executable=launcher)
+
+        assert status.seed_venv == seed
+        assert status.current is True
+
+    def test_protocol_mismatch_does_not_claim_a_newer_seed_is_older(self, tmp_path):
+        seed = tmp_path / "seed"
+        seed_site = self._site(seed)
+        (seed_site / "_daecore_entry.py").write_text(
+            "LAUNCHER_PROTOCOL_VERSION = 3\n", encoding="utf-8",
+        )
+        launcher = tmp_path / "daecore.exe"
+        launcher.write_bytes(
+            b"binary-prefix#!" + str(seed / "Scripts" / "python.exe").encode()
+            + b"\nPK\x03\x04from _daecore_entry import main\n"
+        )
+
+        status = update.inspect_seed_launcher(
+            launcher_executable=launcher, expected_protocol=2,
+        )
+
+        assert status.current is False
+        assert "does not match required 2" in status.detail
+        assert "older" not in status.detail
+
+
+class UpdateNoticeTests:
     def test_human_notice_is_claimed_at_most_daily(self, tmp_path, monkeypatch):
         path = tmp_path / "update-state.json"
         monkeypatch.setattr(update, "update_state_path", lambda: path)

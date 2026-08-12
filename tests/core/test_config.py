@@ -207,17 +207,15 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(cfg.reranker_model, 'jinaai/jina-reranker-v1-turbo-en')
 
     def test_live_reindex_section_parses(self):
-        # [live_reindex] enabled + per-file debounce windows round-trip.
+        # [live_reindex] owns debounce windows, not the installation switch.
         f = self._write(
             'schema_version = 1\n'
             '[live_reindex]\n'
-            'enabled = true\n'
             'quiet_window_ms = 8000\n'
             'max_wait_ms = 45000\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         cfg = config.load_config(f)
-        self.assertIs(cfg.live_reindex.enabled, True)
         self.assertEqual(cfg.live_reindex.quiet_window_ms, 8000)
         self.assertEqual(cfg.live_reindex.max_wait_ms, 45000)
 

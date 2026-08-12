@@ -187,6 +187,14 @@ def test_absorb_has_one_permissioned_mutation_boundary() -> None:
     assert descriptor.permits(Authority.INDEX_GENERATION, Effect.REPLACE)
 
 
+def test_sync_modes_that_restart_declare_runtime_replacement() -> None:
+    for operation_type in CLI_ENTRYPOINT_OPERATION_TYPES['sync']:
+        descriptor = OPERATION_REGISTRY[operation_type]
+        if operation_type.endswith('.status'):
+            continue
+        assert descriptor.permits(Authority.RUNTIME, Effect.REPLACE), operation_type
+
+
 def test_drift_state_writer_descriptors_declare_control_plane_mutation() -> None:
     operation_types = (
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES["package-convergence"],

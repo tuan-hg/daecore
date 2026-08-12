@@ -79,6 +79,7 @@ from daecore.storage.ingestion_reports import (  # noqa: F401
     begin_ingestion_report,
     delete_ingestion_entries_for_path,
     finalize_ingestion_report,
+    read_ingestion_report_anomalies,
     read_ingestion_report_entries,
     read_ingestion_report_summaries,
     read_ingestion_report_workspace_ids_for_path,

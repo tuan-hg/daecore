@@ -110,16 +110,13 @@ class _Harness:
             'daecore.daemon.update.validate_runtime_candidate',
         ))
         self._stack.enter_context(mock.patch.object(
-            up, '_installed_version', return_value='9.9.9'))
-        # Best-effort in production, but NOT hermetic here: the real
-        # `_reconcile_pending` walks `_package_fingerprints(RECONCILE_RULES)`,
-        # which can reach a classifier/embedder probe. Mocked False so this
-        # suite never risks a model load (matches conftest's anti-model-load
-        # stance). The post-install detection probe is likewise mocked (the
-        # fake new exe cannot answer `reconcile --json`); its invocations are
-        # recorded so ordering/exe assertions still hold.
+            up, '_refresh_stable_launcher', return_value=None,
+        ))
         self._stack.enter_context(mock.patch.object(
-            up, '_reconcile_pending', return_value=False))
+            up, '_installed_version', return_value='9.9.9'))
+        # The exact-runtime detection probe is mocked because the fake new exe
+        # cannot answer `_drift-plan`; its invocations are still recorded so
+        # ordering, executable, and cwd assertions remain real.
         self._stack.enter_context(mock.patch.object(
             up, '_templates_current', return_value=True))
         self.reconcile_probes: list[tuple] = []

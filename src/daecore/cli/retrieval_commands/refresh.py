@@ -904,7 +904,7 @@ def _cmd_refresh(
     # immediately — restart is graceful (drain + spawn) and connected hosts
     # reattach through their relay on the next tool call.
     restart_failed = False
-    if chunk_count > 0:
+    if chunk_count > 0 and not bool(getattr(args, '_skip_daemon_restart', False)):
         alive = False
         try:
             from daecore.doctor.live_status import build_snapshot as _build_snap

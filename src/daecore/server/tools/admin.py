@@ -21,6 +21,24 @@ def _format_duration_ms(raw: str | None) -> str:
     return format_duration_ms_with_seconds(raw, placeholder='?')
 
 
+def _render_source_counts(
+    source_counts: dict[str, int], *, limit: int = 20,
+) -> str:
+    """Render a bounded, content-free source breakdown for MCP health."""
+    ordered = sorted(
+        source_counts.items(), key=lambda item: (-item[1], item[0]),
+    )
+    shown = ordered[:limit]
+    lines = [f"  {source:>16s}: {count}" for source, count in shown]
+    hidden = ordered[limit:]
+    if hidden:
+        lines.append(
+            f"  {'other sources':>16s}: {sum(count for _source, count in hidden)} "
+            f"across {len(hidden)} other sources"
+        )
+    return '\n'.join(lines)
+
+
 @mcp.tool()
 @mcp_tool_guard('health')
 def health(ctx: Context | None = None) -> str:
@@ -79,12 +97,7 @@ def health(ctx: Context | None = None) -> str:
     config_hash = profile.index_config_hash or '(unstamped)'
     indexed_at = profile.indexed_at
     last_index_duration_ms = profile.last_index_duration_ms
-    per_source = '\n'.join(
-        f"  {source:>16s}: {count}"
-        for source, count in sorted(
-            profile.source_counts.items(), key=lambda item: (-item[1], item[0])
-        )
-    )
+    per_source = _render_source_counts(profile.source_counts)
 
     if indexed_at:
         try:
@@ -151,9 +164,10 @@ def refresh_archive(ctx: Context | None = None) -> str:
     to see the new content. Runs incrementally via the content-hash cache —
     only changed chunks re-embed.
 
-    Most sessions should NOT need this while live reindex is running. Normal
-    read tools serve the last usable snapshot when stale; they do not trigger
-    rebuild work. Manual refresh is the escape hatch for out-of-band edits.
+    Most sessions should NOT need this while automatic source sync is healthy.
+    Normal read tools serve the last usable snapshot when stale; they do not
+    trigger rebuild work. The operator can run `daecore sync` for a complete
+    corpus/native-memory catch-up or `daecore refresh` for an explicit rebuild.
 
     **Default-off over MCP.** This is the only rebuild/DoS-capable write tool
     exposed to the agent (``set_active_workspace`` also writes, but only flips a

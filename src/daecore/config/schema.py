@@ -26,6 +26,10 @@ class ConfigError(ValueError):
     """Raised when daecore.toml is invalid or schema_version mismatches."""
 
 
+class RetiredConfigKeyError(ConfigError):
+    """An explicit configuration still contains a removed setting."""
+
+
 RETIRED_CONFIG_KEYS = frozenset({"graph", "overrides", "roots"})
 
 
@@ -143,8 +147,8 @@ class LiveReindexConfig:
 
     Watcher monitors source globs; on FS events it re-parses the touched
     file and applies a chunk-level diff (insert new, delete missing,
-    leave unchanged). Default ON so edits propagate without a manual
-    `refresh_archive`.
+    leave unchanged). Whether it runs is owned by the installation policy set
+    through ``daecore sync --auto`` / ``--off``.
 
     Per-file trailing debounce: a file re-indexes `quiet_window_ms` after
     ITS last edit, but no later than `max_wait_ms` after its first pending
@@ -153,10 +157,9 @@ class LiveReindexConfig:
     gets indexed. Timers are per-file, so a hot file never starves indexing
     of quiet files.
 
-    `enabled`, `quiet_window_ms`, and `max_wait_ms` apply at daecore-mcp
-    startup; mid-session changes require a server restart.
+    `quiet_window_ms` and `max_wait_ms` apply at daemon startup; mid-session
+    changes require a restart.
     """
-    enabled: bool = True
     quiet_window_ms: int = 10000
     max_wait_ms: int = 60000
 
@@ -564,10 +567,9 @@ class Config:
         `skip_discovery_lane=True`, so the discovery-lane's merged sources
         NEVER enter the fold. Flipping `cascade=false` (the operator kill
         switch) or adding a `.daecoreignore` entry against a declared source
-        would otherwise leave the signature identical -- no auto-rebuild, and
-        discovery/ignored content persists until a manual refresh. Hashing both
-        directly closes that side channel so the toggle reads the index stale
-        promptly.
+        would otherwise leave the signature identical. Hashing both directly
+        keeps restart, explicit refresh, and automatic policy-file rebuilds on
+        the same stale-index contract even if a filesystem event was missed.
 
         Included (embedding geometry): the resolved embedder's dense truncation
         window (`_effective_embedder_max_seq`). Two indexes built at different

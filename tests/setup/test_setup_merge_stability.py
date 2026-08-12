@@ -4,7 +4,12 @@ import json
 
 import pytest
 
-from daecore.setup.merge import JsonPatchEngine, MergeAction, WholeFileSentinelEngine
+from daecore.setup.merge import (
+    JsonPatchEngine,
+    MarkdownSectionEngine,
+    MergeAction,
+    WholeFileSentinelEngine,
+)
 from daecore.setup.merge.json_patch import (
     SETUP_HASH_BASIS,
     SETUP_HASH_BASIS_KEY,
@@ -18,6 +23,35 @@ from tests.setup.test_setup_merge import (
 )
 
 pytestmark = pytest.mark.usefixtures('host_configuration_authority')
+
+
+def _markdown_template(body: str) -> str:
+    return (
+        '<!-- daecore-setup:begin section=daecore-memory-layer -->\n'
+        f'{body}\n'
+        '<!-- daecore-setup:end section=daecore-memory-layer -->\n'
+    )
+
+
+def test_markdown_render_change_is_not_hidden_by_an_old_matching_marker():
+    engine = MarkdownSectionEngine()
+    template_hash = 'a' * 64
+    installed = engine.plan(
+        None,
+        _markdown_template('old rendered policy'),
+        '0.1.0',
+        template_hash=template_hash,
+    ).payload
+
+    plan = engine.plan(
+        installed,
+        _markdown_template('new rendered policy'),
+        '0.2.0',
+        template_hash=template_hash,
+    )
+
+    assert plan.action == MergeAction.STALE_REFRESH
+    assert 'new rendered policy' in plan.payload
 
 
 def _strip_markers(node):

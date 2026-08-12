@@ -80,7 +80,7 @@ def test_contracted_and_unstable_are_disjoint():
 def test_all_operational_surfaces_are_contracted():
     assert machine.CONTRACTED == {
         'status', 'doctor',
-        'runtime versions', 'report stats', 'report ingestion',
+        'runtime versions', 'reports', 'reports stats', 'reports ingestion',
     }
 
 
@@ -149,7 +149,7 @@ def test_unstable_json_help_uses_one_shared_notice_and_sentence_boundary():
     assert source.count('JSON output is best-effort and not part of the') == 1
 
     root = build_parser()
-    report = _subparsers_action(root).choices['report']
+    report = _subparsers_action(root).choices['reports']
     inspect_parser = _subparsers_action(report).choices['inspect']
     format_action = next(
         action for action in inspect_parser._actions if action.dest == 'format'

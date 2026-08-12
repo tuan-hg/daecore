@@ -149,7 +149,7 @@ def test_watcher_resolve_uses_one_recursive_workspace_root(tmp_path, monkeypatch
             _src(path_glob="notes/**/*.md"),         # glob -> notes, recursive
             _src(path_glob="ghost/*.md"),            # glob base absent -> filtered out
         ),
-        live_reindex=SimpleNamespace(enabled=True),
+        live_reindex=SimpleNamespace(),
     )
 
     assert watcher._resolve_watch_specs(cfg) == [(tmp_path.resolve(), True)]
@@ -226,7 +226,7 @@ def test_native_event_enqueues_only_the_matched_route(
     assert enqueued == [(str(path), str(path.parent), refreshed)]
 
 
-def test_startup_mtime_sweep_covers_every_watched_workspace(
+def test_startup_change_sweep_covers_every_watched_workspace(
     tmp_path, monkeypatch,
 ):
     """The boot-race replay must span the same configs as the watcher."""
@@ -255,11 +255,118 @@ def test_startup_mtime_sweep_covers_every_watched_workspace(
             return [second, shared]
         raise AssertionError("the daemon config is not a workspace source config")
 
-    monkeypatch.setattr(indexer, "files_modified_since_indexed", _modified)
+    monkeypatch.setattr(indexer, "files_changed_since_indexed", _modified)
 
-    assert watcher._startup_modified_files(daemon_cfg) == [
+    assert watcher._startup_changed_paths(daemon_cfg) == [
         first.resolve(),
         second.resolve(),
         shared.resolve(),
     ]
     assert seen == [cfg_a, cfg_b]
+
+
+def test_startup_change_sweep_retries_inherited_policy_pause(
+    tmp_path, monkeypatch,
+):
+    """A legacy manual-refresh pause self-heals on the next daemon start."""
+    import daecore.server.watcher as watcher
+    from daecore.retrieval import indexer
+
+    root = tmp_path / "workspace"
+    cfg = SimpleNamespace(repo_root=root, workspace_id="ws-a")
+    daemon_cfg = SimpleNamespace(repo_root=tmp_path / "daemon")
+    monkeypatch.setattr(watcher, "_workspace_config_map", lambda: {"ws-a": cfg})
+    monkeypatch.setattr(indexer, "files_changed_since_indexed", lambda _cfg: [])
+    monkeypatch.setattr(
+        "daecore.server.watcher_state.read_corpus_pauses",
+        lambda: (
+            SimpleNamespace(scope="ws-a", reason="workspace_policy_changed"),
+        ),
+    )
+
+    assert watcher._startup_changed_paths(daemon_cfg) == [
+        (root / ".daecoreignore").resolve(),
+    ]
+
+
+def test_startup_change_sweep_retries_path_keyed_policy_pause(
+    tmp_path, monkeypatch,
+):
+    """Pre-workspace-id pauses use the registered root as their scope."""
+    import daecore.server.watcher as watcher
+    from daecore.retrieval import indexer
+
+    root = (tmp_path / "workspace").resolve()
+    cfg = SimpleNamespace(repo_root=root, workspace_id="ws-a")
+    daemon_cfg = SimpleNamespace(repo_root=tmp_path / "daemon")
+    monkeypatch.setattr(watcher, "_workspace_config_map", lambda: {"ws-a": cfg})
+    monkeypatch.setattr(indexer, "files_changed_since_indexed", lambda _cfg: [])
+    monkeypatch.setattr(
+        "daecore.server.watcher_state.read_corpus_pauses",
+        lambda: (
+            SimpleNamespace(
+                scope=str(root),
+                reason="workspace_policy_changed",
+            ),
+        ),
+    )
+
+    assert watcher._startup_changed_paths(daemon_cfg) == [
+        (root / ".daecoreignore").resolve(),
+    ]
+
+
+def test_corrupt_sync_policy_latches_a_visible_pause_before_dropping_event(
+    tmp_path, monkeypatch,
+):
+    import daecore.server.watcher as watcher
+    from daecore.daemon.sync_policy import sync_policy_path
+    from daecore.server.watcher_state import read_corpus_pause
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    sync_policy_path().write_text('{broken', encoding='utf-8')
+    monkeypatch.setattr(watcher, '_get_config', lambda: SimpleNamespace())
+    monkeypatch.setattr(
+        watcher,
+        '_matching_native_memory_source',
+        lambda *_args: pytest.fail('a corrupt policy must stop before routing'),
+    )
+
+    watcher._enqueue_event(str(tmp_path / 'docs' / 'guide.md'))
+
+    pause = read_corpus_pause(scope='*')
+    assert pause is not None
+    assert pause.reason == 'sync_policy_unreadable'
+
+
+def test_operator_off_policy_drops_event_before_any_route(tmp_path, monkeypatch):
+    import daecore.server.watcher as watcher
+    from daecore.daemon.sync_policy import write_sync_policy
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    write_sync_policy(automatic=False)
+    monkeypatch.setattr(watcher, '_get_config', lambda: SimpleNamespace())
+    monkeypatch.setattr(
+        watcher,
+        '_matching_native_memory_source',
+        lambda *_args: pytest.fail('an off policy must stop before routing'),
+    )
+
+    watcher._enqueue_event(str(tmp_path / 'docs' / 'guide.md'))
+
+
+def test_watcher_health_distinguishes_corrupt_policy_from_operator_off(
+    tmp_path, monkeypatch,
+):
+    import daecore.server.watcher as watcher
+    from daecore.daemon.sync_policy import sync_policy_path
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    sync_policy_path().write_text('{broken', encoding='utf-8')
+    monkeypatch.setattr(watcher, '_get_config', lambda: SimpleNamespace())
+
+    snapshot = watcher.watcher_health_snapshot()
+
+    assert snapshot['corpus']['enabled'] is None
+    assert snapshot['corpus']['state'] == 'policy_error'
+    assert 'unreadable' in snapshot['corpus']['policy_error']

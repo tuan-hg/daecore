@@ -5,9 +5,14 @@ from datetime import UTC, datetime, timedelta
 
 
 def test_live_reindex_missing_watchdog_is_actionable_warning(monkeypatch):
+    from daecore.daemon.sync_policy import SyncPolicy
     from daecore.doctor.checks import live_reindex
     monkeypatch.setattr(live_reindex, "_WATCHDOG_AVAILABLE", False)
-    config = type("Cfg", (), {"live_reindex": type("Live", (), {"enabled": True})()})()
+    monkeypatch.setattr(
+        'daecore.daemon.sync_policy.read_sync_policy',
+        lambda: SyncPolicy(automatic=True, source='test'),
+    )
+    config = type("Cfg", (), {"live_reindex": type("Live", (), {})()})()
 
     _finding_1 = live_reindex._check_live_reindex_watcher(config)
     name, status, message = _finding_1.name, _finding_1.status, _finding_1.message

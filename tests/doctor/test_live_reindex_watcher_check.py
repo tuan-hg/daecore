@@ -1,4 +1,4 @@
-"""`enabled = true` is a request, not proof the watcher is running.
+"""Automatic-sync policy is a request, not proof the watcher is running.
 
 This is the blind spot that let live reindex sit dead for 68 days while
 configuration reported it on. The second blind spot is subtler: a lifecycle
@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
 from daecore.daemon.runtime import RuntimeState
+from daecore.daemon.sync_policy import SyncPolicy
 from daecore.doctor.checks.live_reindex import (
-    _check_live_reindex_watcher,
+    _check_live_reindex_watcher as _check_live_reindex_watcher_impl,
+)
+from daecore.doctor.checks.live_reindex import (
     _serving_daemon_pid,
 )
 
@@ -22,7 +26,22 @@ DAEMON_PID = 4242
 
 
 def _config(enabled: bool):
-    return SimpleNamespace(live_reindex=SimpleNamespace(enabled=enabled))
+    return SimpleNamespace(
+        automatic_sync=enabled,
+        live_reindex=SimpleNamespace(),
+    )
+
+
+def _check_live_reindex_watcher(config):
+    policy = SyncPolicy(
+        automatic=config.automatic_sync,
+        source='test',
+    )
+    with patch(
+        'daecore.daemon.sync_policy.read_sync_policy',
+        return_value=policy,
+    ):
+        return _check_live_reindex_watcher_impl(config)
 
 
 @pytest.fixture
@@ -57,7 +76,7 @@ def test_enabled_but_never_started_warns(reindex_log):
     finding = _check_live_reindex_watcher(_config(True))
     assert finding.status == 'WARN'
     assert 'never reported starting' in finding.message
-    assert 'daecore refresh' in finding.message
+    assert 'daecore sync --auto' in finding.message
 
 
 def test_absent_log_with_enabled_config_warns(reindex_log):
@@ -69,7 +88,7 @@ def test_disabled_is_ok_not_a_warning(reindex_log):
     """Honestly off is a healthy state; only a false claim is a finding."""
     finding = _check_live_reindex_watcher(_config(False))
     assert finding.status == 'OK'
-    assert 'disabled' in finding.message
+    assert 'off by operator policy' in finding.message
 
 
 def test_lifecycle_disabled_reports_deliberate_pause_not_missing_daemon(
@@ -113,6 +132,30 @@ def test_durable_geometry_pause_is_reported_with_the_exact_owner_command(
     assert finding.status == 'WARN'
     assert 'passage geometry' in finding.message
     assert 'daecore refresh --all' in finding.message
+
+
+def test_legacy_policy_pause_uses_sync_not_manual_refresh(
+    reindex_log, monkeypatch, tmp_path,
+):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.server.watcher_state import latch_corpus_pause
+
+    latch_corpus_pause(
+        scope='ws-a',
+        reason='workspace_policy_changed',
+        detail='old runtime required a manual refresh',
+        required_action='daecore refresh',
+    )
+    _write(reindex_log, [
+        {'kind': 'watcher_started', 'pid': DAEMON_PID, 'watch_count': 2},
+    ])
+
+    finding = _check_live_reindex_watcher(_config(True))
+
+    assert finding.status == 'WARN'
+    assert 'retried automatically at daemon startup' in finding.message
+    assert 'daecore sync' in finding.message
+    assert 'daecore refresh' not in finding.message
 
 
 def test_started_by_the_serving_daemon_is_ok(reindex_log):

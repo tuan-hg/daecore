@@ -335,6 +335,9 @@ class StatusReportTests(_SentinelTestBase):
         report = lifecycle.status()
         self.assertTrue(report.user_disabled)
         self.assertTrue(any('user' in n.lower() for n in report.notes))
+        joined = ' '.join(report.notes)
+        self.assertIn('version/reports/doctor/sync', joined)
+        self.assertNotIn('version/report/doctor', joined)
 
     def test_status_without_project_root_leaves_project_fields_none(self) -> None:
         report = lifecycle.status()

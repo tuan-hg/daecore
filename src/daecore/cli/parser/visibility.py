@@ -20,17 +20,8 @@ _WHILE_DISABLED_FLAG = '--while-disabled'
 # a kill switch is only as strong as its least-covered entry point. `--help`
 # and the bare screens return before the gate; the MCP stdio path is a
 # separate console script and never reaches this parser at all. The allowlist
-# is LEAF-AWARE: `doctor` and `report` pass only in their read-only modes —
+# is LEAF-AWARE: `doctor` and `reports` pass only in their read-only modes —
 # their mutating leaves refuse via `_disabled_blocked_leaf` in dispatch.
-_DISABLED_ALLOWED_COMMANDS: frozenset[str] = frozenset({
-    'enable',
-    'disable',
-    'status',
-    'version',
-    'report',
-    'doctor',
-})
-
 # The daemon is a cross-workspace singleton, so one project's sentinel must
 # not decide whether it may run: project scope means "stay quiet in this
 # project", never "stop the daemon every other workspace shares". These verbs
@@ -55,6 +46,7 @@ class VisibilityClass(str, Enum):
 # (see `_is_visible`).
 _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Indexing & workspace intake
+    'sync': VisibilityClass.OPERATOR,
     'refresh': VisibilityClass.OPERATOR,
     'absorb': VisibilityClass.OPERATOR,
     'use': VisibilityClass.OPERATOR,
@@ -79,7 +71,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Noun groups
     'memory': VisibilityClass.OPERATOR,
     'store': VisibilityClass.OPERATOR,
-    'report': VisibilityClass.OPERATOR,
+    'reports': VisibilityClass.OPERATOR,
     'runtime': VisibilityClass.OPERATOR,
     # Recovery remains invocable by exact name from Doctor/refusal guidance,
     # but it is installation machinery rather than a command family users
@@ -107,7 +99,7 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'relocate': VisibilityClass.OPERATOR,
 }
 
-_REPORT_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+_REPORTS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'stats': VisibilityClass.OPERATOR,
     'ingestion': VisibilityClass.OPERATOR,
     'explain': VisibilityClass.OPERATOR,

@@ -89,7 +89,19 @@ allowed and don't need the env override.
 
 ## Refresh / indexing
 
-### When to use `daecore refresh` vs `--all`
+### When to use `daecore sync`, `refresh`, and `--cold`
+
+Ordinary source edits should not require a rebuild command. Automatic sync is
+on by default and watches every enabled registered corpus plus consented
+native-memory mirrors. It also replays edits and deletions that happened while
+the daemon was being replaced. Check it with `daecore sync --status`.
+
+Run bare `daecore sync` for an explicit complete catch-up. It reconciles every
+enabled registered corpus and consented native-memory mirror, uses the normal
+cache-aware build path, and never selects `--cold`. `daecore sync --auto`
+catches up first and enables automatic sync only after every source succeeds;
+`daecore sync --off` turns both automatic lanes off while leaving the daemon,
+MCP, and manual reads available.
 
 A bare `daecore refresh` re-indexes ONLY the current workspace (the repo
 resolved from your cwd); `daecore refresh --all` (alias `--global`) rebuilds
@@ -112,19 +124,18 @@ and newly generated vector counts. A determinate phase shows one bar without a
 spinner. Remaining-time ETA stays hidden until throughput is stable and is
 removed if the estimate becomes unreliable — it must not begin low and count up.
 
-The default-on live-reindex watcher applies observed source-file deltas while
-the daemon is running. It is a low-latency delivery optimization, not a long-build
-watchdog and not the publication authority. Bounded per-domain queues coalesce
-saves, retry temporary maintenance failures with backoff, and escalate repeated
-path failures to an authoritative workspace/native-source recovery rather than
-retrying the whole installation forever. `daecore doctor` reports current-daemon
-startup, backlog, and durable pause state.
-
-Editing `.daecoreignore` pauses only the affected workspace until a successful
-scoped `daecore refresh`; a passage-geometry change requires `daecore refresh
---all`. Doctor prints the exact command. Run an explicit refresh when the
-watcher is disabled, paused, or degraded. The previous generation remains
-readable during a rebuild and the daemon observes the atomic pointer flip.
+The watcher is a low-latency delivery path, not a long-build watchdog or the
+publication authority. Bounded per-domain queues coalesce saves, retry
+temporary maintenance failures with backoff, and escalate repeated failures
+to an authoritative workspace/native-source recovery. Editing
+`.daecoreignore` automatically rebuilds only that workspace through the normal
+cache-aware generation path. An invalid ignore file pauses only that workspace;
+fixing and saving it retries automatically. Pauses recorded by an older runtime
+are retried when the daemon next starts, with `daecore sync` as the explicit
+catch-up if one remains. A passage-geometry or package schema change still
+requires `daecore refresh --all`; Doctor prints the exact repair. The previous
+generation remains readable during every candidate build and the daemon
+observes the atomic pointer flip.
 
 ### Doctor reports stale classifier stamps
 
@@ -467,12 +478,12 @@ installation.
 In rough order of effectiveness for typical corpora:
 
 1. **Use `daecore search`** for quick spot-checks. Run `daecore doctor`
-   and `daecore report stats` to confirm the index is healthy and chunks are
+   and `daecore reports` to confirm the index is healthy and chunks are
    indexed from every source.
 2. **Try `mode = "tm2c2"` with `alpha = 0.7-0.8`.** If the corpus has
    well-titled chunks, dense-leaning fusion often outperforms RRF.
-3. **Audit the stored ingestion evidence and source layout.** Run `daecore doctor` to verify the current generation's ingestion report. Use `daecore report ingestion --workspace WORKSPACE_ID --path RELATIVE_PATH` for one file's stored admission and parser disposition. If the file was assigned the wrong shape, adjust its structure (for example, ensure dated-entry bullets follow `- TYPE (YYYY-MM-DD): body`) and refresh the index.
-4. **Run `daecore report stats`** and check the per-source chunk count. If one
+3. **Audit the stored ingestion evidence and source layout.** Run `daecore doctor` to verify the current generation's ingestion report. Use `daecore reports ingestion --workspace WORKSPACE_ID --path RELATIVE_PATH` for one file's stored admission and parser disposition. If the file was assigned the wrong shape, adjust its structure (for example, ensure dated-entry bullets follow `- TYPE (YYYY-MM-DD): body`) and refresh the index.
+4. **Run `daecore reports`** and check the per-source chunk count. If one
    source dominates 10:1 over others, queries get crowded out by the
    dominant source.
 

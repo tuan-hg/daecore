@@ -97,6 +97,7 @@ def test_prepared_transaction_rolls_back_without_running_executor(
 
     assert result.status is RecoveryStatus.ROLLED_BACK
     assert result.spawn_allowed is True
+    assert result.applied is True
     record = read_uninstall_transaction()
     assert record is not None
     assert record.phase == 'complete'
@@ -161,6 +162,7 @@ def test_committed_scoped_transaction_recovers_without_fencing_daemon(
 
     assert result.status is RecoveryStatus.RECOVERED
     assert result.spawn_allowed is True
+    assert result.applied is True
     assert observed == {'writer_excluded': True, 'daemon_available': True}
     record = read_uninstall_transaction()
     assert record is not None
@@ -169,6 +171,12 @@ def test_committed_scoped_transaction_recovers_without_fencing_daemon(
     writer_after_recovery = acquire_host_config_lease(operation='setup')
     assert writer_after_recovery.lease is not None
     writer_after_recovery.lease.release()
+
+    already_complete = recover_uninstall_transaction(
+        executor=lambda *_args: pytest.fail('terminal recovery must not rerun'),
+    )
+    assert already_complete.status is RecoveryStatus.RECOVERED
+    assert already_complete.applied is False
 
 
 def test_failed_committed_recovery_remains_durable_and_fences_full_startup(

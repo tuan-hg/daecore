@@ -1,5 +1,5 @@
-"""`report stats` — the merged capability report and its envelope shape.
-The retired `report info` payload now lives under `report stats --json`.
+"""`reports stats` — the merged capability report and its envelope shape.
+The retired `report info` payload now lives under `reports stats --json`.
 Index/exit parity and classifier identity have focused sibling suites."""
 
 from __future__ import annotations

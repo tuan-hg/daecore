@@ -187,16 +187,52 @@ class NativeSyncIsNotNestedInTheWatcher(unittest.TestCase):
     def test_native_observer_respects_live_reindex_disabled(self):
         from daecore.server import watcher
 
-        config = SimpleNamespace(
-            live_reindex=SimpleNamespace(enabled=False),
-        )
+        config = SimpleNamespace()
         with (
+            patch.object(watcher, '_automatic_sync_enabled', return_value=False),
             patch.object(watcher, '_resolve_native_watch_specs') as resolve,
             patch.object(watcher._state._lifecycle_stopping, 'is_set', return_value=False),
         ):
             watcher._start_native_memory_watcher(config)
 
         resolve.assert_not_called()
+
+    def test_sync_off_skips_native_startup_periodic_and_observer(self):
+        from daecore.server import watcher
+
+        config = SimpleNamespace()
+        with (
+            patch.object(watcher, '_get_config', return_value=config),
+            patch.object(watcher, '_automatic_sync_enabled', return_value=False),
+            patch.object(watcher, '_sync_native_memory_on_startup') as startup,
+            patch.object(watcher, '_start_periodic_native_memory_sync') as periodic,
+            patch.object(watcher, '_start_native_memory_watcher') as native_watcher,
+            patch.object(watcher._state._lifecycle_stopping, 'is_set', return_value=False),
+        ):
+            watcher._start_native_memory_sync()
+
+        startup.assert_not_called()
+        periodic.assert_not_called()
+        native_watcher.assert_not_called()
+
+
+def test_sync_off_skips_corpus_watcher(monkeypatch):
+    from daecore.server import watcher
+
+    monkeypatch.setattr(watcher._state, '_watcher_started', False)
+    monkeypatch.setattr(watcher, '_automatic_sync_enabled', lambda: False)
+    monkeypatch.setattr(
+        watcher,
+        '_get_config',
+        lambda: SimpleNamespace(live_reindex=SimpleNamespace()),
+    )
+    resolve = unittest.mock.Mock()
+    monkeypatch.setattr(watcher, '_resolve_watch_specs', resolve)
+    watcher._state._lifecycle_stopping.clear()
+
+    watcher._start_file_watcher()
+
+    resolve.assert_not_called()
 
 
 def test_observer_start_oserror_records_lifecycle_failure(
@@ -220,7 +256,7 @@ def test_observer_start_oserror_records_lifecycle_failure(
         watcher,
         '_get_config',
         lambda: SimpleNamespace(
-            live_reindex=SimpleNamespace(enabled=True),
+            live_reindex=SimpleNamespace(),
         ),
     )
     monkeypatch.setattr(
@@ -275,7 +311,6 @@ def test_partial_watch_scheduling_records_requested_coverage(
         '_get_config',
         lambda: SimpleNamespace(
             live_reindex=SimpleNamespace(
-                enabled=True,
                 quiet_window_ms=10,
                 max_wait_ms=20,
             ),

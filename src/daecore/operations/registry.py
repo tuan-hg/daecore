@@ -40,13 +40,13 @@ _CLI_PATHS = (
     "store prune", "store export", "store import archive", "store import list",
     "store import detach", "store backup", "store restore",
     "store forget", "store recover",
-    "store relocate", "report stats", "report ingestion", "report telemetry",
-    "report inspect", "report explain",
-    "report near-dup-shadow",
+    "store relocate", "reports stats", "reports ingestion", "reports telemetry",
+    "reports inspect", "reports explain",
+    "reports near-dup-shadow",
     "runtime rollback", "runtime versions", "runtime warm", "runtime hosts",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
     "verify anchor", "archon log", "archon breach", "archon acknowledge",
-    "refresh", "absorb",
+    "sync", "refresh", "absorb",
     "use", "setup", "install", "uninstall", "disable", "version", "update",
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
     "maintenance status", "maintenance recover", "_context-bind",
@@ -65,7 +65,8 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "maintenance recover": ("preview", "apply"),
     "uninstall": ("preview", "host", "system"),
     # Telemetry views read the query log; `--reset` truncates it.
-    "report telemetry": ("view", "reset"),
+    "reports telemetry": ("view", "reset"),
+    "sync": ("manual", "auto", "off", "status"),
 }
 
 
@@ -187,6 +188,20 @@ _RUNTIME_REPLACE: _CliSpec = {
     "recovery": RecoveryKind.RETRY_FROM_START,
     "resource": "heavy-io",
 }
+_UPDATE_REPLACE: _CliSpec = {
+    "claims": _claims(
+        (Authority.CONTROL_PLANE, Effect.MUTATE),
+        (Authority.CONFIGURATION, Effect.MUTATE),
+        (Authority.RUNTIME, Effect.REPLACE),
+        (Authority.HOST_INTEGRATION, Effect.MUTATE),
+        (Authority.CANONICAL_STORE, Effect.MUTATE),
+        (Authority.INDEX_GENERATION, Effect.REPLACE),
+        (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+        (Authority.KEY_MATERIAL, Effect.OBSERVE),
+    ),
+    "recovery": RecoveryKind.RETRY_FROM_START,
+    "resource": "heavy-io",
+}
 _INDEX_WRITE_HEAVY: _CliSpec = {
     "claims": _INDEX_WRITE_CLAIMS,
     "resource": "heavy-io",
@@ -253,6 +268,46 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "maintenance status": _SAFE_OBSERVE,
     "disable": _SAFE_CONTROL_MUTATE,
     "serve": _SAFE_CONTROL_MUTATE,
+    "sync": {
+        "manual": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
+                (Authority.INDEX_GENERATION, Effect.REPLACE),
+                (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+                (Authority.CONTROL_PLANE, Effect.MUTATE),
+                (Authority.RUNTIME, Effect.REPLACE),
+            ),
+            "resource": "model-heavy",
+        },
+        "auto": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.MUTATE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
+                (Authority.INDEX_GENERATION, Effect.REPLACE),
+                (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+                (Authority.CONTROL_PLANE, Effect.MUTATE),
+                (Authority.RUNTIME, Effect.REPLACE),
+            ),
+            "resource": "model-heavy",
+        },
+        "off": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.MUTATE),
+                (Authority.CONTROL_PLANE, Effect.MUTATE),
+                (Authority.RUNTIME, Effect.REPLACE),
+            ),
+            "safe": True,
+        },
+        "status": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CONTROL_PLANE, Effect.OBSERVE),
+            ),
+            "safe": True,
+            "idempotency": Idempotency.READ_ONLY,
+        },
+    },
     "_context-bind": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -272,11 +327,11 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # Read-only surfaces.
     "store export": _READ,
     "store import list": _READ,
-    "report stats": _READ,
-    "report ingestion": _READ,
-    "report inspect": _READ,
-    "report explain": _READ,
-    "report near-dup-shadow": _READ,
+    "reports stats": _READ,
+    "reports ingestion": _READ,
+    "reports inspect": _READ,
+    "reports explain": _READ,
+    "reports near-dup-shadow": _READ,
     "runtime versions": _READ,
     # Not read-only despite their reporting/runtime framing: backup writes
     # recovery artifacts, the telemetry reset truncates the durable local
@@ -289,7 +344,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
         ),
     },
-    "report telemetry": {
+    "reports telemetry": {
         "view": _READ,
         "reset": {"claims": _claims((Authority.CONTROL_PLANE, Effect.MUTATE))},
     },
@@ -391,7 +446,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         ),
     },
     # Runtime replacement.
-    "update": _RUNTIME_REPLACE,
+    "update": _UPDATE_REPLACE,
     "restart": _RUNTIME_REPLACE,
     "runtime rollback": _RUNTIME_REPLACE,
     # Uninstall splits by blast radius: a dry run is read-only, a scoped run
@@ -735,7 +790,7 @@ def cli_entrypoint_path(args: Any) -> str:
     cmd = str(getattr(args, "cmd", "") or "")
     if cmd in {
         "store",
-        "report",
+        "reports",
         "runtime",
         "maintenance",
         "verify",
@@ -757,7 +812,10 @@ def operation_type_for_cli(args: Any) -> str:
     base = _op("cli", path)
     if path == "store relocate":
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
-    if path == "report telemetry":
+    if path == "sync":
+        mode = str(getattr(args, "sync_mode", "manual") or "manual")
+        return f"{base}.{mode}"
+    if path == "reports telemetry":
         return f"{base}.reset" if bool(getattr(args, "reset", False)) else f"{base}.view"
     if path == "memory decay":
         return f"{base}.apply" if bool(getattr(args, "apply", False)) else f"{base}.preview"

@@ -67,6 +67,11 @@ def test_importing_stub_does_not_pull_in_daecore():
     assert "IMPORT_LIGHT_OK" in result.stdout
 
 
+def test_stub_publishes_a_launcher_protocol_version():
+    """The managed updater can verify the seed without importing Daecore."""
+    assert _daecore_entry.LAUNCHER_PROTOCOL_VERSION >= 1
+
+
 # === Pointer-parity against daecore.daemon.runtime._read_pointer ===========
 
 

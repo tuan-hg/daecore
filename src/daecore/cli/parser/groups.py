@@ -1,4 +1,4 @@
-"""Noun-group wiring: store, report, runtime, maintenance, verify, archon, memory.
+"""Noun-group wiring: store, reports, runtime, maintenance, verify, archon, memory.
 
 Each function attaches one group's subcommands to its subparsers handle in the
 group's canonical registration order (the order its help inventory renders in).
@@ -14,21 +14,30 @@ from daecore.cli.parser.visibility import _help_for, _unstable_json_help
 
 
 def _wire_group_parents(sub):
-    """Create the noun-group parent parsers (top-level order: store, report,
+    """Create the noun-group parent parsers (top-level order: store, reports,
     runtime, maintenance, verify, archon) and the maintenance leaves."""
     store_p = sub.add_parser(
         'store',
         help='Back up, restore, export/import, forget, and prune the memory store',
     )
     store_sub = store_p.add_subparsers(dest='store_cmd', required=True)
-    report_p = sub.add_parser(
-        'report',
+    reports_p = sub.add_parser(
+        'reports',
         # Names only what the default help lists; `telemetry` and
         # `near-dup-shadow` are DEV_ONLY, so advertising them here would point
         # at rows the operator cannot see.
         help='Read-only reports: index health, ingestion evidence, retrieval provenance',
     )
-    report_sub = report_p.add_subparsers(dest='report_cmd', required=True)
+    reports_sub = reports_p.add_subparsers(dest='reports_cmd')
+    reports_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit the default stats report as machine-readable JSON',
+    )
+    reports_p.set_defaults(
+        reports_cmd='stats',
+        reports_func=lazy('retrieval_commands.reports', 'cmd_stats'),
+    )
     runtime_p = sub.add_parser(
         'runtime',
         # `hosts` is DEV_ONLY, so the description names only the rows the
@@ -90,7 +99,7 @@ def _wire_group_parents(sub):
         ),
     )
     archon_sub = archon_p.add_subparsers(dest='archon_cmd', required=True)
-    return store_sub, report_sub, runtime_sub, maintenance_sub, verify_sub, archon_sub
+    return store_sub, reports_sub, runtime_sub, maintenance_sub, verify_sub, archon_sub
 
 
 def _wire_store(store_sub):
@@ -297,10 +306,10 @@ def _wire_store(store_sub):
     )
 
 
-def _wire_report(report_sub):
-    """Report group, internal order: stats, ingestion, telemetry,
+def _wire_reports(reports_sub):
+    """Reports group, internal order: stats, ingestion, telemetry,
     near-dup-shadow, inspect, explain."""
-    stats_p = report_sub.add_parser(
+    stats_p = reports_sub.add_parser(
         'stats',
         help='Index health, active retrieval behavior, and strategy advice',
     )
@@ -317,9 +326,9 @@ def _wire_report(report_sub):
              'with a complete payload',
     )
     stats_p.set_defaults(
-        report_func=lazy('retrieval_commands.reports', 'cmd_stats'),
+        reports_func=lazy('retrieval_commands.reports', 'cmd_stats'),
     )
-    ingestion_p = report_sub.add_parser(
+    ingestion_p = reports_sub.add_parser(
         'ingestion',
         help='Verify and inspect stored discovery, admission, and parser evidence',
     )
@@ -327,20 +336,26 @@ def _wire_report(report_sub):
         '--workspace',
         help='Restrict the report to one workspace id',
     )
-    ingestion_p.add_argument(
+    ingestion_detail = ingestion_p.add_mutually_exclusive_group()
+    ingestion_detail.add_argument(
         '--path',
         help='Show evidence for one exact repository-relative path',
+    )
+    ingestion_detail.add_argument(
+        '--all',
+        action='store_true',
+        help='Show all stored file evidence; the default is a bounded attention list',
     )
     ingestion_p.add_argument(
         '--json',
         action='store_true',
-        help='Emit a versioned machine-readable ingestion report',
+        help='Emit a machine-readable ingestion report',
     )
     ingestion_p.set_defaults(
-        report_func=lazy('retrieval_commands.reports', 'cmd_ingestion_report'),
+        reports_func=lazy('retrieval_commands.reports', 'cmd_ingestion_report'),
     )
     # --- Telemetry (DEV_ONLY tuning instrumentation) --------------------------
-    telemetry_p = report_sub.add_parser(
+    telemetry_p = reports_sub.add_parser(
         'telemetry',
         help='Query-log tuning views: coordinate ranking, recall routing, reset',
     )
@@ -364,10 +379,10 @@ def _wire_report(report_sub):
     )
     telemetry_p.add_argument('--tool', help='--oci only: filter to one recall tool')
     telemetry_p.set_defaults(
-        report_func=lazy('retrieval_commands.reports', 'cmd_telemetry_report'),
+        reports_func=lazy('retrieval_commands.reports', 'cmd_telemetry_report'),
     )
     # The lazy binding keeps report-only code out of unrelated CLI startup.
-    near_dup_shadow_p = report_sub.add_parser(
+    near_dup_shadow_p = reports_sub.add_parser(
         'near-dup-shadow',
         help='What the write-time near-duplicate gate suppressed, and how near the misses were',
     )
@@ -383,10 +398,10 @@ def _wire_report(report_sub):
         ),
     )
     near_dup_shadow_p.set_defaults(
-        report_func=lazy('near_dup_shadow_commands', 'cmd_report_near_dup_shadow'),
+        reports_func=lazy('near_dup_shadow_commands', 'cmd_report_near_dup_shadow'),
     )
     # --- Memory inspection & lifecycle ---------------------------------------
-    inspect_p = report_sub.add_parser(
+    inspect_p = reports_sub.add_parser(
         'inspect',
         help='Inspect operator-visible Daecore state',
     )
@@ -402,7 +417,7 @@ def _wire_report(report_sub):
     inspect_p.add_argument(
         'memory_id',
         nargs='?',
-        help='Memory id when using `daecore report inspect record <memory_id>`',
+        help='Memory id when using `daecore reports inspect record <memory_id>`',
     )
     inspect_p.add_argument(
         '--format',
@@ -419,9 +434,9 @@ def _wire_report(report_sub):
         '--limit', dest='salience_limit', type=int, default=None,
         help='inspect salience: cap recent fire/nudge/skip decisions shown',
     )
-    inspect_p.set_defaults(report_func=lazy('inspect_commands', 'cmd_inspect'))
+    inspect_p.set_defaults(reports_func=lazy('inspect_commands', 'cmd_inspect'))
     # --- Memory & retrieval verbs ---------------------------------------------
-    explain_p = report_sub.add_parser(
+    explain_p = reports_sub.add_parser(
         'explain',
         help='Show retrieval provenance and evidence contract for a query',
     )
@@ -435,7 +450,7 @@ def _wire_report(report_sub):
         help=_unstable_json_help(),
     )
     explain_p.set_defaults(
-        report_func=lazy('retrieval_commands.reports', 'cmd_explain'),
+        reports_func=lazy('retrieval_commands.reports', 'cmd_explain'),
     )
 
 

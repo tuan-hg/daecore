@@ -108,9 +108,12 @@ def _populate_memory_stats(store, stats: dict) -> dict:
     stats['attention'] = _counter_field(records, 'attention')
     stats['tiers'] = _counter_field(records, 'tier')
     # Recall-eligible attentions; dormant records are retained but not served.
-    stats['active_records'] = (
-        stats['attention'].get('candidate', 0)
-        + stats['attention'].get('established', 0)
+    stats['active_records'] = sum(
+        1
+        for record in records
+        if record.is_current
+        and str(getattr(record.attention, 'value', record.attention))
+        in {'candidate', 'established'}
     )
     return stats
 

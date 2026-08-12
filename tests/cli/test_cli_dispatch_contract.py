@@ -88,7 +88,7 @@ class CliDispatchContractTests(unittest.TestCase):
         # contract is exercised there.
         from daecore.cli.parser import build_parser
 
-        for group in ('store', 'report', 'runtime', 'memory', 'verify', 'archon'):
+        for group in ('store', 'reports', 'runtime', 'memory', 'verify', 'archon'):
             with self.assertRaises(SystemExit):
                 build_parser().parse_args([group, '__nonexistent__'])
 

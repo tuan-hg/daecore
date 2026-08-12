@@ -87,7 +87,7 @@ def test_status_json_daemon_running_envelope_and_exit_zero():
         code, obj = _run_json(dc.cmd_status, _status_args())
 
     assert code == exit_codes.OK
-    assert obj['schema_version'] == 2
+    assert obj['schema_version'] == 3
     assert obj['ok'] is True
     assert obj['daemon'] == {
         'alive': True, 'host': '127.0.0.1', 'port': 7424,
@@ -120,6 +120,11 @@ def test_status_json_daemon_running_envelope_and_exit_zero():
     }
     assert obj['daecore_home'] == str(Path('/home/.daecore'))
     assert obj['memory_store_present'] is True
+    assert obj['sync'] == {
+        'automatic': True,
+        'source': 'default',
+        'error': None,
+    }
     assert obj['notes'] == []
 
 
@@ -159,6 +164,7 @@ def test_status_surfaces_live_update_coverage_queue_and_pause():
     assert code == text_code == exit_codes.OK
     assert obj['live_updates'] == live_updates
     assert 'live updates' in output
+    assert 'automatic sync' in output
     assert '1 workspace(s) paused' in output
     assert 'daecore refresh --all' in output
 
@@ -266,7 +272,7 @@ def test_status_json_gatherer_failure_emits_error_envelope_and_exit_one():
         code, obj = _run_json(dc.cmd_status, _status_args())
 
     assert code == exit_codes.FAILED
-    assert obj['schema_version'] == 2
+    assert obj['schema_version'] == 3
     assert obj['ok'] is False
     assert 'sentinel unreadable' in obj['error']
     assert 'daemon' not in obj  # a failed probe has no partial report

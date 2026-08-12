@@ -1,4 +1,4 @@
-"""`daecore report near-dup-shadow` — read the near-duplicate shadow sink.
+"""`daecore reports near-dup-shadow` — read the near-duplicate shadow sink.
 
 The write-time near-duplicate gate suppresses an insert and reinforces a stored
 sibling whenever an injected probe reports a cosine at or above the configured

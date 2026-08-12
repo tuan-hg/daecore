@@ -1,4 +1,4 @@
-"""`report stats` — the classifier's model identity.
+"""`reports stats` — the classifier's model identity.
 
 Split from `test_stats_capability.py`. The classifier is the third model in
 the stack and reported only a yes/no while the embedder and reranker named

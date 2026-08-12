@@ -15,10 +15,10 @@ Two scopes:
 
 The CLI enforces the same state at its dispatch boundary: while either
 sentinel is set, every verb refuses except `enable`, `disable`, `status`,
-`version`, `report`, `doctor`, and the help/no-command screens, and the
+`version`, `reports`, `doctor`, `sync`, and the help/no-command screens, and the
 operator can override any single invocation with `--while-disabled`. The
 allowlist is leaf-aware: the mutating modes of the inspection verbs
-(`doctor --fix`, `report telemetry --reset`) refuse like any blocked verb,
+(`doctor --fix`, `reports telemetry --reset`) refuse like any blocked verb,
 because a kill switch that lets repairs and telemetry erasure through its own
 inspection surface is not a kill switch. Without that gate the switch would
 only be as strong as the set of entry points that happen to consult it, and
@@ -59,6 +59,14 @@ SentinelState = Literal['enabled', 'disabled', 'indeterminate']
 
 
 _SENTINEL_FILENAME = 'disabled'
+_DISABLED_ALLOWED_COMMAND_ORDER = (
+    'enable', 'disable', 'status', 'version', 'reports', 'doctor', 'sync',
+)
+_DISABLED_ALLOWED_COMMANDS = frozenset(_DISABLED_ALLOWED_COMMAND_ORDER)
+
+
+def _disabled_allowed_commands_text() -> str:
+    return '/'.join(_DISABLED_ALLOWED_COMMAND_ORDER)
 
 
 def user_daecore_home() -> Path:
@@ -398,10 +406,11 @@ def status(
     elif user_off:
         notes.append(
             'Daecore is disabled installation-wide. Hooks + MCP server stay '
-            'quiet in every workspace, and CLI verbs other than enable/'
-            'disable/status/version/report/doctor refuse unless run with '
+            'quiet in every workspace, and CLI verbs other than '
+            f'{_disabled_allowed_commands_text()} refuse unless run with '
             '--while-disabled (mutating modes like `doctor --fix` and '
-            '`report telemetry --reset` refuse too). Run `daecore enable` '
+            '`reports telemetry --reset`, plus sync catch-up modes, refuse '
+            'too). Run `daecore enable` '
             'to restore.'
         )
     elif project_off:

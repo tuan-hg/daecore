@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore import storage
 from daecore.admission.cascade import AdmissionReport, FileVerdict
 from daecore.auto_init.walker import CandidateFingerprint, DiscoveryInventory
 from daecore.config.schema import Config, FusionConfig, SourceConfig
@@ -66,6 +67,53 @@ def test_declared_parse_produces_matching_admission_and_parser_entries(tmp_path)
     assert entries[0].input_content_sha256 == outcome.input_content_hash
     assert entries[1].parser_disposition == "parsed"
     assert entries[1].chunk_count == len(outcome.chunks)
+
+
+def test_parser_evidence_names_post_filter_zero_chunks(tmp_path):
+    path = tmp_path / "docs" / "guide.md"
+    path.parent.mkdir()
+    path.write_text(
+        "# Guide\n\nUseful operational guidance that the parser emits.\n",
+        encoding="utf-8",
+    )
+    config = _config(tmp_path)
+    source = config.sources[0]
+    outcome = parse_auto_outcome(path, source.name, {}, tmp_path)
+    assert outcome.chunks
+
+    entries = indexer._ingestion_entries_for_parse(
+        config,
+        source,
+        path,
+        outcome,
+        [],
+    )
+
+    parser = entries[-1]
+    assert parser.chunk_count == 0
+    assert parser.parser_disposition == "empty"
+    assert parser.reason == "all_chunks_removed_by_security_filter"
+
+    conn = storage.open_db(config.index_path)
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        storage.begin_ingestion_report(
+            conn,
+            workspace_id=config.workspace_id,
+            admission_snapshot_sha256=None,
+            ignore_sha256=None,
+            source_manifest_sha256="a" * 64,
+            enumeration_complete=True,
+            enumeration_error=None,
+            directories_seen=0,
+            files_seen=1,
+            prototype_fingerprint=None,
+            embedder_fingerprint=config.embedder_model,
+        )
+        storage.upsert_ingestion_entries(conn, entries)
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def test_discovered_parse_reuses_hash_bound_admission_decision(tmp_path):

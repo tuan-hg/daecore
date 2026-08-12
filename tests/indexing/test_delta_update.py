@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -166,6 +167,61 @@ class DeltaUpdateTests(unittest.TestCase):
         self.assertEqual(r["action"], "deleted")
         self.assertEqual(r["deleted"], 2)
         self.assertEqual(_chunk_count(self.cfg.index_path), 0)
+
+    def test_startup_change_sweep_includes_a_file_deleted_while_offline(self) -> None:
+        """A daemon replacement cannot strand rows deleted during downtime."""
+        self.f.unlink()
+
+        changed = indexer.files_changed_since_indexed(self.cfg)
+
+        self.assertIn(self.f.resolve(), changed)
+
+    def test_startup_change_sweep_replays_both_sides_of_an_offline_rename(self) -> None:
+        """A rename preserves mtime, so inventory identity must find the new path."""
+        moved = self.repo / "docs" / "renamed.md"
+        original_mtime = self.f.stat().st_mtime_ns
+        self.f.rename(moved)
+        self.assertEqual(moved.stat().st_mtime_ns, original_mtime)
+
+        changed = indexer.files_changed_since_indexed(self.cfg)
+
+        self.assertIn(self.f.resolve(), changed)
+        self.assertIn(moved.resolve(), changed)
+
+    def test_startup_change_sweep_does_not_rebase_another_workspace(self) -> None:
+        """Another workspace's missing path belongs under its own root."""
+        conn = storage.open_db(self.cfg.index_path)
+        try:
+            conn.execute(
+                "UPDATE chunks SET workspace_id = 'ws-b', "
+                "source_path = 'foreign/missing.md' "
+                "WHERE rowid = (SELECT MIN(rowid) FROM chunks)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        changed = indexer.files_changed_since_indexed(self.cfg)
+
+        self.assertNotIn((self.repo / "foreign" / "missing.md").resolve(), changed)
+
+    def test_startup_change_sweep_with_unknown_scope_returns_no_index_inventory(self) -> None:
+        conn = storage.open_db(self.cfg.index_path)
+        try:
+            conn.execute(
+                "UPDATE chunks SET workspace_id = 'ws-b', "
+                "source_path = 'foreign/missing.md' "
+                "WHERE rowid = (SELECT MIN(rowid) FROM chunks)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        changed = indexer.files_changed_since_indexed(
+            replace(self.cfg, workspace_id=None),
+        )
+
+        self.assertNotIn((self.repo / "foreign" / "missing.md").resolve(), changed)
 
     def test_create_new_file_inserts_chunks(self) -> None:
         """A second file under the same source glob picks up its own chunks."""

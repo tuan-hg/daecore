@@ -882,7 +882,7 @@ def brief(
     # but either one degrades the channel. The durable query log must not
     # claim a healthy hybrid corpus channel through an outage the response
     # body itself discloses — the log is what degradation-rate metrics and
-    # `daecore report telemetry` read.
+    # `daecore reports telemetry` read.
     corpus_status_reason = (
         'corpus_workspace_unresolved'
         if corpus_selection.state == 'unresolved'

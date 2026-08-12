@@ -13,6 +13,7 @@ others changed.
 | `ENCRYPTED_SCHEMA_VERSION` | `daecore.storage.encrypted_schema` | Canonical `store.enc` tables |
 | `MEMORY_SCHEMA_VERSION` | `daecore.schema_versions` (re-exported by `daecore.memory.schema`) | Memory record and event payloads inside `store.enc` |
 | `ENCRYPTED_META_SCHEMA_VERSION` | `daecore.storage.encrypted_meta_schema` | Installation-global `meta.enc` tables |
+| `SYNC_POLICY_SCHEMA_VERSION` | `daecore.daemon.sync_policy` | Installation-global `~/.daecore/sync-policy.json` automatic-sync choice |
 
 Protocol envelopes, backups, portable archives, and evaluation artifacts own
 their own versions near their serializers. They are not aliases for the live

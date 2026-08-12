@@ -902,6 +902,35 @@ class RefreshScopeLabelTests(unittest.TestCase):
                 )
             self.assertIsNone(auto.call_args.kwargs.get('scope_label'))
 
+    def test_retired_key_in_explicit_workspace_config_is_not_autodetected(self):
+        from daecore.config import ConfigError
+        from daecore.workspace.registry import WorkspaceEntry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'daecore.toml').write_text(
+                'schema_version = 1\n'
+                '[[sources]]\n'
+                'name = "docs"\n'
+                'path = "docs"\n'
+                '[live_reindex]\n'
+                'enabled = true\n',
+                encoding='utf-8',
+            )
+            entry = WorkspaceEntry(
+                workspace_id='ws-retired-sync-key',
+                display_name='retired-sync-key',
+                root_path=str(root),
+                sources_origin='toml',
+            )
+
+            with mock.patch.object(
+                indexer,
+                '_autodetect_workspace_config',
+                side_effect=AssertionError('explicit config must not fall back'),
+            ), self.assertRaisesRegex(ConfigError, 'delete live_reindex.enabled'):
+                indexer._resolve_workspace_config(entry, embedder_model='m')
+
 
 class DiscoveryInventoryPublicationTests(unittest.TestCase):
     """A build may publish only the candidate snapshot admission evaluated."""

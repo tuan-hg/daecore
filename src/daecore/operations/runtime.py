@@ -58,13 +58,25 @@ def _activate_scope(context: OperationContext) -> Iterator[OperationContext]:
         with activate_operation_context(context):
             yield context
     except BaseException as exc:
-        emit_operation_event(
-            "operation.failed",
-            context,
-            level="error",
-            duration_ms=round((time.monotonic() - context.started_monotonic) * 1000, 1),
-            error_type=type(exc).__name__,
+        duration_ms = round(
+            (time.monotonic() - context.started_monotonic) * 1000,
+            1,
         )
+        if isinstance(exc, SystemExit) and exc.code in {None, 0}:
+            emit_operation_event(
+                "operation.completed",
+                context,
+                duration_ms=duration_ms,
+                outcome="help",
+            )
+        else:
+            emit_operation_event(
+                "operation.failed",
+                context,
+                level="error",
+                duration_ms=duration_ms,
+                error_type=type(exc).__name__,
+            )
         raise
     else:
         emit_operation_event(

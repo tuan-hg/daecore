@@ -22,6 +22,9 @@ def _seed_venv(tmp_path: Path, version: str) -> Path:
     venv = tmp_path / 'seed'
     site = venv / 'Lib' / 'site-packages'
     (site / f'daecore-{version}.dist-info').mkdir(parents=True)
+    (site / '_daecore_entry.py').write_text(
+        'LAUNCHER_PROTOCOL_VERSION = 2\n', encoding='utf-8',
+    )
     return venv
 
 
@@ -51,6 +54,24 @@ def test_older_seed_is_ok_steady_state(monkeypatch, tmp_path):
     with patch.object(update, '_current_package_version', return_value='1.0.0'):
         finding = checks._check_seed_drift()
     assert finding.status == 'OK'
+    assert 'not a second Daecore runtime' in finding.message
+
+
+def test_outdated_launcher_protocol_is_warn_even_when_seed_version_matches(
+    monkeypatch, tmp_path,
+):
+    venv = _seed_venv(tmp_path, '1.0.0')
+    (venv / 'Lib' / 'site-packages' / '_daecore_entry.py').write_text(
+        'LAUNCHER_PROTOCOL_VERSION = 1\n', encoding='utf-8',
+    )
+    monkeypatch.setenv(update.SEED_ENV_VAR, str(venv))
+
+    with patch.object(update, '_current_package_version', return_value='1.0.0'):
+        finding = checks._check_seed_drift()
+
+    assert finding.status == 'WARN'
+    assert 'protocol 1' in finding.message
+    assert 'daecore update' in finding.message
 
 
 def test_matching_seed_is_ok(monkeypatch, tmp_path):

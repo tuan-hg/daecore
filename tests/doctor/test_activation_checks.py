@@ -317,7 +317,7 @@ class TestReconcilerReadback:
         # A snapshot written by a previous build can carry a reconciler this
         # build no longer registers (e.g. the retired feedback-consumption
         # stub). Its NOT_OBSERVING must not become an exit-1 ACTIVATION
-        # naming a component `report inspect reconcilers` cannot explain —
+        # naming a component `reports inspect reconcilers` cannot explain —
         # the next daemon iteration rewrites the snapshot without it.
         self._write_snapshot(tmp_path, {
             'EventSchemaReconciler': {'state': 'IN_SYNC'},

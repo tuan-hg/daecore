@@ -36,16 +36,15 @@ def _live_leaves() -> dict[str, tuple[argparse.ArgumentParser, object]]:
         defaults = dict(inherited_defaults or {})
         defaults.update(getattr(parser, '_defaults', {}))
         actions = _subparser_actions(parser)
+        handler = next(
+            (value for key, value in defaults.items() if key.endswith('_func')),
+            None,
+        )
         if not actions:
-            handler = next(
-                (
-                    value
-                    for key, value in defaults.items()
-                    if key.endswith('_func')
-                ),
-                top_level_handlers.get(path[0]),
-            )
+            handler = handler or top_level_handlers.get(path[0])
+        if handler is not None:
             leaves[' '.join(path)] = (parser, handler)
+        if not actions:
             return
         for action in actions:
             for name, child in action.choices.items():

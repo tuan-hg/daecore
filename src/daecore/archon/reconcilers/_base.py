@@ -17,7 +17,7 @@ State enum + emission discipline:
     was observed or repair was attempted, and it must never be reported as
     ``IN_SYNC``.
   - Only ``BREACH_SIGNAL`` and ``REPAIR_BLOCKED_EXTERNAL`` surface in doctor by
-    default; operational states route to ``daecore report inspect
+    default; operational states route to ``daecore reports inspect
     reconcilers``. ``NOT_OBSERVING`` surfaces in doctor through a separate
     applicability predicate (applicable or unknown → loud; positive typed
     inapplicability → skipped), not through the doctor-visible-state set.

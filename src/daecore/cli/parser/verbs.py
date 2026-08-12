@@ -9,7 +9,39 @@ from daecore.cli.parser.visibility import (
 
 
 def _wire_workspace_verbs(sub):
-    """Indexing & workspace intake: refresh, absorb, use."""
+    """Indexing & workspace intake: sync, refresh, absorb, use."""
+    sync_p = sub.add_parser(
+        'sync',
+        help='Synchronize registered sources and control automatic updates',
+        description=(
+            'Without a flag, reconcile every enabled registered workspace and '
+            'every consented native-memory mirror. Automatic mode watches both '
+            'families; turning it off leaves the daemon and MCP service running.'
+        ),
+    )
+    sync_mode = sync_p.add_mutually_exclusive_group()
+    sync_mode.add_argument(
+        '--auto',
+        dest='sync_mode',
+        action='store_const',
+        const='auto',
+        help='Catch up every source, then enable automatic synchronization',
+    )
+    sync_mode.add_argument(
+        '--off',
+        dest='sync_mode',
+        action='store_const',
+        const='off',
+        help='Turn off automatic source synchronization; keep the daemon running',
+    )
+    sync_mode.add_argument(
+        '--status',
+        dest='sync_mode',
+        action='store_const',
+        const='status',
+        help='Show persisted policy and live corpus/native watcher state',
+    )
+    sync_p.set_defaults(sync_mode='manual')
     refresh_p = sub.add_parser(
         'refresh',
         help='Re-index source files',
@@ -178,10 +210,10 @@ def _wire_versioning_verbs(sub):
         description=(
             'Check live for the newest stable release, or use an explicit local '
             'source tree. Install or repair the runtime side-by-side, refresh '
-            'host templates, and restart the daemon. Pending data '
-            'migration (schema/embedder/classifier fingerprint drift) is '
-            'detected with its owning command. Update never rebuilds the index '
-            'or restamps memory itself and exits 3 while either is owed.'
+            'host templates, complete any required index rebuild or memory '
+            'restamp, verify that the work converged, and restart the daemon. '
+            'Update uses the normal cache-aware rebuild path and never chooses '
+            'the clean-room --cold path on its own.'
         ),
     )
     update_p.add_argument(
@@ -207,12 +239,6 @@ def _wire_versioning_verbs(sub):
         help='Skip warming the new runtime\'s models. Default warms them so '
              'the first post-update workload does not ambush a cold model; '
              'models otherwise warm on first use.',
-    )
-    update_p.add_argument(
-        '--verbose', action='store_true',
-        help='Settle each install phase to its own line with sub-step detail. '
-             'The default flows the phases through one live line and closes '
-             'with the receipt.',
     )
     sub.add_parser(
         'restart',

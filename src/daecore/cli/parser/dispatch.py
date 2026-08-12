@@ -14,10 +14,10 @@ from collections.abc import Callable
 from daecore.cli import exit_codes
 from daecore.cli.parser.handlers import LazyHandler as lazy
 from daecore.cli.parser.visibility import (
-    _DISABLED_ALLOWED_COMMANDS,
     _USER_SCOPE_ONLY_COMMANDS,
     _WHILE_DISABLED_FLAG,
 )
+from daecore.sentinel.lifecycle import _DISABLED_ALLOWED_COMMANDS
 
 
 # Noun-group dispatch: each leaf stamps one deferred handler during parser
@@ -26,8 +26,8 @@ def _cmd_store(args) -> int:
     return args.store_func(args)
 
 
-def _cmd_report(args) -> int:
-    return args.report_func(args)
+def _cmd_reports(args) -> int:
+    return args.reports_func(args)
 
 
 def _cmd_maintenance(args) -> int:
@@ -54,6 +54,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
     """Map every top-level command without importing command owners."""
     return {
         # Indexing & workspace intake
+        'sync': lazy('sync_commands', 'cmd_sync'),
         'refresh': lazy('retrieval_commands.refresh', 'cmd_refresh'),
         'absorb': lazy('absorb_commands', 'cmd_absorb'),
         'use': lazy('use_commands', 'cmd_use'),
@@ -78,7 +79,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         # Noun groups
         'memory': _cmd_memory,
         'store': _cmd_store,
-        'report': _cmd_report,
+        'reports': _cmd_reports,
         'runtime': _cmd_runtime,
         'maintenance': _cmd_maintenance,
         # Host-internal, never advertised.
@@ -131,9 +132,9 @@ def _maybe_release_notice(args) -> None:
 def _disabled_blocked_leaf(args) -> str | None:
     """The mutating leaf under an otherwise-allowlisted verb, or None.
 
-    `doctor` and `report` stay reachable while disabled so the fenced state
+    `doctor` and `reports` stay reachable while disabled so the fenced state
     can be inspected, but their mutating modes act on the workspace exactly
-    like a blocked verb: `doctor --fix` executes remediations and `report
+    like a blocked verb: `doctor --fix` executes remediations and `reports
     telemetry --reset` erases query telemetry — precisely the evidence an
     operator may be preserving during incident containment. Those leaves
     refuse unless the operator overrides. `doctor --fix --dry-run` stays
@@ -144,13 +145,16 @@ def _disabled_blocked_leaf(args) -> str | None:
         if bool(getattr(args, 'fix', False)) and not bool(getattr(args, 'dry_run', False)):
             return 'doctor --fix'
         return None
-    if command == 'report':
+    if command == 'reports':
         if (
-            getattr(args, 'report_cmd', None) == 'telemetry'
+            getattr(args, 'reports_cmd', None) == 'telemetry'
             and bool(getattr(args, 'reset', False))
         ):
-            return 'report telemetry --reset'
+            return 'reports telemetry --reset'
         return None
+    if command == 'sync':
+        mode = getattr(args, 'sync_mode', 'manual')
+        return None if mode in {'status', 'off'} else 'sync'
     return None
 
 
@@ -362,7 +366,10 @@ def _dispatch() -> int:
         and bool(getattr(args, 'cold', False))
         and not bool(getattr(args, 'rebuild_global', False))
     ):
-        parser.error('--cold requires --all')
+        parser.error(
+            '--cold requires --all; use `daecore refresh --all --cold` for a '
+            'clean-room rebuild'
+        )
     # The parsed attribute is the second override source: argparse resolves
     # unambiguous prefix abbreviations (`--while-dis`), which the exact-token
     # strip above cannot see. Without this, the operator who typed the
@@ -446,6 +453,8 @@ def _designed_bare_screens(parser, argv) -> int | None:
             help_screens.render_bare_usage()
         return exit_codes.USAGE
     if len(argv) == 1:
+        if argv[0] == 'reports':
+            return None
         sub = help_screens._subparsers_action(parser)  # noqa: SLF001
         candidate = sub.choices.get(argv[0]) if sub is not None else None
         if candidate is not None and isinstance(getattr(candidate, '_dc_role', None), tuple):

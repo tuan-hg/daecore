@@ -190,7 +190,7 @@ def _check_ingestion_report(config) -> DoctorFinding:
                 'ingestion-report',
                 'WARN',
                 f"{payload['zero_chunk_files']} zero-chunk parser outcome(s); "
-                'run `daecore report ingestion` for file evidence',
+                'run `daecore reports ingestion` for file evidence',
                 payload=payload,
             )
         workspace_label = 'workspace' if len(verified) == 1 else 'workspaces'

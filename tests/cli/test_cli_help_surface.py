@@ -169,6 +169,34 @@ def test_absorb_and_report_stats_config_contract() -> None:
     prefixed = _run_cli('--config', 'alternate.toml', 'absorb')
     assert prefixed.returncode != 0
     assert 'absorb does not accept --config' in prefixed.stderr
-    report = _run_cli('report', 'stats', '--help')
+    report = _run_cli('reports', 'stats', '--help')
     assert report.returncode == 0
     assert '--config' in report.stdout and 'daecore.toml' in report.stdout
+
+
+def test_bare_reports_accepts_the_stats_json_mode() -> None:
+    from daecore.cli.parser import build_parser
+
+    args = build_parser().parse_args(['reports', '--json'])
+
+    assert args.reports_cmd == 'stats'
+    assert args.json is True
+
+
+def test_while_disabled_help_names_the_live_recovery_commands() -> None:
+    from daecore.cli.parser import build_parser
+
+    rendered = build_parser().format_help()
+
+    assert 'version/reports/doctor/sync' in rendered
+    assert 'version/report/doctor' not in rendered
+
+
+def test_update_help_describes_automatic_normal_data_convergence() -> None:
+    result = _run_cli('update', '--help')
+
+    assert result.returncode == 0
+    assert 'complete any required index rebuild or memory restamp' in result.stdout
+    assert 'never chooses the clean-room --cold path' in result.stdout
+    assert 'exits 3' not in result.stdout
+    assert '--verbose' not in result.stdout

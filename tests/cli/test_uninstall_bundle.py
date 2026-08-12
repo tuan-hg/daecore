@@ -441,6 +441,7 @@ def test_recovery_receipt_survives_uninstall_lifecycle(
         True,
         'interrupted uninstall staging was rolled back',
         transaction_id='tx-uninstall-recovery',
+        applied=True,
     )
     monkeypatch.setattr(
         'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',

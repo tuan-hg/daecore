@@ -16,7 +16,7 @@ def cmd_memory_map(args):
     --type/--tier/--attention/--workspace/--flagged/--all switches to a
     filtered record listing. The one memory-inspection verb: the budget and
     graph sections absorbed the retired `memory budget` / `memory graph`
-    leaves. Index health stays with `report stats`.
+    leaves. Index health stays with `reports stats`.
     """
     import daecore.cli.memory_commands as _pkg
     from daecore.memory import memory_budget_report, memory_graph_report

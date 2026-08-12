@@ -49,7 +49,7 @@ ALLOWED: dict[str, set[str]] = {
     # journal-bound rollback-snapshot integrity primitives
     # (operations.rollback_snapshot) back the restore recovery adapter.
     "backup": {"memory", "operations"},
-    # Operator plane: the CLI may wire to any subsystem it fronts.
+    # Operator plane: CLI may wire to any subsystem it fronts, including its sentinel.
     "cli": {
         "agent_use",
         "backup",
@@ -59,6 +59,7 @@ ALLOWED: dict[str, set[str]] = {
         "observability",
         "operations",
         "security",
+        "sentinel",
         "setup",
         "storage",
     },

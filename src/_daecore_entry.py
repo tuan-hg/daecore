@@ -27,6 +27,12 @@ import os
 import sys
 from pathlib import Path
 
+# Updated independently inside the pipx seed by ``daecore update``.  The seed
+# is a stable handoff point, not a second Daecore runtime; this integer lets the
+# managed runtime verify that the handoff logic understands its current
+# protocol without importing the full package from the seed.
+LAUNCHER_PROTOCOL_VERSION = 2
+
 # Set on the child process by this module's own re-exec, so that process
 # knows it already IS the redirected target and must not redirect again.
 _REEXEC_ENV_VAR = "DAECORE_REEXEC"

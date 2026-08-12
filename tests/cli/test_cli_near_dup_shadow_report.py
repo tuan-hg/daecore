@@ -1,4 +1,4 @@
-"""`daecore report near-dup-shadow` — the operator read surface over the sink.
+"""`daecore reports near-dup-shadow` — the operator read surface over the sink.
 
 The sink keeps one VERBATIM-content row per gate-suppressed write, so the read
 surface over it is a disclosure risk as much as a reporting one. These tests
@@ -112,8 +112,8 @@ def _write_rows(path, rows) -> None:
 
 def _run(*flags) -> int:
     """Drive the real parser and the report group's dispatch, not the handler."""
-    ns = build_parser().parse_args(['report', 'near-dup-shadow', *flags])
-    return _build_command_handlers()['report'](ns)
+    ns = build_parser().parse_args(['reports', 'near-dup-shadow', *flags])
+    return _build_command_handlers()['reports'](ns)
 
 
 # Status marks a step line may carry, in both the unicode and ASCII registers.
@@ -432,12 +432,12 @@ def test_read_events_is_left_intact_by_the_projection_helper(sink):
 
 def test_dispatch_is_wired_through_the_report_group(sink):
     parser = build_parser()
-    ns = parser.parse_args(['report', 'near-dup-shadow'])
+    ns = parser.parse_args(['reports', 'near-dup-shadow'])
 
-    assert ns.cmd == 'report'
-    assert ns.report_cmd == 'near-dup-shadow'
+    assert ns.cmd == 'reports'
+    assert ns.reports_cmd == 'near-dup-shadow'
     assert ns.events == 0
-    assert callable(ns.report_func)
+    assert callable(ns.reports_func)
 
 
 def test_report_stays_reachable_while_daecore_is_disabled(
@@ -460,7 +460,7 @@ def test_report_stays_reachable_while_daecore_is_disabled(
     monkeypatch.setenv('DAECORE_HOME', str(home))
     monkeypatch.chdir(workspace)
     _write_rows(sink, POPULATED_ROWS)
-    monkeypatch.setattr(sys, 'argv', ['daecore', 'report', 'near-dup-shadow'])
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'reports', 'near-dup-shadow'])
 
     with (
         mock.patch.object(_parser, '_maybe_autonomous_forget_sweep'),

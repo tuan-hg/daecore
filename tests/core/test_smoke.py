@@ -101,8 +101,8 @@ class CliEntryPointSmokeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
 
     def test_stats_help_exits_zero(self):
-        """report stats --help exits 0 (grouped under the report noun)."""
-        result = _run("report", "stats", "--help", timeout=15)
+        """reports stats --help exits 0 (grouped under the reports noun)."""
+        result = _run("reports", "stats", "--help", timeout=15)
         self.assertEqual(result.returncode, 0)
 
 

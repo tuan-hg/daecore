@@ -108,7 +108,7 @@ def test_json_residency_object_remains_additive_under_current_status_schema(monk
     with p1, p2, p3:
         code, obj = _run_json(_args())
     assert code == exit_codes.OK
-    assert obj['schema_version'] == 2
+    assert obj['schema_version'] == 3
     assert obj['residency']['model_residency'] == {
         'embedder': True,
         'reranker': False,

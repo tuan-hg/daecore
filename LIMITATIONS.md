@@ -18,7 +18,7 @@ Daecore is a local-first retrieval and memory workbench for coding agents. It is
 - **English-focused default models.** The default embedder (`Alibaba-NLP/gte-modernbert-base`) and reranker (`daecore/gte-reranker-modernbert`) are English-focused. Non-English corpora can be indexed, but quality is not a supported baseline until a multilingual configuration is evaluated.
 - **Substring resolution is brittle.** Golden-set entries use source substrings to resolve expected chunks. Large doc rewrites can invalidate entries even when the intent still exists.
 - **100k-corpus behavior is not yet decision-grade evidence.** Resumable, bounded-memory index builds have shipped, but the measurement budget for the 100k-scale benchmark is still an unapproved draft and no cold/warm/delta/interrupted runs have been banked against it. Latency, memory, and interruption-recovery behavior at that scale is not a supported claim until those runs are recorded and gated.
-- **Live file watching is Markdown-only.** Explicit refresh can ingest the parser's supported Markdown, JSONL, and plain-text source shapes. The dormant watcher filters corpus events to `.md`, so changes to other source types require `daecore refresh`.
+- **Automatic source sync is local and parser-bounded.** The daemon watches the file types the automatic parser owns (Markdown, plain text, log, JSON/JSONL/NDJSON, and CSV). Other formats require an explicit source parser and rebuild; Daecore does not provide hosted or cross-machine file synchronization.
 
 ## Workspace boundary
 

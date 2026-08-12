@@ -32,8 +32,6 @@ _stub_deps()
 def _make_config(
     repo_root: Path,
     sources_raw: list[dict],
-    *,
-    live_reindex_enabled: bool = False,
 ):
     """Build a minimal Config with the given source dicts and repo_root."""
     from daecore.config import (
@@ -64,7 +62,7 @@ def _make_config(
         reranker_model=DEFAULT_RERANKER_MODEL,
         sources=source_objs,
         fusion=FusionConfig(),
-        live_reindex=LiveReindexConfig(enabled=live_reindex_enabled),
+        live_reindex=LiveReindexConfig(),
     )
 
 
@@ -191,7 +189,7 @@ class ResolveWatchSpecsTests(unittest.TestCase):
             )
             source = discover_native_memory_sources(fake_home)[0]
             record_consent(source)
-            cfg = _make_config(self.tmpdir, [], live_reindex_enabled=True)
+            cfg = _make_config(self.tmpdir, [])
             corpus_specs = self.server._resolve_watch_specs(cfg)
             native_specs = self.server._resolve_native_watch_specs(cfg)
 
@@ -201,7 +199,7 @@ class ResolveWatchSpecsTests(unittest.TestCase):
 
     def test_periodic_native_memory_sync_thread_starts_once(self):
         """The retention-prune sync loop is daemon-scoped and idempotent."""
-        cfg = _make_config(self.tmpdir, [], live_reindex_enabled=True)
+        cfg = _make_config(self.tmpdir, [])
         started = []
 
         class FakeThread:
@@ -240,7 +238,6 @@ class EnqueueEventDebounceTests(unittest.TestCase):
     _TOML = (
         'schema_version = 1\n'
         '[live_reindex]\n'
-        'enabled = true\n'
         'quiet_window_ms = 60000\n'
         'max_wait_ms = 60000\n'
         '[[sources]]\n'
@@ -416,7 +413,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
             reranker_model=DEFAULT_RERANKER_MODEL,
             sources=(source,),
             fusion=FusionConfig(),
-            live_reindex=LiveReindexConfig(enabled=False),
+            live_reindex=LiveReindexConfig(),
         )
         with self.server._singleton_lock:
             self.server._state._config = cfg
@@ -576,7 +573,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
             reranker_model=DEFAULT_RERANKER_MODEL,
             sources=(source,),
             fusion=FusionConfig(),
-            live_reindex=LiveReindexConfig(enabled=False),
+            live_reindex=LiveReindexConfig(),
         )
         with self.server._singleton_lock:
             self.server._state._config = cfg
@@ -684,7 +681,7 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
             reranker_model=DEFAULT_RERANKER_MODEL,
             sources=(),
             fusion=FusionConfig(),
-            live_reindex=LiveReindexConfig(enabled=True),
+            live_reindex=LiveReindexConfig(),
             is_global=True,
         )
 

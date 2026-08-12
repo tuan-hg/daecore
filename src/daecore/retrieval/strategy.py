@@ -11,7 +11,7 @@ approximate index, partitioning scheme, parallel inference path, or another
 replacement opens only after those measurements identify the failing stage.
 
 Until another strategy ships, this selector reports the strategy that will
-actually run at every corpus size. It must not make ``report stats`` fail at
+actually run at every corpus size. It must not make ``reports stats`` fail at
 an arbitrary unmeasured threshold or claim an unimplemented backend wins.
 """
 

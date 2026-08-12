@@ -5,7 +5,7 @@ Aggregates a caller-owned record snapshot in one counting pass. Complements
 its neighbors:
   * ``memory_budget_report`` (budget.py) — size and active-cap pressure.
   * ``memory_graph_report`` (graph.py)   — coactivation edges/clusters.
-  * ``report stats``                     — corpus/index health, not
+  * ``reports stats``                    — corpus/index health, not
                                             memory-record content.
 This module answers a different question: what is actually IN the store,
 broken down by facet/tier/attention/origin/workspace, plus enough temporal and

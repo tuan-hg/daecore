@@ -132,16 +132,15 @@ def _check_corpus_classifier_stamps(config) -> DoctorFinding:
 
 
 def _check_seed_drift() -> DoctorFinding:
-    """WARN when the pipx seed that redirected this invocation carries a
-    NEWER base version than the active runtime.
+    """Verify the pipx handoff protocol, then detect an externally newer seed.
 
     The entry stub redirects every invocation to ``runtime/current`` and
     exports its own venv path; an external ``pipx upgrade``/reinstall changes
     the seed but not the pointer, so without this check the newly installed
     code never runs AND nothing reports it. ``daecore update`` converges
-    (installs side-by-side and flips as usual). A seed that is the same
-    release or OLDER is the designed steady state — the managed updater
-    advances the runtime, never the seed — so it reads OK, not drift. SKIP
+    (installs side-by-side and flips as usual). The seed's full package version
+    may be older by design: it is only a stable launcher, and update atomically
+    refreshes its stdlib entry module. SKIP
     when the process was not launched through the pipx entry — direct venv
     runs, ``python -m daecore``, tests — where no seed identity exists. Pure
     filesystem probe: the seed's version is read from its dist-info directory
@@ -155,6 +154,23 @@ def _check_seed_drift() -> DoctorFinding:
             'seed-drift', 'SKIP',
             'not launched through the pipx entry; seed unknown',
         )
+    seed = Path(seed_path)
+    if update._seed_dist_version(seed) is None:
+        return DoctorFinding(
+            'seed-drift', 'SKIP',
+            f'could not read the seed version at {seed_path}',
+        )
+    entry = update._entry_module_path(seed, require_existing=True)
+    protocol = update._entry_protocol(entry) if entry is not None else None
+    expected = update._expected_launcher_protocol()
+    if protocol != expected:
+        return DoctorFinding(
+            'seed-drift', 'WARN',
+            f'the stable pipx launcher uses protocol '
+            f'{protocol if protocol is not None else "unreadable"}; runtime '
+            f'protocol {expected} is required — run `daecore update` to '
+            'refresh and verify the launcher handoff',
+        )
     drift = update.detect_seed_drift()
     if drift is not None:
         return DoctorFinding(
@@ -163,13 +179,10 @@ def _check_seed_drift() -> DoctorFinding:
             f'the active runtime {drift.active_version} — an external install '
             'changed the seed; run `daecore update` to converge',
         )
-    if update._seed_dist_version(Path(seed_path)) is None:
-        return DoctorFinding(
-            'seed-drift', 'SKIP',
-            f'could not read the seed version at {seed_path}',
-        )
     return DoctorFinding(
-        'seed-drift', 'OK', 'the active runtime is current with the pipx seed',
+        'seed-drift', 'OK',
+        f'stable launcher protocol {protocol} hands off to the active runtime; '
+        'the seed is not a second Daecore runtime',
     )
 
 

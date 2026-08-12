@@ -611,7 +611,10 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
             stream=sys.stderr,
         )
         return 1
-    if recovery.status in {RecoveryStatus.RECOVERED, RecoveryStatus.ROLLED_BACK}:
+    if (
+        recovery.applied
+        and recovery.status in {RecoveryStatus.RECOVERED, RecoveryStatus.ROLLED_BACK}
+    ):
         flow.stage('preflight', 'Prior uninstall recovery', detail=recovery.reason)
         term.step(
             'ok',

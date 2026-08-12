@@ -1,11 +1,11 @@
 """Read-only health check for the live-reindex watcher.
 
-`[live_reindex] enabled = true` is a request, not a fact. The watcher can fail
+Automatic-sync policy is a request, not a fact. The watcher can fail
 to boot for reasons that never surface to an operator — a missing `watchdog`
 package, no resolved watch specs, a failed `Observer.start()`, or simply never
 being invoked — and the daemon keeps serving reads perfectly well without it.
 The failure mode is silent and open-ended: corpus edits stop reaching the index
-while configuration still claims live reindex is on.
+while installation policy still requests automatic synchronization.
 
 The watcher records a lifecycle outcome for EVERY enabled boot attempt, each
 stamped with the emitting process id. The newest outcome from the singleton
@@ -95,13 +95,23 @@ def _serving_daemon_pid() -> int | None:
 
 
 def _check_live_reindex_watcher(config) -> DoctorFinding:
-    enabled = bool(getattr(getattr(config, 'live_reindex', None), 'enabled', False))
+    from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
+
+    try:
+        enabled = read_sync_policy().automatic
+    except SyncPolicyError as exc:
+        return DoctorFinding(
+            'live-reindex-watcher', 'WARN',
+            f'automatic-sync policy cannot be read: {exc}. Repair it with '
+            '`daecore sync --auto` or `daecore sync --off`',
+            payload={'enabled': None},
+        )
     if not enabled:
-        # Honestly off. Manual `daecore refresh` is the corpus sync path.
+        # Honestly off. Bare `daecore sync` remains the manual catch-up path.
         return DoctorFinding(
             'live-reindex-watcher',
             'OK',
-            'live reindex is disabled by configuration',
+            'automatic source synchronization is off by operator policy',
             payload={'enabled': False},
         )
 
@@ -111,8 +121,8 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
         return DoctorFinding(
             'live-reindex-watcher',
             'WARN',
-            '[live_reindex].enabled=true but the active runtime is missing '
-            'its `watchdog` dependency; live reindex is disabled. Repair the '
+            'automatic source synchronization is on, but the active runtime '
+            'is missing its `watchdog` dependency. Repair the '
             'managed runtime with `daecore update`.',
             payload={'enabled': True, 'watchdog_available': False},
         )
@@ -163,18 +173,37 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
     # runs from would otherwise be invisible while its edits are dropped.
     pauses = read_corpus_pauses()
     if pauses:
-        reasons = sorted({pause.reason.replace('_', ' ') for pause in pauses})
-        actions = list(dict.fromkeys(pause.required_action for pause in pauses))
+        legacy_policy_pauses = tuple(
+            pause for pause in pauses
+            if pause.reason == 'workspace_policy_changed'
+        )
+        other_pauses = tuple(
+            pause for pause in pauses
+            if pause.reason != 'workspace_policy_changed'
+        )
+        reasons = sorted({pause.reason.replace('_', ' ') for pause in other_pauses})
+        if legacy_policy_pauses:
+            reasons.insert(
+                0,
+                'workspace policy changes are retried automatically at daemon startup',
+            )
+        action_candidates = (
+            (['daecore sync'] if legacy_policy_pauses else [])
+            + [pause.required_action for pause in other_pauses]
+        )
+        actions = list(dict.fromkeys(action_candidates))
         shown = ', '.join(pause.scope for pause in pauses[:3])
         if len(pauses) > 3:
             shown += f', … {len(pauses) - 3} more'
+        detail = other_pauses[0].detail if other_pauses else None
+        detail_text = f' {detail}.' if detail else ''
         return DoctorFinding(
             'live-reindex-watcher',
             'WARN',
             f'automatic corpus updates are paused for {len(pauses)} '
-            f'workspace(s) ({shown}): {"; ".join(reasons)}. '
-            f'{pauses[0].detail}. '
-            f'Run `{"`, then `".join(actions)}` to resume them',
+            f'workspace(s) ({shown}): {"; ".join(reasons)}.'
+            f'{detail_text}'
+            f' Run `{"`, then `".join(actions)}` to resume them',
             payload={
                 'enabled': True,
                 'pauses': [
@@ -216,19 +245,19 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
         return DoctorFinding(
             'live-reindex-watcher',
             'INFO',
-            'live reindex is enabled but no daemon is running, so no watcher '
-            'state is observable; `daecore refresh` is the corpus sync path '
-            'until one starts',
+            'automatic source synchronization is on but no daemon is running, '
+            'so no watcher state is observable. Run `daecore sync --auto` to '
+            'catch up every source and start the watcher',
             payload=payload,
         )
     if event is None:
         return DoctorFinding(
             'live-reindex-watcher',
             'WARN',
-            'live reindex is enabled but the watcher has never reported '
+            'automatic source synchronization is on but the watcher has never reported '
             'starting; corpus edits are not being indexed automatically. '
-            'Restart the daemon (`daecore restart`) and re-run doctor; until '
-            'it reports started, `daecore refresh` is the only corpus sync',
+            'Run `daecore sync --auto` to catch up first, restart the watcher, '
+            'and keep automatic synchronization enabled',
             payload=payload,
         )
     event_pid = event.get('pid')
@@ -242,18 +271,18 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
             'the last watcher lifecycle event came from '
             f'{"pid " + str(event_pid) if event_pid else "an unidentified process"}, '
             f'not the daemon now serving (pid {daemon_pid}); current watcher '
-            'state is unverified. Restart the daemon (`daecore restart`) and '
-            're-run doctor',
+            'state is unverified. Run `daecore sync --auto` to catch up and '
+            'replace the unverified watcher',
             payload=payload,
         )
     if event.get('kind') == 'watcher_failed':
         return DoctorFinding(
             'live-reindex-watcher',
             'WARN',
-            'the live-reindex watcher did not start: '
+            'the automatic source watcher did not start: '
             f'{event.get("error") or "no error recorded"}. '
-            'It does not self-restart; `daecore restart` re-enters the boot '
-            'path',
+            'Run `daecore sync --auto` to catch up every source and re-enter '
+            'the watcher boot path',
             payload=payload,
         )
     watch_count = event.get('watch_count')
@@ -265,8 +294,9 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
         return DoctorFinding(
             'live-reindex-watcher',
             'WARN',
-            'the live-reindex watcher is running but watching nothing; no '
-            'corpus edit can reach the index through it',
+            'the automatic source watcher is running but watching nothing; '
+            'check registered workspaces with `daecore sync --status`, then '
+            'run `daecore sync --auto`',
             payload=payload,
         )
     requested_watch_count = event.get('requested_watch_count')
@@ -278,10 +308,11 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
         return DoctorFinding(
             'live-reindex-watcher',
             'WARN',
-            'the live-reindex watcher started with only '
+            'the automatic source watcher started with only '
             f'{watch_count} of {requested_watch_count} requested source '
             'directories; at least one corpus root is not being watched. '
-            'Restart the daemon after resolving the watch failure',
+            'Resolve the named source-root failure, then run '
+            '`daecore sync --auto`',
             payload=payload,
         )
     # A started watcher can still have stopped delivering: a scope that
@@ -300,21 +331,13 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
             blocked_parts.append(f'{native_blocked} native-memory source(s)')
         if blocked_parts:
             payload['live_updates'] = live
-            # Only corpus scopes re-arm on a published generation; a blocked
-            # native source is in-process state that only a restart clears.
-            remedy = (
-                'Run `daecore refresh` to publish a repaired index (the '
-                'watcher re-arms on the new generation); `daecore restart` '
-                'also clears the state'
-                if isinstance(corpus_blocked, int) and corpus_blocked > 0
-                else 'Run `daecore restart` to re-arm native-memory sync'
-            )
             return DoctorFinding(
                 'live-reindex-watcher',
                 'WARN',
                 'automatic updates stopped for '
                 + ' and '.join(blocked_parts)
-                + f' after repeated failures. {remedy}',
+                + ' after repeated failures. Run `daecore sync` to rebuild '
+                'the corpus, reconcile native memory, and re-arm the queues',
                 payload=payload,
             )
         # A maintenance fence defers work indefinitely by design — the queue
@@ -341,7 +364,7 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
     return DoctorFinding(
         'live-reindex-watcher',
         'OK',
-        'live-reindex watcher reported started'
+        'automatic source watcher reported started'
         + (f' ({watch_count} watched)' if watch_count else ''),
         payload=payload,
     )

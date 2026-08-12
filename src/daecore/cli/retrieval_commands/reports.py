@@ -10,7 +10,8 @@ from daecore import term
 from daecore.cli import data, exit_codes
 from daecore.term import format_duration_ms_with_seconds
 
-_INGESTION_JSON_SCHEMA = 1
+_INGESTION_JSON_SCHEMA = 2
+_INGESTION_ANOMALY_LIMIT = 50
 
 
 def _format_duration_ms(raw: str | float | None) -> str:
@@ -320,7 +321,7 @@ def cmd_stats(args):
             term.step(
                 'info',
                 f'… +{omitted} more source(s)',
-                detail='`daecore report stats --verbose` lists all',
+                detail='`daecore reports stats --verbose` lists all',
                 stream=sys.stdout,
             )
 
@@ -345,7 +346,13 @@ def cmd_stats(args):
     return exit_codes.OK
 
 
-def _read_ingestion_payload(config, *, workspace: str | None, source_path: str | None):
+def _read_ingestion_payload(
+    config,
+    *,
+    workspace: str | None,
+    source_path: str | None,
+    full: bool = False,
+):
     """Read and verify one current-generation report snapshot."""
 
     from daecore import storage
@@ -378,7 +385,8 @@ def _read_ingestion_payload(config, *, workspace: str | None, source_path: str |
                 raise ValueError(f"workspace {workspace!r} has no ingestion report")
             raise ValueError(f"path {source_path!r} has no ingestion evidence")
         entries = []
-        if workspace is not None or source_path is not None:
+        entries_truncated = False
+        if source_path is not None:
             for summary in summaries:
                 entries.extend(
                     storage.read_ingestion_report_entries(
@@ -387,6 +395,24 @@ def _read_ingestion_payload(config, *, workspace: str | None, source_path: str |
                         source_path=source_path,
                     )
                 )
+            entry_scope = "path"
+            entry_limit = None
+        elif full:
+            for summary in summaries:
+                entries.extend(storage.read_ingestion_report_entries(
+                    conn,
+                    workspace_id=summary.workspace_id,
+                ))
+            entry_scope = "all"
+            entry_limit = None
+        else:
+            entries, entries_truncated = storage.read_ingestion_report_anomalies(
+                conn,
+                workspace_id=workspace,
+                limit=_INGESTION_ANOMALY_LIMIT,
+            )
+            entry_scope = "anomalies"
+            entry_limit = _INGESTION_ANOMALY_LIMIT
     finally:
         conn.close()
     return {
@@ -394,6 +420,9 @@ def _read_ingestion_payload(config, *, workspace: str | None, source_path: str |
         "index_path": str(profile.resolved_index_path),
         "summaries": [asdict(summary) for summary in summaries],
         "entries": [asdict(entry) for entry in entries],
+        "entry_scope": entry_scope,
+        "entry_limit": entry_limit,
+        "entries_truncated": entries_truncated,
     }
 
 
@@ -410,6 +439,7 @@ def cmd_ingestion_report(args) -> int:
             config,
             workspace=getattr(args, "workspace", None),
             source_path=getattr(args, "path", None),
+            full=bool(getattr(args, "all", False)),
         )
     except FileNotFoundError as exc:
         if machine_mode:
@@ -477,12 +507,30 @@ def cmd_ingestion_report(args) -> int:
             stream=sys.stdout,
         )
     if payload["entries"]:
-        term.header("file evidence", stream=sys.stdout)
+        term.header(
+            "file attention" if payload["entry_scope"] == "anomalies" else "file evidence",
+            stream=sys.stdout,
+        )
         for entry in payload["entries"]:
             label = f"{entry['entry_kind']} {entry['source_path']}"
             detail = f"{entry.get('stage') or entry.get('parser_disposition') or '-'}: "
             detail += entry["reason"]
-            term.step("info", label, detail=detail, stream=sys.stdout)
+            term.step(
+                "warn" if payload["entry_scope"] == "anomalies" else "info",
+                label,
+                detail=detail,
+                stream=sys.stdout,
+            )
+        if payload["entries_truncated"]:
+            term.step(
+                "info",
+                "more files need attention",
+                detail=(
+                    f"showing the first {payload['entry_limit']}; use "
+                    "--all for full evidence or --path to inspect one file"
+                ),
+                stream=sys.stdout,
+            )
     term.summary("ingestion report verified", stream=sys.stdout)
     return exit_codes.OK
 
@@ -508,7 +556,7 @@ def cmd_explain(args):
         )
     except ValueError as e:
         term.step('fail', 'query cannot be explained', detail=str(e), stream=sys.stderr)
-        term.fix_hint('daecore report explain --help', stream=sys.stderr)
+        term.fix_hint('daecore reports explain --help', stream=sys.stderr)
         return exit_codes.FAILED
     if args.format != 'json' and report.get('error') == 'index_missing':
         term.step('fail', 'no index', stream=sys.stderr)
@@ -531,7 +579,7 @@ def cmd_explain(args):
 
 
 def _telemetry_window(args, *, default_days: int):
-    """The `report telemetry` window and the label naming it.
+    """The `reports telemetry` window and the label naming it.
 
     ONE meaning of `--days` across both views: a typed 0 is "no window, show
     everything logged". The views differ only in their DEFAULT — 7 days for
@@ -644,7 +692,7 @@ def _reset_telemetry(args):
 
 
 def _telemetry_flags_outside_mode(args) -> tuple[list[str], str, str] | None:
-    """The window flags the chosen `report telemetry` mode cannot honour.
+    """The window flags the chosen `reports telemetry` mode cannot honour.
 
     `--days` narrows a view's window and `--tool` filters the OCI view's rows;
     neither has meaning for the log-clearing reset, and `--tool` has none for
@@ -667,7 +715,7 @@ def _telemetry_flags_outside_mode(args) -> tuple[list[str], str, str] | None:
 
 
 def cmd_telemetry_report(args):
-    """`report telemetry` — query-log tuning views and the telemetry reset.
+    """`reports telemetry` — query-log tuning views and the telemetry reset.
 
     One verb, three modes (the parser requires exactly one): ``--oci`` for the
     coordinate-ranking counterfactuals, ``--routing`` for composer-vs-facet
@@ -689,7 +737,7 @@ def cmd_telemetry_report(args):
             'fail', f'{", ".join(flags)} does not apply to --{mode}',
             detail=why, stream=sys.stderr,
         )
-        term.fix_hint(f'daecore report telemetry --{mode}', stream=sys.stderr)
+        term.fix_hint(f'daecore reports telemetry --{mode}', stream=sys.stderr)
         return exit_codes.USAGE
     # Checked SECOND, and phrased separately. A negative window is a bad
     # VALUE, not a flag in the wrong mode — `--days` applies perfectly well to

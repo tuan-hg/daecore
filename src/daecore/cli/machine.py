@@ -96,14 +96,15 @@ CONTRACTED: frozenset[str] = frozenset({
     'status',
     'doctor',
     'runtime versions',
-    'report stats',       # capability + index report (absorbed `report info`)
-    'report ingestion',
+    'reports',             # bare form is the contracted stats view
+    'reports stats',       # capability + index report (absorbed `report info`)
+    'reports ingestion',
 })
 """Surfaces under the versioned machine contract."""
 
 UNSTABLE: frozenset[str] = frozenset({
     'store relocate',
-    'report inspect', 'report explain',
+    'reports inspect', 'reports explain',
     'runtime hosts',
     'verify events', 'verify chain', 'verify inclusion',
     'verify checkpoint', 'verify anchor',

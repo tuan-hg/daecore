@@ -131,12 +131,22 @@ daecore setup           # 2. Wire .claude/ .codex/ .cursor/ AGENTS.md hosts.
 daecore absorb          # 3. Register this workspace in the shared index.
 daecore refresh         # 4. Index your markdown corpus.
 daecore doctor          # 5. Findings-first health check; exits 1 on an issue.
+daecore sync --status   # 6. Confirm automatic corpus/native sync is active.
 
 daecore search "how to handle webhook signatures"
 ```
 
-Use `daecore refresh --all` to rebuild every registered workspace. This
-ordinary global rebuild reuses compatible classifier facets and vectors.
+Normal edits are synchronized automatically. Run bare `daecore sync` for a
+complete catch-up of every enabled registered workspace and consented native
+memory mirror. Use `sync --off` to pause both automatic lanes without
+disabling MCP, and `sync --auto` to catch up before enabling them again.
+While Daecore is disabled, `sync --status` and `sync --off` remain available
+for inspection and shutdown; catch-up and `sync --auto` stay fenced until
+Daecore is enabled again.
+
+Use `daecore refresh --all` when a package/schema repair or explicit global
+generation rebuild is required. This ordinary global rebuild reuses compatible
+classifier facets and vectors.
 Use `daecore refresh --all --cold` when a clean-room rebuild is needed:
 it starts a fresh candidate and recomputes classifier facets plus every
 corpus and generated-memory vector. The serving generation stays available
@@ -303,9 +313,10 @@ Pick one based on where you are:
 ### "Install succeeded; retrieval looks reasonable."
 
 You're done. While the daemon and its default-on watcher are healthy, observed
-source edits are applied automatically. Use `daecore refresh` as the explicit
-workspace synchronization/recovery path; Doctor names it when the watcher is
-disabled, paused, or degraded.
+source edits are applied automatically. Use `daecore sync` for an explicit
+catch-up or to inspect and change the automatic-sync setting; Doctor names it
+when the watcher is disabled, paused, or degraded. Use `daecore refresh` only
+for an explicit rebuild or repair.
 
 ### "Install succeeded; retrieval misses obvious matches."
 
@@ -313,13 +324,13 @@ Two diagnostics first:
 
 ```bash
 daecore doctor
-daecore report stats
+daecore reports
 ```
 
 Common fixes:
 
 - `daecore doctor` reports a schema issue → run `daecore refresh --all` to build one current-schema global generation.
-- `daecore report stats` shows `chunks: 0` → your `[[sources]]` paths in `daecore.toml` don't match anything. The CLI prints the resolved paths + globs; review them.
+- `daecore reports` shows `chunks: 0` → your `[[sources]]` paths in `daecore.toml` don't match anything. The CLI prints the resolved paths + globs; review them.
 - `daecore search` returns "(no matches above threshold)" → try `--threshold 0.20` (the default 0.30 is conservative) or `--pipeline dense` to skip BM25 fusion.
 
 If those don't help, [`troubleshooting.md`](troubleshooting.md) has

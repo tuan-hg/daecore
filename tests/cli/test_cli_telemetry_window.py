@@ -1,4 +1,4 @@
-"""`report telemetry --days` means ONE thing on both views.
+"""`reports telemetry --days` means ONE thing on both views.
 
 The verb collapsed three former verbs into modes, so `--days` reaches two
 different renderers. Each resolved it with `days or <default>`, an idiom that

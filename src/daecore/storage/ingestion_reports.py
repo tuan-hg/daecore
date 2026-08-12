@@ -918,7 +918,7 @@ def read_ingestion_report_entries(
     entry_kind: EntryKind | None = None,
     source_path: str | None = None,
 ) -> list[IngestionReportEntry]:
-    """Read bounded evidence rows with optional kind/path filters."""
+    """Read evidence rows with optional kind/path filters."""
 
     clauses = ["workspace_id = ?"]
     params: list[object] = [workspace_id]
@@ -935,6 +935,48 @@ def read_ingestion_report_entries(
         tuple(params),
     ).fetchall()
     return [_entry_from_row(row) for row in rows]
+
+
+def read_ingestion_report_anomalies(
+    conn: sqlite3.Connection,
+    *,
+    workspace_id: str | None = None,
+    limit: int = 50,
+) -> tuple[list[IngestionReportEntry], bool]:
+    """Read a bounded list of rows that need operator attention.
+
+    Normal parsed files and ordinary walker exclusions stay in the verified
+    summary. Exact path drill-down uses :func:`read_ingestion_report_entries`.
+    """
+    if limit < 1:
+        raise ValueError("ingestion anomaly limit must be positive")
+    clauses = [
+        "((entry_kind = 'parser' AND "
+        "(chunk_count = 0 OR parser_disposition <> 'parsed')) "
+        "OR (entry_kind = 'admission' AND "
+        "(verdict = 'reject' OR flagged = 1)))"
+    ]
+    params: list[object] = []
+    if workspace_id is not None:
+        clauses.append("workspace_id = ?")
+        params.append(workspace_id)
+    params.append(limit + 1)
+    columns = ", ".join(_ENTRY_COLUMNS)
+    rows = conn.execute(
+        "WITH anomalies AS ("
+        f"SELECT {columns}, "
+        "ROW_NUMBER() OVER (PARTITION BY entry_kind "
+        "ORDER BY workspace_id, source_name, source_path) AS kind_rank "
+        "FROM ingestion_report_entries "
+        f"WHERE {' AND '.join(clauses)}"
+        ") "
+        f"SELECT {columns} FROM anomalies "
+        "ORDER BY kind_rank, workspace_id, entry_kind, source_name, source_path "
+        "LIMIT ?",
+        tuple(params),
+    ).fetchall()
+    truncated = len(rows) > limit
+    return ([_entry_from_row(row) for row in rows[:limit]], truncated)
 
 
 def read_ingestion_report_workspace_ids_for_path(
@@ -960,6 +1002,7 @@ __all__ = [
     "delete_ingestion_entries_for_path",
     "finalize_ingestion_report",
     "read_ingestion_report_entries",
+    "read_ingestion_report_anomalies",
     "read_ingestion_report_summaries",
     "read_ingestion_report_workspace_ids_for_path",
     "upsert_ingestion_entries",

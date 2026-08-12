@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -69,15 +69,155 @@ def test_ignore_policy_precedes_declared_live_route(tmp_path, monkeypatch):
     assert watcher._corpus_event_route(config, document) is None
 
 
-def test_ignore_file_edit_requires_workspace_refresh(tmp_path):
+def test_ignore_file_edit_routes_to_automatic_workspace_rebuild(tmp_path):
     policy = tmp_path / ".daecoreignore"
     policy.write_text("docs/**\n", encoding="utf-8")
     config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
 
-    assert watcher._corpus_event_route(config, policy) == "refresh-required"
+    assert watcher._corpus_event_route(config, policy) == "policy-change"
 
 
-def test_unreadable_ignore_policy_requires_workspace_refresh(tmp_path, monkeypatch):
+def test_ignore_policy_change_rebuilds_workspace_atomically(tmp_path, monkeypatch):
+    @dataclass(frozen=True)
+    class _Config:
+        repo_root: Path
+        workspace_id: str
+        embedder_model: str
+        index_path: Path
+        is_global: bool = False
+
+    global_config = _Config(
+        repo_root=tmp_path,
+        workspace_id='',
+        embedder_model='model',
+        index_path=tmp_path / 'index.db',
+        is_global=True,
+    )
+    prior = _Config(
+        repo_root=tmp_path,
+        workspace_id='ws-a',
+        embedder_model='model',
+        index_path=global_config.index_path,
+        is_global=True,
+    )
+    fresh = _Config(
+        repo_root=tmp_path,
+        workspace_id='ws-a',
+        embedder_model='model',
+        index_path=tmp_path / '.daecore' / 'index.db',
+    )
+    entry = SimpleNamespace(workspace_id='ws-a', root_path=str(tmp_path))
+    registry = SimpleNamespace(
+        get=lambda workspace_id: entry if workspace_id == 'ws-a' else None,
+    )
+    events: list[dict] = []
+    monkeypatch.setattr(watcher, '_get_config', lambda: global_config)
+    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
+    monkeypatch.setattr(
+        'daecore.retrieval.indexer._resolve_workspace_config',
+        lambda *_args, **_kwargs: fresh,
+    )
+    with (
+        patch(
+            'daecore.retrieval.indexer.build_workspace_index',
+            return_value={'chunk_count': 7, 'scoped': True},
+        ) as build,
+        patch.object(watcher, '_append_reindex_event', side_effect=events.append),
+    ):
+        assert watcher._rebuild_workspace_for_policy_change('ws-a', prior) is True
+
+    override = build.call_args.kwargs['workspace_config_override']
+    assert override.index_path == global_config.index_path
+    assert override.is_global is True
+    assert events[-1]['kind'] == 'watcher_recovered'
+    assert events[-1]['recovery'] == 'workspace-policy-rebuild'
+
+
+def test_ignore_policy_withheld_publication_stays_paused(tmp_path, monkeypatch):
+    @dataclass(frozen=True)
+    class _Config:
+        repo_root: Path
+        workspace_id: str
+        embedder_model: str
+        index_path: Path
+        is_global: bool = False
+
+    global_config = _Config(
+        repo_root=tmp_path,
+        workspace_id='',
+        embedder_model='model',
+        index_path=tmp_path / 'index.db',
+        is_global=True,
+    )
+    prior = replace(global_config, workspace_id='ws-a')
+    fresh = replace(prior, is_global=False)
+    entry = SimpleNamespace(workspace_id='ws-a', root_path=str(tmp_path))
+    registry = SimpleNamespace(
+        get=lambda workspace_id: entry if workspace_id == 'ws-a' else None,
+    )
+    events: list[dict] = []
+    monkeypatch.setattr(watcher, '_get_config', lambda: global_config)
+    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
+    monkeypatch.setattr(
+        'daecore.retrieval.indexer._resolve_workspace_config',
+        lambda *_args, **_kwargs: fresh,
+    )
+    with (
+        patch(
+            'daecore.retrieval.indexer.build_workspace_index',
+            return_value={
+                'chunk_count': 7,
+                'publication_incomplete': 'sources changed during publication',
+            },
+        ),
+        patch(
+            'daecore.server.watcher_state.clear_corpus_pause',
+        ) as clear_pause,
+        patch.object(watcher, '_append_reindex_event', side_effect=events.append),
+    ):
+        assert watcher._rebuild_workspace_for_policy_change('ws-a', prior) is False
+
+    clear_pause.assert_not_called()
+    assert events[-1]['kind'] == 'watcher_rebuild_withheld'
+    assert events[-1]['detail'] == 'sources changed during publication'
+
+
+def test_ignore_policy_recovery_reports_a_global_fallback(tmp_path, monkeypatch):
+    @dataclass(frozen=True)
+    class _Config:
+        repo_root: Path
+        workspace_id: str
+        embedder_model: str
+        index_path: Path
+        is_global: bool = False
+
+    global_config = _Config(tmp_path, '', 'model', tmp_path / 'index.db', True)
+    prior = replace(global_config, workspace_id='ws-a')
+    fresh = replace(prior, is_global=False)
+    entry = SimpleNamespace(workspace_id='ws-a', root_path=str(tmp_path))
+    registry = SimpleNamespace(
+        get=lambda workspace_id: entry if workspace_id == 'ws-a' else None,
+    )
+    events: list[dict] = []
+    monkeypatch.setattr(watcher, '_get_config', lambda: global_config)
+    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
+    monkeypatch.setattr(
+        'daecore.retrieval.indexer._resolve_workspace_config',
+        lambda *_args, **_kwargs: fresh,
+    )
+    with (
+        patch(
+            'daecore.retrieval.indexer.build_workspace_index',
+            return_value={'chunk_count': 7},
+        ),
+        patch.object(watcher, '_append_reindex_event', side_effect=events.append),
+    ):
+        assert watcher._rebuild_workspace_for_policy_change('ws-a', prior) is True
+
+    assert events[-1]['recovery'] == 'global-policy-rebuild'
+
+
+def test_unreadable_ignore_policy_routes_to_self_healing_pause(tmp_path, monkeypatch):
     document = tmp_path / "docs" / "guide.md"
     document.parent.mkdir()
     document.write_text("# Guide", encoding="utf-8")
@@ -88,7 +228,35 @@ def test_unreadable_ignore_policy_requires_workspace_refresh(tmp_path, monkeypat
 
     monkeypatch.setattr(admission, "load_ignore_rules", _denied)
 
-    assert watcher._corpus_event_route(config, document) == "refresh-required"
+    assert watcher._corpus_event_route(config, document) == "policy-invalid"
+
+
+def test_invalid_policy_pause_names_the_file_and_automatic_retry(
+    tmp_path, monkeypatch,
+):
+    document = tmp_path / "docs" / "guide.md"
+    document.parent.mkdir()
+    document.write_text("# Guide", encoding="utf-8")
+    config = SimpleNamespace(
+        repo_root=tmp_path,
+        workspace_id="ws-a",
+        sources=(),
+        admission_report=None,
+    )
+    monkeypatch.setattr(watcher, "_config_for_event_path", lambda _path: config)
+    monkeypatch.setattr(
+        watcher, "_corpus_event_route", lambda _config, _path: "policy-invalid",
+    )
+    monkeypatch.setattr(watcher, "_append_reindex_event", lambda _event: None)
+    with patch.object(
+        watcher, "_latch_corpus_pause_guarded", return_value=True,
+    ) as latch:
+        assert watcher._apply_delta_event(document) is True
+
+    assert latch.call_args.kwargs["reason"] == "workspace_policy_invalid"
+    action = latch.call_args.kwargs["required_action"]
+    assert str(tmp_path / ".daecoreignore") in action
+    assert "saving it retries synchronization automatically" in action
 
 
 def test_deleted_declared_non_admission_format_uses_sealed_report_route(

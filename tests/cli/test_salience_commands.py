@@ -1,4 +1,4 @@
-"""`daecore report inspect salience` — the fire/nudge/skip decision view.
+"""`daecore reports inspect salience` — the fire/nudge/skip decision view.
 
 Inference is the sole firing model (no explicit procedural rules), so the
 inspect surface renders recent decisions from the salience audit log.

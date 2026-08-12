@@ -1536,7 +1536,7 @@ def available() -> bool:
 def resolved_model_identity() -> str | None:
     """Display identity of the bundle that WOULD load, or None if none would.
 
-    Reporting surfaces (`report stats`, doctor) need to name the classifier the
+    Reporting surfaces (`reports stats`, doctor) need to name the classifier the
     way they name the embedder and reranker. They must not re-derive the
     override-vs-staged precedence from the environment: this module owns that
     rule, and a caller that reimplements it would keep agreeing only by
