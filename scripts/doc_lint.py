@@ -36,8 +36,6 @@ SKIP_PARTS = {
 }
 SKIP_PATH_FRAGMENTS = (
     'scripts/doc_lint.py',
-    'src/daecore/ui/static/dist/',
-    'ui/console/node_modules/',
     # Private, gitignored design canon: historical decision refs, template
     # placeholders, and pre-rebrand model names are expected here (planning /
     # RFC material), exactly as in docs/archive/ — not authoritative prose.
@@ -75,11 +73,6 @@ RULES: tuple[Rule, ...] = (
         'stale-embedder-name',
         re.compile(r'\b(?:daecore/)?bge-base-legacy-lora\b'),
         'stale pre-rebrand model name; use daecore/bge-base-lora',
-    ),
-    (
-        'stale-ui-brand',
-        re.compile(r'\bCortex\b'),
-        'stale UI brand; use Daecore Console or Daecore UI as appropriate',
     ),
 )
 

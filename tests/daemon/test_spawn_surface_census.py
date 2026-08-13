@@ -88,7 +88,6 @@ def test_process_spawn_site_census_is_exact() -> None:
     """A new process-creation site must be classified before it can ship."""
     assert _qualified_popen_sites() == {
         'src/daecore/cli/relocate_commands/move.py::restart_daemon',
-        'src/daecore/cli/ui_commands.py::_spawn_vite_dev_server',
         'src/daecore/daemon/spawn_guard.py::hand_off_serve_to_current',
         'src/daecore/eval/shadow_replay/fixture_store.py::RealDaemonFixtureStore.ensure_initialized',
         'src/daecore/operations/host_align.py::_probe_daemon_restart',
@@ -233,8 +232,3 @@ def test_real_daemon_harnesses_route_through_authoritative_serve_gate() -> None:
     )
     assert 'subprocess.Popen' in bootstrap
     assert "'serve'" in bootstrap or '"serve"' in bootstrap
-
-
-def test_non_daemon_process_spawn_is_explicitly_classified() -> None:
-    ui = _function_source('src/daecore/cli/ui_commands.py', '_spawn_vite_dev_server')
-    assert "[pnpm, 'dev']" in ui

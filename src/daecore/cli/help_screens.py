@@ -37,7 +37,7 @@ _ROOT_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('workspace', ('absorb', 'use', 'sync', 'refresh')),
     ('machine', (
         'install', 'setup', 'update', 'doctor', 'status',
-        'restart', 'console', 'enable', 'disable', 'uninstall', 'version',
+        'restart', 'enable', 'disable', 'uninstall', 'version',
     )),
 )
 _GROUP_SECTION = 'command groups'

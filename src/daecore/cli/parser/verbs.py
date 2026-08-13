@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from daecore.cli.parser.visibility import (
-    _dev_flag_help,
     _help_for,
     _unstable_json_help,
 )
@@ -352,7 +351,7 @@ def _wire_versioning_verbs(sub):
 
 
 def _wire_daemon_verbs(sub):
-    """Daemon & console & ad-hoc search: serve, console, search."""
+    """Daemon and ad-hoc search: serve, search."""
     serve_p = sub.add_parser(
         'serve',
         help=_help_for(
@@ -403,35 +402,6 @@ def _wire_daemon_verbs(sub):
             'Allow --host outside localhost; unsafe — daemon has no auth/CSRF '
             'and exposes the full memory store + write surface. Use only on '
             'trusted dev networks for cross-machine experimentation.'
-        ),
-    )
-
-    console_p = sub.add_parser('console', help='Open Daecore Console (localhost UI) in the browser')
-    console_p.add_argument('--host', default='127.0.0.1', help='Bind host (default: 127.0.0.1)')
-    console_p.add_argument(
-        '--allow-remote',
-        action='store_true',
-        help='Allow --host outside localhost; unsafe on untrusted networks because Console has no auth/CSRF',
-    )
-    console_p.add_argument('--port', type=int, default=7423, help='Bind port (default: 7423)')
-    console_p.add_argument(
-        '--demo',
-        action='store_true',
-        help=_dev_flag_help(
-            'Seed a screenshot-grade queries.jsonl with 30 entries '
-            'spread over 7d (deterministic; index required). '
-            'For animation GIFs run live recalls instead.'
-        ),
-    )
-    console_p.add_argument('--no-open', action='store_true', help="Don't auto-open the browser")
-    console_p.add_argument(
-        '--dev',
-        action='store_true',
-        help=_dev_flag_help(
-            'Spawn the Vite frontend dev server (HMR) alongside the '
-            'backend; both processes share lifetime — Ctrl+C kills the '
-            'whole tree. Requires pnpm + a checkout of ui/console/. '
-            'Browser opens to http://127.0.0.1:5173/ (proxies /api to backend).'
         ),
     )
 

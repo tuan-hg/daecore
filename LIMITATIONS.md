@@ -4,12 +4,11 @@ Daecore is a local-first retrieval and memory workbench for coding agents. It is
 
 ## Security and privacy
 
-- **Single-user local UI.** `daecore console` is designed for `127.0.0.1` / `localhost`. Binding to any other host now requires `--allow-remote`; no authentication or CSRF layer is provided.
-- **Local query persistence is intentional.** Recalls and `prepare_*` calls are logged to `~/.daecore/queries.jsonl` by default so Console can render recent activity and coverage. Disable with `DAECORE_QUERY_LOG=0` or override with `DAECORE_QUERY_LOG_PATH`.
+- **Local query persistence is intentional.** Recalls and `prepare_*` calls are logged to `~/.daecore/queries.jsonl` by default for local diagnostics, maintenance, and evaluation. Disable with `DAECORE_QUERY_LOG=0` or override with `DAECORE_QUERY_LOG_PATH`.
 - **No hosted telemetry.** Daecore does not phone home or send usage data to a hosted service. Local query logs, adoption ledgers, and Claude Reflex traces are workstation-local files for operator diagnostics.
 - **At-rest encryption is mandatory.** Memory content lives in one installation-global SQLCipher `store.enc` authority and the shared retrieval index uses a separate domain-separated SQLCipher key. Daemon control state stays plaintext. The runtime refuses retired plaintext-store artifacts instead of retaining a second backend. See `## Encrypted Canonical Storage limitations` below.
 - **Local telemetry is a separate boundary.** `queries.jsonl` and other operator event logs remain local plaintext operational records. The memory/index encryption contract does not claim to encrypt or erase those logs.
-- **Local files are the trust boundary.** If a user points Daecore at sensitive docs, those chunks are indexed locally and can be displayed by local CLI, MCP, and Console surfaces.
+- **Local files are the trust boundary.** If a user points Daecore at sensitive docs, those chunks are indexed locally and can be displayed by local CLI and MCP surfaces.
 
 ## Retrieval and evaluation
 
@@ -37,7 +36,7 @@ does not provide multi-tenant memory separation.
 
 - **Two backup modes, different scopes.** `daecore store export --format portable FILE` is the cross-machine generated-memory path. It decrypts into an inspectable archive only after TTY confirmation and keychain re-authentication. `daecore store backup DIR` is the same-host full path for the served index generation and canonical memory stores; it preserves index encryption and copies `store.enc` without decrypting it. Only the current backup schema is restorable. Do not treat `cp -r ~/.daecore/` as an equivalent backup while Daecore may be running.
 - **No hosted synchronization.** Cross-machine sharing is outside the current product scope.
-- **No multi-tenant guarantees.** Console, query logs, bundle cache, and local indexes assume a trusted single-user workstation.
+- **No multi-tenant guarantees.** Query logs, bundle cache, and local indexes assume a trusted single-user workstation.
 - **No mirror workflow.** The OSS checkout is the source tree. Consumer projects should refresh their installed Daecore runtime and run consumer-side drills after implementation batches.
 - **Agentic maintenance does not edit source docs.** `daecore memory maintain --apply-safe` may write generated reports and golden-set candidates, but canonical memory/source docs still require explicit human-approved edits.
 - **Maintenance recovery is evidence-bound and fail-closed — some states require operation-specific manual recovery.** `daecore maintenance recover` acts only when durable evidence proves one safe disposition. Corrupt maintenance artifacts, a manifest written under an older schema version (refused with an explicit version diagnostic — recover with the runtime that opened maintenance), artifacts written by a different installation layout, or a runtime whose live daemon cannot be proven part of the maintenance lineage all refuse automatic recovery, and mutating commands stay refused installation-wide while the artifacts exist. Run `daecore maintenance status` to preserve the reported artifacts and identify the owning operation. Restore or complete that operation using its journal, backup, and compatible runtime, then independently verify the store and index before removing a barrier as a last-resort manual step. Do not delete the barriers merely to make commands run; that can expose a partially cut-over installation. There is no `--force` recovery flag by design.

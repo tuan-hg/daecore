@@ -108,8 +108,8 @@ def test_internal_commands_never_appear_in_typo_suggestions() -> None:
         assert hidden not in result.stderr
 
 
-def test_retired_adoption_bridges_are_not_parseable() -> None:
-    for command in ('_adoption-record', '_adoption-summary'):
+def test_retired_top_level_commands_are_not_parseable() -> None:
+    for command in ('_adoption-record', '_adoption-summary', 'console'):
         result = _run_cli(command)
         assert result.returncode != 0
         assert command not in _screen_commands(_run_cli('--help').stdout)

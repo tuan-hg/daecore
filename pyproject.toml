@@ -1,7 +1,6 @@
 # Build backend: Hatchling (Python's de facto modern PEP-517 backend in 2026).
-# Migrated from setuptools at v0.2.0 so the wheel can cleanly bundle the
-# pre-built UI SPA via [tool.hatch.build.targets.wheel.force-include]
-# without resorting to MANIFEST.in.
+# Migrated from setuptools at v0.2.0 so package data and the top-level entry
+# stub can be declared without a MANIFEST.in side channel.
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
@@ -169,17 +168,6 @@ eval = [
     "scipy>=1.11",
     "scikit-learn>=1.4,<2",
 ]
-# Daecore UI (`daecore console`) — localhost FastAPI server + static
-# React bundle. Optional extra; no runtime dependency from the wheel
-# core. `uvicorn[standard]` adds h11 + httptools + watchfiles +
-# websockets for production-grade ASGI. `networkx` powers Louvain
-# community detection over the chunk graph; without it the UI still
-# renders, just without cluster hulls.
-ui = [
-    "fastapi>=0.110",
-    "uvicorn[standard]>=0.27",
-    "networkx>=3.2",
-]
 # Dev / test extras.
 dev = [
     "pytest>=8",
@@ -223,12 +211,8 @@ daecore-mcp = "daecore.scripts.mcp_launcher:main"
 path = "src/daecore/_version.py"
 
 [tool.hatch.build]
-# Excludes apply to BOTH wheel and sdist. The Console frontend source
-# workspace (ui/console/) is intentionally not shipped — only the pre-built
-# dist/ artifacts are. End users `pip install daecore` and never
-# need pnpm/Node available.
+# Excludes apply to BOTH wheel and sdist.
 exclude = [
-    "ui/console/**",
     "**/__pycache__",
     "**/*.pyc",
     "**/.DS_Store",
@@ -241,10 +225,6 @@ exclude = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/daecore"]
-# The Vite SPA output is rebuilt by `pnpm --prefix ui/console build`
-# at release time and MUST ship in the wheel so end users get the
-# dashboard without needing pnpm/Node available. Globs match the package
-# layout; Hatchling silently skips missing files in dev wheels.
 # `daecore/setup/templates/**` is included so `daecore setup` can resolve
 # template assets via `importlib.resources` from the installed wheel.
 # `daecore/scripts/**` ships the MCP auto-spawn launcher inside the
@@ -260,7 +240,6 @@ packages = ["src/daecore"]
 # Stage-2 readout that admits only high-confidence knowledge; its adjacent
 # provenance manifest binds the exact model bytes to passing grouped evidence.
 artifacts = [
-    "src/daecore/ui/static/dist/**",
     "src/daecore/setup/canonical_source_paths.json",
     "src/daecore/setup/templates/**",
     "src/daecore/scripts/**",
@@ -278,10 +257,7 @@ artifacts = [
 "src/_daecore_entry.py" = "_daecore_entry.py"
 
 [tool.hatch.build.targets.sdist]
-# Sdist mirrors the working layout — including the pre-built dist/ so
-# downstream packagers (conda-forge, distros) don't need pnpm to
-# re-build the SPA from source. Established practice in Streamlit/
-# Gradio/Jupyter.
+# Sdist mirrors the public source and documentation layout.
 include = [
     "src/daecore/**",
     "src/_daecore_entry.py",
@@ -291,9 +267,6 @@ include = [
     "CHANGELOG.md",
     "LIMITATIONS.md",
     "docs/**",
-]
-artifacts = [
-    "src/daecore/ui/static/dist/**",
 ]
 
 # ---------------------------------------------------------------------
@@ -344,7 +317,6 @@ branch = true
 source = ["src/daecore"]
 omit = [
     "*/tests/*",
-    "*/ui/*",
     "src/daecore/_version.py",
 ]
 

@@ -88,16 +88,17 @@ def test_sqlcipher_extra_is_retired() -> None:
     assert 'sqlcipher' not in extras
 
 
-def test_gpu_runtime_extras_are_retired() -> None:
+def test_retired_optional_runtime_surfaces_are_absent() -> None:
     """GPU runtimes install only through the verified promotion path.
 
     A package extra lets pip place overlapping ONNX Runtime distributions in
     an undefined order and cannot prove the provider before activation.
+    The retired browser UI likewise has no compatibility extra.
     """
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
     extras = data['project'].get('optional-dependencies', {})
-    assert {'gpu-directml', 'gpu-cuda'}.isdisjoint(extras)
+    assert {'gpu-directml', 'gpu-cuda', 'ui'}.isdisjoint(extras)
 
 
 def test_canonical_source_paths_json_is_included_in_wheel_artifacts() -> None:
@@ -107,24 +108,23 @@ def test_canonical_source_paths_json_is_included_in_wheel_artifacts() -> None:
     assert 'src/daecore/setup/canonical_source_paths.json' in artifacts
 
 
-def test_release_wheel_artifacts_cover_setup_launcher_and_console() -> None:
+def test_release_wheel_artifacts_cover_setup_and_launcher() -> None:
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
     artifacts = set(data['tool']['hatch']['build']['targets']['wheel']['artifacts'])
     assert {
-        'src/daecore/ui/static/dist/**',
         'src/daecore/setup/canonical_source_paths.json',
         'src/daecore/setup/templates/**',
         'src/daecore/scripts/**',
     } <= artifacts
+    assert not any('/ui/' in artifact for artifact in artifacts)
 
 
-def test_release_sdist_includes_public_docs_and_spa_artifacts() -> None:
+def test_release_sdist_includes_public_docs_without_ui_artifacts() -> None:
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
     sdist = data['tool']['hatch']['build']['targets']['sdist']
     includes = set(sdist['include'])
-    artifacts = set(sdist['artifacts'])
     assert {
         'src/daecore/**',
         'src/_daecore_entry.py',
@@ -134,7 +134,7 @@ def test_release_sdist_includes_public_docs_and_spa_artifacts() -> None:
         'LIMITATIONS.md',
         'docs/**',
     } <= includes
-    assert 'src/daecore/ui/static/dist/**' in artifacts
+    assert 'artifacts' not in sdist
 
 
 def test_readme_documents_canonical_install_and_language_limit() -> None:

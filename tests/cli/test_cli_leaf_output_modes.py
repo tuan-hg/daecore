@@ -14,7 +14,6 @@ from daecore.cli import (
     daemon_commands,
     prune_commands,
     runtime_commands,
-    ui_commands,
 )
 from daecore.cli.retrieval_commands import reports
 
@@ -57,28 +56,6 @@ def _render_lifecycle(stream: io.StringIO) -> str:
         mock.patch.object(prune_commands, "execute_prune", return_value=report),
     ):
         assert prune_commands.cmd_prune(SimpleNamespace(apply=True)) == 0
-    return stream.getvalue()
-
-
-def _render_streaming(stream: io.StringIO) -> str:
-    import uvicorn
-
-    import daecore.ui as ui
-
-    args = SimpleNamespace(
-        host='127.0.0.1',
-        port=7423,
-        allow_remote=False,
-        demo=False,
-        dev=False,
-        no_open=True,
-    )
-    with (
-        mock.patch.object(ui_commands.sys, 'stderr', stream),
-        mock.patch.object(ui, 'create_app', return_value=object()),
-        mock.patch.object(uvicorn, 'run', return_value=None),
-    ):
-        assert ui_commands.cmd_ui(args) == 0
     return stream.getvalue()
 
 
@@ -150,23 +127,6 @@ def test_flat_real_handler_captured():
     rendered = _render_flat(_Captured())
     assert "Version" in rendered and "installed" in rendered
     assert "\x1b[" not in rendered and "lifecycle:" not in rendered
-
-
-def test_streaming_real_handler_tty_has_start_event_without_fake_verdict():
-    rendered = term._ANSI_RE.sub('', _render_streaming(_Utf8Tty()))
-    assert 'starting Daecore Console' in rendered
-    assert 'lifecycle:' not in rendered
-    assert 'complete' not in rendered.lower()
-    assert '0.0s' not in rendered
-
-
-def test_streaming_real_handler_captured_has_start_event_without_fake_verdict():
-    rendered = _render_streaming(_Captured())
-    assert 'starting Daecore Console' in rendered
-    assert '\x1b[' not in rendered
-    assert 'lifecycle:' not in rendered
-    assert 'complete' not in rendered.lower()
-    assert '0.0s' not in rendered
 
 
 def test_runtime_versions_flat_tty_closes_with_timed_verdict():

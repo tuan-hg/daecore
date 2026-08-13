@@ -60,7 +60,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'uninstall': VisibilityClass.OPERATOR,
     'enable': VisibilityClass.OPERATOR,
     'disable': VisibilityClass.OPERATOR,
-    'console': VisibilityClass.OPERATOR,
     # Versioning, update & daemon
     'version': VisibilityClass.OPERATOR,
     'update': VisibilityClass.OPERATOR,
@@ -178,17 +177,6 @@ def _help_for(
     if not _is_visible(name, _show_dev_commands(), visibility):
         return argparse.SUPPRESS
     return help_text
-
-
-def _dev_flag_help(help_text: str) -> str:
-    """Help for a dev-gated FLAG on an operator verb.
-
-    The flag parses either way — visibility gates help, never parsing — but
-    its help renders only under DAECORE_SHOW_DEV, so dev tooling riding an
-    operator verb (`console --demo`, `console --dev`) stays out of the
-    operator help surface.
-    """
-    return help_text if _show_dev_commands() else argparse.SUPPRESS
 
 
 def _finalize_help_surface(

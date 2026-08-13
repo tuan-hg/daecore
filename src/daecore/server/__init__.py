@@ -185,9 +185,8 @@ def _cache_put(
     *,
     expected_identity: server_cache.IndexCacheIdentity | None,
 ) -> bool:
-    # Cache the raw search results too so cache hits can still emit
-    # `query_recorded` SSE events with the per-chunk activation list.
-    # Without this, the Console graph would not pulse on repeated recalls.
+    # Cache raw search results so cache hits retain the per-chunk query-log
+    # evidence used by local diagnostics and evaluation.
     return server_cache.put(
         key,
         body,

@@ -1,8 +1,7 @@
-"""Append-only NDJSON query log shared by MCP server + Console UI.
+"""Append-only NDJSON query log for local retrieval observability.
 
-The MCP server appends one line per ``recall_*`` / ``brief``
-call. The Daecore Console UI tails the file and emits SSE events to
-subscribed clients. Schema lives here so both sides stay in sync.
+The MCP server appends one line per ``recall_*`` / ``brief`` call. CLI
+reports, local maintenance, and evaluation consume the same schema.
 
 Default path: ``~/.daecore/queries.jsonl`` (auto-created on first write).
 Override: ``DAECORE_QUERY_LOG_PATH=/some/path.jsonl``.
@@ -14,10 +13,9 @@ it on every successful append. ``read_eval_candidates`` is re-exported
 here for back-compat with callers that read both surfaces through this
 module.
 
-Retention: 30 days, pruned on demand via ``prune_stale()``. The MCP
-server calls it once at startup; the UI server calls it periodically.
-Pruning and appends share the logical-log lock, so a rewrite cannot
-discard a concurrently appended record.
+Retention: 30 days, pruned on demand via ``prune_stale()`` and at MCP
+server startup. Pruning and appends share the logical-log lock, so a
+rewrite cannot discard a concurrently appended record.
 
 Schema:
     {
@@ -91,7 +89,7 @@ from daecore.observability.rotate import (
 )
 from daecore.observability.semconv import validate_event_record
 
-# 30 days; matches the Console query-log retention contract.
+# Local retrieval telemetry is retained for 30 days.
 RETENTION_DAYS: int = 30
 
 # Version 2 means ``chunk_count`` is delivery-only, all delivered channels are
@@ -100,17 +98,14 @@ RETENTION_DAYS: int = 30
 # the facet tools logged corpus rows only.
 QUERY_RESULT_SCHEMA_VERSION: int = 2
 
-# ``~/.daecore/`` is also where ``console.json`` (layout) and
-# ``console_umap.json`` (UMAP cache) live.
 DEFAULT_LOG_FILENAME: str = 'queries.jsonl'
 
 
 def reindex_log_path() -> Path:
     """``~/.daecore/reindex_events.jsonl`` (override: ``DAECORE_REINDEX_LOG_PATH``).
 
-    Append-only NDJSON, written by the MCP server's live-reindex
-    pipeline. Console UI tails it for SSE event delivery — same shape
-    as ``queries.jsonl`` but per-file events instead of per-recall.
+    Append-only NDJSON written by the automatic synchronization pipeline.
+    It records per-file and rebuild events rather than per-recall events.
     """
     override = envconf.get('DAECORE_REINDEX_LOG_PATH')
     if override:
@@ -283,10 +278,8 @@ def _chunk_summary(result: dict[str, Any]) -> dict[str, Any]:
         # historical rows, but a new writer never leaves delivery ambiguous.
         'shown': result.get('shown') or 'delivered',
     }
-    # score_layers is the per-retrieval-layer breakdown the Debug panel
-    # surfaces. MCP recalls only know the fused/reranked score, so the
-    # final layer is recorded here; the UI Debug endpoint fills the
-    # 4-way breakdown when running its own queries.
+    # MCP recalls expose the final fused/reranked score here. Additional
+    # ranking features are attached below when their producer supplied them.
     if score is not None:
         out['score_layers'] = {'final': round(float(score), 4)}
     # Coordinate-conditioned ranking attaches its per-row feature layer
@@ -411,11 +404,10 @@ def read_entries(
     limit: int | None = None,
     offset: int = 0,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Read entries with optional time/source filtering. UI server consumer.
+    """Read entries with optional time/source filtering.
 
     Returns ``(entries, total_matching)``. ``total_matching`` counts ALL
-    entries that pass the filter, not just the paginated slice — needed
-    for the Queries panel's pagination footer.
+    entries that pass the filter, not just the paginated slice.
 
     Reads one coherent bounded active-plus-roll snapshot.
     """
@@ -443,7 +435,7 @@ def read_entries(
         total += 1
         matched.append(entry)
 
-    # Newest-first ordering — the UI's Queries panel scrolls from now backward.
+    # Newest-first ordering gives reports a stable recency-first view.
     matched.sort(key=lambda entry: str(entry.get('ts') or ''), reverse=True)
     end = offset + limit if limit is not None else len(matched)
     return matched[offset:end], total
@@ -690,7 +682,7 @@ def _format_summary_ts(value: datetime | None) -> str | None:
 
 
 def truncate() -> bool:
-    """Empty the query log. UI's Settings → Clear log maps here.
+    """Empty the query log.
 
     Returns True if the file was cleared (or didn't exist), False on
     IO error.

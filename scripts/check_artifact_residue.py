@@ -32,8 +32,8 @@ FORBIDDEN: list[tuple[re.Pattern[str], str]] = [
     (re.compile(rf"\b{OLD_BRAND}[-_]mcp\b", re.IGNORECASE), "old MCP executable name"),
 ]
 
-# Skip non-text formats. Wheels carry no .pyc by default but the scan may
-# encounter binary assets in src/daecore/ui/static/dist/.
+# Skip non-text formats. Wheels carry no .pyc by default, but package data may
+# still include binary model or template assets.
 BINARY_SUFFIXES = {
     ".pyc", ".pyo", ".so", ".pyd", ".dll", ".dylib",
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico",
@@ -42,26 +42,9 @@ BINARY_SUFFIXES = {
     ".whl", ".gz", ".zip", ".tar",
 }
 
-# Path-fragment skiplist applied to both source-tree and wheel scans.
-# `node_modules/` and `.pnpm/` wrapper scripts hardcode old NODE_PATHs
-# from pre-rename `pnpm install` runs; they never end up in the wheel
-# (hatch ships `ui/static/dist/` only, not the Console source workspace). Excluding them
-# here makes the scanner agree with what actually gets distributed.
-SKIP_PATH_FRAGMENTS = (
-    "/node_modules/",
-    "/.pnpm/",
-    "ui/console/node_modules",  # leading-segment variant (Windows-style joined)
-)
-
 
 def is_binary(path: str) -> bool:
     return Path(path).suffix.lower() in BINARY_SUFFIXES
-
-
-def is_skipped_path(path: str) -> bool:
-    """Path lives in a tree that doesn't ship in the wheel."""
-    posix = path.replace("\\", "/")
-    return any(frag in posix for frag in SKIP_PATH_FRAGMENTS)
 
 
 def scan_text(name: str, content: str) -> list[tuple[str, int, str, str]]:
@@ -82,7 +65,7 @@ def scan_source_tree(root: Path) -> list[tuple[str, int, str, str]]:
         if not path.is_file():
             continue
         rel = path.relative_to(root).as_posix()
-        if is_skipped_path(rel) or is_binary(rel):
+        if is_binary(rel):
             continue
         try:
             content = path.read_text(encoding="utf-8")
@@ -98,7 +81,7 @@ def scan_wheel(wheel: Path) -> list[tuple[str, int, str, str]]:
         for info in zf.infolist():
             if info.is_dir():
                 continue
-            if is_skipped_path(info.filename) or is_binary(info.filename):
+            if is_binary(info.filename):
                 continue
             try:
                 content = zf.read(info).decode("utf-8")

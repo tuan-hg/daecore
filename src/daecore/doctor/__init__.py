@@ -5,8 +5,7 @@ This subpackage owns the full ``daecore doctor`` surface:
 - :mod:`daecore.doctor.checks` — diagnostic check registry + orchestrator.
 - :mod:`daecore.doctor.remediation` — safety-tier classification + fixers
   consumed by ``daecore doctor --fix``.
-- :mod:`daecore.doctor.live_status` — running-process snapshot used by
-  doctor and by the live UI.
+- :mod:`daecore.doctor.live_status` — running-process snapshot used by doctor.
 
 ``cmd_doctor`` in :mod:`daecore.cli` is a thin caller of
 :func:`run_all_checks` + :func:`report` + :func:`run_fix`.

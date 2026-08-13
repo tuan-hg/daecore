@@ -1,18 +1,10 @@
 #!/usr/bin/env python3
-"""Build a release wheel + sdist for daecore, including the Console SPA.
+"""Build and verify the Daecore release wheel and source distribution.
 
-The wheel ships `src/daecore/ui/static/dist/**` (the Vite output) via Hatch's
-`artifacts` directive in `pyproject.toml`. That directive bypasses VCS
-exclusion BUT silently skips files that don't exist. So a wheel built
-without first running `pnpm build` produces a UI-less distribution that
-will hit the 503 SPA_BUNDLE_MISSING fallback at runtime.
-
-This script enforces the right ordering:
-    1. pnpm install (frozen) in ui/console/
-    2. pnpm build → outputs to src/daecore/ui/static/dist/
-    3. assert dist/index.html exists (fail loud if Vite produced nothing)
-    4. python -m build → wheel + sdist with bundle included
-    5. verify required wheel payloads + artifact-residue scan
+This script enforces the release boundary:
+    1. clean the Python distribution directory;
+    2. build the wheel and source distribution;
+    3. verify required wheel payloads and scan for artifact residue.
 
 Usage:  python scripts/build_release.py
 """
@@ -25,9 +17,6 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-UI_SOURCE = ROOT / 'ui' / 'console'
-DIST_DIR = ROOT / 'src' / 'daecore' / 'ui' / 'static' / 'dist'
-DIST_INDEX = DIST_DIR / 'index.html'
 PYTHON_DIST = ROOT / 'dist'
 
 REQUIRED_WHEEL_FILES = (
@@ -36,7 +25,6 @@ REQUIRED_WHEEL_FILES = (
 )
 REQUIRED_WHEEL_PREFIXES = (
     'daecore/setup/templates/',
-    'daecore/ui/static/dist/',
 )
 
 
@@ -49,22 +37,12 @@ def _run(cmd: list[str], *, cwd: Path) -> None:
     subprocess.check_call(cmd, cwd=cwd)
 
 
-def _require_pnpm() -> str:
-    pnpm = shutil.which('pnpm')
-    if pnpm is None:
-        sys.exit(
-            'ERROR: pnpm not found on PATH. Install Node.js + pnpm first:\n'
-            '  https://pnpm.io/installation'
-        )
-    return pnpm
-
-
 def _wheel_file_names(wheel: Path) -> set[str]:
     with zipfile.ZipFile(wheel) as zf:
         return {info.filename for info in zf.infolist() if not info.is_dir()}
 
 
-def _require_wheel_payload(wheel: Path) -> int:
+def _require_wheel_payload(wheel: Path) -> None:
     names = _wheel_file_names(wheel)
     missing_files = [name for name in REQUIRED_WHEEL_FILES if name not in names]
     missing_prefixes = [
@@ -77,10 +55,6 @@ def _require_wheel_payload(wheel: Path) -> int:
             f'ERROR: wheel {wheel.name} is missing required release payload: '
             f'{", ".join(missing)}. Check [tool.hatch.build.targets.wheel].artifacts.'
         )
-    return sum(
-        1 for name in names
-        if name.startswith('daecore/ui/static/dist/')
-    )
 
 
 def _run_artifact_residue_scan(wheel: Path) -> None:
@@ -96,31 +70,11 @@ def _run_artifact_residue_scan(wheel: Path) -> None:
 
 
 def main() -> int:
-    pnpm = _require_pnpm()
-
-    if not UI_SOURCE.is_dir():
-        sys.exit(f'ERROR: ui/console tree missing at {UI_SOURCE}')
-
-    _section('Frontend: pnpm install (frozen)')
-    _run([pnpm, 'install', '--frozen-lockfile'], cwd=UI_SOURCE)
-
-    _section('Frontend: pnpm build (Vite)')
-    _run([pnpm, 'build'], cwd=UI_SOURCE)
-
-    if not DIST_INDEX.is_file():
-        sys.exit(
-            f'ERROR: Vite build did not produce {DIST_INDEX}.\n'
-            f'  Inspect {DIST_DIR} contents and the pnpm build log.'
-        )
-
-    file_count = sum(1 for _ in DIST_DIR.rglob('*') if _.is_file())
-    print(f'  Bundle ready: {file_count} files at {DIST_DIR.relative_to(ROOT)}')
-
-    _section('Backend: clean dist/')
+    _section('Clean dist/')
     if PYTHON_DIST.is_dir():
         shutil.rmtree(PYTHON_DIST)
 
-    _section('Backend: python -m build')
+    _section('Build wheel and sdist')
     _run([sys.executable, '-m', 'build'], cwd=ROOT)
 
     _section('Verification')
@@ -129,8 +83,8 @@ def main() -> int:
         sys.exit(f'ERROR: no wheel produced in {PYTHON_DIST}')
     wheel = wheels[-1]
     print(f'  Wheel: {wheel.name}')
-    spa_count = _require_wheel_payload(wheel)
-    print(f'  Wheel includes {spa_count} SPA assets and required setup payloads.')
+    _require_wheel_payload(wheel)
+    print('  Wheel includes the required setup and launcher payloads.')
 
     _section('Artifact residue scan')
     _run_artifact_residue_scan(wheel)

@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Removed: the browser Console is retired (2026-08-13).** The
+  `daecore console` command, `daecore[ui]` extra, FastAPI backend, React/Vite
+  workspace, bundled frontend assets, graph/SSE/demo helpers, and UI-only
+  repair scripts are removed together. No alias or compatibility stub remains,
+  and release builds no longer require Node or pnpm. Local query logging stays
+  available to CLI diagnostics, maintenance, and evaluation. Any future UI is
+  a new, separately scheduled implementation rather than a continuation of
+  this surface.
+
 - **Added: ordinary source changes synchronize automatically, with one
   installation-wide control (2026-08-11).** The daemon watches every enabled
   registered workspace and consented native-memory mirror by default. A daemon

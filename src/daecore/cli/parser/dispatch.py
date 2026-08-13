@@ -68,7 +68,6 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'uninstall': lazy('setup_commands', 'cmd_uninstall'),
         'enable': lazy('daemon_commands.lifecycle', 'cmd_enable'),
         'disable': lazy('daemon_commands.lifecycle', 'cmd_disable'),
-        'console': lazy('ui_commands', 'cmd_ui'),
         # Versioning, update & daemon
         'version': lazy('daemon_commands.status', 'cmd_version'),
         'update': lazy('update_commands', 'cmd_update'),

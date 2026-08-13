@@ -1,103 +1,12 @@
 """Narrow state evidence for CLI leaves that otherwise lack handler tests."""
 from __future__ import annotations
 
-import builtins
 import json
 from types import SimpleNamespace
 
 import pytest
 
 from daecore.cli import exit_codes
-
-
-def _console_args(**overrides):
-    args = SimpleNamespace(
-        host="127.0.0.1",
-        port=7423,
-        allow_remote=False,
-        demo=False,
-        dev=False,
-        no_open=True,
-    )
-    for name, value in overrides.items():
-        setattr(args, name, value)
-    return args
-
-
-def test_console_starts_without_index_when_not_seeding_demo(monkeypatch, capsys):
-    import uvicorn
-
-    import daecore.ui as ui
-    from daecore.cli.ui_commands import cmd_ui
-
-    calls = []
-    monkeypatch.setattr(ui, "create_app", lambda: object())
-    monkeypatch.setattr(
-        uvicorn,
-        "run",
-        lambda app, **kwargs: calls.append((app, kwargs)),
-    )
-
-    assert cmd_ui(_console_args()) == exit_codes.OK
-    assert calls and calls[0][1]["host"] == "127.0.0.1"
-    rendered = capsys.readouterr().err
-    assert 'starting Daecore Console' in rendered
-    assert 'complete' not in rendered.lower()
-    assert '0.0s' not in rendered
-
-
-def test_console_missing_ui_dependency_is_designed_failure(monkeypatch, capsys):
-    from daecore.cli.ui_commands import cmd_ui
-
-    real_import = builtins.__import__
-
-    def _missing_uvicorn(name, *args, **kwargs):
-        if name == "uvicorn":
-            raise ImportError("uvicorn unavailable")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", _missing_uvicorn)
-
-    assert cmd_ui(_console_args()) == exit_codes.FAILED
-    assert "requires the [ui] extras" in capsys.readouterr().err
-
-
-def test_console_refuses_remote_bind_without_explicit_override():
-    from daecore.cli.ui_commands import cmd_ui
-
-    with pytest.raises(SystemExit) as exc:
-        cmd_ui(_console_args(host="0.0.0.0"))
-
-    assert exc.value.code == exit_codes.USAGE
-
-
-@pytest.mark.parametrize(
-    "failure",
-    [OSError("address already in use"), KeyboardInterrupt()],
-    ids=["bind-failure", "interrupt"],
-)
-def test_console_service_failure_reaches_shared_dispatch_boundary(
-    monkeypatch, failure, capsys,
-):
-    import uvicorn
-
-    import daecore.ui as ui
-    from daecore.cli.ui_commands import cmd_ui
-
-    monkeypatch.setattr(ui, "create_app", lambda: object())
-    monkeypatch.setattr(
-        uvicorn,
-        "run",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(failure),
-    )
-
-    with pytest.raises(type(failure), match=str(failure) or None):
-        cmd_ui(_console_args())
-
-    rendered = capsys.readouterr().err
-    assert 'starting Daecore Console' in rendered
-    assert 'serving Daecore Console' not in rendered
-    assert 'running Daecore Console' not in rendered
 
 
 def _prune_action(tmp_path):

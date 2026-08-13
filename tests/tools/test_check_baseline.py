@@ -57,11 +57,6 @@ class PackageAttributionTests(unittest.TestCase):
             'src/daecore/doctor',
         )
 
-    def test_ungated_package_returns_none(self) -> None:
-        # `ui` is intentionally not in the gated set.
-        self.assertIsNone(check_baseline._package_for('src/daecore/ui/app.py'))
-
-
 class MetricMathTests(unittest.TestCase):
     def test_rate_from_counts(self) -> None:
         m = check_baseline._metrics_from_counts(8, 10, 3, 4)

@@ -1389,7 +1389,7 @@ class SemanticSearcher:
             row_standing = None
             row_governance = None
         return {
-            'chunk_id': row['id'],         # exposes chunk id for UI graph join
+            'chunk_id': row['id'],
             'text': row['content'],
             'content': row['content'],
             # Descriptive columns degrade to None under a partial schema

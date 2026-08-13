@@ -483,8 +483,8 @@ def get_chunk_counts_by_source(conn: sqlite3.Connection) -> dict[str, int]:
 
     Consolidates the inline ``SELECT source, COUNT(*) FROM chunks
     GROUP BY source`` pattern that appeared across CLI ``stats``,
-    doctor source-quality, server inventory, and the UI server. Callers
-    sort the result themselves; this helper does not impose an order.
+    doctor source-quality, and server inventory. Callers sort the result
+    themselves; this helper does not impose an order.
     """
     rows = conn.execute(
         'SELECT source, COUNT(*) AS n FROM chunks GROUP BY source'

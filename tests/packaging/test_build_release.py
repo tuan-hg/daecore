@@ -37,11 +37,10 @@ def test_release_builder_accepts_required_wheel_payload(tmp_path: Path) -> None:
             'daecore/setup/canonical_source_paths.json',
             'daecore/setup/templates/AGENTS.md.tmpl',
             'daecore/scripts/mcp_launcher.py',
-            'daecore/ui/static/dist/index.html',
         ],
     )
 
-    assert build_release._require_wheel_payload(wheel) == 1
+    assert build_release._require_wheel_payload(wheel) is None
 
 
 def test_release_builder_rejects_missing_setup_payload(tmp_path: Path) -> None:
@@ -52,7 +51,6 @@ def test_release_builder_rejects_missing_setup_payload(tmp_path: Path) -> None:
         [
             'daecore/setup/canonical_source_paths.json',
             'daecore/setup/templates/AGENTS.md.tmpl',
-            'daecore/ui/static/dist/index.html',
         ],
     )
 

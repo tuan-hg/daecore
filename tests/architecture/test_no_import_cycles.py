@@ -94,7 +94,6 @@ BASELINE_COMPONENTS = (
         'daecore.cli.retrieval_commands.search',
         'daecore.cli.retrieval_commands.warm',
         'daecore.cli.setup_commands',
-        'daecore.cli.ui_commands',
         'daecore.cli.update_commands',
         'daecore.cli.use_commands',
         'daecore.cli.verify_commands',
