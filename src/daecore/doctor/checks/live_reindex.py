@@ -164,7 +164,10 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
             },
         )
 
-    from daecore.server.watcher_state import read_corpus_pauses
+    from daecore.server.watcher_state import (
+        read_corpus_pauses,
+        read_policy_replay_failures,
+    )
 
     # This check runs once for the whole install (ARG_CONFIG), while the
     # watcher latches pauses per workspace under each registered workspace's
@@ -173,6 +176,12 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
     # runs from would otherwise be invisible while its edits are dropped.
     pauses = read_corpus_pauses()
     if pauses:
+        replay_failures = read_policy_replay_failures()
+        blocked = {
+            scope: record
+            for scope, record in replay_failures.items()
+            if record.count >= 3
+        }
         legacy_policy_pauses = tuple(
             pause for pause in pauses
             if pause.reason == 'workspace_policy_changed'
@@ -185,7 +194,18 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
         if legacy_policy_pauses:
             reasons.insert(
                 0,
-                'workspace policy changes are retried automatically at daemon startup',
+                (
+                    'automatic policy-rebuild retries are blocked after '
+                    'repeated failures'
+                    if any(p.scope in blocked for p in legacy_policy_pauses)
+                    else 'workspace policy changes are retried automatically '
+                    'at daemon startup'
+                ),
+            )
+        if blocked:
+            failure_detail = next(iter(blocked.values())).detail
+            reasons.append(
+                f'last rebuild failure: {failure_detail}'
             )
         action_candidates = (
             (['daecore sync'] if legacy_policy_pauses else [])
@@ -215,6 +235,15 @@ def _check_live_reindex_watcher(config) -> DoctorFinding:
                         'latched_at': pause.latched_at,
                     }
                     for pause in pauses
+                ],
+                'replay_failures': [
+                    {
+                        'scope': record.scope,
+                        'count': record.count,
+                        'detail': record.detail,
+                        'last_at': record.last_at,
+                    }
+                    for record in replay_failures.values()
                 ],
             },
         )

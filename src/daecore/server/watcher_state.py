@@ -33,6 +33,23 @@ class CorpusWatcherPause:
     latched_at: str
 
 
+# Durable per-scope record of failed automatic policy-replay rebuilds. The
+# boot-time replay re-attempts a latched scope's rebuild on every daemon
+# start; without cross-boot memory, a rebuild that fails for a persistent
+# reason (observed: a provider-level embed crash) re-burns a full build per
+# daemon replacement, forever. Throttle state, not safety state: junk here
+# degrades to "retry as before", never to a dropped pause.
+_REPLAY_FAILURE_KEY = 'policy_replay_failures'
+
+
+@dataclass(frozen=True)
+class PolicyReplayFailure:
+    scope: str
+    count: int
+    detail: str
+    last_at: str
+
+
 def watcher_state_path() -> Path:
     return home() / 'watcher-state.json'
 
@@ -164,16 +181,72 @@ def _cross_process_state_lock():
     raise OSError(f'watcher state is locked by another process at {lock_path}')
 
 
-def _write_pause_map(pauses: dict[str, CorpusWatcherPause]) -> None:
+def _read_replay_failures() -> dict[str, PolicyReplayFailure]:
+    """Parse the replay-failure map; ALWAYS tolerant.
+
+    Junk throttle state must never block latching or clearing a pause (the
+    safety ops read pauses strictly), so a malformed key or record degrades
+    to an empty/partial map — the pre-throttle retry behavior — instead of
+    raising.
+    """
+    path = watcher_state_path()
+    try:
+        raw = path.read_text(encoding='utf-8')
+    except OSError:
+        return {}
+    try:
+        payload = json.loads(raw)
+        entries = payload.get(_REPLAY_FAILURE_KEY) or {}
+        if not isinstance(entries, dict):
+            return {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
+    out: dict[str, PolicyReplayFailure] = {}
+    for key, rec in entries.items():
+        if not isinstance(rec, dict):
+            continue
+        scope = str(rec.get('scope') or key).strip()
+        if not scope:
+            continue
+        try:
+            count = max(0, int(rec.get('count') or 0))
+        except (TypeError, ValueError):
+            count = 0
+        out[scope] = PolicyReplayFailure(
+            scope=scope,
+            count=count,
+            detail=str(rec.get('detail') or ''),
+            last_at=str(rec.get('last_at') or ''),
+        )
+    return out
+
+
+def read_policy_replay_failures() -> dict[str, PolicyReplayFailure]:
+    """Every scope's durable policy-replay failure record (tolerant read)."""
+    return _read_replay_failures()
+
+
+def _write_state(
+    pauses: dict[str, CorpusWatcherPause],
+    replay_failures: dict[str, PolicyReplayFailure] | None = None,
+) -> None:
     global _CACHE_IDENTITY
     path = watcher_state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict = {
         'schema_version': SCHEMA_VERSION,
         'corpus_pauses': {
             scope: asdict(pause) for scope, pause in sorted(pauses.items())
         },
     }
+    # Additive under the same schema version: older readers only touch
+    # `corpus_pauses` and ignore this key; an older WRITER drops it, which
+    # merely resets the throttle to the retry-every-boot behavior.
+    if replay_failures:
+        payload[_REPLAY_FAILURE_KEY] = {
+            scope: asdict(record)
+            for scope, record in sorted(replay_failures.items())
+        }
     encoded = (
         json.dumps(payload, sort_keys=True, separators=(',', ':')) + '\n'
     ).encode('utf-8')
@@ -182,6 +255,11 @@ def _write_pause_map(pauses: dict[str, CorpusWatcherPause]) -> None:
     # Callers hold _LOCK; a None identity simply forces the next read to
     # re-stat and re-parse the freshly written file.
     _CACHE_IDENTITY = None
+
+
+def _write_pause_map(pauses: dict[str, CorpusWatcherPause]) -> None:
+    """Write pauses while PRESERVING the co-resident replay-failure records."""
+    _write_state(pauses, _read_replay_failures())
 
 
 def latch_corpus_pause(
@@ -212,32 +290,69 @@ def latch_corpus_pause(
 
 
 def clear_corpus_pause(*, scope: str | None = None) -> bool:
-    """Clear one repaired workspace pause, or every pause after a full refresh."""
+    """Clear one repaired workspace pause, or every pause after a full refresh.
+
+    A scoped clear also drops the scope's policy-replay failure record: the
+    completed publication is exactly the proof the throttle was waiting for.
+    The unscoped clear removes the whole file, failure records included.
+    """
     global _CACHE_IDENTITY
     with _LOCK, _cross_process_state_lock():
         path = watcher_state_path()
         if scope is not None:
             pauses = _read_pause_map(strict=True)
+            failures = _read_replay_failures()
             normalized = str(scope).strip()
-            if normalized not in pauses:
+            had_pause = normalized in pauses
+            had_failure = normalized in failures
+            if not had_pause and not had_failure:
                 return False
-            pauses.pop(normalized)
-            if pauses:
-                _write_pause_map(pauses)
-                return True
+            pauses.pop(normalized, None)
+            failures.pop(normalized, None)
+            if pauses or failures:
+                _write_state(pauses, failures)
+                return had_pause
         try:
             path.unlink()
         except FileNotFoundError:
             return False
         _CACHE_IDENTITY = None
-        return True
+        return True if scope is None else had_pause
+
+
+def record_policy_replay_failure(scope: str, detail: str) -> int:
+    """Durably count one failed automatic policy-replay rebuild for ``scope``.
+
+    Returns the new consecutive-failure count. The count feeds the boot-time
+    replay throttle; a successful scoped or global publication clears it via
+    :func:`clear_corpus_pause`.
+    """
+    normalized = str(scope).strip()
+    if not normalized:
+        raise ValueError('replay failure scope must be non-empty')
+    with _LOCK, _cross_process_state_lock():
+        pauses = _read_pause_map(strict=True)
+        failures = _read_replay_failures()
+        previous = failures.get(normalized)
+        count = (previous.count if previous is not None else 0) + 1
+        failures[normalized] = PolicyReplayFailure(
+            scope=normalized,
+            count=count,
+            detail=str(detail)[:500],
+            last_at=datetime.now(UTC).isoformat(),
+        )
+        _write_state(pauses, failures)
+        return count
 
 
 __all__ = [
     'CorpusWatcherPause',
+    'PolicyReplayFailure',
     'clear_corpus_pause',
     'latch_corpus_pause',
     'read_corpus_pause',
     'read_corpus_pauses',
+    'read_policy_replay_failures',
+    'record_policy_replay_failure',
     'watcher_state_path',
 ]
