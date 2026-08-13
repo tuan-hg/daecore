@@ -2056,6 +2056,72 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     return _tcp_alive(host, port, timeout=1.0)
 
 
+def _start_parent_watchdog() -> None:
+    """Exit when the spawning MCP host dies, even if the stdio pipe survives.
+
+    stdin EOF is the normal shutdown signal, but on Windows the host<->relay
+    pipe can be held open past the host's death by any process that inherited
+    the handle; the relay then blocks in ``readline`` forever as an orphan
+    running whatever relay code was current when it started (a refreshed
+    relay FILE never refreshes a running relay PROCESS). The parent process
+    is the authoritative lifetime signal: hold a SYNCHRONIZE handle from
+    startup — a held handle also pins the pid against reuse — and hard-exit
+    when it is signaled. Best-effort: when the parent cannot be watched, the
+    EOF path remains the only shutdown signal, exactly as before. Stdlib
+    only (ctypes + threading), per this module's native-free constraint.
+    """
+    import threading
+
+    try:
+        ppid = os.getppid()
+    except OSError:
+        return
+    if ppid <= 0:
+        return
+    if os.name == "nt":
+        import ctypes
+
+        synchronize = 0x00100000  # SYNCHRONIZE
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(synchronize, False, ppid)
+        if not handle:
+            return
+
+        def _wait_for_parent() -> None:
+            infinite = 0xFFFFFFFF
+            kernel32.WaitForSingleObject(handle, infinite)
+            try:
+                print(
+                    "daecore relay: host process exited; shutting down.",
+                    file=sys.stderr,
+                )
+            except OSError:
+                pass
+            os._exit(0)
+    else:
+        def _wait_for_parent() -> None:
+            while True:
+                try:
+                    if os.getppid() != ppid:
+                        break
+                except OSError:
+                    break
+                time.sleep(5.0)
+            try:
+                print(
+                    "daecore relay: host process exited; shutting down.",
+                    file=sys.stderr,
+                )
+            except OSError:
+                pass
+            os._exit(0)
+
+    threading.Thread(
+        target=_wait_for_parent, name="daecore-relay-parent-watchdog",
+        daemon=True,
+    ).start()
+
+
 def _force_utf8_stdio() -> None:
     """Force UTF-8 on the host stdio pipes.
 
@@ -2084,6 +2150,7 @@ def main() -> None:
     resolves + (best-effort) spawns the daemon, then runs the stdio<->HTTP pump.
     """
     _force_utf8_stdio()
+    _start_parent_watchdog()
     lifecycle = _native_lifecycle_state()
     if lifecycle != "enabled":
         print(

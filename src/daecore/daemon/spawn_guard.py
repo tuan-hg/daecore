@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TextIO
 
 from daecore.daemon.lifecycle_gate import (
@@ -22,6 +24,206 @@ from daecore.daemon.uninstall_transaction import (
     completed_uninstall_allows_install_start,
     recover_uninstall_transaction,
 )
+
+
+@dataclass(frozen=True)
+class OutdatedRuntimeDivergence:
+    """This process is a managed install that is not the promoted runtime."""
+
+    current_target: Path
+    running_fingerprint: str
+    current_fingerprint: str
+
+
+def outdated_runtime_spawn_divergence(
+    package_file: str | None = None,
+) -> OutdatedRuntimeDivergence | None:
+    """Detect a serve attempt by a managed-but-not-promoted installation.
+
+    The permanent stale-daemon gate. Promotions replace ``runtime/current``,
+    but every OTHER installed copy of daecore on the machine keeps whatever
+    code it was installed with — and anything that spawns ``serve`` from one
+    of those copies (an old relay's remembered command, an abandoned
+    pre-promotion venv, operator muscle memory) puts retired code on the
+    port. Observed 2026-08-12: a daemon spawned from an abandoned pipx venv
+    resurrected the retired plaintext write-queue and stranded memory writes.
+    Detecting the drift after the fact (the pidfile fingerprint) leaves a
+    serving window; this gate closes it at the only reliable moment — before
+    the outdated process binds.
+
+    Fail-open contract: every unprovable arm returns ``None``. The gate must
+    never block serving on a machine without the managed-runtime model, in a
+    deliberate source-checkout run (development and tests import outside any
+    ``site-packages``), or when the promoted target's metadata cannot be
+    read. Identical wheel content (a flavor twin of the same build) is not
+    divergence.
+    """
+    from daecore import envconf
+
+    if str(
+        envconf.get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') or ''
+    ).strip().lower() in {'1', 'true', 'yes', 'on'}:
+        return None
+    try:
+        from daecore.daemon.runtime import current_target
+
+        current = current_target()
+    except Exception:  # noqa: BLE001 - unprovable pointer state fails open
+        return None
+    if current is None:
+        return None
+    if package_file is None:
+        import daecore
+
+        package_file = daecore.__file__
+    try:
+        package_path = Path(package_file).resolve()
+    except OSError:
+        return None
+    if 'site-packages' not in package_path.parts:
+        return None
+    try:
+        current_resolved = Path(current).resolve()
+    except OSError:
+        return None
+    if current_resolved in package_path.parents:
+        return None
+    from daecore.daemon.identity import (
+        runtime_fingerprint,
+        runtime_fingerprint_for_install,
+    )
+
+    current_fingerprint = runtime_fingerprint_for_install(current_resolved)
+    if current_fingerprint is None:
+        return None
+    try:
+        running_fingerprint = runtime_fingerprint()
+    except Exception:  # noqa: BLE001 - unprovable own identity fails open
+        return None
+    if running_fingerprint == current_fingerprint:
+        return None
+    return OutdatedRuntimeDivergence(
+        current_target=current_resolved,
+        running_fingerprint=running_fingerprint,
+        current_fingerprint=current_fingerprint,
+    )
+
+
+# How long a handoff waits for its successor to answer the port before
+# reporting failure. Matches the daemon's own bind window (the pidfile
+# writer polls the same 30s), so a successor slow only because of a cold
+# keystore or model path still counts as handed off.
+_HANDOFF_BIND_WAIT_SEC = 30.0
+
+
+def hand_off_serve_to_current(
+    divergence: OutdatedRuntimeDivergence,
+    *,
+    host: str,
+    port: int,
+    idle_timeout_sec: int | None = None,
+    pidfile: str | None = None,
+    allow_remote: bool = False,
+) -> bool:
+    """Spawn the promoted runtime's serve in this process's place.
+
+    The original spawner (a relay, a launcher) is already waiting for the
+    port to answer, so the successor simply binds it; this process exits
+    without competing for the startup lease. stderr is inherited so the
+    successor's boot output lands in whatever boot log the spawner attached.
+    The child carries ``DAECORE_SERVE_HANDOFF=1``: a successor that somehow
+    still diverges refuses instead of hopping again (the caller checks the
+    marker), so two mutually-stale installs can never ping-pong.
+
+    The successor serves under the SAME contract the operator asked of this
+    process — idle timeout, pidfile location, and the explicit remote-bind
+    consent all cross the hop. Dropping them silently reverted a custom
+    pidfile (blinding the launcher's liveness probe), turned ``0`` (never
+    idle-exit) back into the default, and stripped the ``--allow-remote``
+    consent the successor's safety gate then refused.
+
+    ``True`` means the port ANSWERS, not merely that a process launched: a
+    successor that dies during startup must not convert into a clean exit
+    code and a ``handed_off: true`` receipt with nothing listening.
+    """
+    import os
+    import subprocess
+
+    if os.name == 'nt':
+        candidates = (
+            divergence.current_target / 'Scripts' / 'pythonw.exe',
+            divergence.current_target / 'Scripts' / 'python.exe',
+        )
+    else:
+        candidates = (divergence.current_target / 'bin' / 'python',)
+    exe = next((path for path in candidates if path.is_file()), None)
+    if exe is None:
+        return False
+    env = dict(os.environ)
+    env['DAECORE_SERVE_HANDOFF'] = '1'
+    kwargs: dict = {
+        'stdin': subprocess.DEVNULL,
+        'stdout': subprocess.DEVNULL,
+        'close_fds': True,
+        'env': env,
+    }
+    if os.name == 'nt':
+        kwargs['creationflags'] = (
+            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            | subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+    else:
+        kwargs['start_new_session'] = True
+    argv = [
+        str(exe), '-m', 'daecore.cli', 'serve',
+        '--host', str(host), '--port', str(port),
+    ]
+    if idle_timeout_sec is not None:
+        # Forwarding the resolved argparse value is faithful even when the
+        # operator never passed the flag: the successor's own env > toml >
+        # flag precedence still applies on top of it.
+        argv += ['--idle-timeout-sec', str(int(idle_timeout_sec))]
+    if pidfile:
+        argv += ['--pidfile', str(pidfile)]
+    if allow_remote:
+        argv.append('--allow-remote')
+    try:
+        proc = subprocess.Popen(argv, **kwargs)
+    except OSError:
+        return False
+    return _wait_for_successor_bind(proc, host, port)
+
+
+def _wait_for_successor_bind(proc, host: str, port: int) -> bool:
+    """True only once ``host:port`` actually answers.
+
+    A successor that exits early gets one final probe before failing: its
+    clean exit may mean a daemon already owned the port (the singleton
+    check), which satisfies the handoff — the port answering is the
+    contract, not which process answers it.
+    """
+    import socket
+    import time
+
+    # A wildcard bind address is not a connectable address on Windows;
+    # probe the loopback the daemon's listener also serves.
+    probe_host = '127.0.0.1' if host in ('0.0.0.0', '::') else host
+    deadline = time.monotonic() + _HANDOFF_BIND_WAIT_SEC
+    while True:
+        try:
+            with socket.create_connection((probe_host, port), timeout=1.0):
+                return True
+        except OSError:
+            pass
+        if proc.poll() is not None:
+            try:
+                with socket.create_connection((probe_host, port), timeout=1.0):
+                    return True
+            except OSError:
+                return False
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
 
 
 def daemon_spawn_refusal(
@@ -208,8 +410,11 @@ def render_daemon_spawn_refusal(
 
 
 __all__ = [
+    'OutdatedRuntimeDivergence',
     'daemon_spawn_refusal',
+    'hand_off_serve_to_current',
     'maintenance_artifact_spawn_refusal',
+    'outdated_runtime_spawn_divergence',
     'render_daemon_spawn_refusal',
     'uninstall_spawn_refusal',
     'user_disabled_spawn_refusal',

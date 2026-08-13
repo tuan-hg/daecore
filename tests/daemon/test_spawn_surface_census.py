@@ -89,6 +89,7 @@ def test_process_spawn_site_census_is_exact() -> None:
     assert _qualified_popen_sites() == {
         'src/daecore/cli/relocate_commands/move.py::restart_daemon',
         'src/daecore/cli/ui_commands.py::_spawn_vite_dev_server',
+        'src/daecore/daemon/spawn_guard.py::hand_off_serve_to_current',
         'src/daecore/eval/shadow_replay/fixture_store.py::RealDaemonFixtureStore.ensure_initialized',
         'src/daecore/operations/host_align.py::_probe_daemon_restart',
         'src/daecore/scripts/mcp_launcher.py::_spawn_daemon_detached',
@@ -126,6 +127,20 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     assert 'acquire_lifecycle_lease' in serve
     assert 'LifecycleMode.STARTUP' in serve
     assert serve.count('maintenance_artifact_spawn_refusal()') == 2
+    # The outdated-runtime handoff spawns the promoted runtime's serve, so it
+    # must sit AFTER the durable maintenance/disable refusals (an outdated
+    # install must not relaunch anything a fence refuses) and BEFORE the
+    # startup lease (the outdated process must never compete for it). The
+    # successor re-runs the full serve gauntlet itself.
+    assert serve.index('maintenance_artifact_spawn_refusal()') < serve.index(
+        'outdated_runtime_spawn_divergence()',
+    )
+    assert serve.index('user_disabled_spawn_refusal()') < serve.index(
+        'outdated_runtime_spawn_divergence()',
+    )
+    assert serve.index('outdated_runtime_spawn_divergence()') < serve.rindex(
+        'acquire_lifecycle_lease',
+    )
     assert serve.index('acquire_lifecycle_lease') < serve.rindex(
         'maintenance_artifact_spawn_refusal()',
     )

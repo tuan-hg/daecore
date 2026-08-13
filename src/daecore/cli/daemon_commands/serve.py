@@ -116,7 +116,9 @@ def cmd_serve(args):
         acquire_lifecycle_lease,
     )
     from daecore.daemon.spawn_guard import (
+        hand_off_serve_to_current,
         maintenance_artifact_spawn_refusal,
+        outdated_runtime_spawn_divergence,
         render_daemon_spawn_refusal,
         user_disabled_spawn_refusal,
     )
@@ -156,6 +158,38 @@ def cmd_serve(args):
     if disabled is not None:
         render_daemon_spawn_refusal(disabled)
         return exit_codes.OK
+
+    # A managed installation that is not the promoted runtime must never
+    # become the daemon: it hands the port to the current runtime and exits,
+    # before competing for the startup lease. Whoever spawned this process is
+    # already waiting on the port, so the successor satisfies them. A process
+    # that IS a handoff successor and still diverges refuses instead of
+    # hopping again.
+    divergence = outdated_runtime_spawn_divergence()
+    if divergence is not None:
+        from daecore import envconf
+
+        already_handed_off = (
+            str(envconf.get('DAECORE_SERVE_HANDOFF') or '').strip() == '1'
+        )
+        handed_off = False
+        if not already_handed_off:
+            handed_off = hand_off_serve_to_current(
+                divergence,
+                host=getattr(args, 'host', '127.0.0.1'),
+                port=int(getattr(args, 'port', 7424)),
+                idle_timeout_sec=getattr(args, 'idle_timeout_sec', None),
+                pidfile=getattr(args, 'pidfile', None),
+                allow_remote=bool(getattr(args, 'allow_remote', False)),
+            )
+        data.emit(json.dumps({
+            'kind': 'daecore.serve.outdated_runtime',
+            'running_fingerprint': divergence.running_fingerprint,
+            'current_fingerprint': divergence.current_fingerprint,
+            'current_target': str(divergence.current_target),
+            'handed_off': handed_off,
+        }, sort_keys=True), stream=sys.stderr)
+        return exit_codes.OK if handed_off else exit_codes.FAILED
 
     try:
         attempt = acquire_lifecycle_lease(
