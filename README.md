@@ -31,7 +31,7 @@ search box.
 
 ## What's in the box
 
-- **Hybrid retrieval pipeline** — BM25 (FTS5) + dense + RRF / TM2C2 fusion, with local cross-encoder rerank on by default when CUDA is available (disable with `DAECORE_RERANK_MODE=off`; unavailable CUDA preserves fusion order with a warning). The shared SQLCipher + sqlite-vec index is published as verified immutable generations behind an atomic pointer. Automatic source sync is on by default: the daemon watches registered corpus sources and consented native-memory mirrors, recovers edits and deletions across a daemon replacement, and applies changes through bounded queues. `daecore sync` performs a complete cache-aware catch-up; `--auto`, `--off`, and `--status` control or inspect the installation-wide policy without disabling MCP. `daecore refresh` remains the explicit rebuild/repair surface. Only `daecore refresh --all --cold` discards resumable work and recomputes classifier facets plus corpus and memory vectors from scratch. No cloud, no API keys, no recurring cost at query time.
+- **Hybrid retrieval pipeline** — BM25 (FTS5) + dense + RRF / TM2C2 fusion, with local cross-encoder rerank on by default when CUDA is available (disable with `DAECORE_RERANK_MODE=off`; unavailable CUDA preserves fusion order with a warning). The shared SQLCipher + sqlite-vec index is published as verified immutable generations behind an atomic pointer. Automatic source sync is on by default: the daemon watches registered corpus sources and consented native-memory mirrors, recovers edits and deletions across a daemon replacement, and applies changes through bounded queues. `daecore sync` performs a complete cache-aware catch-up; `--auto`, `--off`, and `--status` control or inspect the installation-wide policy without disabling MCP. `daecore refresh` remains the explicit rebuild/repair surface: it reuses compatible work normally and automatically selects an all-workspace cold build when staged model or index geometry makes reuse unsafe. Explicit `daecore refresh --all --cold` forces the same clean-room path for repair even when geometry did not require it. No cloud, no API keys, no recurring cost at query time.
 - **Fixed, hand-built MCP recall surface** — `recall_risks`, `recall_decisions`, `recall_constraints`, `recall_mechanism`, `recall_procedure` (facet evidence is a soft ranking hint, never a membership filter), `recall_timeline` (date-ordered topic evolution: corpus + generated memory), `recall_history` (zero-query recency: most-recently-modified across corpus and written + imported memory, derived excluded), and `recall_memory` (semantic search over generated adaptive memory). Memory-bearing recalls include relevance-ranked, visibly labeled candidates by default; pass `include_candidates=false` for an established-only view. The recall surface is deliberately fixed; adding a `[[sources]]` entry feeds ingestion, not the tool list. The agent calls the tool whose intent matches the question's shape, not a generic `search()`.
 - **Latency layer** — vocabulary preflight short-circuits short queries with no corpus-term overlap (saves the full ~100-250ms pipeline); reranker early-exit skips the cross-encoder when no candidate has reasonable dense affinity. Both fail open.
 - **Agentic maintenance + evidence** — `daecore memory maintain` gives MCP-aware agents a report-only memory health check; it is dev-only in default help and `--apply-safe` writes generated artifacts only. `daecore reports explain` returns retrieval provenance for queries and W3C PROV-style generated-memory provenance for `mem_*` ids, so agents and operators can verify context before relying on it.
@@ -211,11 +211,11 @@ daecore search "how to handle webhook signatures"
 daecore reports stats           # inspect index and runtime health
 ```
 
-`daecore install` runs the normal bootstrap path. It autodetects the
-source layout when `daecore.toml` is missing; repos with a `docs/`
-folder are indexed automatically via the built-in default config.
-A `daecore.toml` can be added at any time to pin sources, parser options, or
-corpus retrieval posture; see [`docs/configuring.md`](docs/configuring.md).
+`daecore install` runs the normal bootstrap path. First intake can import an
+existing repository `daecore.toml` once; otherwise it discovers the source
+layout by convention. The resulting stable workspace stanza lives in the sole
+operator authority, `~/.daecore/daecore.toml`. Later repository-local config
+edits are inert; see [`docs/configuring.md`](docs/configuring.md).
 
 `ready` means daemon, MCP, and a populated corpus index were verified.
 `memory-ready` means daemon, MCP, and generated memory are usable but no
@@ -238,7 +238,7 @@ Add to your project's `.mcp.json`:
 }
 ```
 
-Restart your MCP host. The MCP recall surface is fixed and hand-built: `recall_risks`, `recall_decisions`, `recall_constraints`, `recall_mechanism`, `recall_procedure` (facet evidence is a soft ranking hint, never a membership filter), `recall_timeline` (date-ordered topic evolution), `recall_history` (zero-query recency browse over corpus + written + imported memory, derived excluded), `recall_memory` (generated adaptive memory), plus `remember`, `brief`, `health`, guarded maintenance tools, and read-only `daecore://...` inventory resources. Memory-bearing recalls include visibly labeled candidates unless the caller passes `include_candidates=false`. Adding a `[[sources]]` entry to `daecore.toml` controls what gets indexed — it does not create a new tool.
+Restart your MCP host. The MCP recall surface is fixed and hand-built: `recall_risks`, `recall_decisions`, `recall_constraints`, `recall_mechanism`, `recall_procedure` (facet evidence is a soft ranking hint, never a membership filter), `recall_timeline` (date-ordered evolution), `recall_history` (zero-query recency over corpus + written + imported memory, derived excluded), `recall_memory` (generated adaptive memory), plus `remember`, `brief`, `health`, guarded maintenance tools, and read-only `daecore://...` inventory resources. Memory-bearing recalls include visibly labeled candidates unless the caller passes `include_candidates=false`. Adding a `[[workspace."ws-id".sources]]` entry to `~/.daecore/daecore.toml` controls what gets indexed; it does not create a new tool.
 
 The MCP write surface is intentionally narrow. `remember` writes generated memory to the portable user-home store; conflict tools write lifecycle events; `refresh_archive` rebuilds the corpus index and defaults to refusing the call unless `DAECORE_MCP_ALLOW_REFRESH=1` is set in the environment that launches the MCP server. CLI `daecore refresh` is unaffected — that path runs as the user, not the agent.
 
@@ -250,7 +250,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore runtime warm` | Stage and verify the configured embedder and reranker bundles; the default reranker is a ~300 MB CUDA model |
 | `daecore setup` | Wire Daecore into agent hosts — user-scope by default (`~/.claude`, `~/.codex`, `~/.cursor`); `--scope project` for an in-repo install |
 | `daecore sync [--auto \| --off \| --status]` | Catch up every enabled corpus workspace and consented native-memory mirror, or control/inspect automatic synchronization |
-| `daecore refresh [--all [--cold]]` | Re-index the current workspace with inference reuse; `--all`/`--global` rebuilds every registered workspace, and `--cold` forces that global build to recompute facets and vectors without resuming a candidate |
+| `daecore refresh [--all [--cold]]` | Re-index the current workspace with compatible reuse; staged hard geometry automatically widens a plain refresh to an all-workspace cold build, while explicit `--all --cold` forces that clean-room path for repair |
 | `daecore store export --format portable FILE` | Export a portable generated-memory archive |
 | `daecore store import archive FILE [--force]` | Restore a portable generated-memory archive and refresh the index |
 | `daecore store backup DIR [--force]` | Create a coherent same-host backup directory |
@@ -325,7 +325,7 @@ Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 | [`docs/quickstart.md`](docs/quickstart.md) | Fastest path from zero to first useful query |
 | [`docs/cli-approvals.md`](docs/cli-approvals.md) | `--yes`, typed purge intent, dry-run, and install readiness contracts |
 | [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) | Optional source-layout patterns — four logical shapes, archive-rotation threshold |
-| [`docs/configuring.md`](docs/configuring.md) | Every `daecore.toml` field, every parser option, every env var |
+| [`docs/configuring.md`](docs/configuring.md) | The schema-v2 authority, workspace sources and ignore policy, and save reactivity |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Cryptic-error → fix table |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Durable architecture description |
 | [`LIMITATIONS.md`](LIMITATIONS.md) | Explicit non-goals — single-user, English-focused default models, ~50K-100K chunk practical ceiling, local parser-bounded source watching |

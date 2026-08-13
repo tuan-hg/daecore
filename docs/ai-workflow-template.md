@@ -8,15 +8,16 @@
 
 This page explains optional file conventions that keep retrieval units
 clean and the failure modes those conventions exist to prevent. The
-`daecore.toml` in an engineering knowledge-base corpus typically wires
-these conventions; this doc explains the reasoning behind them.
+workspace stanza in `~/.daecore/daecore.toml` wires these conventions;
+this doc explains the reasoning behind them.
 
 You do not need to adopt this layout before using Daecore. The universal parser automatically detects common Markdown shapes, JSONL records, and plain text — no configuration required. Treat this page as maintenance guidance for teams that want a corpus to stay easy for humans and agents to curate over time.
 
-A `daecore.toml` scoped to this layout can be created manually using
-the `[[sources]]` format in [`configuring.md`](configuring.md). Read
-the rest of this page when you want to know which conventions to keep,
-which to drop, and which to extend as the corpus grows past ~500 chunks.
+Run `daecore absorb` or `daecore install` once to create the workspace stanza,
+then add its `[[workspace."ws-id".sources]]` entries using the format in
+[`configuring.md`](configuring.md). Read the rest of this page when you want
+to know which conventions to keep, which to drop, and which to extend as the
+corpus grows past ~500 chunks.
 
 ## The four shapes a maintained AI knowledge corpus contains
 
@@ -126,7 +127,7 @@ removed the per-row hydrate.
   Auto-detection keys chunks on the date-prefixed H2; recall against
   *"how was the X bug fixed?"* returns the right incident as one
   chunk including all bullets under it.
-- **`reconstitute = true` in `daecore.toml`.** Tells the recall surface
+- **`reconstitute = true` on the workspace source entry.** Tells the recall surface
   to merge sibling bullets (`Issue:` + `Fix:` + `Followup:`) at query
   time so the agent gets the whole post-mortem in one shot, not just
   whichever bullet matched the query.
@@ -280,14 +281,15 @@ docs/agents/logs/
     errors-resolved-2026-Q1.md
 ```
 
-Wire archives in `daecore.toml`:
+Wire archives in the workspace's stanza in `~/.daecore/daecore.toml` (replace
+`ws-example` with the stable ID shown by `daecore use`):
 
 ```toml
-[[sources]]
+[[workspace."ws-example".sources]]
 name = "lessons"
 path = "docs/agents/logs/lessons.md"
 
-[[sources]]
+[[workspace."ws-example".sources]]
 name = "lessons_archive"
 path_glob = "docs/agents/logs/archive/lessons-*.md"
 ```

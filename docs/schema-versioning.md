@@ -8,7 +8,8 @@ others changed.
 
 | Constant | Owner | Persistent surface |
 |---|---|---|
-| `CONFIG_SCHEMA_VERSION` | `daecore.config.schema` | `daecore.toml` |
+| `AUTHORITY_SCHEMA_VERSION` | `daecore.config.authority` | Installation authority `~/.daecore/daecore.toml` |
+| `SOURCE_CONFIG_SCHEMA_VERSION` | `daecore.config.schema` | Nested normalized source payloads used by one-time intake and generation manifests; not a second live config file |
 | `SCHEMA_VERSION` | `daecore.storage.schema` | Encrypted retrieval-index generations |
 | `ENCRYPTED_SCHEMA_VERSION` | `daecore.storage.encrypted_schema` | Canonical `store.enc` tables |
 | `MEMORY_SCHEMA_VERSION` | `daecore.schema_versions` (re-exported by `daecore.memory.schema`) | Memory record and event payloads inside `store.enc` |

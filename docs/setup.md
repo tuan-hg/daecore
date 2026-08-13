@@ -187,15 +187,15 @@ Adjacent user-authored content is never reordered or deleted. Each
 engine upserts by an ownership sentinel (`_daecore_owned: ...`) so a
 template rename across versions doesn't duplicate entries.
 
-## Adopter configuration — `daecore.toml`
+## Setup configuration
 
-The recommended user-global location is `~/.daecore/daecore.toml`. Settings
+Setup reads the installation authority at `~/.daecore/daecore.toml`. Settings
 there survive `daecore update` regardless of the directory from which it runs.
-An optional workspace `./daecore.toml` overlays the global file per leaf key;
-for example, a workspace daemon-port override does not mask a global Codex
-approval mode.
+Repository files never overlay this plane.
 
 ```toml
+schema_version = 2
+
 [setup.daemon]
 port = 7424                   # changes propagate to Codex config.toml
 bind_host = "127.0.0.1"       # do not expose remotely without auth

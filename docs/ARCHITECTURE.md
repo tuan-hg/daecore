@@ -3,7 +3,8 @@
 
 Long-term memory for MCP-aware agents: hybrid BM25 + dense retrieval over
 local corpora, adaptive generated memory under a portable user-home store,
-optional cross-encoder rerank, served via MCP, configured via `daecore.toml`.
+optional cross-encoder rerank, served via MCP, configured by the installation
+authority at `~/.daecore/daecore.toml`.
 
 This doc describes the durable shape of the system. For the user-facing
 walkthrough see [`quickstart.md`](quickstart.md); for the full config
@@ -13,7 +14,7 @@ NOT do see [`../LIMITATIONS.md`](../LIMITATIONS.md).
 ## Pipeline
 
 ```
-markdown corpus (per daecore.toml [[sources]])
+markdown corpus (per authority workspace stanza)
        │
        ├─ universal parser — auto-dispatches Markdown variants,
        │                     JSONL records, and plain text blocks
@@ -24,7 +25,7 @@ markdown corpus (per daecore.toml [[sources]])
    SQLCipher + sqlite-vec + FTS5 encrypted generation
        │  logical base: ~/.daecore/index.db; immutable generations selected by pointer
        │  schema owner: storage.schema.SCHEMA_VERSION
-       │  (distinct from config.schema.CONFIG_SCHEMA_VERSION)
+       │  (distinct from config.authority.AUTHORITY_SCHEMA_VERSION)
        ▼
    retrieval.searcher.hybrid_search()  → BM25 + dense → RRF/TM2C2 fusion
        │                                 → optional cross-encoder rerank
@@ -77,7 +78,6 @@ policy        agent_use  (versioned agent-use policy + conversation receipts)
 
 serving       server ─→ retrieval, memory, storage, agentic, workspace,
                         daemon, mcp, config, observability
-              ui     ─→ storage, config, observability
 
 operator      cli · doctor · setup     (wide by design — they wire to the
                                         subsystems they front; CLI also owns
@@ -131,22 +131,25 @@ Documented exceptions:
 
 ## Configuration
 
-`daecore.toml` at the repo root drives everything. The full schema lives in
-[`configuring.md`](configuring.md); a minimum example:
+`~/.daecore/daecore.toml` is the only live operator configuration file. It
+contains installation-wide settings and exactly one stable-ID stanza for each
+registered workspace. The full schema lives in
+[`configuring.md`](configuring.md); a minimum workspace example is:
 
 ```toml
-schema_version = 1
+schema_version = 2
 
-[[sources]]
+[[workspace."ws-example".sources]]
 name = "docs"
 path = "docs"
 recursive = true
 glob = "*.md"
 ```
 
-When no `daecore.toml` is present, `daecore install` uses the built-in
-`default.toml` fallback, which indexes `docs/**/*.md` with auto-detection.
-Add a `daecore.toml` at the repo root to pin source coverage and retrieval posture.
+`daecore absorb` transactionally creates the registry entry and authority
+stanza. On first intake it may import a repository `daecore.toml` and
+`.daecoreignore`; those files are inert afterward. A stanza without declared
+sources uses convention discovery.
 
 ## Universal parser
 
@@ -167,7 +170,7 @@ These shape identifiers are informational — they surface in diagnostics and pa
 
 ## MCP tool surface
 
-The recall surface is **fixed and hand-built** — every recall tool is designed deliberately (listed below). There are **no per-source `recall_<source>` tools**: a `[[sources]]` entry (auto-detected, or explicitly declared in `daecore.toml`) feeds ingestion only. Its content reaches agents through the fixed facet/recency tools and `recall_memory`, never a dedicated `recall_<name>` tool. Per-call K contract: `max_results=K` caps a single tool invocation, not the agent's per-question budget; default `max_results=20` matches the eval framework's hit@K target.
+The recall surface is **fixed and hand-built** — every recall tool is designed deliberately (listed below). There are **no per-source `recall_<source>` tools**: a source discovered by convention or declared in an authority workspace stanza feeds ingestion only. Its content reaches agents through the fixed facet/recency tools and `recall_memory`, never a dedicated `recall_<name>` tool. Per-call K contract: `max_results=K` caps a single tool invocation, not the agent's per-question budget; default `max_results=20` matches the eval framework's hit@K target.
 
 Always present:
 
@@ -250,7 +253,10 @@ its source/revision/atom coordinates. The default-on automatic source watcher
 applies observed corpus and consented native-memory changes and replays edits
 or deletions that landed during a daemon replacement. `daecore sync` is the
 complete catch-up/control surface; `refresh` remains the explicit generation
-rebuild and repair surface, and only `refresh --all --cold` disables reuse.
+rebuild and repair surface. A plain refresh detects staged hard geometry and
+automatically selects the required all-workspace cold build; explicit
+`refresh --all --cold` is the clean-room repair that disables reuse even when
+geometry did not require it.
 
 `remember` commits the canonical record and a payload-free projection outbox
 entry in one FULL-synchronous SQLCipher transaction. The success response is
@@ -308,7 +314,7 @@ moved intact to a journal-bound preserved path before the source is restored.
 | `daecore runtime warm` | Stage and execute the configured embedder and reranker serving profiles |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
 | `daecore sync [--auto \| --off \| --status]` | Catch up registered corpus sources and consented native-memory mirrors, or control and inspect automatic synchronization |
-| `daecore refresh [--all [--cold]]` | Explicitly rebuild or repair an index generation with compatible reuse; `--cold` requires `--all` and recomputes without prior build caches |
+| `daecore refresh [--all [--cold]]` | Explicitly rebuild or repair an index generation; plain refresh automatically selects an all-workspace cold build for staged hard geometry, while explicit `--all --cold` forces clean-room recomputation |
 | `daecore store export --format portable FILE` | Export a portable generated-memory archive |
 | `daecore store import archive FILE [--force] [--allow-unscanned]` | Restore a portable generated-memory archive and refresh the index |
 | `daecore store import list` | Inspect native-memory import families, consent, and source availability |
@@ -357,7 +363,7 @@ remains an unbanked claim.
 
 ## Trust boundaries
 
-- **Source paths.** All `[[sources]]` paths must resolve inside `repo_root`. Escape hatch: `DAECORE_ALLOW_OUTSIDE_REPO=1` (NOT recommended — anything indexed becomes recallable via MCP).
+- **Source paths.** All declared source paths must resolve inside their registered workspace root. There is no containment override; anything indexed becomes recallable via MCP.
 - **Model identifiers.** Embedder + reranker model names go through an allow-list (`storage.ALLOWED_EMBEDDER_MODELS` / `ALLOWED_RERANKER_MODELS`). Override with `DAECORE_ALLOW_ARBITRARY_MODELS=1` if you trust the source.
 - **MCP inputs.** `query` capped at 4000 chars, `threshold` clamped to `[0, 1]` (NaN/Inf rejected), `max_results` clamped to `[1, 100]`.
 - **MCP runtime.** Tool execution has a native server-side deadline so hosts without their own timeout do not hang indefinitely. Launcher proxy sessions append open/close/failure records to `mcp_events.jsonl`; `mcp_connections.json` is best-effort active/recent state. Daemon pidfiles and `/health` include a runtime fingerprint derived from the installed package metadata; auto-mode launchers reject stale fingerprints and replace the daemon after same-version reinstalls or side-by-side runtime flips. `daecore status --live` consumes `/health`, connection state, and recent event summaries for the operator view.
@@ -366,7 +372,7 @@ remains an unbanked claim.
 
 | Path | Purpose | Override |
 |---|---|---|
-| `~/.daecore/index.db` | Logical global-index base; active immutable generation is selected by its pointer | `[index] path = ...` in daecore.toml, or `DAECORE_INDEX` for direct config resolution |
+| `~/.daecore/index.db` | Logical global-index base; active immutable generation is selected by its pointer | `[index] path = ...` in `~/.daecore/daecore.toml` |
 | `~/.cache/huggingface/hub/` | Default HF model cache | `HF_HOME` / `HUGGINGFACE_HUB_CACHE` env |
 
 ## What Daecore is NOT

@@ -15,6 +15,19 @@ Notable changes to Daecore are recorded here. The format follows
   a new, separately scheduled implementation rather than a continuation of
   this surface.
 
+- **Changed: configuration now has one installation authority with stable
+  workspace stanzas (2026-08-13).** Operator settings live only in
+  `~/.daecore/daecore.toml` (`schema_version = 2`); the machine-owned registry
+  remains `~/.daecore/config.toml`. Repository `daecore.toml` and
+  `.daecoreignore` files are one-time migration inputs and otherwise inert, and
+  the retired `--config` / `DAECORE_CONFIG` selectors are removed. The daemon
+  validates stable saves within about one to two seconds, automatically runs
+  cache-aware corpus rebuilds for ordinary workspace policy changes, and
+  stages model/index geometry for plain `daecore refresh`, which selects the
+  required all-workspace cold build internally. Invalid authority bytes leave
+  the served generation intact and pause corpus work only; generated-memory
+  work and native-memory mirroring continue without changing the host files.
+
 - **Added: the five-facet classifier successor completed qualification
   (2026-08-13).** The Standard GLiClass Base v3.0 fine-tune uses 59,886
   training rows, a 768-token input, and the fixed weighted-BCE recipe. Its
@@ -56,18 +69,20 @@ Notable changes to Daecore are recorded here. The format follows
   lanes off without disabling the daemon or MCP; and `sync --status` shows the
   saved policy. The retired per-workspace `[live_reindex].enabled` setting is
   rejected with the exact file and key to remove so two controls cannot
-  disagree; no compatibility migration rewrites operator configuration. Changes to
-  `.daecoreignore` rebuild the affected workspace automatically after the new
-  policy validates. A pause left by the older manual-refresh behavior is
+  disagree; no compatibility migration rewrites operator configuration.
+  Workspace source, discovery, or ignore edits in the installation authority
+  rebuild the affected workspace automatically after the new policy validates.
+  A pause left by the older manual-refresh behavior is
   retried automatically at the next daemon start; `daecore sync` is the
   explicit fallback if it still cannot converge.
 
 - **Changed: sync and rebuild are separate jobs (2026-08-11).** Normal edits do
   not require a manual command. `daecore sync` is the catch-up control when an
   operator wants one; `daecore refresh` is an explicit cache-aware rebuild or
-  repair; and `daecore refresh --all --cold` is the operator-only, from-scratch path
+  repair; and `daecore refresh --all --cold` is the explicit clean-room path
   that reuses no prior build cache. Watchers, sync, and update never choose a
-  cold rebuild silently.
+  cold rebuild. A plain operator `daecore refresh` does select an all-workspace
+  cold build when a staged model/index geometry change makes reuse invalid.
 
 - **Changed: the report command family is now the plural noun `daecore
   reports` (2026-08-11).** Bare `daecore reports` opens the normal stats view,

@@ -11,10 +11,6 @@ applies.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `DAECORE_ALLOW_EMPTY_REBUILD` | bool | `False` | Allow `daecore refresh` to produce an empty index |
-| `DAECORE_ALLOW_OUTSIDE_REPO` | bool | `False` | Allow daecore.toml sources outside the repo root |
-| `DAECORE_CONFIG` | Path | _(unset)_ | Path to daecore.toml (overrides repo-walk search) |
-| `DAECORE_INDEX` | Path | _(unset)_ | SQLite index path (overrides [storage] path) |
-| `DAECORE_MEMORY_HOME` | Path | _(unset)_ | Override for memory store root |
 
 ## daemon
 
@@ -29,9 +25,11 @@ applies.
 | `DAECORE_INSTALL_TRANSACTION_ID` | str | _(unset)_ | Exact completed full-uninstall transaction temporarily passed by an approved install to its readiness daemon child; consumed before the daemon enters its long-lived environment (process plumbing, not an operator knob) |
 | `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC` | float | `30.0` | Overall daemon auto-spawn budget before the launcher gives up |
 | `DAECORE_REEXEC` | str | _(unset)_ | Set by the entry stub on the redirected child so it runs the CLI directly instead of redirecting again (loop breaker; process plumbing, not an operator knob) |
-| `DAECORE_UPDATE_CHECK` | bool | `True` | Allow passive stable-release checks and notices; set to `0` to disable. Explicit `daecore update` always checks live. |
 | `DAECORE_SEED_VENV` | Path | _(unset)_ | Set by the entry stub on the redirected child: the pipx seed venv this invocation came through, read by seed-drift detection (process plumbing, not an operator knob) |
+| `DAECORE_SERVE_HANDOFF` | str | _(unset)_ | Set by an outdated installation on the serve successor it spawned from runtime/current, so a successor that still diverges refuses instead of hopping again (loop breaker; process plumbing, not an operator knob) |
+| `DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH` | str | _(unset)_ | Escape hatch: let `daecore serve` bind even when this installation is not the promoted runtime (the gate otherwise hands the port to runtime/current). For deliberate testing of an old install only — a stale daemon can read/write retired artifact formats |
 | `DAECORE_SPAWN_TIMEOUT` | int | `60` | Daemon spawn /health probe timeout (sec); ONNX cold start can take 30-60s on first daemon spawn, so 15s was insufficient |
+| `DAECORE_UPDATE_CHECK` | bool | `True` | Allow passive stable-release checks and notices; set to 0 to disable. Explicit daecore update always checks live. |
 
 ## observability
 
@@ -91,17 +89,14 @@ applies.
 | `DAECORE_DML_EMBED_BATCH` | int | `0` | Max embed batch on DirectML, where the gte-modernbert seq-512 attention (batch x seq x seq) OOMs a small GPU with no recovery — a DML OOM kills the session, so this caps to AVOID the OOM, never retries it. 0 (default) = auto: derive the cap from detected VRAM (8GB-class -> 16, the measured-safe max where batch 24 already spills ~7x slower; larger GPUs scale up conservatively). >0 = pin the cap explicitly (per-machine tuning). <0 = disable the cap (advanced/non-OOM hardware). CPU/CUDA ignore it. |
 | `DAECORE_EAGER_LOAD` | bool | `True` | Initialize and prime recall models during background daemon startup instead of charging first use; sessions remain warm for the daemon lifetime. Set to false to use lazy loading |
 | `DAECORE_EMBED_BATCH_SIZE` | int | `64` | Embedder batch size |
-| `DAECORE_EMBED_MODEL` | str | _(unset)_ | Embedder model ID (env overrides daecore.toml when set) |
 | `DAECORE_INGEST_MAX_RAM_PCT` | int | `95` | System-RAM percent at/above which ingest slows down — a last-resort guard against a 100%-RAM freeze, NOT a comfort margin. Below it the build runs at full batch (GPU fully utilized); at/above it the embed batch shrinks to claw back headroom. 0 or 100+ disables (also a no-op without psutil). |
-| `DAECORE_LORA_ONNX_DIR` | Path | _(unset)_ | Local LoRA embedder bundle directory (opt-in) |
-| `DAECORE_LORA_RERANKER_DIR` | Path | _(unset)_ | Local LoRA reranker bundle directory (opt-in) |
 | `DAECORE_OCI_RANK_MODE` | str | `''` | Coordinate-conditioned ranking over the fused pool: "" (unset / on) \| off \| shadow \| on; shadow computes per-row feature layers for telemetry without reordering |
 | `DAECORE_ORT_INTRA_OP_THREADS` | int | `0` | Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count)) |
 | `DAECORE_PARAPHRASE_ROUTE` | bool | `True` | Enable paraphrase router (default ON) |
 | `DAECORE_RAM_RESERVE_MB` | int | `0` | Host RAM (MiB) held back from residency fit checks. 0 (default) = auto (2048). >0 pins the reserve explicitly. |
 | `DAECORE_RECALL_FOREIGN_FLOOR` | float | `-1.0` | Dense-cosine floor a FOREIGN-workspace row must clear to be admitted under the "global" posture; local rows are floor-exempt. -1.0 (default) means "use the embedder-calibrated early-exit floor" (_dense_thresholds_for). Any value in [0,1] overrides with an explicit floor. Eval-tuned. |
 | `DAECORE_RECALL_LOCAL_BOOST` | float | `0.5` | Additive rank-pseudo-score boost applied to active-workspace (local) rows under the "global" cross-workspace posture, in normalized rank space (each row scores (len-index)/len in (0,1]); 0.5 lifts a local row by half the full rank span. Conservative entry value; eval-tuned. 0 disables the boost (pure relevance). |
-| `DAECORE_RERANKER` | str | _(unset)_ | Reranker model ID (env overrides daecore.toml when set) |
+| `DAECORE_REFRESH_PRIORITY_WAIT_SEC` | int | `180` | How long a manual refresh waits for an automatic build to yield the generation lifecycle. The manual run holds a priority fence: the in-flight automatic build cancels at its next durable batch boundary (its candidate work is preserved) and the daemon defers new automatic index mutation until the manual run finishes. 0 = fail fast on a held lease (the pre-fence behavior). |
 | `DAECORE_RERANK_CAP` | int | `0` | Cross-encoder score-depth override (eval / escape hatch), clamped to the hard 50-pair production ceiling. Positive values lower the depth; 0 (default) selects the ceiling. No value can exceed 50 |
 | `DAECORE_RERANK_DECISION_CACHE_SEC` | int | `10` | Seconds a custom adaptive reranker caches its GPU/CPU route decision |
 | `DAECORE_RERANK_FUNCWORD_THRESHOLD` | float | `0.2` | Function-word ratio at/above which a query classifies as question-shape; 0.20 sits between keyword extracts (~6%) and full questions (~30%) measured on internal keyword vs question query samples |

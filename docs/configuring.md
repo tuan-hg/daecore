@@ -1,230 +1,197 @@
-# Configuring daecore
+# Configuring Daecore
 
-Every `daecore.toml` field, every parser option, every environment variable.
+Daecore has one operator-owned configuration file per installation:
 
-For a fast working setup, run `daecore install`; convention discovery
-indexes Markdown under `docs/` and at the repository root without writing
-a config file. Create `daecore.toml` only when the built-in discovery rules
-need an explicit override. This doc is the reference for that tuning surface.
+```text
+~/.daecore/daecore.toml
+```
 
-## Resolution order
+`DAECORE_HOME` relocates the whole installation, including this file. There is
+no `--config` flag and no `DAECORE_CONFIG` selector. Repository-local
+`daecore.toml` and `.daecoreignore` files are not live configuration. `absorb`
+or `update` may import them once during migration; later edits are inert.
 
-1. `daecore --config <path>` CLI flag (highest priority)
-2. `$DAECORE_CONFIG` environment variable
-3. `<repo_root>/daecore.toml` (the conventional location)
-4. Built-in default (ships in the package; targets `docs/**/*.md`)
+`~/.daecore/config.toml` is different: it is the machine-written workspace
+registry. Do not put operator settings in it.
 
-If multiple `daecore.toml` files exist in your tree, only the one matching
-the resolution above is loaded — daecore does not merge configs.
+## Document shape
 
-Generated memory and retrieval indexes are always encrypted. Encryption is
-not a `daecore.toml` option; a `[security]` table is rejected.
+The authority uses `schema_version = 2`. Installation-wide settings live at
+the top level. Every registered workspace, including a disabled one, has
+exactly one stanza keyed by its stable workspace ID.
 
-## Top-level structure
+Run bare `daecore use` to show registered IDs. `daecore absorb <path>` creates
+the registry entry and authority stanza together.
 
 ```toml
-schema_version = 1                   # required; current schema = 1
+schema_version = 2
 
-[index]
-path = "<repo_root>/.daecore/index.db"    # default
+[ignore]
+patterns = ["node_modules/", "dist/", "tests/"]
 
-[embedder]
-model = "Alibaba-NLP/gte-modernbert-base"   # default
+[workspace."ws-example"]
 
-[reranker]
-model = "daecore/gte-reranker-modernbert"     # default
+[workspace."ws-example".discovery]
+cascade = true
 
-[fusion]
-mode = "rrf"                          # "rrf" (default) | "tm2c2"
-alpha = 0.6                           # only used by tm2c2
+[workspace."ws-example".ignore]
+patterns = ["docs/archive/", "!docs/archive/INDEX.md"]
 
-[recall.cross_workspace]
-default = "active"                    # "active" (strict corpus default) | "all" | "global"
-
-[[sources]]                           # ≥1 required
-name = "docs"                         # required ingestion/provenance identifier
-path = "docs"                         # required (or path_glob)
-recursive = true                      # walk subdirectories
-glob = "*.md"                         # pattern within `path` directory
-reconstitute = false                  # for dated-incident sources; default false
-
-[sources.parser_options]              # parser-specific dict; see per-parser tables
-labels = ["TRAP", "PATTERN"]          # restricts dated-entry indexing to these TYPE values
-
+[[workspace."ws-example".sources]]
+name = "operator_notes"
+path = "docs/notes"
+recursive = true
+glob = "*.md"
+exclude_globs = ["docs/notes/private/*"]
 ```
 
-## Sections in detail
+The shipped starting file is
+`src/daecore/templates/global-config-v2.toml`. It carries the default ignore
+list and a commented workspace example. Runtime tuning defaults are omitted so
+upgrades can improve them without rewriting operator intent.
 
-### `[index]`
+The schema is closed and strictly typed. Unknown tables, misspelled keys,
+quoted numbers, wrong scalar types, unknown workspace IDs, missing stanzas,
+and duplicate source names fail validation instead of being ignored.
 
-| Field | Type | Default | Purpose |
-|---|---|---|---|
-| `path` | string | `<repo_root>/.daecore/index.db` | Logical base path for encrypted SQLCipher index generations. Path is `~`-expanded. Override with `DAECORE_INDEX` env var (env wins). |
+## Workspace sources and discovery
 
-### `[embedder]`
+A workspace stanza accepts only `sources`, `ignore`, and `discovery`.
+Installation-wide model, index, daemon, retrieval, and setup settings are not
+valid inside a workspace stanza.
 
-| Field | Type | Default | Purpose |
-|---|---|---|---|
-| `model` | string | `Alibaba-NLP/gte-modernbert-base` | Embedder model identifier. Override with `DAECORE_EMBED_MODEL` env var (env wins; warning logged at config load if env shadows toml). |
+When a stanza has no `[[sources]]`, convention discovery chooses knowledge
+documents through the admission cascade. When it has declared sources:
 
-Allowed values are constrained to a built-in allow-list
-(`storage.ALLOWED_EMBEDDER_MODELS`) plus any name starting with
-`daecore/` (treated as a local LoRA bundle path-by-convention).
-Set `DAECORE_ALLOW_ARBITRARY_MODELS=1` to bypass the allow-list (only
-do this if you trust the source).
+- declared sources are authoritative and bypass discovery ignore patterns;
+- intrinsic safety boundaries still apply, including workspace containment,
+  symlink escape protection, VCS metadata, and Daecore state;
+- `exclude_globs` is the explicit way to carve files out of a declared source;
+- `discovery.cascade = true` (the default) also scans the undeclared remainder
+  of the workspace through admission and ignore policy;
+- `discovery.cascade = false` indexes declared sources only.
 
-For local LoRA bundles, set `DAECORE_LORA_ONNX_DIR` to the bundle directory.
+Supported source fields are:
 
-### `[reranker]`
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | Required stable provenance name matching `^[a-z][a-z0-9_]{0,31}$`. |
+| `path` | string | One file or directory relative to the workspace root. Use this or `path_glob`. |
+| `path_glob` | string | POSIX-style glob relative to the workspace root. Use this or `path`. |
+| `glob` | string | File pattern within a directory source. |
+| `recursive` | boolean | Walk nested directories; default `false`. |
+| `exclude_globs` | list of strings | Per-source exclusions. |
+| `reconstitute` | boolean | Recombine related dated-incident sections at retrieval time. |
+| `parser_options` | table | Shape-specific parser options, such as `labels`. |
+| `purpose` | string | Human-readable source intent. |
+| `examples` | list of strings | Representative questions or uses. |
+| `embedding_eligible` | boolean | Whether the source participates in dense embedding. |
+| `sealed` | boolean | Mark the whole source as sealed evidence. |
+| `sealed_globs` | list of strings | Mark matching paths within the source as sealed. |
 
-| Field | Type | Default | Purpose |
-|---|---|---|---|
-| `model` | string | `daecore/gte-reranker-modernbert` | Cross-encoder reranker. Override with `DAECORE_RERANKER` env var. `daecore/<name>` ids are always allowed; other ids share the embedder allow-list semantics. |
+The parser is always selected automatically; a `parser` field is rejected.
+Source paths must remain inside the registered workspace root. There is no
+containment override. Overlapping declared sources are discouraged because
+incremental updates use first-match ownership; `daecore doctor` reports
+overlaps.
 
-For local reranker LoRA bundles, set `DAECORE_LORA_RERANKER_DIR`.
+## Ignore policy
 
-### Model selection — defaults vs LoRA opt-in
+Ignore patterns use a documented gitignore subset and are evaluated in order,
+last match wins:
 
-By default, Daecore uses zero-config local models:
+1. top-level `[ignore].patterns`;
+2. the workspace stanza's `ignore.patterns`.
 
-- Embedder: `Alibaba-NLP/gte-modernbert-base` (fastembed-served)
-- Reranker: `daecore/gte-reranker-modernbert` (torch-free FP16 ONNX bundle,
-  staged on first use and served on CUDA; fusion order is retained when CUDA
-  is unavailable)
+A later `!` pattern can re-allow a path. Patterns govern convention discovery
+and the cascade remainder, not declared sources. Use `exclude_globs` for a
+declared source.
 
-Both defaults are English-focused. Non-English corpora can be indexed,
-but configure and evaluate a multilingual model before relying on
-semantic recall quality.
+Ignore matching is case-sensitive on every platform. Paths are workspace-
+relative and slash-normalized; `/` anchors a rule at the workspace root, a
+trailing `/` means a directory tree, `*`, `?`, and bracket classes stay within
+one path segment, and `**` may cross segments.
 
-To opt in to LoRA-finetuned bundles (advanced — requires producing a
-bundle separately):
+Declared-source `glob`, `path_glob`, and `exclude_globs` are a separate,
+anchored POSIX-path matcher. They are workspace-relative, `*` stays within one
+segment, and `**` crosses segments. Their case behavior follows the filesystem:
+case-insensitive on Windows and case-sensitive elsewhere.
 
-```
-DAECORE_EMBED_MODEL=daecore/<bundle-name>
-DAECORE_LORA_ONNX_DIR=<path-to-embedder-bundle>
-DAECORE_RERANKER=daecore/<bundle-name>
-DAECORE_LORA_RERANKER_DIR=<path-to-reranker-bundle>
-```
+## Installation-wide tables
 
-The default reranker and externally produced LoRA rerankers share the same
-torch-free ONNX serving path. Custom LoRA bundles remain opt-in and are never
-inferred from a model or directory name alone.
+The authority accepts these top-level tables:
 
-### `[fusion]`
+| Table | Supported keys | Application owner |
+|---|---|---|
+| `[index]` | `path` | `daecore refresh` |
+| `[embedder]` | `model`, `lora_dir` | `daecore refresh` |
+| `[reranker]` | `model`, `lora_dir` | `daecore refresh` |
+| `[induce]` | `enabled`, `confidence_threshold`, `min_corpus_size`, `reinduce_on_index`; nested classifier settings | automatic corpus rebuild |
+| `[fusion]` | `mode`, `alpha`, `rrf_k` | daemon restart |
+| `[retrieval.spatial_bias]` | `alpha`, `beta`, `gamma`, `delta`, `epsilon`, `zeta` | daemon restart |
+| `[salience]` | salience thresholds, budgets, and cooldowns | daemon restart |
+| `[live_reindex]` | `quiet_window_ms`, `max_wait_ms` | daemon restart |
+| `[daemon]` | `idle_timeout_sec` | daemon restart |
+| `[update]` | `auto_reconcile` | daemon restart |
+| `[mcp]` | `rate_limit_per_min`, `tool_timeout_sec` | daemon restart |
+| `[recall.cross_workspace]` | `default` (`active`, `all`, or `global`) | daemon restart |
+| `[memory]` | `near_dup_dedup`, `near_dup_threshold` | daemon restart |
+| `[maintenance]` | `decay_enabled`, `synthesis_enabled`, `interval_sec` | daemon restart |
+| `[setup.daemon]` | `port`, `bind_host` | `daecore setup` |
+| `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |
 
-How BM25 + dense scores combine into a single ranking.
+`live_reindex.enabled` and `update.auto` are retired and rejected. Automatic
+synchronization is controlled installation-wide with `daecore sync --auto` or
+`daecore sync --off`.
 
-| Field | Type | Default | Purpose |
-|---|---|---|---|
-| `mode` | string | `"rrf"` | `"rrf"` (Reciprocal Rank Fusion) or `"tm2c2"` (linear blend after [0,1] rescale). |
-| `alpha` | float | `0.6` | Used only when `mode = "tm2c2"`. Weight on the dense score; BM25 gets `1 - alpha`. |
-| `rrf_k` | int | `60` | Rank-fusion smoothing constant for `rrf`. The canonical paper value; rarely worth tuning. |
+Generated/imported memory remains installation-global regardless of
+`[recall.cross_workspace]`; that setting scopes only canonical corpus recall.
 
-`rrf` is robust to score-scale mismatch and recommended for most
-configurations.
+See [environment variables](env-vars.md) for the remaining process and
+operational controls. Retired model, index, and config-path overrides are not
+registered; `daecore doctor` reports them as ignored unknown variables.
 
-### `[recall.cross_workspace]`
+## What happens after a save
 
-This setting controls only the canonical-corpus channel. It never filters or
-re-ranks generated/imported memory.
+While the daemon is running, it polls the authority once per second and waits
+for two matching observations before applying a save. Normal editor saves are
+therefore classified in about one to two seconds. Atomic rename saves work;
+torn in-place writes do not apply.
 
-| Field | Type | Default | Purpose |
-|---|---|---|---|
-| `default` | string | `"active"` | `active` hard-pins corpus to the request workspace and then the active pointer, failing closed when neither resolves. `all` explicitly merges every corpus workspace with pure relevance. `global` merges corpus with an active-workspace ranking prior and foreign relevance floor. |
-
-Generated and imported memory is installation-global under all three values;
-its `workspace_id` is provenance only. The retired `[scope]` table is a config
-error, and no per-call memory workspace selector exists.
-
-### `[[sources]]`
-
-One block per logical corpus. Order matters only for display
-(per-source breakdown in `health()` and `stats`).
-
-| Field | Type | Required | Purpose |
-|---|---|---|---|
-| `name` | string | yes | Ingestion source identifier used in provenance and diagnostics. It does not create an MCP tool; recall uses the fixed intent-routed surface. Must match `^[a-z][a-z0-9_]{0,31}$` — lowercase letters/digits/underscores, starting with a letter. |
-| `path` | string | one of | Single file or directory under repo root. |
-| `path_glob` | string | one of | Posix-style glob from repo root (e.g. `"packages/*/README.md"`). |
-| `glob` | string | no | Pattern within `path` directory (e.g. `"*.md"`). Ignored if `path` is a single file. |
-| `recursive` | bool | no | Walk subdirectories of `path`. Default `false`. |
-| `reconstitute` | bool | no | For dated-incident sources (`dated_incidents` shape). When `true`, sibling Issue/Fix/Root-Cause bullets merge into one chunk at retrieval time. |
-| `parser_options` | table | no | Parser-specific dict; see per-parser tables. |
-
-**Containment.** Source paths must resolve inside `repo_root`. Setting
-`DAECORE_ALLOW_OUTSIDE_REPO=1` disables the check (NOT recommended —
-anything indexed becomes recallable via MCP).
-
-**Duplicate names rejected.** `daecore.toml` with two sources sharing
-`name = "lessons"` fails at config-load.
-
-The parser is automatic — there is no `parser =` field for users to set. Shape detection runs at index time; the universal parser classifies each file and emits parser-trace metadata so `daecore doctor` can explain what shape was detected.
-
-#### Per-source tunables
-
-Two optional fields affect how detected shapes are chunked:
-
-**`reconstitute`** (bool, default `false`) — applies to sources whose files use the `dated_incidents` shape (`## YYYY-MM-DD - Title` headings with `- **Label:**` sub-bullets). When `true`, sibling bullets (Issue, Root Cause, Fix, Verification, Test Added) merge into one chunk at retrieval time rather than being returned individually.
-
-**`[sources.parser_options] labels`** (list[str], default `["TRAP", "PATTERN", "REVIEW_PATTERN"]`) — applies to sources whose files use the `dated_entries` shape (`- TYPE (YYYY-MM-DD): body` bullet lists). Bullets whose `TYPE` value is not in this list are skipped at index time.
-
-Example:
-
-```toml
-[[sources]]
-name = "lessons"
-path = "docs/agents/logs/lessons.md"
-reconstitute = false
-
-[sources.parser_options]
-labels = ["TRAP", "PATTERN", "REVIEW_PATTERN"]
-
-[[sources]]
-name = "errors"
-path = "docs/agents/logs/errors-resolved.md"
-reconstitute = true
-```
-
-## Environment variables
-
-Env wins over `daecore.toml` for every setting where both are honored.
-Daecore emits a warning at config load when env shadows a different toml
-value.
-
-| Var | Purpose |
+| Change | Response |
 |---|---|
-| `DAECORE_HOME` | Override the default Daecore runtime/memory home (`~/.daecore`). Must be local-only. `--force-virtualized-fs` overrides only the folder-name advisory, not network, cloud-tagged, unknown, or indeterminate filesystems. |
-| `DAECORE_CONFIG` | Absolute path to the `daecore.toml` to load. |
-| `DAECORE_INDEX` | Override `[index] path`. |
-| `DAECORE_EMBED_MODEL` | Override `[embedder] model`. |
-| `DAECORE_LORA_ONNX_DIR` | Local ONNX bundle dir for embedder LoRAs (`daecore/<name>` model id). |
-| `DAECORE_RERANKER` | Override `[reranker] model`. |
-| `DAECORE_LORA_RERANKER_DIR` | Local ONNX bundle dir for reranker LoRAs. |
-| `DAECORE_FUSION_MODE` | `rrf` or `tm2c2`. |
-| `DAECORE_FUSION_ALPHA` | Dense weight for tm2c2. |
-| `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK` | Permit the machine-derived development key when no strong key backend is available. |
-| `DAECORE_USE_GPU` | Provider override: `cuda`, `dml` / `directml`, or `cpu` / `off`. Bulk embedding follows the selected provider; single-query embedding stays on CPU. The registered reranker uses its fixed CUDA FP16 or DirectML FP32 realization. CUDA is provider-only; DirectML explicitly permits the fixed graph's required CPU shape/control nodes. |
-| `DAECORE_EMBED_BATCH_SIZE` | Default 32. |
-| `DAECORE_ALLOW_OUTSIDE_REPO` | `1` to disable repo-root containment on `[[sources]]` paths. NOT recommended (anything indexed becomes recallable via MCP). |
-| `DAECORE_ALLOW_ARBITRARY_MODELS` | `1` to bypass the embedder/reranker model allow-list. Only do this if you trust the source. |
-| `HF_HOME` / `HUGGINGFACE_HUB_CACHE` | Hugging Face model cache dir (passed through). |
+| Comment, formatting, or explicit-default-only change | No rebuild; recovery copy and audit receipt update. |
+| One workspace's sources, ignore, or discovery policy | Automatic cache-aware rebuild of that workspace. |
+| Global ignore, `[induce]`, or several workspace policies | One cache-aware all-workspace generation build. |
+| Index path, embedder, reranker, or LoRA directory | Staged until plain `daecore refresh`. Refresh automatically selects the required all-workspace cold build. |
+| Process-stable table | Staged until `daecore restart` when the daemon is running. |
+| `[setup.*]` | Staged until `daecore setup`. |
 
-## Zero-config default
+Automatic builds reuse compatible chunks, facets, and embeddings and publish
+through one atomic generation pointer flip. Recall continues serving the last
+published generation until the new one verifies. A second save during a build
+coalesces into the final pending state.
 
-When `daecore install` runs and no `daecore.toml` is present, an
-internal default configuration is used. It indexes `docs/**/*.md` and
-any `*.md` files at the repo root with the universal parser. A repo
-that has a `docs/` folder works without any manual config.
+An edit made while the daemon is stopped is compared with the served
+generation at the next start and queues the same cache-aware catch-up; it does
+not require another save. If an enabled workspace root is unavailable, its
+work remains pending. The one-second lifecycle poll detects the root when it
+returns, rebuilds it through the same generation path, and then starts corpus
+watching for subsequent file edits.
 
-To customise the indexed paths, source names, or parser behaviour,
-create a `daecore.toml` in the repo root using the `[[sources]]` format
-described above.
+If automatic sync is off, a valid save is still validated and backed up, but
+corpus work remains pending for `daecore sync`. `daecore sync --status` and
+`daecore doctor` show pending refresh, sync, restart, and setup actions.
 
-## Common config pitfalls
+An invalid authority never overwrites the file and never replaces the served
+generation. It pauses automatic corpus work only. Generated-memory processing
+and consented native-memory mirroring continue; Daecore's mirror lifecycle
+never mutates or deletes the live host files. Fixing and saving the file clears
+the pause automatically. A deleted authority is restored byte-for-byte from
+`daecore.toml.last-valid` when possible; if both copies are missing, corpus
+synchronization fails closed.
 
-- **Source path resolves outside the repo.** Daecore refuses by default. The error message tells you the resolved path. Either move the source inside the repo, or (carefully) set `DAECORE_ALLOW_OUTSIDE_REPO=1`.
-- **Daecore home is under an unsafe or virtualized filesystem.** Move `DAECORE_HOME` / `~/.daecore` to verified local storage. `--force-virtualized-fs` can acknowledge only a folder-name advisory for OneDrive, Dropbox, or Google Drive; property-based network, cloud-tagged, unknown, and indeterminate findings cannot be overridden. An advisory override leaves a persistent doctor warning.
-- **`recursive = false` + no `glob`.** `path = "docs"` with no glob and no recursive flag indexes only files directly under `docs/` — nested files are skipped silently. Add `recursive = true` and `glob = "*.md"`.
-- **`name` regex rejection.** `name = "How-To"` fails because of the uppercase + hyphen. Use `name = "how_to"`.
-- **Two sources writing to the same file.** Allowed but produces duplicate chunks. Daecore does not deduplicate across `[[sources]]` blocks.
-- **`schema_version = 2`.** The schema constant is currently `1`. A higher number errors at config load — your file is from a version of daecore newer than what's installed.
+Use plain `daecore refresh` for a requested hard configuration swap. The
+command chooses the minimum correct rebuild and internally goes all-workspace
+and cold when geometry changed. `daecore refresh --all --cold` remains the
+explicit clean-room repair path for intentionally discarding reusable work.

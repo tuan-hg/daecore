@@ -118,8 +118,8 @@ dependencies = [
 # instead of the wheel's runtime deps.
 
 [project.optional-dependencies]
-# Query-time deps for loading a custom-trained embedder/reranker via
-# DAECORE_EMBED_MODEL=daecore/<your-model>. Lighter than [training], which
+# Query-time deps for loading a custom-trained embedder/reranker configured in
+# ~/.daecore/daecore.toml. Lighter than [training], which
 # adds the fine-tune toolchain on top.
 #
 # `transformers` was here for `AutoTokenizer.from_pretrained(bundle)`,

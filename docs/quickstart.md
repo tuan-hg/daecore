@@ -147,6 +147,9 @@ Daecore is enabled again.
 Use `daecore refresh --all` when a package/schema repair or explicit global
 generation rebuild is required. This ordinary global rebuild reuses compatible
 classifier facets and vectors.
+When `sync --status` reports a staged model, LoRA, index-path, or other hard
+geometry change, run plain `daecore refresh`; it automatically widens to the
+required all-workspace cold build.
 Use `daecore refresh --all --cold` when a clean-room rebuild is needed:
 it starts a fresh candidate and recomputes classifier facets plus every
 corpus and generated-memory vector. The serving generation stays available
@@ -159,7 +162,7 @@ Skip a step in the orchestrator with `--skip`:
 
 ```bash
 daecore install --skip warm        # if models already cached
-daecore install --skip init --skip refresh   # re-wire hosts only
+daecore install --skip refresh               # re-wire hosts and verify the workspace
 ```
 
 ## Wire to your MCP host
@@ -177,8 +180,9 @@ Add to your project's `.mcp.json`:
 ```
 
 Restart Claude Code, Codex, Cursor, Continue, or any MCP host. The recall
-surface is fixed and hand-built — `[[sources]]` blocks in `daecore.toml`
-control what gets indexed, not what tools exist. The agent sees:
+surface is fixed and hand-built — workspace `[[sources]]` blocks in
+`~/.daecore/daecore.toml` control what gets indexed, not what tools exist.
+The agent sees:
 
 - `recall_risks(query, ...)` — past failures (TRAPs), resolved errors
   with root cause, and known pitfalls.
@@ -207,7 +211,7 @@ control what gets indexed, not what tools exist. The agent sees:
   provenance, not membership.
 - `remember(content)` —
   write reusable generated memory under the Daecore home. Content is
-  free-form; a comprehension classifier stamps the facet set
+  free-form; a classifier stamps the facet set
   (trap / decision / constraint / mechanism / procedure; observation
   residual) from the content, and durability derives from the stamps. The
   server stamps the record's origin `workspace_id` from the caller's working
@@ -296,15 +300,16 @@ Env overrides on the launcher side:
 
 ## What `daecore install` actually does
 
-`daecore install` uses convention discovery when no `daecore.toml`
-exists: Markdown under `docs/` plus Markdown files at the repository
-root are indexed without writing configuration into the project. A
-valid existing `daecore.toml` remains the explicit power-user override.
-If that file is malformed, install preserves a timestamped backup and
-continues with convention discovery.
+For a new workspace, `daecore install` snapshots any repository-local
+`daecore.toml` and `.daecoreignore` as one-time intake inputs. A valid local
+TOML is imported into the new stable-ID workspace stanza. Without one,
+convention discovery selects Markdown under `docs/` and at the repository
+root. A malformed intake file stops installation without changing it; Daecore
+does not silently substitute a different policy.
 
-To customise indexing, create or edit `daecore.toml` directly — see
-[`configuring.md`](configuring.md) for every field.
+After intake, repository-local config and ignore files are inert. To customise
+indexing, edit that workspace's stanza in `~/.daecore/daecore.toml` — see
+[`configuring.md`](configuring.md) for every field and save response.
 
 ## What to do next
 
@@ -330,7 +335,7 @@ daecore reports
 Common fixes:
 
 - `daecore doctor` reports a schema issue → run `daecore refresh --all` to build one current-schema global generation.
-- `daecore reports` shows `chunks: 0` → your `[[sources]]` paths in `daecore.toml` don't match anything. The CLI prints the resolved paths + globs; review them.
+- `daecore reports` shows `chunks: 0` → the workspace stanza's `[[sources]]` paths in `~/.daecore/daecore.toml` do not match anything. The CLI prints the resolved paths and globs; review them.
 - `daecore search` returns "(no matches above threshold)" → try `--threshold 0.20` (the default 0.30 is conservative) or `--pipeline dense` to skip BM25 fusion.
 
 If those don't help, [`troubleshooting.md`](troubleshooting.md) has

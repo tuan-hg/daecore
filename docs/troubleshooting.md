@@ -127,15 +127,23 @@ removed if the estimate becomes unreliable — it must not begin low and count u
 The watcher is a low-latency delivery path, not a long-build watchdog or the
 publication authority. Bounded per-domain queues coalesce saves, retry
 temporary maintenance failures with backoff, and escalate repeated failures
-to an authoritative workspace/native-source recovery. Editing
-`.daecoreignore` automatically rebuilds only that workspace through the normal
-cache-aware generation path. An invalid ignore file pauses only that workspace;
-fixing and saving it retries automatically. Pauses recorded by an older runtime
-are retried when the daemon next starts, with `daecore sync` as the explicit
-catch-up if one remains. A passage-geometry or package schema change still
-requires `daecore refresh --all`; Doctor prints the exact repair. The previous
-generation remains readable during every candidate build and the daemon
-observes the atomic pointer flip.
+to an authoritative workspace/native-source recovery.
+
+The daemon separately polls `~/.daecore/daecore.toml` once per second and acts
+after two stable observations. A workspace-policy edit normally queues its
+cache-aware generation build within one to two seconds. Global ignore or
+induction changes queue one all-workspace cached build. Invalid authority bytes
+leave the current generation readable and pause corpus synchronization only;
+fixing and saving the file resumes automatically. Native and mirrored-memory
+work is not part of that pause, and Daecore never applies mirror lifecycle
+changes to the live host files. Offline authority edits are reconciled at the
+next daemon start, and an unavailable workspace resumes automatically when its
+root returns.
+
+Model, index-path, LoRA, or other hard geometry changes do not half-apply in
+the background. `daecore sync --status` reports `daecore refresh`; running that
+plain command automatically selects the required all-workspace cold build.
+The previous generation remains readable until the verified pointer flip.
 
 ### Doctor reports stale classifier stamps
 
@@ -152,7 +160,8 @@ bounded restamp into an unnecessary full generation build.
 
 ### `daecore refresh` reports `chunks: 0`
 
-**Cause:** your `[[sources]]` paths in `daecore.toml` don't match anything.
+**Cause:** the workspace stanza's `[[sources]]` paths in
+`~/.daecore/daecore.toml` do not match anything.
 
 **Fix:** look at the per-source list daecore prints right after the
 `chunks: 0` line:
@@ -181,9 +190,8 @@ then `daecore refresh` again. (Symlinks don't work as a workaround:
 `Path.resolve()` follows them and the containment check uses the
 real, post-resolve path.)
 
-**Fix (escape hatch, not recommended):** `DAECORE_ALLOW_OUTSIDE_REPO=1
-daecore refresh`. Only do this if you trust every consumer of the index
-(your MCP host + every prompt that calls a recall tool).
+There is no containment override. Add the external material to a registered
+workspace of its own, or place an intentional copy inside this workspace.
 
 ### `OSError: [Errno 16] Resource busy: index.db.bak`
 
@@ -301,8 +309,9 @@ per retry window.
 **Fix:** run `daecore doctor`, then `daecore doctor --fix --yes` on a supported
 NVIDIA host. `daecore runtime warm` verifies the staged artifact with a real
 maximum-shape inference. If the warning names an allow-list failure, check the
-reranker model in `daecore.toml`. Daecore retries automatically after the
-reported interval; fusion-only results remain available meanwhile.
+model in `[reranker]` inside `~/.daecore/daecore.toml`. Daecore retries
+automatically after the reported interval; fusion-only results remain
+available meanwhile.
 
 ## Schema / index lifecycle
 
@@ -334,15 +343,15 @@ grammar.
 **Fix:** rename. `"how-to"` → `"how_to"`, `"How"` → `"how"`,
 `"3rd-party"` → `"third_party"`.
 
-### `ConfigError: daecore.toml schema_version=2 but this daecore expects 1`
+### `AuthorityConfigError: schema_version = 2 is required`
 
-**Cause:** your `daecore.toml` was written for a newer daecore
-than what's installed.
+**Cause:** the installation authority at `~/.daecore/daecore.toml` is from an
+older layout or its required schema marker was edited or removed.
 
-**Fix:** either update Daecore (`pipx upgrade --install daecore`, then
-`daecore update`) or
-reset `schema_version = 1` in your toml. The schema rarely changes;
-this error usually means you copied a config from a future-version repo.
+**Fix:** run `daecore update` to migrate an older installation. For a hand-edit
+mistake, restore `schema_version = 2`, then run `daecore doctor`. Do not
+downgrade the authority to schema 1; repository schema-1 files are only
+one-time migration inputs and are not live configuration.
 
 ## MCP wiring
 
@@ -491,5 +500,5 @@ In rough order of effectiveness for typical corpora:
 
 [https://github.com/tuan-hg/daecore/issues](https://github.com/tuan-hg/daecore/issues)
 
-Include the full output of `daecore doctor`, your `daecore.toml`, and the
-exact command + error.
+Include the full output of `daecore doctor`, the relevant redacted stanza from
+`~/.daecore/daecore.toml`, and the exact command + error.

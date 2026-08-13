@@ -43,8 +43,9 @@ tool_timeout_sec = 30
 
 # _daecore_owned: codex.mcp_servers.daecore.env@1
 [mcp_servers.daecore.env]
-DAECORE_CONFIG = '/absolute/path/to/your/repo/daecore.toml'
+DAECORE_CLI = 'C:\Users\You\.local\bin\daecore.exe'
 DAECORE_DAEMON_PORT = '7424'
+DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
 ```
 
 Paths use TOML **literal strings** (`'...'`) rather than basic strings
@@ -66,9 +67,8 @@ preserve it:
 approval_mode = "auto"   # default "approve" (Codex's own interactive default)
 ```
 
-An optional workspace `./daecore.toml` overlays the global file per leaf key.
-A workspace can override this value deliberately; unrelated workspace setup
-keys continue to inherit the global approval mode.
+Repository-local configuration does not overlay this value. The installation
+authority is the only setup source.
 
 Then re-run `daecore setup --host codex --refresh-templates` (or let the
 next `daecore update` pick it up) to render it into every tool block:
