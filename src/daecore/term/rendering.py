@@ -117,13 +117,27 @@ def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
 
 
 def section(title: str, *, stream=None) -> None:
-    """A group label inside a verb's output: blank line, then an accent
-    ``◆`` and a bold two-space-indented title. The colored glyph is what
-    separates the header from the white row text beneath it — bold weight
-    alone disappears on terminals that render bold as plain white."""
+    """A group band inside a verb's output: blank line, accent ``◆``, bold
+    title, then a dim rule to the row edge.
+
+    The rule is what does the separating. A mark and a bold title alone put a
+    small accent glyph two columns from the status glyphs of the rows beneath
+    it (``◆ Index & retrieval`` above ``▲ ingestion report``), and at a glance
+    the header reads as one more checklist row — worst on the ASCII tier,
+    where both collapse to punctuation (``*`` and ``!``). A line spanning the
+    row cannot be mistaken for a row at any tier, so the header becomes a band
+    the eye skips to instead of an item it has to parse.
+    """
     s = _resolve(stream)
     mark = style(glyph('◆', s), 'cyan', stream=s)
-    _emit_text(s, f'\n  {mark} ' + style(str(title), 'bold', stream=s) + '\n')
+    body = f'  {mark} ' + style(str(title), 'bold', stream=s)
+    # One space between title and rule, and the row's final cell left unused —
+    # a line that exactly fills the terminal can trigger an implicit auto-wrap
+    # and cost a phantom blank row. Skip the rule when a narrow terminal leaves
+    # no room for a recognizable line.
+    rule_w = _row_width(s) - _visible_len(body) - 2
+    rule = style(glyph('─', s) * rule_w, 'dim', stream=s) if rule_w >= 3 else ''
+    _emit_text(s, '\n' + (f'{body} {rule}' if rule else body) + '\n')
 
 
 def block(text: str, *, stream=None) -> None:

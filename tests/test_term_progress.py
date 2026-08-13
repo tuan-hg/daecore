@@ -489,6 +489,101 @@ class EtaCoarseTests(unittest.TestCase):
             self.assertLess(p._eta_seconds, 5.0)
             p.close()
 
+    def test_eta_returns_after_an_overrun_instead_of_vanishing_for_the_run(self):
+        # The locked finish only ever ratchets DOWN while elapsed only grows,
+        # so an overrun used to extinguish the ETA permanently: the bar ran to
+        # 100% with no estimate at all. An overrun now retires the spent lock
+        # and re-measures instead.
+        now = [0.0]
+        out = _Stream(tty=True)
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
+                mock.patch('daecore.term.progress.time.monotonic',
+                           side_effect=lambda: now[0]):
+            p = Progress(
+                'embedding', 1000, stream=out, min_interval=0.0,
+                eta_min_elapsed=1.0, eta_min_updates=2,
+            )
+            for elapsed, done in ((5.0, 100), (10.0, 200), (15.0, 300)):
+                now[0] = elapsed
+                p.update(done)
+            self.assertIsNotNone(p._eta_seconds)  # ~50s finish locked
+
+            # A hard slowdown first hides the promise, then outlives it.
+            for elapsed, done in ((30.0, 330), (60.0, 360)):
+                now[0] = elapsed
+                p.update(done)
+            self.assertIsNone(p._eta_seconds)
+            self.assertEqual(p._eta_epochs, 1)  # spent lock retired, not frozen
+
+            # Steady work at the new rate earns a fresh promise.
+            for elapsed, done in ((90.0, 390), (120.0, 420), (150.0, 450)):
+                now[0] = elapsed
+                p.update(done)
+            self.assertIsNotNone(p._eta_seconds)
+            p.close()
+
+    def test_a_new_promise_waits_for_the_settling_window_after_a_rebaseline(self):
+        # The bound on re-lock churn: under sustained collapse every new lock
+        # is also overrun, so the settling window is what keeps the ETA from
+        # strobing on and off.
+        now = [0.0]
+        out = _Stream(tty=True)
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
+                mock.patch('daecore.term.progress.time.monotonic',
+                           side_effect=lambda: now[0]):
+            p = Progress(
+                'embedding', 1000, stream=out, min_interval=0.0,
+                eta_min_elapsed=20.0, eta_min_updates=1,
+            )
+            for elapsed, done in ((20.0, 100), (40.0, 200)):
+                now[0] = elapsed
+                p.update(done)
+            self.assertIsNotNone(p._eta_seconds)
+
+            now[0] = 210.0  # outlives the ~200s finish
+            p.update(210)
+            self.assertEqual(p._eta_epochs, 1)
+
+            # Inside the new epoch's settling window: still silent, however
+            # many updates arrive.
+            for elapsed, done in ((215.0, 250), (220.0, 290), (225.0, 330)):
+                now[0] = elapsed
+                p.update(done)
+                self.assertIsNone(p._eta_seconds)
+
+            now[0] = 235.0  # 25s of epoch elapsed — past the 20s window
+            p.update(410)
+            self.assertIsNotNone(p._eta_seconds)
+            p.close()
+
+    def test_rebaseline_measures_the_new_regime_not_the_lifetime_average(self):
+        # The explicit boundary call (classify -> embed on one shared bar).
+        now = [0.0]
+        out = _Stream(tty=True)
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
+                mock.patch('daecore.term.progress.time.monotonic',
+                           side_effect=lambda: now[0]):
+            p = Progress(
+                'ingesting sources', 1000, stream=out, min_interval=0.0,
+                eta_min_elapsed=1.0, eta_min_updates=2,
+            )
+            # Segment one is fast: 500 units in 10s.
+            for elapsed, done in ((2.0, 100), (4.0, 200), (10.0, 500)):
+                now[0] = elapsed
+                p.update(done)
+            p.rebaseline_eta()
+            self.assertIsNone(p._eta_seconds)
+
+            # Segment two runs an order of magnitude slower: 5 units/s.
+            for elapsed, done in ((16.0, 530), (22.0, 560), (28.0, 590)):
+                now[0] = elapsed
+                p.update(done)
+            # 410 units left at 5/s is ~82s. The lifetime average would have
+            # promised ~19s and expired long before the work finished.
+            self.assertIsNotNone(p._eta_seconds)
+            self.assertGreater(p._eta_seconds, 60.0)
+            p.close()
+
     def test_eta_can_be_disabled_for_non_uniform_work_units(self):
         now = [0.0]
         out = _Stream(tty=True)

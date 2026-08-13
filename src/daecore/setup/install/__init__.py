@@ -1300,10 +1300,12 @@ def _print_banner(opts: InstallOptions) -> None:
 
 
 def _print_step_header(name: str) -> None:
-    # A lightweight section marker, not a second banner: the install banner
-    # owns the one `◆` header for the whole command (matching the house
-    # one-header-per-verb style); each step is a `[name]` section line above
-    # its delegated output.
+    # A lightweight step marker, not a second banner: the wordmark banner owns
+    # the one header for the whole command (the house one-header-per-verb
+    # style); each step is a `[name]` line above its delegated output. Install
+    # deliberately does not use `term.section` — that renders a titled band
+    # with a rule, which is for grouping many rows (doctor's checklist), not
+    # for introducing a single step's output.
     term.step('info', f'[{name}]', stream=sys.stdout)
 
 
@@ -1480,9 +1482,9 @@ def _print_summary(
     render_verdict: bool = True,
     host_activations: tuple[HostActivationReceipt, ...] = (),
 ) -> None:
-    # No second `◆` banner — the install banner owns the only header. A light
-    # section marker introduces the consolidated step roll-up; the `✔`/`✗`
-    # summary footer below closes the command.
+    # No second banner — the wordmark banner owns the only header. A light step
+    # marker introduces the consolidated roll-up; the `✔`/`✗` summary footer
+    # below closes the command.
     term.step('info', 'install summary', stream=sys.stdout)
     _status_map = {
         'ok': 'ok',

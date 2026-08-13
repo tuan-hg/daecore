@@ -236,6 +236,34 @@ class StepShapeTests(unittest.TestCase):
         self.assertTrue(line.rstrip().endswith('0.1.0 to 0.2.0'), repr(line))
         assert_clean(s.getvalue(), tier='piped')
 
+    def test_section_is_a_titled_band_with_a_rule_not_another_row(self):
+        # A mark plus a bold title alone puts a small glyph two columns from
+        # the status glyphs of the rows beneath it, and the header reads as one
+        # more checklist row — worst on this tier, where both are punctuation.
+        s = Plain()
+        term.section('Index & retrieval', stream=s)
+        line = strip_ansi(s.getvalue()).strip('\n')
+        self.assertIn('Index & retrieval', line)
+        self.assertIn('---', line)
+        assert_clean(s.getvalue(), tier='piped')
+
+    def test_section_band_leaves_the_rows_final_cell_unused(self):
+        # A line that exactly fills the terminal can trigger an implicit
+        # auto-wrap and cost a phantom blank row.
+        s = Plain()
+        with mock.patch.object(term, 'term_width', lambda stream=None: 60):
+            term.section('Index & retrieval', stream=s)
+        line = strip_ansi(s.getvalue()).strip('\n')
+        self.assertLess(len(line), 60, repr(line))
+
+    def test_section_band_drops_the_rule_rather_than_wrapping_when_narrow(self):
+        s = Plain()
+        with mock.patch.object(term, 'term_width', lambda stream=None: 24):
+            term.section('Index & retrieval', stream=s)
+        line = strip_ansi(s.getvalue()).strip('\n')
+        self.assertNotIn('-', line)
+        self.assertIn('Index & retrieval', line)
+
     def test_summary_verdict_keeps_the_one_success_glyph(self):
         s = Plain()
         term.summary('updated to 1.2.3', elapsed='2m 04s', ok=True, stream=s)
@@ -249,6 +277,21 @@ class StepShapeTests(unittest.TestCase):
         term.fix_hint('daecore setup --refresh-templates', stream=s)
         self.assertIn('fix: daecore setup --refresh-templates', s.getvalue())
         assert_clean(s.getvalue(), tier='piped')
+
+    def test_every_status_glyph_has_an_ascii_stand_in(self):
+        # `glyph()` falls back to the character itself, so a mark missing from
+        # the stand-in map silently leaks a multi-byte character onto a legacy
+        # console instead of degrading. `■` (the Cancelled verdict) did.
+        # Member imports, not module imports: `daecore.term.lifecycle` the
+        # module is shadowed by the re-exported `lifecycle()` function.
+        from daecore.term.capabilities import _ASCII
+        from daecore.term.lifecycle import _LIFECYCLE_MARKS
+        from daecore.term.rendering import _STATUS
+
+        used = {ch for ch, _ in _LIFECYCLE_MARKS.values()}
+        used |= {ch for ch, _ in _STATUS.values()}
+        missing = {ch for ch in used if ord(ch) > 127 and ch not in _ASCII}
+        self.assertEqual(missing, set())
 
     def test_dead_compatibility_surface_is_removed(self):
         self.assertNotIn('label_width', inspect.signature(term.step).parameters)
@@ -436,6 +479,24 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         self.assertNotIn('Install runtime', visible)
         self.assertNotIn('runtime installed', visible)
         self.assertNotIn('Verify runtime', visible)
+
+    def test_a_bar_borrowing_the_rail_row_stays_joined_to_the_group(self):
+        # A measurable bar takes the rail's row for the longest stage of the
+        # command. Without the group connector it renders at column 0 and the
+        # `┌` group visually breaks exactly when the operator is watching it.
+        with self._color_env():
+            s = ColorTTY()
+            with term.lifecycle('Index refresh', stream=s) as flow:
+                flow.stage('apply', 'Rebuild index')
+                with term.Progress('ingesting sources', 100, stream=s) as bar:
+                    bar.update(61)
+                    live = '\n'.join(terminal_screen(s.getvalue()))
+                flow.finish('complete')
+        row = next(
+            (ln for ln in live.splitlines() if 'ingesting sources' in ln), None,
+        )
+        self.assertIsNotNone(row, live)
+        self.assertTrue(row.lstrip().startswith('│'), repr(row))
 
     def test_captured_lifecycle_is_compact_and_buffers_approval(self):
         s = Plain()

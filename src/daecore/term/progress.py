@@ -404,18 +404,24 @@ def _bar(done: int, total: int, width: int, *, stream=None) -> str:
     return f"[{'#' * filled}{'.' * (width - filled)}]"
 
 
-def _start_rich_bar(stream, label: str, total: int, width: int):
+def _start_rich_bar(stream, label: str, total: int, width: int, *, prefix: str = ''):
     """A transient Rich bar row: ``label ▮▮▮▯▯▯ 62% ~2 min note``.
 
     Determinate rows repaint only when durable progress or their note changes;
-    indeterminate work uses :func:`task`. Returns ``(progress, task_id)``; the
-    caller feeds real progress via ``update``.
+    indeterminate work uses :func:`task`. ``prefix`` carries the owning
+    lifecycle rail's connector so a bar that borrows the rail's row stays
+    joined to the group instead of floating at column 0. Returns ``(progress,
+    task_id)``; the caller feeds real progress via ``update``.
     """
     from rich.progress import Progress as _RichProgress
     from rich.progress import ProgressColumn
     from rich.text import Text
 
     from ._console import console_for
+
+    class _Prefix(ProgressColumn):
+        def render(self, task):
+            return Text(prefix, style='dim')
 
     class _Desc(ProgressColumn):
         def render(self, task):  # plain Text: labels may contain '[' (paths)
@@ -448,6 +454,7 @@ def _start_rich_bar(stream, label: str, total: int, width: int):
             return cells
 
     rp = _RichProgress(
+        *((_Prefix(),) if prefix else ()),
         _Desc(),
         _Cells(),
         _Pct(),
@@ -498,13 +505,18 @@ class Progress:
         eta_min_updates: int = 3,
         show_eta: bool = True,
     ) -> None:
-        self.label = label
+        # Call sites disagree on whether to pre-indent the label; the register
+        # owns the margin, so normalize once and every tier renders the same
+        # label — including the non-TTY milestone lines, which used to carry a
+        # call site's stray indent into otherwise machine-readable output.
+        self.label = str(label).strip()
         self.total = max(0, int(total))
         self.stream = stream if stream is not None else sys.stderr
         # Fit the bar to the terminal so the whole line (label+bar+pct+eta)
         # never wraps on a narrow terminal — a wrapped bar reads as broken. Floor
         # at 6 cells so it stays a recognizable bar; never widen past the request.
-        self.width = max(6, min(width, _term_width(self.stream) - (len(label) + 20)))
+        self.width = max(
+            6, min(width, _term_width(self.stream) - (len(self.label) + 20)))
         self.milestone_pct = max(1, int(milestone_pct))
         self.min_interval = min_interval
         self.eta_min_elapsed = max(0.0, float(eta_min_elapsed))
@@ -522,6 +534,12 @@ class Progress:
         self._eta_finish_elapsed: float | None = None
         self._eta_hidden = False
         self._eta_seconds: float | None = None
+        # Estimation epoch: projections measure the work done SINCE this point,
+        # so a re-baseline reads current throughput instead of a lifetime
+        # average poisoned by a retired regime. (0.0, 0) is the whole run.
+        self._eta_epoch_elapsed = 0.0
+        self._eta_epoch_done = 0
+        self._eta_epochs = 0
         self._note = ''
         self._closed = False
         try:
@@ -534,16 +552,47 @@ class Progress:
         self._rail = None
         self._borrowed_live = False
 
+    def rebaseline_eta(self) -> None:
+        """Retire the current estimate and re-measure from here.
+
+        Call at a known change of work regime — the classify→embed boundary of
+        a shared bar, a provider demotion, a batch-size collapse — where the
+        throughput behind the running estimate stops describing the work left.
+        The ETA blanks until fresh samples settle, then returns measured from
+        this point rather than from a lifetime average that no longer applies.
+        """
+        self._rebaseline_eta(time.monotonic() - self._start)
+
+    def _rebaseline_eta(self, elapsed: float) -> None:
+        """Start a new estimation epoch at (``elapsed``, current ``done``)."""
+        self._eta_epoch_elapsed = elapsed
+        self._eta_epoch_done = self._done
+        self._eta_updates = 0
+        self._eta_predictions.clear()
+        self._eta_finish_elapsed = None
+        self._eta_hidden = False
+        self._eta_seconds = None
+        self._eta_epochs += 1
+
     def _eta(self, elapsed: float) -> str:
         """Return an honest coarse *remaining* ETA, or nothing.
 
-        Lifetime throughput is noisy while models warm and batches settle.  A
+        Throughput is noisy while models warm and batches settle.  A
         first-sample ETA therefore tends to be optimistically low and then
         climbs -- exactly the opposite of a useful countdown.  Wait for several
         mutually consistent finish projections, lock the conservative end of
         that window, and only shorten the finish thereafter.  If a later
         slowdown invalidates that locked finish, hide the ETA instead of either
         raising it or counting down a deadline known to be wrong.
+
+        A locked finish that is *overrun* is not merely doubtful, it is spent:
+        the countdown reached zero while work continued.  Since the lock only
+        ever ratchets downward, no later sample can revive it -- so the run
+        would show a bar advancing with no estimate at all for however long
+        remains.  An overrun therefore opens a new epoch instead: projections
+        re-measure from that point, and a fresh promise appears once it settles.
+        Within any one epoch the displayed countdown still only shortens; the
+        settling window bounds how often a new one can appear.
         """
         if not self.show_eta:
             self._eta_seconds = None
@@ -555,8 +604,15 @@ class Progress:
         if self._done >= self.total:
             self._eta_seconds = None
             return ''
-        if advanced and elapsed > 0 and self._done > 0:
-            projected_finish = elapsed * self.total / self._done
+        epoch_elapsed = elapsed - self._eta_epoch_elapsed
+        epoch_done = self._done - self._eta_epoch_done
+        if advanced and epoch_elapsed > 0 and epoch_done > 0:
+            # Rate measured inside the epoch, applied to the work the epoch
+            # still owes. At the (0.0, 0) origin this is the lifetime
+            # projection ``elapsed * total / done`` exactly.
+            projected_finish = self._eta_epoch_elapsed + epoch_elapsed * (
+                (self.total - self._eta_epoch_done) / epoch_done
+            )
             self._eta_predictions.append(projected_finish)
             # Only the recent settling window matters; keep one extra sample so
             # the first displayed estimate necessarily follows multiple checks.
@@ -587,7 +643,7 @@ class Progress:
         if self._eta_finish_elapsed is None:
             window_size = self.eta_min_updates
             if (
-                elapsed < self.eta_min_elapsed
+                epoch_elapsed < self.eta_min_elapsed
                 or self._eta_updates < self.eta_min_updates + 1
                 or len(self._eta_predictions) < self.eta_min_updates + 1
             ):
@@ -603,13 +659,18 @@ class Progress:
             # promise. Later observations may shorten but never extend it.
             self._eta_finish_elapsed = high
 
-        if self._eta_hidden:
-            self._eta_seconds = None
-            return ''
-
         remaining = self._eta_finish_elapsed - elapsed
         if remaining <= 0:
-            self._eta_hidden = True
+            # Spent, not merely doubtful — re-measure from here rather than
+            # leaving the rest of the run with no estimate at all. This is
+            # tested BEFORE the hidden gate on purpose: a slowdown hides the
+            # promise and then outlives it, so gating this behind "not hidden"
+            # would leave the commonest case permanently blank — the very bug
+            # the epoch exists to end.
+            self._rebaseline_eta(elapsed)
+            return ''
+
+        if self._eta_hidden:
             self._eta_seconds = None
             return ''
         self._eta_seconds = remaining
@@ -652,9 +713,15 @@ class Progress:
             self._color_tty = False
             self._tty = False
             return
+        # A borrowed rail row keeps the group's connector, and the cells it
+        # costs come out of the bar so the row still fits one physical line.
+        prefix = glyph('│', self.stream) if self._borrowed_live else ''
         try:
             self._rich = _start_rich_bar(
-                self.stream, self.label.strip(), self.total, self.width)
+                self.stream, self.label, self.total,
+                max(6, self.width - 2) if prefix else self.width,
+                prefix=prefix,
+            )
         except Exception:  # noqa: BLE001 — a broken bar must never break the work
             if self._borrowed_live:
                 self._rail._reclaim_live_region()
