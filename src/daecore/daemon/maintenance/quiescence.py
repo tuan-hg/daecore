@@ -26,6 +26,39 @@ def _durable_gate_closed() -> bool:
     return maintenance_artifact_spawn_refusal() is not None
 
 
+# The background units that contend for the generation lifecycle. A manual
+# refresh's priority fence defers exactly these: the daemon's automatic full
+# build takes the generation lease outright, and the live-reindex watcher's
+# policy-change path rebuilds whole workspaces through the same leased
+# kernel. Store-side units (native memory sync, forget sweeps) and MCP tool
+# execution do not contend for the generation lifecycle and must keep
+# flowing while the operator's build runs.
+_INDEX_MUTATION_UNITS = frozenset({
+    "automatic-index-build",
+    "live-reindex-watcher",
+})
+
+
+def _manual_priority_blocks(name: str) -> bool:
+    """True when a live manual refresh holds build priority over ``name``.
+
+    Refusal here rides the existing maintenance-refusal retry semantics: the
+    deferred work retries after the fence clears — automatic synchronization
+    resumes by itself, nothing is toggled. NEVER raises: an unreadable fence
+    probe must not turn admission into an error path.
+    """
+    if name not in _INDEX_MUTATION_UNITS:
+        return False
+    try:
+        from daecore.storage.index_generations import (
+            manual_build_priority_requested_by_other,
+        )
+
+        return manual_build_priority_requested_by_other()
+    except Exception:  # noqa: BLE001 - admission probes fail open
+        return False
+
+
 class MaintenanceQuiescenceController:
     """Admit units before a fence and count them through completion."""
 
@@ -59,8 +92,9 @@ class MaintenanceQuiescenceController:
         if not normalized:
             raise ValueError("background mutation name must be non-empty")
         durable_blocked = _durable_gate_closed()
+        priority_blocked = _manual_priority_blocks(normalized)
         with self._condition:
-            if self._requested or durable_blocked:
+            if self._requested or durable_blocked or priority_blocked:
                 return False
             self._active[normalized] = self._active.get(normalized, 0) + 1
             return True

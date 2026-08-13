@@ -662,6 +662,7 @@ def _rebuild_workspace_for_policy_change(scope: str, prior_config: Config) -> bo
     """
     import dataclasses
 
+    from daecore.retrieval.build.vectors import BuildCancelled
     from daecore.retrieval.indexer import (
         _resolve_workspace_config,
         build_workspace_index,
@@ -690,7 +691,29 @@ def _rebuild_workspace_for_policy_change(scope: str, prior_config: Config) -> bo
                 registry,
                 scope,
                 workspace_config_override=fresh,
+                # Automatic background work: steps aside for a live manual
+                # refresh (the BuildCancelled handler below) instead of
+                # holding the generation lease against it. Operator absorb
+                # calls the same function WITHOUT this flag on purpose.
+                yield_to_manual_priority=True,
             )
+    except BuildCancelled as exc:
+        # The build yielded to a manual refresh's priority fence at a durable
+        # batch boundary. Not a failure: it must not count toward the boot
+        # replay throttle, and the queue's retry re-runs it after the fence
+        # clears (new admissions defer at the quiescence gate meanwhile).
+        _append_reindex_event({
+            'kind': 'watcher_rebuild_preempted',
+            'scope': scope,
+            'detail': str(exc),
+            'pid': os.getpid(),
+        })
+        print(
+            f'daecore live-reindex: workspace rebuild for {scope} yielded '
+            'to a manual refresh; it retries after the manual run completes',
+            file=sys.stderr,
+        )
+        return False
     except Exception as exc:  # noqa: BLE001 - classify below; queue stays alive
         from daecore.admission.ignore_policy import (
             InvalidIgnoreFileError,
@@ -720,15 +743,28 @@ def _rebuild_workspace_for_policy_change(scope: str, prior_config: Config) -> bo
                     'pid': os.getpid(),
                 })
             return newly_latched is not None
+        attempts = _record_policy_replay_failure_guarded(
+            scope, f'{type(exc).__name__}: {exc}',
+        )
         print(
             f'daecore live-reindex: workspace policy rebuild failed for '
             f'{scope} ({type(exc).__name__}: {exc})',
             file=sys.stderr,
         )
+        _append_reindex_event({
+            'kind': 'watcher_policy_rebuild_failed',
+            'scope': scope,
+            'detail': f'{type(exc).__name__}: {exc}',
+            'attempts': attempts,
+            'pid': os.getpid(),
+        })
         return False
 
     withheld = result.get('publication_incomplete')
     if withheld:
+        # A withheld publication reproduces on the next attempt as surely as
+        # a crash does — count it toward the boot-replay throttle.
+        _record_policy_replay_failure_guarded(scope, f'withheld: {withheld}')
         _append_reindex_event({
             'kind': 'watcher_rebuild_withheld',
             'scope': scope,
@@ -1712,6 +1748,32 @@ def _resolve_native_watch_specs(config: Config) -> list[tuple[Path, bool]]:
     return [(root, True) for root in roots.values()]
 
 
+def _record_policy_replay_failure_guarded(scope: str, detail: str) -> int | None:
+    """Durably count a failed policy rebuild; ``None`` when the write failed.
+
+    Same posture as `_latch_corpus_pause_guarded`: throttle bookkeeping must
+    surface as a skipped record, never as an exception escaping the drain or
+    replay path.
+    """
+    from daecore.server.watcher_state import record_policy_replay_failure
+
+    try:
+        return record_policy_replay_failure(scope, detail)
+    except (OSError, ValueError):
+        return None
+
+
+# Boot-time policy replays a scope may burn before it blocks. Each attempt is
+# a full workspace rebuild, and daemon replacements are routine (updates,
+# host reconnects), so an unfailing retry-per-boot turned one persistently
+# failing rebuild into hours of repeated build work. Three failures proves
+# persistence without giving up on a transient (an OOM'd neighbor process, a
+# locked file). Queue-driven retries keep their own bounded policy; this cap
+# gates only the automatic boot replay — explicit `daecore sync`/`refresh`
+# remain always allowed and clear the count on success.
+_POLICY_REPLAY_ATTEMPT_CAP = 3
+
+
 def _startup_changed_paths(config: Config) -> list[Path]:
     """Paths changed while offline across every watched corpus config.
 
@@ -1722,7 +1784,10 @@ def _startup_changed_paths(config: Config) -> list[Path]:
     the others.
     """
     from daecore.retrieval.indexer import files_changed_since_indexed
-    from daecore.server.watcher_state import read_corpus_pauses
+    from daecore.server.watcher_state import (
+        read_corpus_pauses,
+        read_policy_replay_failures,
+    )
 
     ws_map = _workspace_config_map()
     configs = list(ws_map.values()) if ws_map else [config]
@@ -1741,6 +1806,7 @@ def _startup_changed_paths(config: Config) -> list[Path]:
             file=sys.stderr,
         )
         policy_repair_scopes = set()
+    replay_failures = read_policy_replay_failures()
     modified: dict[str, Path] = {}
     for workspace_config in configs:
         try:
@@ -1761,6 +1827,29 @@ def _startup_changed_paths(config: Config) -> list[Path]:
         except OSError:
             continue
         if scope in policy_repair_scopes or str(root) in policy_repair_scopes:
+            failure = replay_failures.get(scope) or replay_failures.get(str(root))
+            if (
+                failure is not None
+                and failure.count >= _POLICY_REPLAY_ATTEMPT_CAP
+            ):
+                # Persistent failure: stop re-burning a full rebuild per
+                # daemon boot. The pause stays latched and Doctor-visible;
+                # an explicit sync/refresh retries and clears on success.
+                print(
+                    f'daecore: policy replay for {scope} blocked after '
+                    f'{failure.count} failed rebuild attempts '
+                    f'({failure.detail}); fix the cause, then run '
+                    '`daecore sync` or `daecore refresh`',
+                    file=sys.stderr,
+                )
+                _append_reindex_event({
+                    'kind': 'watcher_replay_blocked',
+                    'scope': scope,
+                    'attempts': failure.count,
+                    'detail': failure.detail,
+                    'required_action': 'daecore sync',
+                })
+                continue
             policy_path = (root / '.daecoreignore').resolve()
             modified[os.path.normcase(str(policy_path))] = policy_path
     return sorted(modified.values(), key=lambda path: os.path.normcase(str(path)))

@@ -52,7 +52,10 @@ def _events(monkeypatch):
 def _kernel_returns(result: dict, monkeypatch):
     monkeypatch.setattr(
         "daecore.retrieval.indexer._build_global_index_leased",
-        lambda _config, _registry: result,
+        # **_kwargs: the daemon caller marks its build preemptible
+        # (yield_to_manual_priority); these tests are about publication
+        # evidence, not preemption.
+        lambda _config, _registry, **_kwargs: result,
         raising=False,
     )
 

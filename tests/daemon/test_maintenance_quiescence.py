@@ -186,3 +186,27 @@ def test_failed_entry_can_reopen_background_admission() -> None:
 
     with background_mutation_unit("projection-outbox") as admitted:
         assert admitted is True
+
+
+def test_index_mutation_admission_defers_to_manual_priority(monkeypatch):
+    from daecore.daemon.maintenance import quiescence
+    from daecore.storage import index_generations as gens
+
+    monkeypatch.setattr(quiescence, '_durable_gate_closed', lambda: False)
+    monkeypatch.setattr(
+        gens, 'manual_build_priority_requested_by_other', lambda: True,
+    )
+    controller = quiescence.MaintenanceQuiescenceController()
+    # Both lease-contending units defer while a manual refresh holds
+    # priority. `automatic-index-build` is the one whose absence broke the
+    # refresh's convergence argument: a query-triggered rebuild could re-take
+    # the generation lease and burn the manual run's whole priority-wait
+    # budget.
+    with controller.mutation_unit('live-reindex-watcher') as admitted:
+        assert admitted is False
+    with controller.mutation_unit('automatic-index-build') as admitted:
+        assert admitted is False
+    # ...and store-side units keep flowing: the fence scopes to the units
+    # that contend for the generation lifecycle.
+    with controller.mutation_unit('native-memory-sync') as admitted:
+        assert admitted is True

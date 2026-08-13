@@ -513,3 +513,183 @@ def test_merged_concurrent_path_survives_its_first_failure(tmp_path):
     assert len(give_up) == 1
     assert 'bad.md' in give_up[0]['error']
     assert 'fresh.md' not in give_up[0]['error']
+
+
+def test_replay_failures_are_durable_and_cleared_by_scoped_publication(
+    monkeypatch, tmp_path,
+):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.server.watcher_state import (
+        clear_corpus_pause,
+        latch_corpus_pause,
+        read_corpus_pause,
+        read_policy_replay_failures,
+        record_policy_replay_failure,
+    )
+
+    assert latch_corpus_pause(
+        scope='ws-a',
+        reason='workspace_policy_changed',
+        detail='policy changed',
+        required_action='daecore refresh',
+    )
+    assert record_policy_replay_failure('ws-a', 'RuntimeException: OOM') == 1
+    assert record_policy_replay_failure('ws-a', 'RuntimeException: OOM') == 2
+    record = read_policy_replay_failures()['ws-a']
+    assert record.count == 2
+    assert 'OOM' in record.detail
+    assert record.last_at
+
+    # A pause write must PRESERVE the failure records riding the same file.
+    assert latch_corpus_pause(
+        scope='ws-b',
+        reason='workspace_policy_changed',
+        detail='other workspace',
+        required_action='daecore refresh',
+    )
+    assert read_policy_replay_failures()['ws-a'].count == 2
+
+    # The completed scoped publication clears BOTH the pause and the count.
+    assert clear_corpus_pause(scope='ws-a') is True
+    assert read_corpus_pause(scope='ws-a') is None
+    assert 'ws-a' not in read_policy_replay_failures()
+    assert read_corpus_pause(scope='ws-b') is not None
+
+    # The unscoped clear (full refresh) removes everything.
+    assert record_policy_replay_failure('ws-b', 'withheld: empty') == 1
+    assert clear_corpus_pause() is True
+    assert read_policy_replay_failures() == {}
+
+
+def test_replay_failure_read_tolerates_junk_and_missing_key(
+    monkeypatch, tmp_path,
+):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.server.watcher_state import (
+        read_policy_replay_failures,
+        watcher_state_path,
+    )
+
+    # Absent file and legacy files without the key both read as empty.
+    assert read_policy_replay_failures() == {}
+    watcher_state_path().write_text(
+        json.dumps({'schema_version': 2, 'corpus_pauses': {}}),
+        encoding='utf-8',
+    )
+    assert read_policy_replay_failures() == {}
+
+    # Junk throttle state degrades to empty — it must never block the
+    # strict pause writers sharing the file.
+    watcher_state_path().write_text(
+        json.dumps({
+            'schema_version': 2,
+            'corpus_pauses': {},
+            'policy_replay_failures': {'ws-a': 'not-a-dict', 'ws-b': {'count': 'x'}},
+        }),
+        encoding='utf-8',
+    )
+    failures = read_policy_replay_failures()
+    assert 'ws-a' not in failures
+    assert failures['ws-b'].count == 0
+
+
+def test_startup_replay_blocks_scope_after_repeated_failures(
+    monkeypatch, tmp_path,
+):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.server import watcher
+    from daecore.server.watcher_state import (
+        latch_corpus_pause,
+        record_policy_replay_failure,
+    )
+
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    config = SimpleNamespace(repo_root=str(repo), workspace_id='ws-a')
+    monkeypatch.setattr(watcher, '_workspace_config_map', lambda: {'ws-a': config})
+    monkeypatch.setattr(
+        'daecore.retrieval.indexer.files_changed_since_indexed',
+        lambda _config: [],
+    )
+    events = []
+    monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
+
+    assert latch_corpus_pause(
+        scope='ws-a',
+        reason='workspace_policy_changed',
+        detail='policy changed',
+        required_action='daecore refresh',
+    )
+
+    # Below the cap: the replay still injects the policy path.
+    record_policy_replay_failure('ws-a', 'RuntimeException: OOM')
+    paths = watcher._startup_changed_paths(config)
+    assert any(path.name == '.daecoreignore' for path in paths)
+    assert events == []
+
+    # At the cap: the scope blocks with a durable event instead of another
+    # full rebuild per daemon boot.
+    record_policy_replay_failure('ws-a', 'RuntimeException: OOM')
+    record_policy_replay_failure('ws-a', 'RuntimeException: OOM')
+    paths = watcher._startup_changed_paths(config)
+    assert paths == []
+    blocked = [e for e in events if e.get('kind') == 'watcher_replay_blocked']
+    assert len(blocked) == 1
+    assert blocked[0]['scope'] == 'ws-a'
+    assert blocked[0]['attempts'] == 3
+
+
+def test_policy_rebuild_preemption_is_not_a_replay_failure(monkeypatch, tmp_path):
+    import dataclasses
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.retrieval import indexer
+    from daecore.retrieval.build.vectors import BuildCancelled
+    from daecore.server import watcher
+    from daecore.server.watcher_state import read_policy_replay_failures
+
+    @dataclasses.dataclass(frozen=True)
+    class _Cfg:
+        workspace_id: str
+        index_path: str
+        is_global: bool
+        repo_root: str
+        embedder_model: str
+
+    entry = SimpleNamespace(workspace_id='ws-a')
+    registry = SimpleNamespace(get=lambda scope: entry)
+    global_config = _Cfg(
+        workspace_id='',
+        index_path=str(tmp_path / 'index.db'),
+        is_global=True,
+        repo_root=str(tmp_path),
+        embedder_model='m',
+    )
+    fresh = _Cfg(
+        workspace_id='ws-a',
+        index_path=str(tmp_path / 'ws.db'),
+        is_global=False,
+        repo_root=str(tmp_path),
+        embedder_model='m',
+    )
+    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
+    monkeypatch.setattr(watcher, '_get_config', lambda: global_config)
+    monkeypatch.setattr(
+        indexer, '_resolve_workspace_config',
+        lambda _entry, **_kwargs: fresh,
+    )
+
+    def _yielding_build(*_args, **_kwargs):
+        raise BuildCancelled('build cancelled; candidate remains resumable')
+
+    monkeypatch.setattr(indexer, 'build_workspace_index', _yielding_build)
+    events = []
+    monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
+
+    assert watcher._rebuild_workspace_for_policy_change('ws-a', fresh) is False
+
+    # Preemption is deliberate yielding, never a failure: the boot-replay
+    # throttle must not count it, and the durable event names what happened.
+    assert read_policy_replay_failures() == {}
+    kinds = [event.get('kind') for event in events]
+    assert kinds == ['watcher_rebuild_preempted']

@@ -141,6 +141,22 @@ _REGISTRY: dict[str, EnvVar] = {
         'plumbing, not an operator knob)',
         OwnerCategory.DAEMON,
     ),
+    'DAECORE_SERVE_HANDOFF': EnvVar(
+        'DAECORE_SERVE_HANDOFF', str, None,
+        'Set by an outdated installation on the serve successor it spawned '
+        'from runtime/current, so a successor that still diverges refuses '
+        'instead of hopping again (loop breaker; process plumbing, not an '
+        'operator knob)',
+        OwnerCategory.DAEMON,
+    ),
+    'DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH': EnvVar(
+        'DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', str, None,
+        'Escape hatch: let `daecore serve` bind even when this installation '
+        'is not the promoted runtime (the gate otherwise hands the port to '
+        'runtime/current). For deliberate testing of an old install only — '
+        'a stale daemon can read/write retired artifact formats',
+        OwnerCategory.DAEMON,
+    ),
     'DAECORE_SEED_VENV': EnvVar(
         'DAECORE_SEED_VENV', Path, None,
         'Set by the entry stub on the redirected child: the pipx seed venv '
@@ -338,6 +354,16 @@ _REGISTRY: dict[str, EnvVar] = {
         'scale up conservatively). >0 = pin the cap explicitly (per-machine '
         'tuning). <0 = disable the cap (advanced/non-OOM hardware). CPU/CUDA '
         'ignore it.',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_REFRESH_PRIORITY_WAIT_SEC': EnvVar(
+        'DAECORE_REFRESH_PRIORITY_WAIT_SEC', int, 180,
+        'How long a manual refresh waits for an automatic build to yield the '
+        'generation lifecycle. The manual run holds a priority fence: the '
+        'in-flight automatic build cancels at its next durable batch boundary '
+        '(its candidate work is preserved) and the daemon defers new '
+        'automatic index mutation until the manual run finishes. 0 = fail '
+        'fast on a held lease (the pre-fence behavior).',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_INGEST_MAX_RAM_PCT': EnvVar(

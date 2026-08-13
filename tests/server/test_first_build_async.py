@@ -144,3 +144,52 @@ def test_automatic_index_build_is_not_admitted_after_quiescence(monkeypatch):
 
     assert lifecycle._run_automatic_index_build() is False
     assert calls == []
+
+
+def test_automatic_index_build_is_not_admitted_under_a_manual_priority_fence(
+    monkeypatch,
+):
+    # The fence's convergence promise to `daecore refresh`: while it is up,
+    # the generation lease can only be released, never re-taken — so the one
+    # unit that takes it must be refused at admission.
+    from daecore.storage import index_generations as gens
+
+    calls = []
+    monkeypatch.setattr(
+        lifecycle, "_background_rebuild_and_swap", lambda: calls.append(True),
+    )
+    monkeypatch.setattr(
+        gens, "manual_build_priority_requested_by_other", lambda: True,
+    )
+
+    assert lifecycle._run_automatic_index_build() is False
+    assert calls == []
+
+
+def test_background_rebuild_steps_aside_when_a_manual_refresh_preempts(
+    monkeypatch, tmp_path, capsys,
+):
+    # BuildCancelled subclasses KeyboardInterrupt, so the leased helper's
+    # `except Exception` classification lets it through on purpose — without
+    # the dedicated handler it kills the daemon-rebuild thread with a raw
+    # traceback while the manual run is still working.
+    from daecore.inference.residency import ResidencyMode
+    from daecore.operations import resource_posture
+    from daecore.retrieval.build.vectors import BuildCancelled
+
+    cfg = SimpleNamespace(index_path=str(tmp_path / "index.db"))
+    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
+    monkeypatch.setattr(
+        resource_posture, "decide_daemon_build_residency",
+        lambda _cfg: SimpleNamespace(mode=ResidencyMode.CORESIDENT, reason="test"),
+    )
+
+    def _preempted():
+        raise BuildCancelled("manual refresh holds build priority")
+
+    monkeypatch.setattr(
+        lifecycle, "_background_rebuild_and_swap_leased", _preempted,
+    )
+
+    assert lifecycle._background_rebuild_and_swap() is False
+    assert "yielded to a manual refresh" in capsys.readouterr().err

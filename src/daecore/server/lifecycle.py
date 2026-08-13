@@ -1049,6 +1049,7 @@ def _background_rebuild_and_swap() -> bool:
         decide_daemon_build_residency,
         record_daemon_residency_skip,
     )
+    from daecore.retrieval.build.vectors import BuildCancelled
     from daecore.storage import index_generations as gens
 
     config = _get_config()
@@ -1074,6 +1075,20 @@ def _background_rebuild_and_swap() -> bool:
             swapped = _background_rebuild_and_swap_leased()
     except gens.GenerationLeaseHeldError as exc:
         print(f'daecore: background rebuild skipped ({exc})', file=sys.stderr)
+        return False
+    except BuildCancelled:
+        # The build yielded to a manual refresh's priority fence at a durable
+        # batch boundary. Not a failure (no error reindex event), and caught
+        # HERE because BuildCancelled subclasses KeyboardInterrupt — the
+        # leased helper's `except Exception` classification deliberately
+        # lets it through, and uncaught it would kill the rebuild thread
+        # with a traceback. No retry storm follows: while the fence is up,
+        # new automatic builds are refused at quiescence admission, so the
+        # next attempt runs after the manual refresh completes.
+        print(
+            'daecore: automatic index build yielded to a manual refresh',
+            file=sys.stderr,
+        )
         return False
     except ResidencyEscalationRequired as exc:
         # Backstop: the build kernel resolved `offline-required` mid-build (a
@@ -1112,7 +1127,14 @@ def _background_rebuild_and_swap_leased() -> bool:
     t0 = time.perf_counter()
     with _state._rebuild_lock:
         try:
-            result = _build_global_index_leased(config, load_registry())
+            result = _build_global_index_leased(
+                config,
+                load_registry(),
+                # This is the one build the manual-priority fence exists to
+                # displace: automatic, daemon-owned, holding the generation
+                # lease an operator refresh is waiting for.
+                yield_to_manual_priority=True,
+            )
         except Exception as exc:  # noqa: BLE001 - classified below for durable evidence
             from daecore.inference.residency import ResidencyEscalationRequired
             from daecore.retrieval.build.identity import BuildIdentityError

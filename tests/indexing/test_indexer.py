@@ -1280,5 +1280,100 @@ class ConcurrentWriterSafetyTests(unittest.TestCase):
             )
 
 
+class _OomThenRecoverEmbedder:
+    """Fake inner embedder: any batch larger than `ceiling` raises the ORT
+    arena-failure shape; smaller batches embed (returning the texts)."""
+
+    def __init__(self, ceiling: int):
+        self.ceiling = ceiling
+        self.calls: list[int] = []
+
+    def embed(self, texts, batch_size: int = 64, parallel=None):
+        self.calls.append(len(texts))
+        if len(texts) > self.ceiling:
+            raise RuntimeError(
+                '[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : Non-zero status '
+                'code returned while running MemcpyToHost node. BFCArena '
+                'Failed to allocate memory for requested buffer of size 301989888'
+            )
+        yield from texts
+
+
+class CudaOomBackoffTests(unittest.TestCase):
+    """`_CudaOomBackoffEmbedder` — run-time recovery for CUDA arena failures."""
+
+    def test_halves_batch_and_preserves_order(self):
+        from daecore.retrieval import indexer as ix
+
+        inner = _OomThenRecoverEmbedder(ceiling=16)
+        wrapped = ix._CudaOomBackoffEmbedder(inner)
+        texts = [f't{i}' for i in range(40)]
+        out = list(wrapped.embed(texts, batch_size=64))
+        self.assertEqual(out, texts)
+        # The configured size halves 64->32->16: the 40-text group fails,
+        # the 32-slice fails, then every group runs at or under the ceiling
+        # and the shrunken size persists for the rest of the pass.
+        self.assertEqual(inner.calls[:2], [40, 32])
+        self.assertTrue(all(size <= 16 for size in inner.calls[2:]))
+
+    def test_foreign_error_propagates_unchanged(self):
+        from daecore.retrieval import indexer as ix
+
+        class _Broken:
+            def embed(self, texts, batch_size: int = 64, parallel=None):
+                raise ValueError('tokenizer exploded')
+                yield  # pragma: no cover - makes this a generator function
+
+        wrapped = ix._CudaOomBackoffEmbedder(_Broken())
+        with self.assertRaises(ValueError):
+            list(wrapped.embed(['a', 'b'], batch_size=2))
+
+    def test_batch_one_failure_raises_with_remediation(self):
+        from daecore.retrieval import indexer as ix
+
+        inner = _OomThenRecoverEmbedder(ceiling=0)  # every batch fails
+        wrapped = ix._CudaOomBackoffEmbedder(inner)
+        with self.assertRaises(RuntimeError) as caught:
+            list(wrapped.embed(['only'], batch_size=1))
+        self.assertIn('accelerator', str(caught.exception))
+
+    def test_wrapper_applies_only_on_cuda_head(self):
+        from daecore.retrieval import indexer as ix
+
+        sentinel = object()
+        self.assertIs(
+            ix._maybe_wrap_cuda_oom_backoff(
+                sentinel, ['DmlExecutionProvider', 'CPUExecutionProvider'],
+            ),
+            sentinel,
+        )
+        wrapped = ix._maybe_wrap_cuda_oom_backoff(
+            sentinel, ['CUDAExecutionProvider', 'CPUExecutionProvider'],
+        )
+        self.assertIsInstance(wrapped, ix._CudaOomBackoffEmbedder)
+
+
+class EmbedProviderFilterTests(unittest.TestCase):
+    """`_embed_providers_for_model` — registry exclusions on the embed path."""
+
+    def test_registered_model_demotes_cuda_to_cpu(self):
+        from daecore.retrieval import indexer as ix
+
+        filtered = ix._embed_providers_for_model(
+            'Alibaba-NLP/gte-modernbert-base',
+            ['CUDAExecutionProvider', 'CPUExecutionProvider'],
+        )
+        self.assertEqual(filtered, ['CPUExecutionProvider'])
+
+    def test_unspecced_model_keeps_cuda(self):
+        from daecore.retrieval import indexer as ix
+
+        providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
+        self.assertEqual(
+            ix._embed_providers_for_model('daecore/bge-base-lora', providers),
+            providers,
+        )
+
+
 if __name__ == '__main__':
     unittest.main()

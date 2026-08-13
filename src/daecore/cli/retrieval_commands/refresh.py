@@ -144,8 +144,17 @@ def _render_refresh_preflight(
         scope = "current registered workspace"
     term.step("info", "scope", detail=scope, stream=sys.stdout)
 
+    embedder_model = (
+        getattr(config, "embedder_model", None) or storage.EMBED_MODEL
+    )
+    raw_providers: tuple[str, ...] = ()
     try:
-        providers = tuple(indexer._embedder_providers())
+        raw_providers = tuple(indexer._embedder_providers())
+        # Registry-filtered: preflight must name what embedding will actually
+        # run on, and the demotion warning fires here, before the build.
+        providers = tuple(
+            indexer._embed_providers_for_model(embedder_model, raw_providers)
+        )
     except Exception:  # noqa: BLE001 - the build owns authoritative provider setup
         providers = ()
     # Name the actual device, not just the provider family: "GPU selected"
@@ -163,10 +172,24 @@ def _render_refresh_preflight(
     # to warnings — the only prose here is the one genuinely wrong state
     # (GPU present, no accelerated provider loaded).
     selected = providers[0] if providers else ""
+    raw_selected = raw_providers[0] if raw_providers else ""
+    demoted = (
+        selected == "CPUExecutionProvider"
+        and raw_selected not in ("", "CPUExecutionProvider")
+    )
     if selected == "DmlExecutionProvider":
         compute = f"DirectML — {device}" if device else "DirectML"
     elif selected == "CUDAExecutionProvider":
         compute = f"CUDA — {device}" if device else "CUDA"
+    elif demoted:
+        # An accelerated provider IS loaded; the registered graph excludes
+        # it. Distinct from the no-provider state — `daecore doctor` would
+        # find nothing to repair here.
+        label = raw_selected.replace("ExecutionProvider", "")
+        compute = (
+            f"CPU — {embedder_model} has no {label} realization; "
+            f"{label} stays active for reranking"
+        )
     elif device:
         compute = (
             f"CPU — {device} detected but no accelerated provider loaded; "
@@ -504,6 +527,44 @@ def _require_registered_workspace(args) -> int | None:
     return exit_codes.FAILED
 
 
+def _build_with_priority_wait(run_build):
+    """Run one manual build, waiting for automatic builds to yield the lease.
+
+    The caller holds the manual-priority fence, which asks an in-flight
+    automatic build to stop at its next durable batch boundary — until that
+    boundary the generation lease stays held. Attempting for a bounded window
+    instead of failing on the first ``GenerationLeaseHeldError`` is therefore
+    a wait that converges: the daemon defers NEW automatic builds while the
+    fence is up, so the lease can only be released, never re-taken. A
+    zero/negative budget restores the fail-fast behavior.
+    """
+    from daecore import envconf
+    from daecore.storage.index_generations import GenerationLeaseHeldError
+
+    budget = float(envconf.get('DAECORE_REFRESH_PRIORITY_WAIT_SEC'))
+    deadline = time.monotonic() + max(0.0, budget)
+    announced = False
+    while True:
+        try:
+            return run_build()
+        except GenerationLeaseHeldError:
+            if time.monotonic() >= deadline:
+                raise
+            if not announced:
+                announced = True
+                term.step(
+                    'info',
+                    'index busy',
+                    detail=(
+                        'an automatic build owns the generation lifecycle; '
+                        'asked it to yield at its next durable batch — '
+                        f'waiting up to {int(budget)}s'
+                    ),
+                    stream=sys.stderr,
+                )
+            time.sleep(2.0)
+
+
 def cmd_refresh(
     args,
     *,
@@ -744,14 +805,16 @@ def _cmd_refresh(
 
     t0 = time.perf_counter()
     from daecore.inference.residency import ResidencyEscalationRequired
-    try:
+    from daecore.storage import index_generations as gens
+
+    def _run_build():
         if reembed_only:
             # Embedder-swap fast path: re-vector the existing chunks in place,
             # skipping the parser + classifier. Re-embeds every chunk row
             # regardless of workspace.
             from daecore.retrieval.indexer import reembed_index
-            result = reembed_index(config)
-        elif refresh_all:
+            return reembed_index(config)
+        if refresh_all:
             # `--all` / `--global`: rebuild the full shared index across EVERY
             # registered workspace through the sole build core. The deliberate
             # heavyweight rebuild; the lightweight per-chunk delta is owned by
@@ -760,39 +823,44 @@ def _cmd_refresh(
             from daecore.retrieval.indexer import build_global_index
             build_options = {'cold': True} if cold else {}
             if workspace_config_overrides is None:
-                result = build_global_index(
+                return build_global_index(
                     config,
                     registry_override or live_registry,
                     **build_options,
                 )
-            else:
-                result = build_global_index(
-                    config,
-                    registry_override or live_registry,
-                    workspace_config_overrides=workspace_config_overrides,
-                    **build_options,
-                )
-        else:
-            # Bare `refresh`: re-index ONLY the current workspace via the scoped
-            # per-workspace build path (empty-guarded + atomic). The intake gate
-            # above guaranteed this cwd workspace is registered.
-            from daecore.retrieval.indexer import build_workspace_index
-            if workspace_config_overrides is None:
-                result = build_workspace_index(
-                    config,
-                    registry_override or live_registry,
-                    scoped_ident.workspace_id,
-                )
-            else:
-                result = build_workspace_index(
-                    config,
-                    registry_override or live_registry,
-                    scoped_ident.workspace_id,
-                    workspace_config_override=workspace_config_overrides.get(
-                        scoped_ident.workspace_id
-                    ),
-                    workspace_config_overrides=workspace_config_overrides,
-                )
+            return build_global_index(
+                config,
+                registry_override or live_registry,
+                workspace_config_overrides=workspace_config_overrides,
+                **build_options,
+            )
+        # Bare `refresh`: re-index ONLY the current workspace via the scoped
+        # per-workspace build path (empty-guarded + atomic). The intake gate
+        # above guaranteed this cwd workspace is registered.
+        from daecore.retrieval.indexer import build_workspace_index
+        if workspace_config_overrides is None:
+            return build_workspace_index(
+                config,
+                registry_override or live_registry,
+                scoped_ident.workspace_id,
+            )
+        return build_workspace_index(
+            config,
+            registry_override or live_registry,
+            scoped_ident.workspace_id,
+            workspace_config_override=workspace_config_overrides.get(
+                scoped_ident.workspace_id
+            ),
+            workspace_config_overrides=workspace_config_overrides,
+        )
+
+    try:
+        # Operator priority: while this fence is up, an in-flight automatic
+        # build yields at its next durable batch boundary and the daemon
+        # defers new index mutation; removing it (context exit) is the resume
+        # signal for automatic synchronization.
+        with gens.manual_build_priority('manual refresh'):
+            result = _build_with_priority_wait(_run_build)
     except ResidencyEscalationRequired as exc:
         # Backstop for a race: the build core decided it needs the exclusive
         # offline path after this live scope was already admitted. Refuse

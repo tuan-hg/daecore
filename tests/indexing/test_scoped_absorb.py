@@ -140,7 +140,7 @@ class TestFallbacksToFullRebuild:
 
     def _sentinel_rebuild(self, called_flag):
         """Return a function that sets called_flag[0]=True and returns a stub."""
-        def _fn(config, registry):
+        def _fn(config, registry, **kwargs):
             called_flag[0] = True
             return {"chunk_count": 0, "workspaces": 0}
         return _fn
@@ -234,6 +234,9 @@ class TestFallbacksToFullRebuild:
             registry,
             workspace_config_overrides=overrides,
             workspace_source_preimages={"ws-a": source_preimages},
+            # Operator absorb stays non-preemptible through the fallback: a
+            # concurrent manual refresh must not silently cancel it.
+            yield_to_manual_priority=False,
         )
 
 

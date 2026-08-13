@@ -88,3 +88,67 @@ def test_forbidden_handler_replacement_keeps_ordinary_interrupts(monkeypatch) ->
 
     with defer_first_sigint() as cancel_requested:
         assert cancel_requested() is False
+
+
+def test_operator_builds_do_not_observe_the_priority_fence() -> None:
+    # Absorb / refresh / MCP-refresh builds must not be cancellable by another
+    # operator's fence: they serialize honestly on the generation lease.
+    # Opting out returns the SIGINT predicate untouched, so no fence probe
+    # ever runs on their per-file hot path either.
+    from daecore.retrieval.build import pipeline
+
+    def _sigint() -> bool:
+        return False
+
+    assert pipeline._compose_preemption(
+        _sigint, yield_to_manual_priority=False,
+    ) is _sigint
+
+
+def test_preemptible_build_probes_the_fence_at_a_bounded_rate(monkeypatch) -> None:
+    # The predicate is consulted roughly per source file; the probe behind it
+    # is a file read. Rate-limited, a 10k-file build costs a handful of reads
+    # instead of tens of thousands.
+    from daecore.retrieval.build import pipeline
+
+    probes: list[bool] = []
+    monkeypatch.setattr(
+        pipeline, "manual_build_priority_requested_by_other",
+        lambda: probes.append(True) or False,
+    )
+    clock = {"now": 100.0}
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: clock["now"])
+
+    cancel = pipeline._compose_preemption(
+        lambda: False, yield_to_manual_priority=True,
+    )
+    assert cancel() is False
+    assert cancel() is False  # inside the interval: no second file probe
+    assert len(probes) == 1
+    clock["now"] += pipeline._PRIORITY_PROBE_INTERVAL_SEC
+    assert cancel() is False
+    assert len(probes) == 2
+
+
+def test_observed_fence_latches_until_the_build_yields(monkeypatch) -> None:
+    # A fence released a beat after being observed must not revive a build
+    # the manual run already saw yielding: the observation is permanent for
+    # this build, and no further probes run once it lands.
+    from daecore.retrieval.build import pipeline
+
+    answers = iter([True, False, False])
+    probes: list[bool] = []
+    monkeypatch.setattr(
+        pipeline, "manual_build_priority_requested_by_other",
+        lambda: probes.append(True) or next(answers),
+    )
+    clock = {"now": 100.0}
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: clock["now"])
+
+    cancel = pipeline._compose_preemption(
+        lambda: False, yield_to_manual_priority=True,
+    )
+    assert cancel() is True
+    clock["now"] += 10 * pipeline._PRIORITY_PROBE_INTERVAL_SEC
+    assert cancel() is True
+    assert len(probes) == 1

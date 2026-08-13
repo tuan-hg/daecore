@@ -13,6 +13,55 @@ from daecore.config import Config
 from daecore.inference import residency
 from daecore.inference.accelerator import probe_memory_snapshot
 from daecore.retrieval.build.cancellation import defer_first_sigint
+from daecore.storage.index_generations import (
+    manual_build_priority_requested_by_other,
+)
+
+
+# Cooperative cancellation is observed roughly per source file / per batch;
+# the fence probe behind it is a file read (plus a process probe while the
+# fence is up). Rate-limit the probe — a manual refresh waits seconds at its
+# lease-retry loop, so sub-second staleness here changes nothing.
+_PRIORITY_PROBE_INTERVAL_SEC = 0.25
+
+
+def _compose_preemption(sigint_requested, *, yield_to_manual_priority: bool):
+    """Extend a SIGINT cancellation predicate with manual-priority preemption.
+
+    ``defer_first_sigint`` only observes Ctrl-C, and only on the main thread —
+    a daemon's automatic build gets an always-false predicate and could not
+    yield to anything. A live manual refresh's priority fence is the second
+    cancellation source: observing it at the same durable batch boundaries
+    turns "index busy, retry later" into "the automatic build steps aside".
+
+    Only builds that opt in observe the fence. Operator-initiated builds
+    (refresh, absorb, the MCP refresh tool) pass False: one operator command
+    silently cancelling another would render as an interrupt the operator
+    never sent — they serialize honestly on the generation lease instead.
+    The prioritized refresh itself loses nothing by not probing: the fence
+    ignores its own process anyway.
+
+    A positive observation latches. Once the fence is seen, the build yields
+    at its next durable boundary regardless of later fence state — un-latching
+    would let a fence released mid-boundary revive a build the manual run
+    already assumed was stopping.
+    """
+    if not yield_to_manual_priority:
+        return sigint_requested
+
+    state = {"next_probe_at": 0.0, "preempted": False}
+
+    def _cancel_requested() -> bool:
+        if sigint_requested() or state["preempted"]:
+            return True
+        now = time.monotonic()
+        if now < state["next_probe_at"]:
+            return False
+        state["next_probe_at"] = now + _PRIORITY_PROBE_INTERVAL_SEC
+        state["preempted"] = manual_build_priority_requested_by_other()
+        return state["preempted"]
+
+    return _cancel_requested
 from daecore.retrieval.build.candidate import CandidateCompatibility
 from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
 from daecore.retrieval.build.facets import (
@@ -241,8 +290,14 @@ def run_candidate_pipeline(
     decision=None,
     geometry,
     reuse_inference_artifacts: bool = True,
+    yield_to_manual_priority: bool = False,
 ) -> dict:
     """Build or resume one candidate without publishing its generation.
+
+    ``yield_to_manual_priority`` marks this build as automatic background
+    work that steps aside for a live manual refresh's priority fence (see
+    ``_compose_preemption``). Operator-initiated builds keep the default:
+    they serialize on the generation lease instead of being cancelled.
 
     `finalize` (default True) seals the compact completion receipt and drops the
     private checkpoint tables before returning. Callers that must still
@@ -364,6 +419,11 @@ def run_candidate_pipeline(
                 "preparing source files",
                 source_total,
                 stream=sys.stderr,
+                # Units are files, and per-file cost spans orders of magnitude
+                # (a short config vs a large source tree), so a file-count rate
+                # cannot project a finish. Show honest position, not a number
+                # that would be wrong the moment the file mix changes.
+                show_eta=False,
             )
             source_progress.__enter__()
             # One note line, two writers: the per-file path and the RAM
@@ -388,7 +448,10 @@ def run_candidate_pipeline(
 
             note_sink["write"] = _set_governor_note
             source_cancel_guard = defer_first_sigint()
-            cancel_requested = source_cancel_guard.__enter__()
+            cancel_requested = _compose_preemption(
+                source_cancel_guard.__enter__(),
+                yield_to_manual_priority=yield_to_manual_priority,
+            )
 
             projection_time = datetime.fromtimestamp(
                 started_micro,
@@ -650,6 +713,10 @@ def run_candidate_pipeline(
         # (deterministic facets, serving warm-cache hits, ineligible defaults)
         # so the classify segment's total below counts only real model work.
         with defer_first_sigint() as cancel_requested:
+            cancel_requested = _compose_preemption(
+                cancel_requested,
+                yield_to_manual_priority=yield_to_manual_priority,
+            )
             with metrics.measure("classify"):
                 facet_prepare = prepare_missing_facets(
                     conn,
@@ -722,6 +789,10 @@ def run_candidate_pipeline(
                 metrics.classifications += batch_sections
 
             with defer_first_sigint() as cancel_requested:
+                cancel_requested = _compose_preemption(
+                    cancel_requested,
+                    yield_to_manual_priority=yield_to_manual_priority,
+                )
                 with metrics.measure("classify"):
                     classify_missing_facets(
                         conn,
@@ -760,6 +831,11 @@ def run_candidate_pipeline(
                     providers=ix._embedder_providers(),
                     model_id=contract.embedder_model,
                 )
+            # One bar spans two different kinds of work at two different rates.
+            # The classify-era estimate cannot describe the embed tail, and the
+            # model load just above belongs to neither — so the ETA re-measures
+            # from here rather than counting down a spent classify projection.
+            ingest_progress.rebaseline_eta()
             metrics.mark_embed_started()
             embed_started = time.perf_counter()
 
@@ -773,6 +849,10 @@ def run_candidate_pipeline(
                 )
 
             with defer_first_sigint() as cancel_requested:
+                cancel_requested = _compose_preemption(
+                    cancel_requested,
+                    yield_to_manual_priority=yield_to_manual_priority,
+                )
                 with metrics.measure("embed"):
                     vector_metrics = embed_missing_vectors(
                         conn,

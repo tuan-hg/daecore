@@ -381,7 +381,9 @@ def test_refresh_proceeds_to_global_when_registered(monkeypatch, tmp_path):
     monkeypatch.setattr(
         indexer,
         "build_global_index",
-        lambda _cfg, _reg: calls.append("global")
+        # **_kwargs: the scoped fallback forwards yield_to_manual_priority;
+        # this test is about routing, not preemption.
+        lambda _cfg, _reg, **_kwargs: calls.append("global")
         or {"chunk_count": 3, "cached": 0, "embedded": 3, "workspaces": 1},
         raising=False,
     )
@@ -1159,3 +1161,37 @@ def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_pa
 
     rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
     assert rc == 0
+
+
+def test_build_priority_wait_retries_until_lease_released(monkeypatch):
+    from daecore.cli.retrieval_commands import refresh as refresh_mod
+    from daecore.storage.index_generations import GenerationLeaseHeldError
+
+    sleeps = []
+    monkeypatch.setattr('time.sleep', sleeps.append)
+    attempts = {'n': 0}
+
+    def _build():
+        attempts['n'] += 1
+        if attempts['n'] < 3:
+            raise GenerationLeaseHeldError('generation lifecycle already active')
+        return {'chunk_count': 1}
+
+    assert refresh_mod._build_with_priority_wait(_build) == {'chunk_count': 1}
+    assert attempts['n'] == 3
+    assert len(sleeps) == 2
+
+
+def test_build_priority_wait_zero_budget_fails_fast(monkeypatch):
+    import pytest as _pytest
+
+    from daecore.cli.retrieval_commands import refresh as refresh_mod
+    from daecore.storage.index_generations import GenerationLeaseHeldError
+
+    monkeypatch.setenv('DAECORE_REFRESH_PRIORITY_WAIT_SEC', '0')
+
+    def _always_held():
+        raise GenerationLeaseHeldError('generation lifecycle already active')
+
+    with _pytest.raises(GenerationLeaseHeldError):
+        refresh_mod._build_with_priority_wait(_always_held)

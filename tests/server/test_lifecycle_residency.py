@@ -167,7 +167,7 @@ def test_leased_kernel_reraises_residency_escalation_instead_of_logging_error(_h
     # caller can record a skip — it is NOT swallowed into an error reindex event
     # like a genuine build failure. Killing mutation: dropping the isinstance
     # re-raise so the escalation is logged as "build failed" and never deferred.
-    def _build_escalates(_config, _registry):
+    def _build_escalates(_config, _registry, **_kwargs):
         raise ResidencyEscalationRequired(_decision(ResidencyMode.OFFLINE_REQUIRED))
 
     monkeypatch.setattr(

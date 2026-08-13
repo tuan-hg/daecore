@@ -814,3 +814,50 @@ def test_global_build_retains_generation_on_key_unavailable(tmp_path, monkeypatc
     assert not pointer_path(config.index_path).exists()
     candidates = list(tmp_path.glob('index.db.gen-*'))
     assert len(candidates) == 1
+
+
+def test_manual_build_priority_fence_lifecycle(monkeypatch, tmp_path):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.storage import index_generations as gens
+
+    assert gens.manual_build_priority_requested_by_other() is False
+    with gens.manual_build_priority('manual refresh'):
+        assert gens.build_priority_path().exists()
+        # The holder itself never observes its own fence: the prioritized
+        # build runs the same pipeline without self-cancelling.
+        assert gens.manual_build_priority_requested_by_other() is False
+    assert not gens.build_priority_path().exists()
+
+
+def test_manual_build_priority_foreign_and_stale_owners(monkeypatch, tmp_path):
+    import json as _json
+    import os as _os
+
+    import pytest as _pytest
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.daemon import filelock
+    from daecore.storage import index_generations as gens
+
+    gens.build_priority_path().parent.mkdir(parents=True, exist_ok=True)
+    gens.build_priority_path().write_text(
+        _json.dumps({'schema': 1, 'pid': 999999, 'reason': 'x', 'created_at': 0}),
+        encoding='utf-8',
+    )
+
+    # A LIVE foreign owner is observed and refuses a second fence.
+    monkeypatch.setattr(filelock, 'pid_is_alive', lambda pid: True)
+    assert gens.manual_build_priority_requested_by_other() is True
+    with _pytest.raises(gens.GenerationLeaseHeldError):
+        with gens.manual_build_priority():
+            pass
+
+    # A DEAD owner's fence is inactive and reclaimed by the next holder —
+    # a crashed refresh can never wedge automatic synchronization off.
+    monkeypatch.setattr(filelock, 'pid_is_alive', lambda pid: False)
+    assert gens.manual_build_priority_requested_by_other() is False
+    with gens.manual_build_priority():
+        payload = _json.loads(
+            gens.build_priority_path().read_text(encoding='utf-8')
+        )
+        assert payload['pid'] == _os.getpid()

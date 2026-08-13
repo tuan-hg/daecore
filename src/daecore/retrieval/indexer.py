@@ -341,7 +341,10 @@ def _ingest_perf_sig(embedder_model: str, classifier=None) -> str:
     embedder, its sequence window, execution-provider kind, classifier
     artifact. The regression baseline resets whenever any of these change —
     slower ms/chunk under a NEW stack is a new baseline, not a regression."""
-    provs = _embedder_providers() or []
+    # Filtered through the registry exclusions so the recorded stack matches
+    # what embedding actually runs on — a sig that says 'cuda' while the int8
+    # graph runs CPU would baseline the wrong stack.
+    provs = _embed_providers_for_model(embedder_model) or []
     kind = 'dml' if 'DmlExecutionProvider' in provs else (
         'cuda' if 'CUDAExecutionProvider' in provs else 'cpu')
     clf_ver = str(getattr(classifier, 'version', None) or '-')
@@ -864,6 +867,131 @@ def _maybe_cap_cpu_batch(result, providers, model_id=None, *, cap: int | None = 
     return _CpuBatchCapEmbedder(result, effective_cap)
 
 
+# One demotion notice per process: the filter runs on every embedder
+# construction (builds, warm passes, memory projection), and the operator
+# needs the fact once, not once per stage.
+_provider_filter_noticed = False
+
+
+def _embed_providers_for_model(model_id: str, providers=None) -> list[str]:
+    """Execution providers for serving `model_id`'s registered embed graph.
+
+    Resolves the bulk-path providers when none are given, then removes any
+    provider the registered spec excludes (`EmbedModelSpec.unsupported_providers`).
+    ONNX Runtime does not refuse a graph its provider cannot execute natively —
+    it silently partitions execution across CPU and the accelerator with a
+    boundary copy per split, which for a quantized graph on CUDA means
+    CPU-bound throughput plus arena-exhaustion build failures. The spec that
+    pins the graph therefore also pins its exclusions; the reranker keeps its
+    own selection. Demoting the lead provider is announced — an accelerator
+    downgrade that only shows up as a slow build is how the CUDA pairing
+    shipped unnoticed.
+    """
+    global _provider_filter_noticed
+    resolved = (
+        list(providers) if providers is not None else _embedder_providers()
+    )
+    from daecore.inference.model_registry import filter_embed_providers
+
+    filtered = filter_embed_providers(model_id, resolved)
+    if resolved and filtered and filtered[0] != resolved[0]:
+        hint = (
+            ' — `daecore update --accelerator dml` serves the supported GPU '
+            'embed profile'
+            if sys.platform == 'win32'
+            else ''
+        )
+        if not _provider_filter_noticed:
+            _provider_filter_noticed = True
+            term.step(
+                'warn',
+                'embedder provider demoted',
+                detail=(
+                    f'{model_id} does not serve on {resolved[0]}; bulk '
+                    f'embedding runs on {filtered[0]}{hint}'
+                ),
+                stream=sys.stderr,
+            )
+        _profile_io.profile_write(
+            'daecore profile: embed_init.provider_filter '
+            f'{resolved[0]}->{filtered[0]}'
+        )
+    return filtered
+
+
+# CUDA arena-allocation failures poison only the failed Run(): the session
+# object stays valid and smaller batches usually succeed, unlike DirectML
+# where an OOM kills the session outright (see `_DmlBatchCapEmbedder`, which
+# AVOIDS the OOM instead). Backoff therefore retries through the SAME session
+# with a halved batch and keeps the shrunken size for the rest of the pass —
+# the failure proved the ceiling; re-growing would rediscover it.
+_CUDA_ALLOC_FAILURE_MARKERS = (
+    'failed to allocate memory',
+    'bfc_arena',
+    'bfcarena',
+    'cuda out of memory',
+    'cudaerrormemoryallocation',
+    'cuda_error_out_of_memory',
+)
+
+
+def _is_cuda_alloc_failure(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return any(marker in text for marker in _CUDA_ALLOC_FAILURE_MARKERS)
+
+
+class _CudaOomBackoffEmbedder:
+    """Retry a failed CUDA embed batch at half size instead of failing the build."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE, parallel=None):
+        if not isinstance(texts, list | tuple):
+            texts = list(texts)
+        size = max(1, int(batch_size))
+        pos = 0
+        while pos < len(texts):
+            group = list(texts[pos:pos + size])
+            try:
+                # Materialize before yielding: a mid-group failure after
+                # partial yields would re-embed the group and emit duplicate
+                # vectors positionally.
+                out = list(self._inner.embed(
+                    group, batch_size=len(group), parallel=parallel,
+                ))
+            except Exception as exc:  # noqa: BLE001 — matcher below re-raises foreign errors
+                if not _is_cuda_alloc_failure(exc):
+                    raise
+                if size <= 1:
+                    raise RuntimeError(
+                        'CUDA embed failed at batch size 1 — GPU memory is '
+                        'exhausted; free GPU memory or switch accelerators '
+                        '(`daecore update --accelerator dml` on Windows, '
+                        '`--accelerator cpu` anywhere)'
+                    ) from exc
+                size = max(1, size // 2)
+                term.step(
+                    'warn',
+                    'embed batch reduced',
+                    detail=f'CUDA allocation failed; retrying at batch {size}',
+                    stream=sys.stderr,
+                )
+                continue
+            yield from out
+            pos += len(group)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _maybe_wrap_cuda_oom_backoff(result, providers):
+    """Outermost embed wrapper on CUDA; a no-op for every other provider."""
+    if providers and providers[0] == 'CUDAExecutionProvider':
+        return _CudaOomBackoffEmbedder(result)
+    return result
+
+
 _FASTEMBED_REQUIRED_TOKENIZER_ARTIFACTS = frozenset({
     'config.json',
     'special_tokens_map.json',
@@ -977,6 +1105,10 @@ def make_embedder(
     # model IDs reaching the network.
     storage._check_model_allowed(effective, storage.ALLOWED_EMBEDDER_MODELS, 'embedder')
     _emit_embed_init('allow_list_check', (time.perf_counter() - t) * 1000)
+    # Registry exclusions apply to explicit provider lists too: an explicit
+    # CUDA request for a graph with no CUDA realization is the same broken
+    # session either way.
+    providers = _embed_providers_for_model(effective, providers)
     branch = 'lora' if effective.startswith('daecore/') else 'fastembed'
     _profile_io.profile_write(
         f"daecore profile: embed_init.state branch={branch} "
@@ -994,12 +1126,13 @@ def make_embedder(
         _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
         _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
         result = _maybe_cap_dml_batch(result, providers, model_id=effective)
-        return _maybe_cap_cpu_batch(
+        result = _maybe_cap_cpu_batch(
             result,
             providers,
             model_id=effective,
             cap=cpu_batch_cap,
         )
+        return _maybe_wrap_cuda_oom_backoff(result, providers)
     t = time.perf_counter()
     from fastembed import TextEmbedding
     _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
@@ -1048,12 +1181,13 @@ def make_embedder(
     _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
     _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
     result = _maybe_cap_dml_batch(result, providers, model_id=effective)
-    return _maybe_cap_cpu_batch(
+    result = _maybe_cap_cpu_batch(
         result,
         providers,
         model_id=effective,
         cap=cpu_batch_cap,
     )
+    return _maybe_wrap_cuda_oom_backoff(result, providers)
 
 
 def make_admission_embedder(*, model_id: str):
@@ -3767,7 +3901,9 @@ def _reembed_core(
         rowids = [r['rid'] for r in rows]
         texts = [r['content'] for r in rows]
 
-        providers = _embedder_providers()
+        # Filtered so the printed list is what embedding actually runs on —
+        # a demoted provider printed as active is a silent-downgrade report.
+        providers = _embed_providers_for_model(effective_embedder)
         if providers:
             from daecore.term import emit_line
             emit_line(f"  embedder providers: {providers}", stream=sys.stderr)
@@ -3896,7 +4032,9 @@ def _residency_gate(config: Config, build_class, *, embedder_providers=None):
         profile,
         getattr(config, 'embedder_model', None),
     )
-    providers = embedder_providers or _embedder_providers()
+    providers = embedder_providers or _embed_providers_for_model(
+        getattr(config, 'embedder_model', None) or storage.EMBED_MODEL,
+    )
     decision = residency.decide(
         build_class,
         snapshot,
@@ -4455,6 +4593,7 @@ def build_global_index(
     ) = None,
     precommit_validator: Callable[[Path], None] | None = None,
     target_encryption_key: bytes | None = None,
+    yield_to_manual_priority: bool = False,
 ) -> dict:
     """Build and publish one global generation under the lifecycle lease.
 
@@ -4476,6 +4615,7 @@ def build_global_index(
             workspace_source_preimages=workspace_source_preimages,
             precommit_validator=precommit_validator,
             target_encryption_key=target_encryption_key,
+            yield_to_manual_priority=yield_to_manual_priority,
         )
     if 'publication_incomplete' not in result:
         duration_ms = (time.perf_counter() - started) * 1000
@@ -4513,6 +4653,7 @@ def _build_global_index_leased(
     ) = None,
     precommit_validator: Callable[[Path], None] | None = None,
     target_encryption_key: bytes | None = None,
+    yield_to_manual_priority: bool = False,
 ) -> dict:
     """Atomic global rebuild from the registry. Used by `daecore absorb` /
     `daecore refresh`.
@@ -4564,7 +4705,9 @@ def _build_global_index_leased(
         if cold or not _existing_index_is_populated(str(serving))
         else residency.BuildClass.FULL
     )
-    embedder_providers = _embedder_providers()
+    embedder_providers = _embed_providers_for_model(
+        getattr(config, 'embedder_model', None) or storage.EMBED_MODEL,
+    )
     residency_decision = _residency_gate(
         config,
         build_class,
@@ -4856,6 +4999,7 @@ def _build_global_index_leased(
                 decision=residency_decision,
                 geometry=geometry,
                 reuse_inference_artifacts=not cold,
+                yield_to_manual_priority=yield_to_manual_priority,
             )
             result['skipped'] = skipped
             result['mode'] = 'cold' if cold else 'full'
@@ -4999,6 +5143,7 @@ def build_workspace_index(
     workspace_config_override: Config | None = None,
     workspace_config_overrides: dict[str, Config] | None = None,
     expected_source_preimages: tuple[tuple[Path, str], ...] | None = None,
+    yield_to_manual_priority: bool = False,
 ) -> dict:
     """Incrementally (re)index ONLY `workspace_id` into the shared global index,
     surgically replacing that workspace's rows in one transaction and leaving
@@ -5054,11 +5199,15 @@ def build_workspace_index(
     )
     if _workspace_refresh_requires_global(config, registry, workspace_id):
         if workspace_config_overrides is None and source_preimages is None:
-            return build_global_index(config, registry)
+            return build_global_index(
+                config, registry,
+                yield_to_manual_priority=yield_to_manual_priority,
+            )
         return build_global_index(
             config, registry,
             workspace_config_overrides=workspace_config_overrides,
             workspace_source_preimages=source_preimages,
+            yield_to_manual_priority=yield_to_manual_priority,
         )
 
     effective_embedder = config.embedder_model
@@ -5071,18 +5220,25 @@ def build_workspace_index(
     if idx_model and idx_model != effective_embedder:
         # Whole index is stale under a new embedder — only a full rebuild is correct.
         if workspace_config_overrides is None and source_preimages is None:
-            return build_global_index(config, registry)
+            return build_global_index(
+                config, registry,
+                yield_to_manual_priority=yield_to_manual_priority,
+            )
         return build_global_index(
             config, registry,
             workspace_config_overrides=workspace_config_overrides,
             workspace_source_preimages=source_preimages,
+            yield_to_manual_priority=yield_to_manual_priority,
         )
 
     pcfg = workspace_config_override or _resolve_workspace_config(
         entry, embedder_model=effective_embedder, embed_for_admission=True,
     )
     if pcfg is None:
-        return build_global_index(config, registry)
+        return build_global_index(
+            config, registry,
+            yield_to_manual_priority=yield_to_manual_priority,
+        )
     if pcfg.workspace_id != workspace_id:
         pcfg = dataclasses.replace(pcfg, workspace_id=workspace_id)
     # Same opt-out the global core reads (~2582): lets an operator force a
@@ -5359,6 +5515,9 @@ def _build_workspace_rows_into(
                 )
                 done_embed_units = 0
                 pos = 0
+                # Same shared bar, same boundary as the global build: the
+                # classify segment's rate does not describe the embed segment.
+                ingest.rebaseline_eta()
                 t_embed = time.perf_counter()
                 while pos < len(needs):
                     bs = gov.before_batch()

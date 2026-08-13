@@ -169,6 +169,93 @@ def generation_lease(base: str | Path):
         local.release()
 
 
+# --------------------------------------------------------------------------- #
+# Manual build priority.
+#
+# The generation lease is deliberately fail-fast: a second builder gets
+# `GenerationLeaseHeldError` instead of queueing. That is right for two
+# AUTOMATIC builders (the loser's work re-runs on its own retry policy), but
+# wrong when the loser is an OPERATOR: a manual `daecore refresh` racing the
+# daemon's automatic synchronization must win, not error. The fence below is
+# the operator's cross-process priority signal: automatic builds observe it at
+# their cooperative cancellation boundaries (yielding the lease with candidate
+# work preserved), the daemon defers NEW automatic index mutation while it is
+# up, and its removal is the resume signal — nothing needs to be turned back
+# on. Owner-liveness gated like `update.lock`: a crashed holder's fence reads
+# inactive, so automatic synchronization can never be wedged off.
+# --------------------------------------------------------------------------- #
+
+BUILD_PRIORITY_FILENAME = 'build-priority.json'
+
+
+def build_priority_path() -> Path:
+    from daecore.paths import home
+
+    return home() / BUILD_PRIORITY_FILENAME
+
+
+def _read_build_priority_owner() -> int | None:
+    """The fence owner's pid, or ``None`` when no readable fence exists."""
+    try:
+        payload = json.loads(
+            build_priority_path().read_text(encoding='utf-8')
+        )
+        return int(payload['pid'])
+    except (OSError, TypeError, ValueError, KeyError):
+        return None
+
+
+def manual_build_priority_requested_by_other() -> bool:
+    """True while a LIVE process other than this one holds the fence.
+
+    The probe every automatic builder consults — at cooperative cancellation
+    boundaries and at daemon admission. A dead owner's fence is inactive (the
+    stale file is reclaimed by the next fence writer), and a process never
+    observes its own fence, so the prioritized build runs the same pipeline
+    without self-cancelling.
+    """
+    owner = _read_build_priority_owner()
+    if owner is None or owner == os.getpid():
+        return False
+    from daecore.daemon.filelock import pid_is_alive
+
+    return pid_is_alive(owner)
+
+
+@contextmanager
+def manual_build_priority(reason: str = 'manual refresh'):
+    """Hold the operator-priority fence for the duration of a manual build.
+
+    Refuses when another LIVE process already holds it (two simultaneous
+    manual refreshes still serialize on the generation lease; the second one
+    keeping its own fence up would deadlock both against the daemon).
+    A stale fence (dead owner) is silently reclaimed.
+    """
+    if manual_build_priority_requested_by_other():
+        raise GenerationLeaseHeldError(
+            'another process already holds manual build priority '
+            f'({build_priority_path()})'
+        )
+    path = build_priority_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({
+            'schema': 1,
+            'pid': os.getpid(),
+            'reason': str(reason),
+            'created_at': time.time(),
+        }),
+        encoding='utf-8',
+    )
+    try:
+        yield
+    finally:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 def _invalid_pointer(base: str | Path, detail: str) -> None:
     marker = generation_activation_marker(base)
     if marker.exists():
