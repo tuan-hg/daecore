@@ -50,6 +50,9 @@ from daecore.doctor.remediation.daemon_health import (  # noqa: F401
     _resolve_daemon_pidfile_plan,
     _terminate_pid,
 )
+from daecore.doctor.remediation.encryption import (  # noqa: F401
+    _remediate_plaintext_residue,
+)
 from daecore.doctor.remediation.models import (  # noqa: F401
     _remediate_warm_classifier,
     _remediate_warm_reranker,
@@ -389,14 +392,14 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     'customized Claude settings are not safe for broad doctor auto-fix.',
     ),
     'plaintext-at-rest': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='A plaintext serving index is healed by `daecore refresh '
-                    '--all --cold` (generation commits refuse plaintext) plus `daecore '
-                    'restart`; retired plaintext residue files are removed manually '
-                    'once the encrypted store provably serves their content. --fix '
-                    'has no safe automated path. Review the artifacts only through '
-                    'an encrypted channel.',
+        tier=SafetyTier.PROMPT,
+        fn=_remediate_plaintext_residue,
+        description='Verify each retired write-queue record against the '
+                    'encrypted store by READS and delete only fully-served '
+                    'files; unverified records preserve the file and are named '
+                    'by id. A plaintext serving index still heals by `daecore '
+                    'refresh --all --cold` plus `daecore restart`; stamp '
+                    'ledgers and forget snapshots keep their manual paths.',
     ),
     'projection-outbox-lag': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
