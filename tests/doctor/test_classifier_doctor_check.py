@@ -9,14 +9,14 @@ from daecore.doctor.checks import (  # noqa: E402
     _check_reranker_cache,
 )
 from daecore.inference import accelerator  # noqa: E402
-from daecore.inference import comprehension_classifier as cc  # noqa: E402
+from daecore.inference import classifier as cc  # noqa: E402
 
 
 class ClassifierCacheCheckTests:
     def test_activation_when_unstaged_and_index_exists(self, monkeypatch, tmp_path):
         # Applicable (an index exists, so facet stamping is meaningful) but the
         # bundle is not staged -> loud ACTIVATION, the inactive-applicable signal.
-        monkeypatch.delenv('DAECORE_COMPREHENSION_CLASSIFIER_DIR', raising=False)
+        monkeypatch.delenv('DAECORE_CLASSIFIER_DIR', raising=False)
         monkeypatch.setattr(cc, '_classifier_bundle_dir', lambda: tmp_path / 'missing')
         index_path = tmp_path / 'index.db'
         index_path.write_text('x', encoding='utf-8')
@@ -30,7 +30,7 @@ class ClassifierCacheCheckTests:
     def test_skip_when_unstaged_and_no_index(self, monkeypatch, tmp_path):
         # Not-yet-applicable: no index built, so stamping has nothing to stamp.
         # Staying loud here would be false noise -> SKIP.
-        monkeypatch.delenv('DAECORE_COMPREHENSION_CLASSIFIER_DIR', raising=False)
+        monkeypatch.delenv('DAECORE_CLASSIFIER_DIR', raising=False)
         monkeypatch.setattr(cc, '_classifier_bundle_dir', lambda: tmp_path / 'missing')
         finding = _check_classifier_cache(SimpleNamespace(index_path=str(tmp_path / 'no-index.db')))
         assert finding.name == 'classifier'
@@ -38,8 +38,8 @@ class ClassifierCacheCheckTests:
         assert 'not applicable' in finding.message
 
     def test_ok_when_staged_bundle_present(self, monkeypatch, tmp_path):
-        monkeypatch.delenv('DAECORE_COMPREHENSION_CLASSIFIER_DIR', raising=False)
-        staged = tmp_path / 'comprehension-classifier'
+        monkeypatch.delenv('DAECORE_CLASSIFIER_DIR', raising=False)
+        staged = tmp_path / 'classifier'
         monkeypatch.setattr(cc, '_classifier_bundle_dir', lambda: staged)
         monkeypatch.setattr(cc, '_classifier_staged_ok', lambda d, spec: True)
         finding = _check_classifier_cache(SimpleNamespace())
@@ -49,7 +49,7 @@ class ClassifierCacheCheckTests:
     def test_ok_when_env_override_dir_exists(self, monkeypatch, tmp_path):
         env_dir = tmp_path / 'my-classifier'
         env_dir.mkdir()
-        monkeypatch.setenv('DAECORE_COMPREHENSION_CLASSIFIER_DIR', str(env_dir))
+        monkeypatch.setenv('DAECORE_CLASSIFIER_DIR', str(env_dir))
         finding = _check_classifier_cache(SimpleNamespace())
         assert finding.status == 'OK'
         assert str(env_dir) in finding.message
@@ -57,7 +57,7 @@ class ClassifierCacheCheckTests:
 
     def test_warn_when_env_override_is_not_a_dir(self, monkeypatch, tmp_path):
         monkeypatch.setenv(
-            'DAECORE_COMPREHENSION_CLASSIFIER_DIR', str(tmp_path / 'nope'),
+            'DAECORE_CLASSIFIER_DIR', str(tmp_path / 'nope'),
         )
         finding = _check_classifier_cache(SimpleNamespace())
         assert finding.status == 'WARN'

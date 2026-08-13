@@ -52,7 +52,7 @@ from daecore.memory.validation import validate_record as _validate_record
 from daecore.memory.zone import derive_zone as _derive_zone
 from daecore.observability import near_dup_shadow
 
-# Write-path comprehension classifier. Built once per process on the first
+# Write-path classifier. Built once per process on the first
 # free-form remember (no declared types); None when unconfigured or when the
 # build failed — free-form writes then stamp the observation residual, the
 # pre-classifier behavior. Never built on declared-type writes.
@@ -139,7 +139,7 @@ def _get_write_classifier():
     with _write_classifier_lock:
         if _write_classifier_loaded:
             return _write_classifier
-        from daecore.inference import comprehension_classifier as _cc
+        from daecore.inference import classifier as _cc
         from daecore.inference.providers import query_path_providers
         # Pin CPU. DML is ~4x faster per classify (≈25ms vs ≈103ms), but this
         # singleton is built on the warmup thread and run from the drainer / the
@@ -630,7 +630,7 @@ class Engine:
             ),
         )
         # Classify-only write policy: the
-        # comprehension classifier is the SOLE source of a written record's
+        # classifier is the SOLE source of a written record's
         # content_types. A precomputed stamp (facet_posteriors passed in — the
         # internal re-stamp / index-projector round-trip) is honored verbatim
         # with its paired `content_types`; every other write is classified from

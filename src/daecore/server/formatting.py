@@ -36,7 +36,7 @@ def _corpus_result_excerpt(result: dict) -> str:
 
 
 def format_simple_results(label: str, results: list[dict]) -> list[str]:
-    """Render facet-routed corpus results with visible attribution."""
+    """Render facet-aware corpus results with visible attribution."""
     if not results:
         return []
     parts = [f"## Relevant {label} ({len(results)} matches)\n"]

@@ -2157,7 +2157,7 @@ def _section_text(group: list[dict]) -> str:
 
 
 def _load_ingest_classifier(config: Config, *, providers=None):
-    """The comprehension classifier for this ingest pass, or None.
+    """The classifier for this ingest pass, or None.
 
     Sources are `embedding_eligible` by default, so this normally defers to the
     serving module's `available()` check: a workspace with no model bundle pays
@@ -2170,7 +2170,7 @@ def _load_ingest_classifier(config: Config, *, providers=None):
     """
     if not any(getattr(s, 'embedding_eligible', False) for s in config.sources):
         return None
-    from daecore.inference import comprehension_classifier as cc
+    from daecore.inference import classifier as cc
     return cc.load_default(providers=providers)
 
 
@@ -2209,7 +2209,7 @@ def _plan_facets(
     posteriors/versions/confidence — `facet_confidence IS NULL` remains the
     deterministic-stamp marker. Retired taxonomy labels are not folded into a
     new meaning. Sections with no deterministic signal go to `clf_idx` (the
-    comprehension classifier, run later) ONLY when their source is
+    classifier, run later) ONLY when their source is
     `embedding_eligible`; a warm `facet_cache` hit reuses the prior stamp
     verbatim (keyed by the workspace-scoped chunk id, invalidated on a
     classifier/tau version change). Sections with neither a deterministic
@@ -2248,7 +2248,7 @@ def _plan_facets(
             # decision even if its file happens to parse as a dated log); only an
             # unnamed/renamed trap log (no facet name) falls back to its detected
             # trap base_shape. Keeps a zero-config operator's facet sources
-            # reachable through the facet-routed recall tools with no classifier.
+            # reachable through the facet-aware recall tools with no classifier.
             facet_ct = _FACET_SOURCE_CONTENT_TYPE.get(first.get('source'))
             if facet_ct is None and _chunk_base_shape(first) in _TRAP_BASE_SHAPES:
                 facet_ct = 'trap'
@@ -2328,7 +2328,7 @@ def _run_classify(
     governor=None,
     show_progress: bool = True,
 ) -> None:
-    """Run the comprehension classifier over every plan's pending sections in
+    """Run the classifier over every plan's pending sections in
     ONE batched pass and scatter the stamps back into each plan's `clf_stamps`.
 
     `plans` is a list of `_plan_facets` results (one per workspace) — the
@@ -3444,7 +3444,7 @@ def _read_existing_facets(conn) -> dict[str, object]:
     model or threshold update invalidates every entry. Fail-soft: any read
     error returns an empty cache, so the rebuild just re-classifies.
     """
-    from daecore.inference.comprehension_classifier import FacetStamps
+    from daecore.inference.classifier import FacetStamps
     try:
         rows = conn.execute(
             "SELECT id, content_types, facet_posteriors, classifier_version, "

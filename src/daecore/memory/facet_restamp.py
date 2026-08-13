@@ -70,12 +70,12 @@ def restamp_records(store, records, *, classifier=None, on_progress=None) -> int
     if not records:
         return 0
     if classifier is None:
-        from daecore.inference import comprehension_classifier as cc
+        from daecore.inference import classifier as cc
 
         classifier = cc.load_default()
     if classifier is None:
         raise RuntimeError(
-            'comprehension classifier unavailable; configure the classifier '
+            'classifier unavailable; configure the classifier '
             'artifact before re-stamping'
         )
 

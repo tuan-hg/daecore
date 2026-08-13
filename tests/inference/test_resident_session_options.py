@@ -65,7 +65,7 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
         return (SRC / rel).read_text(encoding='utf-8')
 
     def test_classifier_uses_helper(self) -> None:
-        src = self._source('daecore/inference/comprehension_classifier.py')
+        src = self._source('daecore/inference/classifier.py')
         self.assertIn('resident_session_options(log_severity_level=3)', src)
 
     def test_lora_embedder_and_reranker_pass_sess_options(self) -> None:
@@ -127,7 +127,10 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
             if path.name == 'providers.py':
                 continue
             text = path.read_text(encoding='utf-8')
-            expected = 1 if path.name == 'accelerator.py' else 0
+            # accelerator.py contains two isolated, short-lived subprocess
+            # probes. Resident in-process sessions must still use the shared
+            # bounded options helper.
+            expected = 2 if path.name == 'accelerator.py' else 0
             if text.count('SessionOptions()') != expected:
                 offenders.append(path.name)
         self.assertEqual(offenders, [])

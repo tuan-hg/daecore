@@ -1,11 +1,11 @@
 """``load_default`` / ``available`` resolution precedence + warm fail-soft.
 
 Precedence (no network on the load path):
-  1. ``DAECORE_COMPREHENSION_CLASSIFIER_DIR`` env override wins.
+  1. ``DAECORE_CLASSIFIER_DIR`` env override wins.
   2. the staged bundle dir when ``_classifier_staged_ok``.
   3. None — degrade to deterministic/observation stamping, never raise.
 
-The conftest pops ``DAECORE_COMPREHENSION_CLASSIFIER_DIR`` for hermetic runs,
+The conftest pops ``DAECORE_CLASSIFIER_DIR`` for hermetic runs,
 so the "no env" branch is the default unless a test sets it.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from daecore.inference import comprehension_classifier as C
+from daecore.inference import classifier as C
 
 
 def _fake_onnx_bundle(d: Path) -> None:
@@ -87,7 +87,7 @@ class ResolutionPrecedenceTests(unittest.TestCase):
                 mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
                 mock.patch.object(C, '_classifier_staged_ok', return_value=True):
             clf = C.load_default()
-        self.assertIsInstance(clf, C.ComprehensionClassifier)
+        self.assertIsInstance(clf, C.FacetClassifier)
         self.assertEqual(clf.model_dir, staged_dir)
 
     def test_unresolved_architecture_is_unavailable_and_loads_fail_soft(self):
@@ -140,7 +140,7 @@ class WarmFailSoftTests(unittest.TestCase):
             raise RuntimeError('network down')
 
         with mock.patch(
-            'daecore.inference.comprehension_classifier._ensure_classifier_staged',
+            'daecore.inference.classifier._ensure_classifier_staged',
             side_effect=boom,
         ):
             # Must not raise.

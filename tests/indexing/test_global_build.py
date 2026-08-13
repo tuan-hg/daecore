@@ -102,7 +102,7 @@ def _build_global(global_config, registry, *, cold=False):
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         return indexer.build_global_index(global_config, registry, cold=cold)
 
 
@@ -275,7 +275,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     # workspace-SCOPED chunk id, so the warm hit only lands if the per-workspace
     # classify threads workspace_id into its chunk_id lookup. A bare port (3-arg
     # key) silently dead-caches → the classifier re-runs on the warm build.
-    from daecore.inference.comprehension_classifier import FacetStamps
+    from daecore.inference.classifier import FacetStamps
     from daecore.memory.store import MemoryStore
 
     a = tmp_path / "repo-a"
@@ -324,7 +324,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
                                return_value=_RecordingEmbedder()), \
              mock.patch.object(indexer, "_load_ingest_classifier",
                                return_value=_CountingClassifier()):
-            os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+            os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             return indexer.build_global_index(cfg, load_registry(), cold=cold)
 
     # Cold build: classifier runs, memory content is embedded.
@@ -420,7 +420,7 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
         with mock.patch.dict(os.environ), mock.patch.object(
             indexer, "make_embedder", return_value=_RecordingEmbedder()
         ):
-            os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+            os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             return indexer.build_global_index(cfg, load_registry())
 
     # Cold build at clamp=512 (no live index yet -- nothing to warm-reuse from).
@@ -510,7 +510,7 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_RaisingEmbedder()
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         with pytest.raises(RuntimeError):
             indexer.build_global_index(cfg, load_registry())
 
@@ -600,7 +600,7 @@ def test_cold_global_rebuild_retires_a_resumable_candidate(tmp_path):
         "make_embedder",
         return_value=_FakeEmbedder(),
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         with pytest.raises(RuntimeError, match="retain completed candidate"):
             indexer.build_global_index(
                 cfg,
@@ -620,7 +620,7 @@ def test_cold_global_rebuild_retires_a_resumable_candidate(tmp_path):
 
 
 def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypatch):
-    from daecore.inference.comprehension_classifier import FacetStamps
+    from daecore.inference.classifier import FacetStamps
     from daecore.retrieval.build import pipeline
 
     root = tmp_path / "repo-a"
@@ -713,7 +713,7 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     monkeypatch,
     capsys,
 ):
-    from daecore.inference.comprehension_classifier import FacetStamps
+    from daecore.inference.classifier import FacetStamps
     from daecore.retrieval.build import pipeline
 
     root = tmp_path / "repo-a"
@@ -804,7 +804,7 @@ def test_warm_build_does_not_construct_embedder_when_every_vector_is_reused(
         "make_embedder",
         side_effect=AssertionError("warm build constructed the embedder"),
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         result = indexer.build_global_index(cfg, load_registry())
 
     assert result["embedded"] == 0
@@ -834,7 +834,7 @@ def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
         with pytest.raises(indexer.EmptyRebuildError):
             indexer.build_global_index(cfg, load_registry())
@@ -878,7 +878,7 @@ def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
         with pytest.raises(RuntimeError, match="retain completed candidate"):
             indexer.build_global_index(
@@ -893,7 +893,7 @@ def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
         with pytest.raises(indexer.EmptyRebuildError, match="now match 0 files"):
             indexer.build_global_index(cfg, load_registry())
@@ -962,7 +962,7 @@ def test_global_build_refuses_semantic_artifact_drift_before_publication(tmp_pat
         "make_embedder",
         return_value=_FakeEmbedder(),
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         with pytest.raises(BuildIdentityError, match="semantic inputs changed"):
             indexer.build_global_index(
                 cfg,
@@ -991,7 +991,7 @@ def test_build_global_zero_chunks_allowed_with_override(tmp_path):
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
         result = indexer.build_global_index(cfg, load_registry())
     assert result["chunk_count"] == 0
@@ -1029,7 +1029,7 @@ def test_build_index_wrapper_records_duration(tmp_path):
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         result = indexer.build_index(cfg)
     assert indexer.LAST_INDEX_DURATION_MS_META in result
     conn = storage.open_db(str(cfg.index_path))

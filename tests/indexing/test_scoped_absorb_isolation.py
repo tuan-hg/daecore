@@ -25,7 +25,7 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
     monkeypatch,
 ):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
+    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
     root_a = _make_ws_root(
         tmp_path,
         "ws-a",
@@ -78,7 +78,7 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
     ))
     config = _load_config(root_a, index_path)
     with _patch_embedder(seed=42), _patch_classifier(), mock.patch.dict(os.environ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         result = build_workspace_index(config, registry, "ws-a")
 
     assert result.get("scoped") is True
@@ -122,7 +122,7 @@ def test_scoped_update_projects_oversized_parent_with_bounded_children(
     monkeypatch,
 ):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
+    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
     root_a = _make_ws_root(tmp_path, "ws-a", "# Alpha\n\nShort alpha content.\n")
     root_b = _make_ws_root(tmp_path, "ws-b", "# Beta\n\nShort beta content.\n")
     index_path = tmp_path / "home" / "index.db"
@@ -146,7 +146,7 @@ def test_scoped_update_projects_oversized_parent_with_bounded_children(
         )
         config = _load_config(root_a, index_path)
         with _patch_embedder(seed=42), _patch_classifier(), mock.patch.dict(os.environ):
-            os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+            os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             result = build_workspace_index(config, registry, "ws-a")
 
     assert result.get("scoped") is True

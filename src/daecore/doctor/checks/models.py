@@ -103,10 +103,10 @@ def _check_reranker_cache(config) -> DoctorFinding:
 
 
 def _check_classifier_cache(config) -> DoctorFinding:
-    """Surface the comprehension-classifier staging state.
+    """Surface the classifier staging state.
 
     The classifier is opt-in and fail-soft: when neither an explicit
-    ``DAECORE_COMPREHENSION_CLASSIFIER_DIR`` nor a staged bundle resolves, facet
+    ``DAECORE_CLASSIFIER_DIR`` nor a staged bundle resolves, facet
     stamping degrades silently to deterministic/observation mode. That silent
     degradation is exactly the latent leak this check exists to catch.
 
@@ -121,22 +121,22 @@ def _check_classifier_cache(config) -> DoctorFinding:
       - SKIP       — not applicable yet (no index built), so stamping has
                      nothing to stamp; staying loud here would be false noise.
     """
-    from daecore.inference import comprehension_classifier as cc
+    from daecore.inference import classifier as cc
     from daecore.storage.index_generations import index_exists
 
-    override = envconf.get('DAECORE_COMPREHENSION_CLASSIFIER_DIR')
+    override = envconf.get('DAECORE_CLASSIFIER_DIR')
     if override:
         path = Path(str(override))
         if path.is_dir():
             return DoctorFinding('classifier', 'OK', f'classifier dir at {path} (env override)')
         return DoctorFinding(
             'classifier', 'WARN',
-            f'DAECORE_COMPREHENSION_CLASSIFIER_DIR={path} is not a directory — '
+            f'DAECORE_CLASSIFIER_DIR={path} is not a directory — '
             'facet stamping degraded to deterministic/observation',
         )
     staged = cc._classifier_bundle_dir()
     if cc._classifier_staged_ok(staged, cc.CLASSIFIER_BUNDLE):
-        return DoctorFinding('classifier', 'OK', f'comprehension classifier staged at {staged}')
+        return DoctorFinding('classifier', 'OK', f'classifier staged at {staged}')
     # Applicability predicate: the classifier only matters once there is an
     # index to stamp facets onto. On a fresh install with no index yet, an
     # unstaged classifier is not an inactive-applicable feature — it is a
@@ -149,12 +149,12 @@ def _check_classifier_cache(config) -> DoctorFinding:
     if not index_applicable:
         return DoctorFinding(
             'classifier', 'SKIP',
-            'comprehension classifier not staged and no index built yet — '
+            'classifier not staged and no index built yet — '
             'facet stamping not applicable until `daecore refresh`',
         )
     return DoctorFinding(
         'classifier', 'ACTIVATION',
-        'comprehension classifier not staged — facet stamping degraded to '
+        'classifier not staged — facet stamping degraded to '
         'deterministic/observation; run `daecore runtime warm` to activate it',
     )
 

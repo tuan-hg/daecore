@@ -54,10 +54,10 @@ AUTO_PROVENANCE_REGISTER = frozenset({
 # Manual section: composed (non-literal) source-identity references that the
 # path-literal harvest cannot see, each with its citation.
 MANUAL_PROVENANCE_REGISTER = frozenset({
-    # eval/scripts/facet_routing/throughput_probe.py — binds the literal
-    # comprehension_classifier.py path, checks runtime.__file__ against it,
+    # eval/scripts/classifier/throughput_probe.py — binds the literal
+    # classifier.py path, checks runtime.__file__ against it,
     # and hashes the file before and after execution.
-    'src/daecore/inference/comprehension_classifier.py',
+    'src/daecore/inference/classifier.py',
 })
 
 PROVENANCE_REGISTER = AUTO_PROVENANCE_REGISTER | MANUAL_PROVENANCE_REGISTER
@@ -116,7 +116,10 @@ def test_eval_import_surface_resolves(tmp_path):
     # A file, not ``-c``: 200+ generated statements exceed the Windows
     # command-line length limit (WinError 206).
     probe = tmp_path / 'probe.py'
-    probe.write_text(_probe_source(sorted(pairs)), encoding='utf-8')
+    # A module may appear both as a plain import (name=None) and through a
+    # from-import. Sort explicitly because Python 3 does not order None and str.
+    ordered_pairs = sorted(pairs, key=lambda pair: (pair[0], pair[1] or ''))
+    probe.write_text(_probe_source(ordered_pairs), encoding='utf-8')
     result = subprocess.run(
         [sys.executable, str(probe)],
         capture_output=True, text=True, timeout=300,

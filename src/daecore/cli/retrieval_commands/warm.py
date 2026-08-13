@@ -14,7 +14,7 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
     # bge-base unnecessarily and never download their LoRA.
     import daecore.cli.retrieval_commands as _pkg
     from daecore import storage, term
-    from daecore.inference.comprehension_classifier import (
+    from daecore.inference.classifier import (
         CLASSIFIER_BUNDLE,
         _classifier_bundle_dir,
         _classifier_staged_ok,
@@ -73,7 +73,7 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
             flow.stage(
                 'resolved',
                 'Resolving model bundles',
-                detail=f'{embedder} · {reranker} · comprehension classifier',
+                detail=f'{embedder} · {reranker} · classifier',
             )
             flow.stage(
                 'preflight',
@@ -140,7 +140,7 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
             term.step(
                 'skip',
                 'classifier',
-                detail='comprehension-classifier (cached)',
+                detail='classifier (cached)',
                 stream=sys.stdout,
             )
         else:
@@ -148,12 +148,12 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
                 flow.stage(
                     'apply',
                     'Warming classifier bundle',
-                    detail='comprehension-classifier',
+                    detail='classifier',
                 )
             with term.task('classifier', stream=sys.stdout) as t:
                 warm_classifier(config)
                 if _classifier_staged():
-                    t.stop(detail='comprehension-classifier')
+                    t.stop(detail='classifier')
                 else:
                     t.stop('warn', detail='staging failed; facet stamping degraded')
                     term.fix_hint('daecore runtime warm', stream=sys.stdout)

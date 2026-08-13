@@ -12,7 +12,7 @@ import pytest
 
 from daecore import storage
 from daecore.config import Config, FusionConfig, SourceConfig
-from daecore.inference.comprehension_classifier import FacetStamps
+from daecore.inference.classifier import FacetStamps
 from daecore.retrieval import indexer
 
 

@@ -538,7 +538,7 @@ def test_runtime_warm_download_failure_keeps_detail_and_exact_retry(
         "daecore.inference.warm.models_already_warm", lambda *_args: False
     )
     monkeypatch.setattr(
-        "daecore.inference.comprehension_classifier._classifier_staged_ok",
+        "daecore.inference.classifier._classifier_staged_ok",
         lambda *_args: False,
     )
     monkeypatch.setattr(

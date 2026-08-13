@@ -110,7 +110,7 @@ def _patch_embedder(seed: int = 0):
 
 
 def _patch_classifier():
-    """Context manager: disable comprehension classifier (no real model)."""
+    """Context manager: disable classifier (no real model)."""
     return mock.patch(
         "daecore.retrieval.indexer._load_ingest_classifier",
         return_value=None,
@@ -126,7 +126,7 @@ def _seed_index(index_path: Path, root_a: Path, ws_a: str,
     cfg = _load_config(root_a, index_path)
     with _patch_embedder(seed=1), _patch_classifier():
         with mock.patch.dict(os.environ):
-            os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+            os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             build_global_index(cfg, registry)
 
 
@@ -147,7 +147,7 @@ class TestFallbacksToFullRebuild:
 
     def test_index_absent_triggers_full_rebuild(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
+        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
         root_a = _make_ws_root(tmp_path, "ws-a", "# A\n\nContent alpha.\n")
         entry_a = _make_entry("ws-a", root_a)
         root_b = _make_ws_root(tmp_path, "ws-b", "# B\n\nContent beta.\n")
@@ -168,7 +168,7 @@ class TestFallbacksToFullRebuild:
 
     def test_single_workspace_triggers_full_rebuild(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
+        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
         root_a = _make_ws_root(tmp_path, "ws-a", "# A\n\nContent alpha.\n")
         entry_a = _make_entry("ws-a", root_a)
         # Registry with only ONE workspace
@@ -187,7 +187,7 @@ class TestFallbacksToFullRebuild:
 
     def test_embedder_mismatch_triggers_full_rebuild(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
+        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
         root_a = _make_ws_root(tmp_path, "ws-a", "# A\n\nContent alpha.\n")
         root_b = _make_ws_root(tmp_path, "ws-b", "# B\n\nContent beta.\n")
 
@@ -249,7 +249,7 @@ class TestManifestWritten:
 
     def test_toml_less_workspace_writes_manifest(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
+        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
 
         # ws-anchor is the toml workspace; ws-toml-less has no daecore.toml
         root_anchor = _make_ws_root(
@@ -280,7 +280,7 @@ class TestManifestWritten:
             wraps=_indexer._validated_discovery_inventory,
         ) as global_validate:
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 build_global_index(cfg_anchor, registry)
         assert global_validate.call_count == 2, (
             'each discovery workspace is revalidated once, immediately before '
@@ -332,7 +332,7 @@ class TestManifestWritten:
         ) as scoped_validate:
             with _patch_embedder(seed=2), _patch_classifier():
                 with mock.patch.dict(os.environ):
-                    os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                    os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                     build_workspace_index(cfg_anchor, registry, "ws-toml-less")
         assert scoped_validate.call_count == 1, (
             'scoped publication revalidates once, immediately before its '
@@ -386,7 +386,7 @@ class TestScopedAbsorbPreservesMemoryRows:
 
     def test_scoped_absorb_preserves_origin_memory_rows(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
+        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
 
         root_a = _make_ws_root(
             tmp_path, "ws-a",
@@ -448,7 +448,7 @@ class TestScopedAbsorbPreservesMemoryRows:
 
         with _patch_embedder(seed=7), _patch_classifier():
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 result = build_workspace_index(cfg, registry, "ws-a")
 
         assert result.get("scoped") is True, "expected scoped path to be taken"
@@ -518,7 +518,7 @@ class TestEmptyResultGuard:
 
     def _seed_two_ws(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
+        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
         root_a = _make_ws_root(
             tmp_path, "ws-a",
             "# Alpha\n\nOriginal alpha content that backs the corpus rows.\n",
@@ -554,7 +554,7 @@ class TestEmptyResultGuard:
         monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
         with _patch_embedder(seed=3), _patch_classifier():
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
                 with pytest.raises(EmptyRebuildError):
                     build_workspace_index(cfg, registry, "ws-a")
@@ -581,7 +581,7 @@ class TestEmptyResultGuard:
 
         with _patch_embedder(seed=3), _patch_classifier():
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
                 result = build_workspace_index(cfg, registry, "ws-a")
 
@@ -599,7 +599,7 @@ class TestEmptyResultGuard:
         """A genuinely-new workspace with no prior rows (old empty) must index
         to 0 without raising — the guard keys off existing rows, not the scan."""
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
+        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
 
         root_a = _make_ws_root(
             tmp_path, "ws-a",
@@ -621,7 +621,7 @@ class TestEmptyResultGuard:
         cfg = _load_config(root_a, index_path)
         with _patch_embedder(seed=1), _patch_classifier():
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 build_global_index(cfg, registry)
 
         assert _corpus_row_ids(index_path, "ws-new") == set(), (
@@ -632,7 +632,7 @@ class TestEmptyResultGuard:
         cfg_new = _load_config(root_a, index_path)
         with _patch_embedder(seed=4), _patch_classifier():
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
                 result = build_workspace_index(cfg_new, registry, "ws-new")
 
@@ -653,7 +653,7 @@ class TestScopedAbsorbLateFailureAtomic:
 
     def test_late_failure_rolls_back_corpus(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
+        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
 
         root_a = _make_ws_root(
             tmp_path, "ws-a",
@@ -674,7 +674,7 @@ class TestScopedAbsorbLateFailureAtomic:
         cfg = _load_config(root_a, index_path)
         with _patch_embedder(seed=1), _patch_classifier():
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 build_global_index(cfg, registry)
         assert index_exists(index_path)
 
@@ -718,7 +718,7 @@ class TestScopedAbsorbLateFailureAtomic:
         ):
             with _patch_embedder(seed=9), _patch_classifier():
                 with mock.patch.dict(os.environ):
-                    os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                    os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                     with pytest.raises(RuntimeError, match="injected late"):
                         build_workspace_index(cfg, registry, "ws-a")
 
@@ -799,7 +799,7 @@ class TestPerSourceDataLossGuard:
 
     def _seed(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
+        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
         root_a = _make_collapsing_ws_root(tmp_path, "ws-a")
         root_b = _make_ws_root(tmp_path, "ws-b", "# Beta\n\nBeta workspace content.\n")
         index_path = tmp_path / "home" / "index.db"
@@ -811,7 +811,7 @@ class TestPerSourceDataLossGuard:
         cfg = _load_config(root_a, index_path)
         with _patch_embedder(seed=1), _patch_classifier():
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 build_global_index(cfg, registry)
         # The declared .rst source must genuinely contribute a row, else the
         # scenario is not reproduced (nothing to lose).
@@ -837,7 +837,7 @@ class TestPerSourceDataLossGuard:
         monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
         with _patch_embedder(seed=2), _patch_classifier():
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
                 with pytest.raises(EmptyRebuildError, match="notes"):
                     build_workspace_index(cfg, registry, "ws-a")
@@ -861,7 +861,7 @@ class TestPerSourceDataLossGuard:
 
         with _patch_embedder(seed=2), _patch_classifier():
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
                 result = build_workspace_index(cfg, registry, "ws-a")
 
@@ -892,7 +892,7 @@ class TestPerSourceDataLossGuard:
         monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
         with _patch_embedder(seed=2), _patch_classifier():
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
                 with pytest.raises(EmptyRebuildError, match="notes"):
                     build_global_index(cfg, registry)

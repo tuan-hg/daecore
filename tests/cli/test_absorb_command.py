@@ -60,7 +60,7 @@ def _absorb(root: Path, **kw) -> int:
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         return cmd_absorb(args)
 
 

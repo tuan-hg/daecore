@@ -2,7 +2,7 @@
 
 Split from `test_stats_capability.py`. The classifier is the third model in
 the stack and reported only a yes/no while the embedder and reranker named
-themselves. Its identity is owned by `comprehension_classifier`, which holds
+themselves. Its identity is owned by `classifier`, which holds
 the override-vs-staged precedence; the reporting layer must ask rather than
 re-derive.
 """
@@ -28,7 +28,7 @@ def test_classifier_reports_a_model_identity_like_its_two_siblings(monkeypatch):
     """
     from pathlib import Path
 
-    from daecore.inference import comprehension_classifier as cc
+    from daecore.inference import classifier as cc
 
     monkeypatch.setattr(cc, 'available', lambda: True)
     monkeypatch.setattr(cc, '_resolve_model_dir', cc._classifier_bundle_dir)
@@ -38,7 +38,7 @@ def test_classifier_reports_a_model_identity_like_its_two_siblings(monkeypatch):
     # declared `classifier_version` only reaches a record when the metadata
     # file is staged; it is not, so the classifier stamps its
     # `<dir>@<weights-hash>` form and the report has to say the same thing.
-    stamped = cc.ComprehensionClassifier(
+    stamped = cc.FacetClassifier(
         model_dir=cc._classifier_bundle_dir(),
     ).version
     assert stamped in identity
@@ -56,12 +56,12 @@ def test_classifier_reports_a_model_identity_like_its_two_siblings(monkeypatch):
 def test_classifier_identity_defers_to_the_module_that_owns_resolution(monkeypatch):
     """The reporting layer must not re-derive override-vs-staged precedence.
 
-    `comprehension_classifier` owns that rule. Asserted behaviourally: the
+    `classifier` owns that rule. Asserted behaviourally: the
     owner's answer is substituted for one no environment could produce, and
     the report must still return exactly it. A surface that reimplemented the
     precedence would ignore the substitution and answer from the environment.
     """
-    from daecore.inference import comprehension_classifier as cc
+    from daecore.inference import classifier as cc
 
     monkeypatch.setattr(cc, 'resolved_model_identity', lambda: 'owner-decided')
 

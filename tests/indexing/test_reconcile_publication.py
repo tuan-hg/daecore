@@ -99,7 +99,7 @@ def _build(cfg, *, after_pipeline=None, **kwargs):
             mock.patch.object(
                 pipeline_mod, "run_candidate_pipeline", _wrapped
             ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
         return indexer.build_global_index(cfg, load_registry(), **kwargs)
 
@@ -447,7 +447,7 @@ def test_the_scoped_workspace_path_never_re_attests_publication(tmp_path):
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         indexer.build_workspace_index(cfg, load_registry(), "ws-a")
 
     after = _publication_state()

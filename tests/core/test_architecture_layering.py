@@ -83,7 +83,7 @@ ALLOWED: dict[str, set[str]] = {
         "storage",
     },
     "eval": {"memory", "retrieval", "salience"},
-    # memory: CLASSIFIER_FACETS in comprehension_classifier — one half of the
+    # memory: CLASSIFIER_FACETS in classifier — one half of the
     # documented memory<->inference pair (see 'memory' below).
     "inference": {"memory", "observability"},
     # inference: native_import's classifier warmup — the other half of the

@@ -41,7 +41,7 @@ def _remediate_warm_reranker(ctx: RemediationContext) -> RemediationOutcome:
 
 
 def _remediate_warm_classifier(ctx: RemediationContext) -> RemediationOutcome:
-    """Stage the comprehension-classifier bundle by replaying the warm step.
+    """Stage the classifier bundle by replaying the warm step.
 
     Mirrors :func:`_remediate_warm_reranker`. ``warm_classifier`` is best-effort
     and never raises, so success is confirmed by re-running the check rather

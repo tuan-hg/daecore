@@ -148,7 +148,7 @@ def test_claude_discovery_with_project_root_selects_exact_project_dir(
 
 
 class _FakeClassifier:
-    """Deterministic comprehension-classifier double for the import seam.
+    """Deterministic classifier double for the import seam.
 
     Scores ``facet`` above threshold so a test pins the classify-only contract
     (routing from the classifier, declared type → declared_types provenance)
@@ -158,7 +158,7 @@ class _FakeClassifier:
         self._facet = facet
 
     def classify(self, content: str):
-        from daecore.inference.comprehension_classifier import FacetStamps
+        from daecore.inference.classifier import FacetStamps
 
         posteriors = {f: 0.02 for f in ('trap', 'decision', 'constraint', 'mechanism', 'procedure')}
         posteriors[self._facet] = 0.93

@@ -36,7 +36,7 @@ class _Classifier:
         return self.classify_batch([content])[0]
 
     def classify_batch(self, texts, on_progress=None):
-        from daecore.inference.comprehension_classifier import FacetStamps
+        from daecore.inference.classifier import FacetStamps
 
         posteriors = {facet: 0.02 for facet in FACETS}
         posteriors["constraint"] = 0.91
@@ -171,7 +171,7 @@ def _ensure_empty_store(args) -> None:
 
 def _install_classifier(monkeypatch) -> None:
     monkeypatch.setattr(
-        "daecore.inference.comprehension_classifier.load_default",
+        "daecore.inference.classifier.load_default",
         lambda *_args, **_kwargs: _Classifier(),
     )
 
@@ -238,7 +238,7 @@ def test_reclassify_refuses_without_classifier_before_mutation(tmp_path, monkeyp
     args = _args(tmp_path, monkeypatch, all_workspaces=True)
     _seed_unstamped(args, record_id="mem_no_classifier")
     monkeypatch.setattr(
-        "daecore.inference.comprehension_classifier.load_default",
+        "daecore.inference.classifier.load_default",
         lambda *_args, **_kwargs: None,
     )
 
@@ -338,7 +338,7 @@ def _index_meta(args, key: str):
 def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_sides(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.inference.comprehension_classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.classifier import CLASSIFIER_BUNDLE
     from daecore.memory.facet_restamp import read_store_meta
 
     args = _args(tmp_path, monkeypatch, all_workspaces=True)

@@ -25,7 +25,7 @@ from typing import Any
 
 # Broad composers: the agent asked for a whole orientation packet, not a source.
 COMPOSER_TOOLS = frozenset({'brief', 'prepare_agent_context'})
-# The facet-routed recalls (see retrieval.oci_ranker / recall._register_facet_recall_tools):
+# The facet-aware recalls (see retrieval.oci_ranker / recall._register_facet_recall_tools):
 # each carries a single query facet, so a call here is the only traffic where the
 # facet_match axis is non-null and the facet coefficient can reorder.
 FACET_TOOLS = frozenset({

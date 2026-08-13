@@ -1127,7 +1127,7 @@ def test_sync_native_command_concurrent_reruns_are_idempotent(
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     monkeypatch.setattr(memory, "_load_config", lambda _args: config)
     monkeypatch.setattr(
-        "daecore.inference.comprehension_classifier.load_default", lambda: None
+        "daecore.inference.classifier.load_default", lambda: None
     )
     monkeypatch.setattr(memory.data, "emit_json", lambda _value: None)
 
@@ -1192,7 +1192,7 @@ def test_sync_native_command_real_store_lock_contention_is_designed_failure(
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     monkeypatch.setattr(memory, "_load_config", lambda _args: config)
     monkeypatch.setattr(
-        "daecore.inference.comprehension_classifier.load_default", lambda: None
+        "daecore.inference.classifier.load_default", lambda: None
     )
     held_store = MemoryStore(config)
 
@@ -1729,7 +1729,7 @@ def test_reclassify_interrupt_names_backup_and_safe_rerun(
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
-        "daecore.inference.comprehension_classifier.load_default",
+        "daecore.inference.classifier.load_default",
         lambda: SimpleNamespace(version="test"),
     )
     monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
@@ -1803,11 +1803,11 @@ def test_reclassify_early_interrupt_reports_stage_accurate_state(
 
     if stage == "classifier":
         monkeypatch.setattr(
-            "daecore.inference.comprehension_classifier.load_default", _interrupt
+            "daecore.inference.classifier.load_default", _interrupt
         )
     else:
         monkeypatch.setattr(
-            "daecore.inference.comprehension_classifier.load_default",
+            "daecore.inference.classifier.load_default",
             lambda: SimpleNamespace(version="test"),
         )
         monkeypatch.setattr(
@@ -1850,7 +1850,7 @@ def test_reclassify_missing_classifier_names_runtime_warm_prerequisite(
         lambda _record: False,
     )
     monkeypatch.setattr(
-        "daecore.inference.comprehension_classifier.load_default", lambda: None
+        "daecore.inference.classifier.load_default", lambda: None
     )
 
     code = memory.cmd_reclassify(
@@ -1900,7 +1900,7 @@ def _reclassify_real_state(
 def test_reclassify_command_real_empty_state_exits_zero(
     monkeypatch, tmp_path, capsys,
 ):
-    from daecore.inference.comprehension_classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.classifier import CLASSIFIER_BUNDLE
     from daecore.memory.facet_restamp import read_store_meta
 
     _config, store = _reclassify_real_state(monkeypatch, tmp_path, populated=False)
@@ -1932,7 +1932,7 @@ def test_classifier_anchor_always_writes_the_package_version(
     provenance still rides on each re-stamped record's own
     `classifier_version` field.
     """
-    from daecore.inference.comprehension_classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.classifier import CLASSIFIER_BUNDLE
 
     config, store = _reclassify_real_state(
         monkeypatch,
@@ -1988,7 +1988,7 @@ def test_reclassify_backup_disk_full_prevents_reclassification_and_preserves_sco
             root_path=str(Path.cwd()),
         ))
     monkeypatch.setattr(
-        "daecore.inference.comprehension_classifier.load_default",
+        "daecore.inference.classifier.load_default",
         lambda: SimpleNamespace(version="test"),
     )
     monkeypatch.setattr("daecore.paths.home", lambda: tmp_path / "home")
@@ -2022,7 +2022,7 @@ def test_reclassify_anchor_oserror_reports_completed_data_split_and_backup_state
     )
     if populated:
         monkeypatch.setattr(
-            "daecore.inference.comprehension_classifier.load_default",
+            "daecore.inference.classifier.load_default",
             lambda: SimpleNamespace(version="test"),
         )
         monkeypatch.setattr(
@@ -2105,7 +2105,7 @@ def test_reclassify_command_concurrent_invocations_have_one_busy_response(
     started = threading.Event()
     release = threading.Event()
     monkeypatch.setattr(
-        "daecore.inference.comprehension_classifier.load_default",
+        "daecore.inference.classifier.load_default",
         lambda: SimpleNamespace(version="test"),
     )
     monkeypatch.setattr("daecore.paths.home", lambda: tmp_path / "home")

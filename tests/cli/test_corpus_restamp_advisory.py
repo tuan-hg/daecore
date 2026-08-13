@@ -14,7 +14,7 @@ def _isolate_home(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     # The probe honors the bring-your-own-bundle override first; a developer
     # machine with one set must not leak into these tests.
-    monkeypatch.delenv('DAECORE_COMPREHENSION_CLASSIFIER_DIR', raising=False)
+    monkeypatch.delenv('DAECORE_CLASSIFIER_DIR', raising=False)
 
 
 # --- the pure predicate ----------------------------------------------------
@@ -80,9 +80,9 @@ def test_bundle_probe_reads_the_loader_sentinel(tmp_path, monkeypatch):
     trusts, so a partial bundle never reads as staged — and it must never
     download to answer. The architecture/backend resolution is stubbed: this
     test pins the STAGING gate, not artifact parsing."""
-    from daecore.inference import comprehension_classifier as cc
+    from daecore.inference import classifier as cc
 
-    dest = tmp_path / 'comprehension-classifier'
+    dest = tmp_path / 'classifier'
     monkeypatch.setattr(cc, '_classifier_bundle_dir', lambda: dest)
     monkeypatch.setattr(cc, '_resolve_artifact_architecture', lambda _d: object())
     monkeypatch.setattr(cc, '_detect_backend', lambda _d: 'onnx')
@@ -102,16 +102,16 @@ def test_bundle_probe_reads_the_loader_sentinel(tmp_path, monkeypatch):
 def test_bundle_probe_honors_the_env_override_dir(tmp_path, monkeypatch):
     """Bring-your-own-bundle installs are the classifier opt-in.
 
-    `DAECORE_COMPREHENSION_CLASSIFIER_DIR` is what the write path stamps
+    `DAECORE_CLASSIFIER_DIR` is what the write path stamps
     with (`_resolve_model_dir` honors it FIRST), so the probe must see the
     same classifier — a staged-dir-only probe left the restamp advisory and
     the `corpus-classifier-stamps` doctor check permanently silent on the
     one install shape where they matter."""
-    from daecore.inference import comprehension_classifier as cc
+    from daecore.inference import classifier as cc
 
     override = tmp_path / 'my-clf'
     override.mkdir()
-    monkeypatch.setenv('DAECORE_COMPREHENSION_CLASSIFIER_DIR', str(override))
+    monkeypatch.setenv('DAECORE_CLASSIFIER_DIR', str(override))
     # No staged bundle anywhere on disk.
     monkeypatch.setattr(cc, '_classifier_bundle_dir', lambda: tmp_path / 'absent')
     monkeypatch.setattr(cc, '_resolve_artifact_architecture', lambda _d: object())

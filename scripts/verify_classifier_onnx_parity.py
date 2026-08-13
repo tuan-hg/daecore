@@ -78,11 +78,11 @@ def main() -> int:
     parser.add_argument('--tolerance', type=float, default=1e-4)
     args = parser.parse_args()
 
-    from daecore.inference.comprehension_classifier import (
+    from daecore.inference.classifier import (
         FACETS,
         TAU_CONTRACT,
         TAU_RECALL_LEANING,
-        ComprehensionClassifier,
+        FacetClassifier,
         stamps_from_posteriors,
     )
 
@@ -91,7 +91,7 @@ def main() -> int:
 
     results: dict[str, list[dict[str, float]]] = {}
     for backend in ('torch', 'onnx'):
-        clf = ComprehensionClassifier(args.model_dir, backend=backend)
+        clf = FacetClassifier(args.model_dir, backend=backend)
         t0 = time.monotonic()
         stamps = clf.classify_batch(
             texts,

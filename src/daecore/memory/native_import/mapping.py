@@ -31,7 +31,7 @@ from daecore.memory.schema import (
 from daecore.memory.store import MemoryStore
 
 if TYPE_CHECKING:
-    from daecore.inference.comprehension_classifier import ComprehensionClassifier
+    from daecore.inference.classifier import FacetClassifier
     from daecore.memory.native_import import (
         NativeImportReport,
         NativeMemoryChunk,
@@ -45,7 +45,7 @@ def _import_file(
     source: NativeMemorySource,
     item: NativeMemoryFile,
     report: NativeImportReport,
-    classifier: ComprehensionClassifier | None,
+    classifier: FacetClassifier | None,
 ) -> set[str] | None:
     import daecore.memory.native_import as _pkg
     raw = item.path.read_bytes()
@@ -148,7 +148,7 @@ def _native_chunk_from_content(content: str, *, index: int, count: int) -> Nativ
 
 def _classify_import(
     content: str,
-    classifier: ComprehensionClassifier | None,
+    classifier: FacetClassifier | None,
 ) -> tuple[list[str], dict[str, float] | None, str | None, str | None]:
     """Classify imported content into routing facets (classify-only).
 
@@ -178,9 +178,9 @@ def _import_chunk(
     content_hash: str,
     source_path: str,
     report: NativeImportReport,
-    classifier: ComprehensionClassifier | None,
+    classifier: FacetClassifier | None,
 ) -> None:
-    # Classify-only: the comprehension classifier is the sole source of an
+    # Classify-only: the classifier is the sole source of an
     # imported record's routing facets — and therefore of its lifecycle tier,
     # not its canonical bytes. Parser output is already bounded and must remain
     # exact. The declared type survives as provenance (declared_types +

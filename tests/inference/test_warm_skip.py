@@ -210,7 +210,7 @@ class CmdWarmSkipTests(unittest.TestCase):
              mock.patch('daecore.inference.warm.warm_classifier'), \
              mock.patch('daecore.inference.warm.record_warm') as record, \
              mock.patch(
-                 'daecore.inference.comprehension_classifier._classifier_staged_ok',
+                 'daecore.inference.classifier._classifier_staged_ok',
                  return_value=True,
              ):
             with contextlib.redirect_stdout(output):

@@ -968,7 +968,7 @@ def test_refresh_refuses_registered_workspace_with_missing_root(
             return [np.ones(768, dtype=np.float32) for _ in texts]
 
     monkeypatch.setattr(indexer, "make_embedder", lambda **_kw: _FakeEmbedder())
-    monkeypatch.delenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", raising=False)
+    monkeypatch.delenv("DAECORE_CLASSIFIER_DIR", raising=False)
 
     from daecore.retrieval.indexer import EmptyRebuildError
 

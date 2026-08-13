@@ -68,7 +68,7 @@ def test_index_presence_is_resolved_through_the_generation_pointer(tmp_path):
 
     with mock.patch('daecore.cli.common._load_config', return_value=_config_stub(base)), \
          mock.patch('daecore.storage.open_db', side_effect=_record), \
-         mock.patch('daecore.inference.comprehension_classifier.available', return_value=False):
+         mock.patch('daecore.inference.classifier.available', return_value=False):
         payload = reports._gather_capability(_args())
 
     assert opened, 'presence gate returned before opening the served generation'
@@ -89,7 +89,7 @@ def test_both_channels_agree_on_the_exit_code_for_one_state(tmp_path):
     """
     stub = _config_stub(tmp_path / 'index.db')
     no_classifier = mock.patch(
-        'daecore.inference.comprehension_classifier.available', return_value=False,
+        'daecore.inference.classifier.available', return_value=False,
     )
 
     with mock.patch('daecore.cli.common._load_config', return_value=stub), \
@@ -116,7 +116,7 @@ def test_no_index_reports_null_not_an_error(tmp_path):
     with mock.patch('daecore.cli.common._load_config',
                     return_value=_config_stub(tmp_path / 'index.db')), \
          mock.patch('daecore.storage.read_index_profile', return_value=profile), \
-         mock.patch('daecore.inference.comprehension_classifier.available',
+         mock.patch('daecore.inference.classifier.available',
                     return_value=False):
         code, obj = _run_json(_args())
 
@@ -131,7 +131,7 @@ def test_unloadable_config_degrades_still_ok_true():
     """A malformed config is reported, and still costs a non-zero exit."""
     with mock.patch('daecore.cli.common._load_config',
                     side_effect=RuntimeError('malformed daecore.toml')), \
-         mock.patch('daecore.inference.comprehension_classifier.available',
+         mock.patch('daecore.inference.classifier.available',
                     return_value=False):
         code, obj = _run_json(_args())
 

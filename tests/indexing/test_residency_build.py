@@ -96,7 +96,7 @@ class _StubClassifier:
         self._events = events
 
     def classify_batch(self, texts, *, on_progress=None):
-        from daecore.inference.comprehension_classifier import FacetStamps
+        from daecore.inference.classifier import FacetStamps
 
         if self._events is not None:
             self._events.append("classify")
@@ -167,10 +167,10 @@ def test_offline_required_live_raises_before_any_session(tmp_path, monkeypatch):
         indexer, "make_embedder",
         mock.Mock(side_effect=AssertionError("embedder loaded before the gate")),
     )
-    from daecore.inference.comprehension_classifier import ComprehensionClassifier
+    from daecore.inference.classifier import FacetClassifier
 
     monkeypatch.setattr(
-        ComprehensionClassifier, "_load",
+        FacetClassifier, "_load",
         lambda self: (_ for _ in ()).throw(
             AssertionError("classifier session loaded before the gate")
         ),
@@ -357,7 +357,7 @@ def _build_recording_events(cfg, monkeypatch, *, snapshot):
         lambda **_k: events.append("reprobe") or snapshot,
     )
     with mock.patch.dict(os.environ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         indexer.build_global_index(cfg, load_registry())
     return events
 
@@ -397,12 +397,12 @@ def test_cpu_classifier_mode_pins_cpu_providers(tmp_path, monkeypatch):
         return _StubClassifier()
 
     monkeypatch.setattr(
-        "daecore.inference.comprehension_classifier.load_default", _fake_load_default,
+        "daecore.inference.classifier.load_default", _fake_load_default,
     )
     monkeypatch.setattr(indexer, "make_embedder", lambda **_k: _StubEmbedder())
     monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: _MID)
     with mock.patch.dict(os.environ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         os.environ["DAECORE_RESIDENCY"] = "cpu"  # forces SEQUENTIAL_CPU_CLASSIFIER
         indexer.build_global_index(cfg, load_registry())
     # The classifier is loaded with the CPU provider pin; the GPU-first default
@@ -432,7 +432,7 @@ def test_residency_decision_meta_round_trips(tmp_path, monkeypatch):
     monkeypatch.setattr(indexer, "_load_ingest_classifier", lambda c, providers=None: None)
     monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: _ROOMY)
     with mock.patch.dict(os.environ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         indexer.build_global_index(cfg, load_registry())
     raw = _meta(str(cfg.index_path), "residency_decision")
     assert raw is not None
@@ -456,7 +456,7 @@ def test_sequential_and_coresident_are_semantically_equivalent(tmp_path, monkeyp
         monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: snapshot)
         target_cfg = replace(cfg, index_path=index_path)
         with mock.patch.dict(os.environ):
-            os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+            os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             indexer.build_global_index(target_cfg, load_registry())
         from daecore.storage.index_generations import read_pointer
 
@@ -486,7 +486,7 @@ def test_profile_write_is_gated_on_coresident_mode(tmp_path, monkeypatch):
         calls.clear()
         monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_k: snapshot)
         with mock.patch.dict(os.environ):
-            os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+            os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             indexer.build_global_index(cfg, load_registry())
         return list(calls)
 

@@ -221,13 +221,13 @@ class TestBuildEmbedderLease:
         assert made == []
 
 # --------------------------------------------------------------------------
-# ComprehensionClassifier.release: drop the ONNX session for sequential residency
+# FacetClassifier.release: drop the ONNX session for sequential residency
 # --------------------------------------------------------------------------
 class TestClassifierRelease:
     def _clf(self, tmp_path):
-        from daecore.inference.comprehension_classifier import ComprehensionClassifier
+        from daecore.inference.classifier import FacetClassifier
 
-        return ComprehensionClassifier(tmp_path)
+        return FacetClassifier(tmp_path)
 
     def test_release_nulls_the_loaded_session(self, tmp_path):
         clf = self._clf(tmp_path)

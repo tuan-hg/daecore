@@ -58,7 +58,7 @@ def _embedder_package_fp(config=None) -> str:
 
 
 def _classifier_package_fp(config=None) -> str:
-    from daecore.inference.comprehension_classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.classifier import CLASSIFIER_BUNDLE
     return CLASSIFIER_BUNDLE.classifier_version
 
 
@@ -136,7 +136,7 @@ def plan_reconciliations(
 
 
 CORPUS_RESTAMP_ADVISORY = (
-    'corpus chunks were indexed before the comprehension classifier was '
+    'corpus chunks were indexed before the classifier was '
     'staged and still carry deterministic facet stamps; run `daecore memory '
     'reclassify --all` to re-stamp corpus facets and generated memory without '
     're-embedding. Advisory only — corpus recall works either way.'

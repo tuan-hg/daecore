@@ -46,16 +46,16 @@ def _resolve_modes() -> dict:
 
 
 def _classifier_identity() -> str | None:
-    """Which comprehension-classifier bundle would load, or None if none would.
+    """Which classifier bundle would load, or None if none would.
 
     The classifier is the third model in the stack, so it reports a model
     identity like the embedder and reranker rather than only a yes/no. The
     answer comes from the classifier module, which owns the override-vs-staged
     precedence — re-deriving that rule here would agree only by coincidence.
     """
-    from daecore.inference import comprehension_classifier
+    from daecore.inference import classifier
 
-    return comprehension_classifier.resolved_model_identity()
+    return classifier.resolved_model_identity()
 
 
 def _gather_capability(
@@ -74,13 +74,13 @@ def _gather_capability(
     """
     from daecore import storage
     from daecore.cli.common import _load_config
-    from daecore.inference import comprehension_classifier
+    from daecore.inference import classifier
     from daecore.paths import home
 
     info: dict = {
         'version': _daecore_version(),
         'home': str(home()),
-        'classifier_available': comprehension_classifier.available(),
+        'classifier_available': classifier.available(),
         'classifier': _classifier_identity(),
         'modes': _resolve_modes(),
         'embedder': None,

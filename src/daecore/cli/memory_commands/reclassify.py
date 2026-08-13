@@ -292,7 +292,7 @@ def _anchor_classifier_version(config, store) -> None:
     workspaces' rows still carry the old classifier's stamps.
     """
     from daecore import storage
-    from daecore.inference import comprehension_classifier as cc
+    from daecore.inference import classifier as cc
     from daecore.memory.facet_restamp import write_store_meta
     from daecore.storage.index_generations import index_exists
 
@@ -548,7 +548,7 @@ def _cmd_reclassify_locked(
     finish_flow: bool = True, fence=None, scoped_workspace=None,
 ) -> int:
     """Re-stamp memory records AND corpus chunks in scope through the
-    comprehension classifier, then (on an `--all` run) anchor the classifier
+    classifier, then (on an `--all` run) anchor the classifier
     version so `daecore update`'s reconcile registry can detect a future
     classifier swap (the self-reconciling reconcile registry).
 
@@ -577,7 +577,7 @@ def _cmd_reclassify_locked(
 
     import daecore.cli.memory_commands as _pkg
     from daecore import term
-    from daecore.inference import comprehension_classifier as cc
+    from daecore.inference import classifier as cc
     from daecore.memory.facet_restamp import (
         backup_store,
         needs_facet_restamp,
@@ -746,7 +746,7 @@ def _cmd_reclassify_locked(
     if flow is not None:
         flow.stage(
             'preflight',
-            'Loading comprehension classifier',
+            'Loading classifier',
             detail='classify-only; embeddings unchanged',
         )
     try:
@@ -756,7 +756,7 @@ def _cmd_reclassify_locked(
                 t.stop('fail', detail='unavailable')
                 term.step(
                     'info', 'classifier override',
-                    detail='set DAECORE_COMPREHENSION_CLASSIFIER_DIR',
+                    detail='set DAECORE_CLASSIFIER_DIR',
                     stream=sys.stdout,
                 )
                 term.fix_hint('daecore runtime warm', stream=sys.stdout)
@@ -764,7 +764,7 @@ def _cmd_reclassify_locked(
                     flow.finish('failed', detail='classifier unavailable; nothing changed')
                 else:
                     term.summary(
-                        'comprehension classifier unavailable -- no records changed',
+                        'classifier unavailable -- no records changed',
                         ok=False, stream=sys.stdout,
                     )
                 return exit_codes.FAILED

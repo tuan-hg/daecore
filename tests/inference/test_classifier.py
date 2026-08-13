@@ -1,4 +1,4 @@
-"""Serving-contract guards for the comprehension classifier (no model load)."""
+"""Serving-contract guards for the classifier (no model load)."""
 from __future__ import annotations
 
 import hashlib
@@ -10,8 +10,8 @@ from unittest import mock
 
 import numpy as np
 
-import daecore.inference.comprehension_classifier as cc
-from daecore.inference.comprehension_classifier import (
+import daecore.inference.classifier as cc
+from daecore.inference.classifier import (
     FACET_HYPOTHESES,
     FACETS,
     GLICLASS_LABEL_PROMPTS,
@@ -19,7 +19,7 @@ from daecore.inference.comprehension_classifier import (
     TAU_RECALL_LEANING,
     TAU_VERSION_CONTRACT,
     TAU_VERSION_RECALL_LEANING,
-    ComprehensionClassifier,
+    FacetClassifier,
     _detect_backend,
     _resolve_entailment_index,
     _validate_onnx_session_geometry,
@@ -256,12 +256,12 @@ class BackendSelectionTests(unittest.TestCase):
             self.assertEqual(_detect_backend(Path(tmp)), 'torch')
 
     def test_explicit_backend_pins_engine(self):
-        clf = ComprehensionClassifier('C:/nonexistent', backend='torch')
+        clf = FacetClassifier('C:/nonexistent', backend='torch')
         self.assertEqual(clf._backend, 'torch')
 
     def test_unknown_backend_rejected(self):
         with self.assertRaises(ValueError):
-            ComprehensionClassifier('C:/nonexistent', backend='tensorflow')
+            FacetClassifier('C:/nonexistent', backend='tensorflow')
 
 
 class ArtifactMetadataContractTests(unittest.TestCase):
@@ -295,7 +295,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                     raw, encoding='utf-8',
                 )
                 with self.assertRaisesRegex(ValueError, 'classifier metadata'):
-                    ComprehensionClassifier(d, backend='onnx')
+                    FacetClassifier(d, backend='onnx')
 
     def test_metadata_free_direct_head_is_not_mistaken_for_legacy_nli(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -309,7 +309,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                 encoding='utf-8',
             )
             with self.assertRaisesRegex(ValueError, 'classifier metadata'):
-                ComprehensionClassifier(d, backend='onnx')
+                FacetClassifier(d, backend='onnx')
 
     def test_direct_artifact_rejects_legacy_or_missing_calibration(self):
         bad_calibrations = (
@@ -337,7 +337,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                     encoding='utf-8',
                 )
                 with self.assertRaisesRegex(ValueError, 'metadata'):
-                    ComprehensionClassifier(d, backend='onnx')
+                    FacetClassifier(d, backend='onnx')
 
     def test_direct_artifact_rejects_each_conflicting_config_declaration(self):
         conflicts = (
@@ -368,7 +368,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                     encoding='utf-8',
                 )
                 with self.assertRaisesRegex(ValueError, 'config'):
-                    ComprehensionClassifier(d, backend='onnx')
+                    FacetClassifier(d, backend='onnx')
 
     def test_gliclass_requires_its_own_two_threshold_tables(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -382,7 +382,7 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                 encoding='utf-8',
             )
             with self.assertRaisesRegex(ValueError, 'GLiClass.*threshold'):
-                ComprehensionClassifier(d, backend='onnx')
+                FacetClassifier(d, backend='onnx')
 
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -392,22 +392,22 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                 contract_tau=TAU_CONTRACT,
             )
             with self.assertRaisesRegex(ValueError, 'interim NLI'):
-                ComprehensionClassifier(d, backend='onnx')
+                FacetClassifier(d, backend='onnx')
 
     def test_gliclass_rejects_a_changed_hash_bound_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             _write_gliclass_artifact(d)
-            ComprehensionClassifier(d, backend='onnx')
+            FacetClassifier(d, backend='onnx')
             (d / 'model.onnx').write_bytes(b'changed-gliclass-onnx')
             with self.assertRaisesRegex(ValueError, 'checksum|size'):
-                ComprehensionClassifier(d, backend='onnx')
+                FacetClassifier(d, backend='onnx')
 
     def test_gliclass_uses_the_bound_classifier_version(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             _write_gliclass_artifact(d)
-            classifier = ComprehensionClassifier(d, backend='onnx')
+            classifier = FacetClassifier(d, backend='onnx')
             self.assertEqual(classifier.version, 'gliclass-768-test-v1')
 
 
@@ -417,9 +417,9 @@ class VersionIdentityTests(unittest.TestCase):
             d = Path(tmp)
             (d / 'model.safetensors').write_bytes(b'weights')
             (d / 'model.onnx').write_bytes(b'engine')
-            v1 = ComprehensionClassifier(d).version
+            v1 = FacetClassifier(d).version
             (d / 'model.onnx').write_bytes(b'engine-reexported')
-            v2 = ComprehensionClassifier(d).version
+            v2 = FacetClassifier(d).version
         # Re-exporting the engine must not change the instrument identity.
         self.assertEqual(v1, v2)
         self.assertIn('@', v1)
@@ -428,7 +428,7 @@ class VersionIdentityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             (d / 'model.onnx').write_bytes(b'engine')
-            v = ComprehensionClassifier(d).version
+            v = FacetClassifier(d).version
         self.assertIn('@', v)
 
 
@@ -443,7 +443,7 @@ class ClassifyBatchOrderTests(unittest.TestCase):
         (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
         _write_artifact_metadata(d, architecture='nli-pair')
         # backend pinned: _load (stubbed below) is what normally resolves it.
-        clf = ComprehensionClassifier(d, backend='onnx')
+        clf = FacetClassifier(d, backend='onnx')
         clf._load = lambda: None  # no model: probs are faked per test
         return clf
 
@@ -525,7 +525,7 @@ class DirectMultilabelServingTests(unittest.TestCase):
         (d / 'model.onnx').write_bytes(b'engine')
         (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
         _write_artifact_metadata(d, architecture='direct-multilabel')
-        clf = ComprehensionClassifier(d, backend='onnx')
+        clf = FacetClassifier(d, backend='onnx')
         clf._load = lambda: None
         clf._tok = self._Tokenizer()
         clf._session = self._Session(output)
@@ -655,7 +655,7 @@ class GLiClassServingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             _write_gliclass_artifact(d)
-            classifier = ComprehensionClassifier(d, backend='onnx')
+            classifier = FacetClassifier(d, backend='onnx')
             classifier._load = lambda: None
             classifier._tok = self._Tokenizer()
             classifier._session = self._Session()
@@ -684,7 +684,7 @@ class GLiClassServingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             _write_gliclass_artifact(d, temperatures=temperatures)
-            classifier = ComprehensionClassifier(d, backend='onnx')
+            classifier = FacetClassifier(d, backend='onnx')
             classifier._load = lambda: None
             classifier._tok = self._Tokenizer()
             classifier._session = self._Session()
@@ -729,7 +729,7 @@ class LegacyNliPreservationTests(unittest.TestCase):
                 }),
                 encoding='utf-8',
             )
-            clf = ComprehensionClassifier(d, backend='onnx')
+            clf = FacetClassifier(d, backend='onnx')
             clf._load = lambda: None
             calls = []
 

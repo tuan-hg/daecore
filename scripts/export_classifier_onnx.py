@@ -1,4 +1,4 @@
-"""Export a comprehension-classifier model directory to ONNX.
+"""Export a classifier model directory to ONNX.
 
 Development tooling: requires torch + transformers (never a user dependency).
 Reads a transformers sequence-classification checkpoint and writes

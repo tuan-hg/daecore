@@ -1,4 +1,4 @@
-"""`daecore runtime warm` stages the comprehension classifier.
+"""`daecore runtime warm` stages the classifier.
 
 The classifier is part of `warm` now (the doctor remediation points users at
 `daecore runtime warm`), so it must stage even when the embedder/reranker are already
@@ -32,10 +32,10 @@ def _common_patches(stack, *, emb_rer_warm, staged_seq):
     stack.enter_context(patch('daecore.inference.warm.warm_reranker'))
     stack.enter_context(patch('daecore.inference.warm.record_warm'))
     stack.enter_context(patch(
-        'daecore.inference.comprehension_classifier._classifier_bundle_dir',
+        'daecore.inference.classifier._classifier_bundle_dir',
         return_value=Path('classifier-bundle')))
     stack.enter_context(patch(
-        'daecore.inference.comprehension_classifier._classifier_staged_ok',
+        'daecore.inference.classifier._classifier_staged_ok',
         side_effect=list(staged_seq)))
 
 

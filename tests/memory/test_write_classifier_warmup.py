@@ -1,7 +1,7 @@
 """Write-classifier construction is serialized and built at most once.
 
 Regression pin for the native heap-corruption (0xc0000374) that hit when the
-WAL drainer lazily first-built the comprehension classifier's ONNX session
+WAL drainer lazily first-built the classifier's ONNX session
 concurrently with a recall's embedder session on another thread. The fix
 serializes construction under a lock and builds the session eagerly under it
 (``engine._get_write_classifier``), warmed at daemon startup like the embedder.
@@ -39,7 +39,7 @@ def _reset_classifier_singleton():
 
 
 class _FakeClassifier:
-    """Stands in for ComprehensionClassifier. ``classify`` simulates the lazy
+    """Stands in for FacetClassifier. ``classify`` simulates the lazy
     ONNX session build that the real class performs on first call: it records
     the build and optionally stalls so concurrent callers would overlap in the
     critical section if construction were NOT serialized."""
@@ -76,7 +76,7 @@ def test_concurrent_callers_build_session_exactly_once():
         results[i] = _engine._get_write_classifier()
 
     with mock.patch(
-        'daecore.inference.comprehension_classifier.load_default',
+        'daecore.inference.classifier.load_default',
         side_effect=_load_default,
     ) as load_default:
         ts = [threading.Thread(target=_worker, args=(i,)) for i in range(n)]
@@ -105,7 +105,7 @@ def test_build_failure_degrades_to_none_without_rebuild_storm():
         return clf
 
     with mock.patch(
-        'daecore.inference.comprehension_classifier.load_default',
+        'daecore.inference.classifier.load_default',
         side_effect=_load_default,
     ) as load_default:
         first = _engine._get_write_classifier()
@@ -132,7 +132,7 @@ def test_load_default_raising_degrades_to_none_without_rebuild_storm():
         raise RuntimeError('model dir resolution blew up')
 
     with mock.patch(
-        'daecore.inference.comprehension_classifier.load_default',
+        'daecore.inference.classifier.load_default',
         side_effect=_load_default,
     ):
         first = _engine._get_write_classifier()   # must NOT raise
@@ -146,7 +146,7 @@ def test_load_default_raising_degrades_to_none_without_rebuild_storm():
 
 def test_unconfigured_classifier_is_none_and_cached():
     with mock.patch(
-        'daecore.inference.comprehension_classifier.load_default',
+        'daecore.inference.classifier.load_default',
         return_value=None,
     ) as load_default:
         assert _engine._get_write_classifier() is None
@@ -169,7 +169,7 @@ def test_write_classifier_is_cpu_routed():
         return None  # availability is irrelevant; we assert the routing arg
 
     with mock.patch(
-        'daecore.inference.comprehension_classifier.load_default',
+        'daecore.inference.classifier.load_default',
         side_effect=_load_default,
     ):
         _engine._get_write_classifier()
@@ -182,7 +182,7 @@ def test_warm_write_classifier_builds_once_and_swallows():
     build_calls: list = []
 
     with mock.patch(
-        'daecore.inference.comprehension_classifier.load_default',
+        'daecore.inference.classifier.load_default',
         side_effect=lambda providers=None: _FakeClassifier(build_calls),
     ):
         _engine.warm_write_classifier()  # must not raise
@@ -190,7 +190,7 @@ def test_warm_write_classifier_builds_once_and_swallows():
 
     # Idempotent: a second warm reuses the cached instance, no rebuild.
     with mock.patch(
-        'daecore.inference.comprehension_classifier.load_default',
+        'daecore.inference.classifier.load_default',
     ) as load_default2:
         _engine.warm_write_classifier()
     load_default2.assert_not_called()

@@ -103,7 +103,7 @@ def test_full_success_envelope_and_exit_zero(tmp_path):
     )
     with mock.patch('daecore.cli.common._load_config', return_value=_config_stub(tmp_path / 'index.db')), \
          mock.patch('daecore.storage.read_index_profile', return_value=profile), \
-         mock.patch('daecore.inference.comprehension_classifier.available', return_value=True):
+         mock.patch('daecore.inference.classifier.available', return_value=True):
         code, obj = _run_json(_args())
 
     assert code == exit_codes.OK
@@ -127,7 +127,7 @@ def test_unexpected_gather_fault_emits_error_envelope_not_prose():
     # UNEXPECTED leg faults — not the config/index legs the gather already
     # turns into fields, but e.g. classifier discovery.
     with mock.patch(
-        'daecore.inference.comprehension_classifier.available',
+        'daecore.inference.classifier.available',
         side_effect=PermissionError('cannot read classifier dir'),
     ):
         code, obj = _run_json(_args())
@@ -151,7 +151,7 @@ def test_missing_index_still_renders_the_capability_panel(tmp_path):
     config_loader = mock.Mock(return_value=_config_stub(tmp_path / 'index.db'))
     with mock.patch('daecore.cli.retrieval_commands._load_config', config_loader), \
          mock.patch('daecore.storage.read_index_profile', return_value=profile), \
-         mock.patch('daecore.inference.comprehension_classifier.available',
+         mock.patch('daecore.inference.classifier.available',
                     return_value=True), \
          contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = reports.cmd_stats(_args(json=False))
@@ -212,7 +212,7 @@ def test_human_render_includes_retrieval_behavior_panel(tmp_path):
                     return_value=_config_stub(tmp_path / 'index.db')), \
          mock.patch('daecore.storage.read_index_profile', return_value=profile), \
          mock.patch.object(reports, '_resolve_modes', return_value=modes), \
-         mock.patch('daecore.inference.comprehension_classifier.available',
+         mock.patch('daecore.inference.classifier.available',
                     return_value=False), \
          contextlib.redirect_stdout(buf):
         code = reports.cmd_stats(_args(json=False))

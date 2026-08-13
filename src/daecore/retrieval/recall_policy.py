@@ -40,7 +40,7 @@ TRAP_BASE_SHAPES = frozenset({"dated_entries", "dated_incidents"})
 # Unlike trap (recognised by base_shape), decision/constraint/mechanism carry no
 # distinctive parsed shape, so the source name is their last-resort deterministic
 # ingest tier (after override > frontmatter `type:`) -- what keeps a zero-config
-# operator's facet sources reachable through the facet-routed recall tools with
+# operator's facet sources reachable through the facet-aware recall tools with
 # no classifier model. Source names stay the conventional directory/log names
 # (`rules`, `design`); their VALUES are the current routing facets those
 # sources stamp. FACET_SOURCE_NAMES (recall-surface suppression) derives

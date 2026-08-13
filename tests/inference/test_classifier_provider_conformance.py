@@ -1,4 +1,4 @@
-"""Evidence test: the comprehension classifier agrees across CPU and an
+"""Evidence test: the classifier agrees across CPU and an
 accelerated ONNX provider at the CONTRACT level.
 
 The residency design lets a build run the classifier on CPU when it cannot hold
@@ -73,7 +73,7 @@ def _accelerated_provider() -> str | None:
 
 
 def test_classifier_cpu_and_accelerated_agree_on_contract():
-    """Behavior: CPU and accelerated execution of the comprehension classifier
+    """Behavior: CPU and accelerated execution of the classifier
     yield identical facet label SETS and posteriors within tolerance on the same
     inputs — the evidence that the residency CPU-classifier fallback is contract-
     equivalent. Concrete defect caught: a provider-specific path (thresholding,
@@ -88,12 +88,12 @@ def test_classifier_cpu_and_accelerated_agree_on_contract():
     if provider is None:
         pytest.skip("no accelerated ONNX Runtime provider available")
 
-    from daecore.inference import comprehension_classifier as cc
+    from daecore.inference import classifier as cc
 
     cpu_clf = cc.load_default(providers=["CPUExecutionProvider"])
     accel_clf = cc.load_default(providers=[provider, "CPUExecutionProvider"])
     if cpu_clf is None or accel_clf is None:
-        pytest.skip("comprehension classifier bundle not staged")
+        pytest.skip("classifier bundle not staged")
 
     # CPU must classify (it is the always-available baseline). An accelerated
     # session-build failure on exotic hardware is a skip, not a suite failure —

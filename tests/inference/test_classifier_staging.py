@@ -1,4 +1,4 @@
-"""Comprehension-classifier bundle stage-on-first-warm (download-on-demand).
+"""Classifier bundle stage-on-first-warm (download-on-demand).
 
 Mirrors ``tests/inference/test_rerank_staging.py``: ``hf_hub_download`` is
 MONKEYPATCHED to drop fixture files with known sha256 into a temp dir, so no
@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from daecore.inference import comprehension_classifier as C
+from daecore.inference import classifier as C
 
 
 def _sha256_bytes(data: bytes) -> str:

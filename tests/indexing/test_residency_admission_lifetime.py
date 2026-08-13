@@ -61,7 +61,7 @@ def _run_with_forced_admission_embed(cfg, monkeypatch, *, snapshot):
 
     monkeypatch.setattr(indexer, "_resolve_workspace_config", _resolve_with_admission)
     with mock.patch.dict(os.environ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         result = indexer.build_global_index(cfg, load_registry())
 
     assert result["chunk_count"] >= 1

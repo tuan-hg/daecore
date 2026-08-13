@@ -72,7 +72,7 @@ def warm_reranker(model_id: str) -> None:
 
 
 def warm_classifier(config) -> None:  # noqa: ARG001 — config kept for symmetry/future use
-    """Stage the comprehension-classifier bundle from its public HF repo.
+    """Stage the classifier bundle from its public HF repo.
 
     Best-effort and self-contained: a network or checksum failure quiets and
     returns rather than raising, so a classifier that cannot be staged simply
@@ -82,7 +82,7 @@ def warm_classifier(config) -> None:  # noqa: ARG001 — config kept for symmetr
     sentinel on failure, so re-running `warm` retries cleanly."""
     _quiet_hub_noise()
     try:
-        from daecore.inference.comprehension_classifier import (
+        from daecore.inference.classifier import (
             _ensure_classifier_staged,
         )
         _ensure_classifier_staged()
@@ -92,7 +92,7 @@ def warm_classifier(config) -> None:  # noqa: ARG001 — config kept for symmetr
 
 def warm_models(config) -> bool:
     """Warm the resolved embedder and reranker from a loaded config, then
-    best-effort stage the comprehension-classifier bundle."""
+    best-effort stage the classifier bundle."""
     from daecore import storage
 
     embedder = config.embedder_model

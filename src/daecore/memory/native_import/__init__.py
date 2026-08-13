@@ -506,7 +506,7 @@ def import_native_memory_sources(
             # Resolve ONCE per run. None (no staged bundle / missing inference deps)
             # degrades imports to the observation residual — the same posture as a
             # free-form write with no model. Resolution is offline (never downloads).
-            from daecore.inference import comprehension_classifier as _cc
+            from daecore.inference import classifier as _cc
             try:
                 classifier = _cc.load_default()
             except Exception:  # noqa: BLE001 — classifier load must never block import

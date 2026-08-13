@@ -438,7 +438,7 @@ def _build_two_workspace_index(tmp_path):
         from daecore.operations.contract import Initiator
         from daecore.operations.runtime import operation_scope
 
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
             indexer.build_global_index(
                 cfg,

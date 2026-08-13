@@ -214,7 +214,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'classifier': RemediationEntry(
         tier=SafetyTier.PROMPT,
         fn=_remediate_warm_classifier,
-        description='Stage the comprehension-classifier bundle from its public '
+        description='Stage the classifier bundle from its public '
                     'Hugging Face repo; touches HF cache on disk.',
     ),
     'admission-prototypes': RemediationEntry(

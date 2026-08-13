@@ -1276,7 +1276,7 @@ def _make_history_recall_tool():
 
 
 def _register_facet_recall_tools():
-    """Register the fixed recall tools: facet-routed + timeline + history.
+    """Register the fixed recall tools: facet-aware + timeline + history.
 
     The entire public recall surface is fixed here — no per-source
     `recall_<name>` tools are ever registered. Ingestion is unchanged; sources

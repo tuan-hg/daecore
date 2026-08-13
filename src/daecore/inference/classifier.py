@@ -1,4 +1,4 @@
-"""Serving interface for the comprehension classifier.
+"""Serving interface for the classifier.
 
 The classifier reads a span of prose and emits the content-type facet SET it
 asserts — {trap, decision, constraint, mechanism, procedure} — plus the full
@@ -41,7 +41,7 @@ Resolution is layered. The fine-tuned bundle ships from a PUBLIC Hugging Face
 repo and is staged on first `warm` exactly like the reranker bundle
 (`_stage_classifier_bundle`, mirroring `lora_reranker._stage_rerank_bundle`).
 `load_default()` then RESOLVES — never downloads — the model directory in
-precedence order: an explicit `DAECORE_COMPREHENSION_CLASSIFIER_DIR` env
+precedence order: an explicit `DAECORE_CLASSIFIER_DIR` env
 override wins; else the staged bundle directory when it passes
 `_classifier_staged_ok`; else None. When nothing resolves, or the matching
 engine's dependencies fail to import, `load_default()` returns None and callers
@@ -767,7 +767,7 @@ def _detect_backend(model_dir: Path) -> str:
 
 @dataclass(frozen=True)
 class ClassifierBundleSpec:
-    """What to download to stand up the comprehension-classifier bundle on
+    """What to download to stand up the classifier bundle on
     first use. The ONNX engine hardcodes `model.onnx`; the bundle's
     `tokenizer.json` is self-contained (no `special_tokens_map.json`)."""
 
@@ -779,11 +779,14 @@ class ClassifierBundleSpec:
     classifier_version: str = ''
 
 
-# The single bundle daecore stages for the comprehension classifier. Pins are
+# The single bundle daecore stages for the classifier. Pins are
 # immutable: the revision is a commit SHA (not `main`), and every file carries
 # its expected sha256 so a corrupt copy is never trusted.
 CLASSIFIER_BUNDLE = ClassifierBundleSpec(
-    bundle_id='daecore/comprehension-classifier',
+    bundle_id='daecore/classifier',
+    # Temporary publication source for the live interim artifact. The
+    # promotion transaction will replace this repo, revision, and file set
+    # together after the qualified successor is published.
     hf_repo='Daecore/comprehension-classifier',
     revision='6c2719f35780924b365594b9a7055074359639c6',
     onnx_file='model.onnx',
@@ -829,8 +832,8 @@ def _source_tree_models_dir() -> Path:
 
 
 def _classifier_bundle_dir() -> Path:
-    """Staged-bundle directory: `<models>/comprehension-classifier`."""
-    return _source_tree_models_dir() / 'comprehension-classifier'
+    """Staged-bundle directory: `<models>/classifier`."""
+    return _source_tree_models_dir() / 'classifier'
 
 
 def _stage_scratch_cache(dest: Path) -> Path:
@@ -1020,7 +1023,7 @@ def stamps_from_posteriors(
     )
 
 
-class ComprehensionClassifier:
+class FacetClassifier:
     """Architecture-aware classifier over a local model directory.
 
     Lazy: engine imports and model load happen on first classify, never at
@@ -1484,7 +1487,7 @@ def _resolve_model_dir() -> Path | None:
     """Resolve the classifier model directory WITHOUT any network download.
 
     Precedence:
-      1. `DAECORE_COMPREHENSION_CLASSIFIER_DIR` env override (must be an
+      1. `DAECORE_CLASSIFIER_DIR` env override (must be an
          existing directory) — wins, preserving the bring-your-own-bundle
          contract.
       2. the staged bundle dir, but only when `_classifier_staged_ok` — a fresh
@@ -1493,7 +1496,7 @@ def _resolve_model_dir() -> Path | None:
 
     This stays cheap + offline-safe: it never calls `_ensure_classifier_staged`
     (which would download). Staging happens in `warm`, resolution happens here."""
-    override = envconf.get('DAECORE_COMPREHENSION_CLASSIFIER_DIR')
+    override = envconf.get('DAECORE_CLASSIFIER_DIR')
     if override:
         path = Path(str(override))
         return path if path.is_dir() else None
@@ -1578,7 +1581,7 @@ def resolved_model_identity() -> str | None:
 
 def load_default(
     providers: list[str] | None = None,
-) -> ComprehensionClassifier | None:
+) -> FacetClassifier | None:
     """The resolved classifier, or None when unavailable (no env override AND no
     staged bundle, or missing inference dependencies). Callers treat None as
     'stamp deterministically only' — the degraded mode is the pre-classifier
@@ -1593,7 +1596,7 @@ def load_default(
     model_dir = _resolve_model_dir()
     if model_dir is None:  # pragma: no cover - available() already gated this
         return None
-    return ComprehensionClassifier(str(model_dir), providers=providers)
+    return FacetClassifier(str(model_dir), providers=providers)
 
 
 __all__ = [
@@ -1601,7 +1604,7 @@ __all__ = [
     'ARCHITECTURE_NLI_PAIR',
     'ARTIFACT_METADATA_FILENAME', 'ARTIFACT_METADATA_SCHEMA_VERSION',
     'BATCH_SIZE', 'CLASSIFIER_BUNDLE', 'ClassifierBundleSpec',
-    'ComprehensionClassifier', 'FACETS', 'FACET_HYPOTHESES',
+    'FacetClassifier', 'FACETS', 'FACET_HYPOTHESES',
     'GLICLASS_LABEL_PROMPTS', 'GLICLASS_MAX_LEN',
     'GLICLASS_METADATA_SCHEMA_VERSION', 'FacetStamps', 'MAX_LEN',
     'PREMISE_CHARS',

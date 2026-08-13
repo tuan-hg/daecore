@@ -528,7 +528,7 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
             'agent_session': STR,
             'expansion': DICT,
             'channel_status': DICT,
-            # Resolved query facet for facet-routed recalls (recall_decisions /
+            # Resolved query facet for facet-aware recalls (recall_decisions /
             # _constraints / _mechanism / _procedure / _risks); absent on
             # composer / non-facet calls. Feeds the routing report's facet-fire
             # rate and the OCI calibration set (the declared-intent label, no

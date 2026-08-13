@@ -133,7 +133,7 @@ def _build(cfg, *, after_flip=None, allow_empty=False, **kwargs):
                 indexer, "make_embedder", return_value=_FakeEmbedder()
             ), \
             mock.patch.object(gens_mod, "commit_generation", _wrapped_commit):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         if allow_empty:
             os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
         else:
@@ -837,7 +837,7 @@ def test_a_scoped_builds_generation_carries_no_earned_attestation(tmp_path):
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         indexer.build_workspace_index(cfg, load_registry(), "ws-a")
 
     scoped = _served(cfg)
@@ -888,7 +888,7 @@ def test_an_interrupted_predecessor_is_not_reported_as_this_generations_crash(
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         indexer.build_workspace_index(cfg, load_registry(), "ws-a")
 
     scoped = _served(cfg)

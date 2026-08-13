@@ -15,6 +15,37 @@ Notable changes to Daecore are recorded here. The format follows
   a new, separately scheduled implementation rather than a continuation of
   this surface.
 
+- **Added: the five-facet classifier successor completed qualification
+  (2026-08-13).** The Standard GLiClass Base v3.0 fine-tune uses 59,886
+  training rows, a 768-token input, and the fixed weighted-BCE recipe. Its
+  embedding-only qint8 bundle scored 0.967588 macro average precision on the
+  untouched 1,300-row promotion panel, including 0.913502 for decision and
+  0.957822 for procedure, with serving parity and every registered gate
+  passing. The exact qualified bundle is preserved locally. Remote publication,
+  default-model replacement, and complete restamping remain separate pending
+  work.
+
+- **Changed: classifier evaluation now has one plainly named working surface
+  (2026-08-13).** The misleading `facet_routing` workspace name is retired:
+  facets provide soft ranking evidence and do not route or filter default
+  recall. Current contracts, scripts, compact experiment history, and results
+  now live under `eval/classifier`, `eval/scripts/classifier`, and
+  `eval/results/classifier`. Rejected objectives, preflight harnesses, legacy
+  classifier builders, and their obsolete tests were removed after their
+  measured outcomes were summarized. The inference owner is now
+  `daecore.inference.classifier`, the local model root is `models/classifier`,
+  and the explicit override is `DAECORE_CLASSIFIER_DIR`; no legacy aliases are
+  retained.
+
+- **Changed: terminal classifier artifacts no longer occupy the live
+  workspace (2026-08-13).** Rejected and superseded runs retain their reports,
+  logs, manifests, and hashes, while 69 terminal model blobs, 25 completed
+  Kaggle stage copies, and three terminal private stage bundles were removed.
+  Paid judgments, allocation receipts,
+  calibration and promotion panels, the alpha ledger, and the complete
+  qualified final-v2 run remain intact. Two byte-identical historical training
+  bundles keep their original paths through receipted NTFS hardlinks.
+
 - **Added: ordinary source changes synchronize automatically, with one
   installation-wide control (2026-08-11).** The daemon watches every enabled
   registered workspace and consented native-memory mirror by default. A daemon
@@ -278,7 +309,7 @@ Notable changes to Daecore are recorded here. The format follows
   a design proposal.
 
 - **Fixed: `reports stats` names all three models and works before the first
-  index (2026-08-08).** The comprehension classifier reported only a yes/no
+  index (2026-08-08).** The classifier reported only a yes/no
   while the embedder and reranker named themselves; it now reports its bundle
   id and version (or the path of a bring-your-own bundle) on the human panels
   and as a `classifier` field on `reports stats --json`. Separately, running the
@@ -771,7 +802,7 @@ Notable changes to Daecore are recorded here. The format follows
   unhealthy source daemon after refresh or restart.
 
 - **Added: index builds fit themselves to available memory before any model loads (2026-07-19).**
-  A build that needs both the embedder and the comprehension classifier now probes free
+  A build that needs both the embedder and the classifier now probes free
   VRAM and host RAM first and picks one of four execution shapes: both models resident
   together, one model at a time, classifier on CPU, or — when no live shape fits — an
   exclusive offline rebuild. The posture is internal and automatic; there is no new
@@ -1348,7 +1379,7 @@ Notable changes to Daecore are recorded here. The format follows
   self-healing without the reinstall loop. Applies to both the in-process and
   detached-updater paths.
 
-- **5-facet comprehension classifier ships (2026-07-02).** The classifier bundle pin
+- **5-facet classifier ships (2026-07-02).** The classifier bundle pin
   moves to `mb5-v0-interim` — a ModernBERT-based model stamping the five-facet surface
   {trap, decision, constraint, mechanism, procedure} with per-facet calibrated
   write/read thresholds — replacing the 4-class `crossenc4_ship_v2` DeBERTa bundle.
@@ -1360,7 +1391,7 @@ Notable changes to Daecore are recorded here. The format follows
 - **Fixed: idle daemon could hold multiple CPU cores (2026-07-02).** Long-lived
   `daecore serve` processes were observed pinning ~12 of 20 logical cores while idle —
   resident ONNX sessions were built with default `SessionOptions` (one intra-op worker
-  per core, spin-waiting enabled). All resident sessions (comprehension classifier,
+  per core, spin-waiting enabled). All resident sessions (classifier,
   LoRA embedder, LoRA reranker) now build through a shared factory that caps the
   thread pools (`min(4, cpu_count)`; `DAECORE_ORT_INTRA_OP_THREADS` overrides) and
   disables both ORT spinning flags; the fastembed path gets the same thread cap

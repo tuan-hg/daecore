@@ -92,7 +92,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         "run_candidate_pipeline",
         pipeline_then_edit,
     ):
-        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         indexer.build_global_index(config, load_registry())
 
     conn = storage.open_db(config.index_path)

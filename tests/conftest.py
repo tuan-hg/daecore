@@ -347,7 +347,7 @@ sys.path.insert(0, _SRC)
 # Hermetic-suite guard: explicit operator model/provider overrides must not
 # leak into collection. The per-test fixture above also isolates the staged
 # model root before test bodies run.
-for _ambient in ('DAECORE_COMPREHENSION_CLASSIFIER_DIR', 'DAECORE_USE_GPU'):
+for _ambient in ('DAECORE_CLASSIFIER_DIR', 'DAECORE_USE_GPU'):
     os.environ.pop(_ambient, None)
 
 # Fail fast if the bootstrap landed on a stale installed copy.

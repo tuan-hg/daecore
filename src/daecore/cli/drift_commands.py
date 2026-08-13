@@ -125,8 +125,8 @@ def _resolve_classifier_fingerprint(
 def _classifier_bundle_staged() -> bool:
     """True when a classifier is resolvable and loadable on this install.
 
-    Delegates to ``comprehension_classifier.available()``, which honors the
-    ``DAECORE_COMPREHENSION_CLASSIFIER_DIR`` override FIRST and falls back to
+    Delegates to ``classifier.available()``, which honors the
+    ``DAECORE_CLASSIFIER_DIR`` override FIRST and falls back to
     the staged bundle — the same precedence the write path stamps with. A
     staged-dir-only probe was blind to bring-your-own-bundle installs (the
     exact configuration the env var documents as the classifier opt-in), so
@@ -138,7 +138,7 @@ def _classifier_bundle_staged() -> bool:
     read-only question. An unavailable classifier module reads as not staged.
     """
     try:
-        from daecore.inference.comprehension_classifier import available
+        from daecore.inference.classifier import available
         return bool(available())
     except Exception:  # noqa: BLE001 — an unreadable bundle is simply "not staged"
         return False
